@@ -8,10 +8,12 @@ const env = vi.hoisted(() => ({
   set: vi.fn(() => ({ ok: true })), generate: vi.fn(() => 'generated'), password: undefined as string | undefined,
   unreadable: false, safe: false, provider: undefined as 'halo' | undefined,
   save: vi.fn(), stopHttp: vi.fn(), stopCloud: vi.fn(), revoke: vi.fn(),
+  startNamed: vi.fn(), issue: vi.fn(),
+  grant: null as null | { hostname: string; tunnelId: string; accountTag: string; tunnelSecret: string; issuerUrl: string; issuedAt: number },
   sockets: [] as EventEmitter[]
 }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({
-  getConfig: () => ({ relay: env.relay, remoteAccess: { enabled: true, password: env.password } }),
+  getConfig: () => ({ relay: env.relay, remoteAccess: { enabled: true, password: env.password, namedTunnel: env.grant ?? undefined } }),
   saveConfig: env.save, isConfigUnreadable: () => env.unreadable
 }))
 vi.mock('../../../../src/main/foundation/product-config', () => ({ loadProductConfig: () => ({ name: 'Halo', tunnelProvider: env.provider }) }))
@@ -27,10 +29,15 @@ vi.mock('../../../../src/main/http/server', () => ({
   getServerInfo: () => ({ running: true, port: 3456, clients: 0 }), stopHttpServer: env.stopHttp
 }))
 vi.mock('../../../../src/main/services/security-policy', () => ({ isTunnelSafe: () => env.safe }))
-vi.mock('../../../../src/main/services/remote/issuer-client', () => ({ revokeNamedTunnel: env.revoke }))
+vi.mock('../../../../src/main/services/remote/issuer-client', () => ({
+  revokeNamedTunnel: env.revoke, issueNamedTunnel: env.issue,
+  TunnelIssueError: class TunnelIssueError extends Error { code = '' }
+}))
 vi.mock('../../../../src/main/services/remote/tunnel', () => ({
   getTunnelStatus: () => ({ status: 'stopped', mode: null, url: null, error: null }),
-  stopTunnel: env.stopCloud, onTunnelStatusChange: vi.fn()
+  stopTunnel: env.stopCloud, onTunnelStatusChange: vi.fn(),
+  startNamedTunnel: env.startNamed, startTunnel: vi.fn(),
+  NamedTunnelAuthError: class NamedTunnelAuthError extends Error {}
 }))
 vi.mock('../../../../src/main/services/remote/reverse-http2', () => ({
   serveReverse: ({ activated, signal }: { activated: () => void; signal: AbortSignal }) => new Promise<void>(resolve => {
@@ -50,6 +57,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.stubGlobal('fetch', post)
   env.sockets.length = 0
+  env.grant = null
   // The product pins the Halo relay for these lifecycle tests; selection is
   // no longer inferred from the user's relay.serverUrl (default: Cloudflare).
   env.provider = 'halo'
@@ -151,6 +159,54 @@ it('clears a displayed pairing code and ignores late claims', async () => {
   expect(getRemoteAccessStatus().relayPairing).toBeNull()
   expect(env.sockets).toHaveLength(0)
   expect(env.save).toHaveBeenLastCalledWith(expect.objectContaining({ remoteAccess: { enabled: true, tunnelEnabled: false } }))
+})
+
+it('rejects an overlapping start and keeps the original start stoppable (cloudflare)', async () => {
+  env.provider = undefined
+  env.relay = { serverUrl: '', deviceId: '', deviceToken: '', grantEpoch: '' }
+  env.grant = { hostname: 'kept.example.com', tunnelId: 't1', accountTag: 'a', tunnelSecret: 's', issuerUrl: 'https://issuer.invalid', issuedAt: 1 }
+  let resolveStart!: (url: string) => void
+  env.startNamed.mockImplementation(() => new Promise<string>(resolve => { resolveStart = resolve }))
+  const first = enableTunnel()
+  // A duplicate start while the first is still connecting must be rejected
+  // instead of aborting the first controller and replacing the owner.
+  await expect(enableTunnel()).rejects.toThrow(/starting/)
+  resolveStart('https://kept.example.com')
+  await expect(first).resolves.toBe('https://kept.example.com')
+  // The completed start is still owned and can be disabled afterwards.
+  push.mockClear()
+  await disableTunnel()
+  expect(env.stopCloud).toHaveBeenCalledOnce()
+  expect(env.startNamed).toHaveBeenCalledOnce()
+  // The settled snapshot is published after stopping, so an already-open
+  // settings panel returns to the off state without a refresh of its own.
+  expect(push).toHaveBeenLastCalledWith(expect.objectContaining({
+    tunnel: expect.objectContaining({ mode: null, status: 'stopped' })
+  }))
+})
+
+it('never holds an already-expired server deadline; a skewed clock cannot re-arm a dead code', async () => {
+  // Desktop clock ten seconds ahead: the server still has five seconds of
+  // TTL left, so the reported deadline is already in the past for us.
+  post.mockImplementation((url: string) => Promise.resolve(Response.json({ code: '123456', claimKey: 'a'.repeat(64), expiresAt: Date.now() - 5000 })))
+  await enableTunnel()
+  await vi.advanceTimersByTimeAsync(2100)
+  expect(getRemoteAccessStatus().relayPairing).toBeNull()
+  // The dead code is re-requested instead of being polled for 300 seconds.
+  expect(post.mock.calls.filter(([u]) => String(u).endsWith('/claim'))).toHaveLength(0)
+  expect(post.mock.calls.filter(([u]) => String(u).endsWith('/code')).length).toBeGreaterThanOrEqual(2)
+  await disableTunnel()
+})
+
+it('clamps a server deadline beyond the five-minute window', async () => {
+  post.mockResolvedValueOnce(Response.json({ code: '123456', claimKey: 'a'.repeat(64), expiresAt: Date.now() + 3600_000 }))
+    .mockImplementationOnce(() => new Promise(() => {}))
+  await enableTunnel()
+  await vi.advanceTimersByTimeAsync(2100)
+  const shown = getRemoteAccessStatus().relayPairing
+  expect(shown?.code).toBe('123456')
+  expect(shown?.expiresAt).toBeLessThanOrEqual(Date.now() + 300_000)
+  await disableTunnel()
 })
 
 it('stops reconnect backoff and ignores late socket events', async () => {

@@ -38,19 +38,33 @@ export type { RelayPairingState } from './relay-client'
 
 let active: { provider: TunnelProvider; controller: AbortController } | undefined
 let stopping: Promise<void> | undefined
+// In-flight enableTunnel() promise. A duplicate start is rejected while this
+// is set, so a second call can never abort the first call's controller and
+// replace the owner mid-start (which used to leave a spawned connector with
+// no provider left to stop it). External stops wait for it to settle first.
+let starting: Promise<string> | undefined
 
 /**
  * Only the selected provider is ever stopped or subscribed. Stopping the
  * other implementation would tear down state it never owned; a switch must
  * wait for the old instance to exit instead of stopping both at once.
  */
-function stopProviders(): Promise<void> {
+function stopActive(): Promise<void> {
   if (stopping) return stopping
   const current = active
-  active?.controller.abort()
+  current?.controller.abort()
   assignActive(undefined)
   stopping = (current ? current.provider.stop() : Promise.resolve()).finally(() => { stopping = undefined })
   return stopping
+}
+
+async function stopProviders(): Promise<void> {
+  // Let an in-flight start settle before taking the provider away from it:
+  // the start may still spawn its connector, and aborting without waiting
+  // would orphan it. Waiting also keeps the original start stoppable,
+  // because only that start releases or keeps `active`.
+  while (starting) await starting.catch(() => {})
+  return stopActive()
 }
 
 // A relay owns the tunnel even when stopped. Never offer a destructive
@@ -280,28 +294,40 @@ export async function enableTunnel(): Promise<string> {
   }
 
   if (stopping) throw Error('Tunnel is stopping')
+  // Reject a duplicate start before it can abort the first call's
+  // controller and replace the owner mid-start.
+  if (starting) throw Error('Tunnel is starting')
   const provider = configuredProvider()
   if (active && active.provider !== provider) throw Error('Stop the current tunnel before switching providers')
   const controller = new AbortController()
   if (active?.provider === halo && halo.snapshot().status !== 'error' && halo.snapshot().status !== 'stopped') return ''
   active?.controller.abort()
   assignActive({ provider, controller })
-  try {
-    // Commit synchronous acceptance before a pairing task can write credentials.
-    const accepted = provider.start({ localPort: serverInfo.port, signal: controller.signal })
-    const url = typeof accepted === 'string' ? accepted : await accepted
-    controller.signal.throwIfAborted()
+  const run = async (): Promise<string> => {
     try {
-      persistTunnelEnabled(true)
+      // Commit synchronous acceptance before a pairing task can write credentials.
+      const accepted = provider.start({ localPort: serverInfo.port, signal: controller.signal })
+      const url = typeof accepted === 'string' ? accepted : await accepted
+      controller.signal.throwIfAborted()
+      try {
+        persistTunnelEnabled(true)
+      } catch (error) {
+        await stopActive()
+        throw error
+      }
+      statusCallback?.(getRemoteAccessStatus())
+      return url
     } catch (error) {
-      await stopProviders()
+      if (active?.controller === controller) assignActive(undefined)
       throw error
     }
-    statusCallback?.(getRemoteAccessStatus())
-    return url
-  } catch (error) {
-    if (active?.controller === controller) assignActive(undefined)
-    throw error
+  }
+  const startPromise = run()
+  starting = startPromise
+  try {
+    return await startPromise
+  } finally {
+    if (starting === startPromise) starting = undefined
   }
 }
 
@@ -320,6 +346,11 @@ function idleProvider(): TunnelProvider {
 export async function disableTunnel(): Promise<void> {
   await stopProviders()
   persistTunnelEnabled(false)
+  // The stop path unsubscribes before the provider's own final
+  // notification fires, so an already-open settings panel would keep the
+  // last running snapshot (old address + Turn Off). Publish the settled
+  // state explicitly; the renderer needs no refresh of its own.
+  statusCallback?.(getRemoteAccessStatus())
 }
 
 /**

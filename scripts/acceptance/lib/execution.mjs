@@ -238,6 +238,33 @@ export async function prerequisiteFailures(root, scenario, { liveReady = false, 
         const { chromium } = await import('playwright')
         await fs.access(chromium.executablePath())
       } catch { problems.push('Install the matching Chromium browser with playwright install chromium') }
+    } else if (requirement === 'edge-chrome-browsers') {
+      // The relay spec launches real Edge and Chrome channels; the bundled
+      // Chromium build does not establish that either is installed.
+      try {
+        const { chromium } = await import('playwright')
+        for (const channel of ['msedge', 'chrome']) {
+          const browser = await chromium.launch({ channel })
+          await browser.close()
+        }
+      } catch (error) {
+        problems.push(`Microsoft Edge and Google Chrome must both be installed and launchable (${String(error.message).split('\n')[0]})`)
+      }
+    } else if (requirement === 'relayd') {
+      const relayd = process.env.RELAYD
+      if (!relayd) problems.push('Set RELAYD to a relayd binary built from relay/ (go build -o <path> ./cmd/relayd from the relay module)')
+      else await fs.access(relayd).catch(() => problems.push(`The RELAYD binary does not exist: ${relayd}`))
+    } else if (requirement === 'relay-web-build') {
+      const webDir = process.env.HALO_TEST_WEB || path.join(root, 'dist-web')
+      for (const entry of ['index.html', 'web-manifest.json']) {
+        await fs.access(path.join(webDir, entry)).catch(() => problems.push(`The relay web build is missing ${entry} under ${webDir}; build it with npm run build:web`))
+      }
+    } else if (requirement === 'relay-tls') {
+      for (const name of ['TEST_CERT', 'TEST_KEY']) {
+        const file = process.env[name]
+        if (!file) problems.push(`Set ${name} to the relay test certificate/key (the certificate needs the 127.0.0.1 IP SAN)`)
+        else await fs.access(file).catch(() => problems.push(`The ${name} file does not exist: ${file}`))
+      }
     } else if (requirement === 'file-symlinks') {
       let directory
       try {

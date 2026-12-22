@@ -24,7 +24,11 @@ export function RelayWatermark() {
   const [text, setText] = useState<string | null>(null)
 
   useEffect(() => {
+    // Only fetch session data when the served page carries the explicit
+    // watermark opt-in meta the relay injects on deployments with
+    // watermarks enabled; disabled deployments never pay the request.
     if (!isRelayAppShell()) return
+    if (!document.querySelector('meta[name="halo-relay-watermark"]')) return
     let cancelled = false
     getRelaySession()
       .then((s) => {

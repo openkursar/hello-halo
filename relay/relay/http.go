@@ -41,7 +41,7 @@ func (s *Server) handleBrowser(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, base+"/relay/manage", 302)
 			return
 		}
-		s.cfg.Web.Serve(w, r, base, sessionHTML(session, pageBinding(r, id)))
+		s.cfg.Web.Serve(w, r, base, sessionHTML(session, pageBinding(r, id), s.cfg.Watermark))
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

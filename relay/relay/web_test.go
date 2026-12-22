@@ -48,3 +48,30 @@ func TestOfflineWeb(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
+
+func TestSessionHTMLWatermarkOptIn(t *testing.T) {
+	dir := os.Getenv("HALO_TEST_WEB")
+	if dir == "" {
+		t.Skip("set HALO_TEST_WEB to a built dist-web directory")
+	}
+	b, err := web.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wm := range []bool{false, true} {
+		s, _, _ := newTestServer(t)
+		s.cfg.Web = b
+		s.cfg.Watermark = wm
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("X-Remote-User", "sample-user-a")
+		r.Header.Set("X-Forwarded-Prefix", "/app")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatal(w.Code)
+		}
+		if strings.Contains(w.Body.String(), `name="halo-relay-watermark"`) != wm {
+			t.Fatalf("watermark opt-in meta for enabled=%v", wm)
+		}
+	}
+}

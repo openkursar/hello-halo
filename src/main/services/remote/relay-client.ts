@@ -132,9 +132,25 @@ async function loop(endpoint: URL, deviceId: string, hostname: string, productNa
         if (res.status === 409 && body.error === 'pending') { await wait(30000, signal); continue }
         if (!res.ok || !/^\d{6}$/.test(body.code) || !hex.test(body.claimKey)) return stop(body.error === 'bound' ? boundError : refusedError)
         // Server-reported expiry (idempotent re-issues return the original
-        // deadline, not a fresh five minutes); fall back locally when absent.
+        // deadline, not a fresh five minutes). The deadline is bounded
+        // relative to this client's clock: a desktop clock ahead of the
+        // server sees the deadline already in the past, and treating that
+        // as "absent" used to re-arm a stale code for a full 300s. Clamp
+        // into the five-minute window; an expired (or zero) deadline counts
+        // as expiring now, so the outer loop re-requests a fresh code
+        // instead of polling a dead one.
         const serverExpires = typeof body.expiresAt === 'number' ? body.expiresAt : 0
-        const expiresAt = serverExpires > Date.now() && serverExpires <= Date.now() + 300000 ? serverExpires : Date.now() + 300000
+        const now = Date.now()
+        const expiresAt = serverExpires > 0
+          ? Math.min(serverExpires, now + 300000)
+          : now + 300000
+        if (expiresAt <= now) {
+          // Dead on arrival for this clock: back off briefly and request a
+          // fresh code instead of displaying or polling the dead one, so
+          // the loop cannot spin.
+          await wait(2000, signal)
+          continue
+        }
         display({ name, code: body.code, expiresAt })
         while (!signal.aborted && Date.now() < expiresAt) {
           await wait(2000, signal)

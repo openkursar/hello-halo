@@ -39,7 +39,7 @@ scenarios:
     evidence: ui
     mode: scripted
     automation: automated
-    requirements: [relayd, relay-web-build, chromium-browser, relay-tls]
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
     preconditions:
       - en: A local relayd serves the built relay web and no desktop is enrolled yet.
         zh: 本地 relayd 提供构建后的中继 Web，尚无桌面登记。
@@ -59,7 +59,7 @@ scenarios:
     evidence: ui
     mode: scripted
     automation: automated
-    requirements: [relayd, relay-web-build, chromium-browser, relay-tls]
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
     preconditions:
       - en: The relay web is loaded with a routed device list containing two identically named devices.
         zh: 中继 Web 已加载，设备列表通过路由提供两台同名设备。
@@ -79,7 +79,7 @@ scenarios:
     evidence: ui
     mode: scripted
     automation: automated
-    requirements: [relayd, relay-web-build, chromium-browser, relay-tls]
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
     preconditions:
       - en: The same relayd is mounted behind a prefix proxy sending X-Forwarded-Prefix.
         zh: 同一 relayd 挂在发送 X-Forwarded-Prefix 的前缀代理之后。
@@ -99,7 +99,7 @@ scenarios:
     evidence: ui
     mode: scripted
     automation: automated
-    requirements: [relayd, relay-web-build, chromium-browser, relay-tls]
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
     preconditions:
       - en: A desktop instance enrolls to the local relayd with real enrollment, reverse transport, login and WebSocket authentication modules.
         zh: 桌面实例使用真实的登记、反向传输、登录与 WebSocket 认证模块接入本地 relayd。
@@ -119,7 +119,7 @@ scenarios:
     evidence: ui
     mode: scripted
     automation: automated
-    requirements: [relayd, relay-web-build, chromium-browser, relay-tls]
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
     preconditions:
       - en: Two browsers hold valid sessions to one desktop behind the local relayd.
         zh: 两个浏览器持有同一桌面在本地 relayd 后的有效会话。
@@ -139,7 +139,7 @@ scenarios:
     evidence: ui
     mode: scripted
     automation: automated
-    requirements: [relayd, relay-web-build, chromium-browser, relay-tls]
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
     preconditions:
       - en: Two isolated desktop instances are paired to the same relay.
         zh: 两个隔离的桌面实例配对到同一中继。
@@ -162,7 +162,7 @@ scenarios:
     evidence: app-e2e
     mode: scripted
     automation: planned
-    requirements: [relayd, relay-web-build, chromium-browser, relay-tls, halo-sdk]
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls, halo-sdk]
     preconditions:
       - en: Two isolated full Halo desktops with real business handlers, storage, HTTP and WebSocket are paired to one relay; only the model endpoint is scripted.
         zh: 两个使用真实业务处理器、存储、HTTP 与 WebSocket 的隔离 Halo 桌面配对到同一中继；仅模型端点为脚本。
@@ -173,5 +173,5 @@ scenarios:
       - en: Each desktop serves its own authoritative conversation, prior document tokens are rejected after each switch and no history crosses instances.
         zh: 每台桌面提供各自的权威对话，每次切换后先前会话令牌被拒绝，历史不跨实例串扰。
     notes:
-      - en: Planned binding; requires a two-instance full-application relay harness that does not exist yet.
-        zh: 计划中的绑定；需要尚不存在的双实例完整应用中继测试底座。
+      en: Planned binding; requires a two-instance full-application relay harness that does not exist yet.
+      zh: 计划中的绑定；需要尚不存在的双实例完整应用中继测试底座。

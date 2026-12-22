@@ -61,13 +61,19 @@ func sessionMarker(session, id string) string {
 	h := sha256.Sum256([]byte("document:" + id + ":" + session))
 	return hex.EncodeToString(h[:])
 }
-func sessionHTML(session, id string) func([]byte) []byte {
+func sessionHTML(session, id string, watermark bool) func([]byte) []byte {
+	// The watermark meta is only injected when the deployment opted in, so
+	// clients on disabled deployments never request session data for it.
+	extra := ``
+	if watermark {
+		extra += `<meta name="halo-relay-watermark" content="1">`
+	}
 	return func(body []byte) []byte {
 		if b := injectDirectoryMeta(body); b != nil {
 			body = b
 		}
 		tag := directoryMetaTag()
-		return bytes.Replace(body, []byte(tag), []byte(tag+`<meta name="halo-binding" content="`+id+`"><meta name="halo-session" content="`+sessionMarker(session, id)+`">`), 1)
+		return bytes.Replace(body, []byte(tag), []byte(tag+`<meta name="halo-binding" content="`+id+`">`+extra+`<meta name="halo-session" content="`+sessionMarker(session, id)+`">`), 1)
 	}
 }
 func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, user, deviceId, id string, body []byte) {
