@@ -161,6 +161,21 @@ it('clears a displayed pairing code and ignores late claims', async () => {
   expect(env.save).toHaveBeenLastCalledWith(expect.objectContaining({ remoteAccess: { enabled: true, tunnelEnabled: false } }))
 })
 
+it('reports the stopped tunnel and propagates a failed preference save', async () => {
+  env.provider = undefined
+  env.grant = { hostname: 'kept.example.com', tunnelId: 't1', accountTag: 'a', tunnelSecret: 's', issuerUrl: 'https://issuer.invalid', issuedAt: 1 }
+  env.startNamed.mockResolvedValueOnce('https://kept.example.com')
+  await enableTunnel()
+  push.mockClear()
+  const failure = new Error('Cannot save preference')
+  env.save.mockImplementationOnce(() => { throw failure })
+  await expect(disableTunnel()).rejects.toBe(failure)
+  expect(env.stopCloud).toHaveBeenCalledOnce()
+  expect(push).toHaveBeenLastCalledWith(expect.objectContaining({
+    tunnel: expect.objectContaining({ status: 'stopped', url: null })
+  }))
+})
+
 it('rejects an overlapping start and keeps the original start stoppable (cloudflare)', async () => {
   env.provider = undefined
   env.relay = { serverUrl: '', deviceId: '', deviceToken: '', grantEpoch: '' }

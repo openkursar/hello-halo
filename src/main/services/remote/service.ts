@@ -345,12 +345,13 @@ function idleProvider(): TunnelProvider {
  */
 export async function disableTunnel(): Promise<void> {
   await stopProviders()
-  persistTunnelEnabled(false)
-  // The stop path unsubscribes before the provider's own final
-  // notification fires, so an already-open settings panel would keep the
-  // last running snapshot (old address + Turn Off). Publish the settled
-  // state explicitly; the renderer needs no refresh of its own.
-  statusCallback?.(getRemoteAccessStatus())
+  try {
+    persistTunnelEnabled(false)
+  } finally {
+    // We unsubscribed before stopping. Report the actual tunnel state
+    // even if saving the preference for the next launch failed.
+    statusCallback?.(getRemoteAccessStatus())
+  }
 }
 
 /**
