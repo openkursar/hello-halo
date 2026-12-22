@@ -150,8 +150,8 @@ scenarios:
       - en: The restored state gains no access, the foreign password is rejected with 401, and after switching back the pre-switch document token is dead.
         zh: 恢复的状态无法访问，他机密码返回 401，切回后切换前的会话令牌失效。
     notes:
-      en: Selection, auth and transport are the real modules with two isolated instances, but per-instance business routes are deterministic fixtures, so this is ui evidence; a real-chat A/B switch with full application handlers remains tracked as remote.relay-browser.chat-switch.
-      zh: 选择、认证与传输为真实模块且使用两个隔离实例，但各实例业务路由为确定性替身，因此属 ui 证据；使用完整应用处理器的真实聊天 A/B 切换另由 remote.relay-browser.chat-switch 跟踪。
+      en: Selection, auth and transport are the real modules with two isolated instances, but per-instance business routes are deterministic fixtures, so this is ui evidence; a real-chat A/B switch with full application handlers remains tracked as relay.browser.chat-switch.
+      zh: 选择、认证与传输为真实模块且使用两个隔离实例，但各实例业务路由为确定性替身，因此属 ui 证据；使用完整应用处理器的真实聊天 A/B 切换另由 relay.browser.chat-switch 跟踪。
   - id: relay.browser.chat-switch
     title:
       en: Continue a real chat while switching desktops A→B→A
@@ -161,8 +161,8 @@ scenarios:
     profiles: [regression]
     evidence: app-e2e
     mode: scripted
-    automation: planned
-    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls, halo-sdk]
+    automation: automated
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls, relay-ca, halo-sdk]
     preconditions:
       - en: Two isolated full Halo desktops with real business handlers, storage, HTTP and WebSocket are paired to one relay; only the model endpoint is scripted.
         zh: 两个使用真实业务处理器、存储、HTTP 与 WebSocket 的隔离 Halo 桌面配对到同一中继；仅模型端点为脚本。
@@ -173,5 +173,5 @@ scenarios:
       - en: Each desktop serves its own authoritative conversation, prior document tokens are rejected after each switch and no history crosses instances.
         zh: 每台桌面提供各自的权威对话，每次切换后先前会话令牌被拒绝，历史不跨实例串扰。
     notes:
-      en: Planned binding; requires a two-instance full-application relay harness that does not exist yet.
-      zh: 计划中的绑定；需要尚不存在的双实例完整应用中继测试底座。
+      en: Two local Electron processes use native TLS (TEST_CA). The follow-up omits the project name and requires the original conversation context.
+      zh: 两个本地 Electron 进程使用原生 TLS（TEST_CA）。追问不含项目名，须从原对话上下文恢复。

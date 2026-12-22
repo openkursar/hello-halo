@@ -45,6 +45,7 @@ export interface RelayInstance {
 export interface RelayHarness {
   url: string
   prefixUrl: string
+  trust?: { serverUrl: string; caPem: string }
   instances: RelayInstance[]
   child: ChildProcess
   page(browser: Browser, state?: any): Promise<Page>
@@ -167,7 +168,7 @@ export async function launchRelayHarness(): Promise<RelayHarness> {
   await start()
 
   return {
-    url, prefixUrl, instances, child, page, instance, pair, gate, login, rows, marker, access,
+    url, prefixUrl, trust, instances, child, page, instance, pair, gate, login, rows, marker, access,
     async restart() { child.kill(); await once(child, 'exit'); await start() },
     async stop() {
       if (!trust) { control.closeAllConnections(); control.close() }

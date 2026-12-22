@@ -259,6 +259,9 @@ export async function prerequisiteFailures(root, scenario, { liveReady = false, 
       for (const entry of ['index.html', 'web-manifest.json']) {
         await fs.access(path.join(webDir, entry)).catch(() => problems.push(`The relay web build is missing ${entry} under ${webDir}; build it with npm run build:web`))
       }
+    } else if (requirement === 'relay-ca') {
+      if (!process.env.TEST_CA) problems.push('Set TEST_CA to the test CA certificate for native desktop TLS')
+      else await fs.access(process.env.TEST_CA).catch(() => problems.push('The TEST_CA file does not exist'))
     } else if (requirement === 'relay-tls') {
       for (const name of ['TEST_CERT', 'TEST_KEY']) {
         const file = process.env[name]
@@ -332,8 +335,10 @@ export async function runPlan(root, catalog, plan, output, { timeoutMs = 1800000
       const deadline = Date.now() + timeoutMs
       const invocations = []
       const batches = executionGroups(selected, actual.cases).flatMap(group => {
-        const selections = group.executor === 'cluster' ? [group.tests] : executionBatches(group.tests)
-        return selections.map((tests, index) => ({ ...group, tests, id: `${group.mode}-${group.host}-${index}` }))
+        const needsRelay = test => actual.cases.some(c => !c.blockedReason && c.testIds.includes(test.id) && c.requirements?.includes('relay-tls'))
+        const selections = group.executor === 'cluster' ? [group.tests] : [false, true].flatMap(relay =>
+          executionBatches(group.tests.filter(test => needsRelay(test) === relay)))
+        return selections.map((tests, index) => ({ ...group, tests, relay: tests.every(needsRelay), id: `${group.mode}-${group.host}-${index}` }))
       })
       for (const batch of batches) batchRecords.push({ id: batch.id, executor: batch.executor, mode: batch.mode, testIds: batch.tests.map(test => test.id), executionHost: { kind: batch.host, buildId: build.id }, status: 'not-run' })
       const saveBatches = () => writeJson(path.join(output, 'execution-batches.json'), batchRecords)
@@ -357,6 +362,11 @@ export async function runPlan(root, catalog, plan, output, { timeoutMs = 1800000
         const record = batchRecords[index]
         if (Date.now() >= deadline) { invocations.push({ code: 1, timedOut: true, log: 'The shared run time budget was exhausted before this batch' }); record.reason = 'The shared run time budget was exhausted'; break }
         const environment = cleanEnvironment()
+        // Restore only fixture paths for relay batches, never key material.
+        if (batch.relay) {
+          environment.TEST_KEY = path.resolve(root, process.env.TEST_KEY)
+          if (process.env.HALO_TEST_WEB) environment.HALO_TEST_WEB = path.resolve(root, process.env.HALO_TEST_WEB)
+        }
         if (batch.mode === 'live') {
           if (!liveConfig) throw new Error('Live tests cannot run without a budget broker')
           broker ??= await startLiveBroker({ ...liveConfig.config, apiKey: liveConfig.apiKey })

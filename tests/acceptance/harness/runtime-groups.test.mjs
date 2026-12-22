@@ -41,6 +41,16 @@ async function workspace(context, options = {}) {
   context.after(() => { if (originalMail === undefined) delete process.env.HALO_ACCEPTANCE_TEST_MAIL_ACCOUNT; else process.env.HALO_ACCEPTANCE_TEST_MAIL_ACCOUNT = originalMail })
   const cases = [scenario('checks.source'), scenario('checks.packaged', ['packaged-app']), scenario('checks.cluster'), scenario('checks.unbound', [], { automation: 'planned' }), scenario('checks.blocked', ['test-mail-account'])]
   const tests = [declaredTest('source'), declaredTest('packaged'), declaredTest('cluster', { executor: 'cluster' }), declaredTest('blocked')]
+  if (options.relay) {
+    cases.push(scenario('checks.relay', ['relay-tls']))
+    tests.push(declaredTest('relay'))
+    for (const name of ['TEST_CERT', 'TEST_KEY']) {
+      const previous = process.env[name]
+      context.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous })
+      await write(name, 'Synthetic file for the prerequisite check')
+      process.env[name] = path.join(root, name)
+    }
+  }
   if (options.sharedBinding) tests.splice(0, 2, declaredTest('shared', { bindings: [binding('checks.source'), binding('checks.packaged')] }))
   if (options.blockPackage) cases[1].requirements.push('test-mail-account')
   const selectedCases = options.sourceOnly ? [cases[0], cases[3]] : cases
@@ -59,7 +69,7 @@ const discovery=args.includes('--list'), cluster=args[0]==='cluster';
 const selected=discovery?configuration.tests.filter(test=>test.executor==='playwright'):JSON.parse(fs.readFileSync(cluster?args[1]:process.env.HALO_ACCEPTANCE_SELECTION_FILE,'utf8'));
 const output=process.env.HALO_ACCEPTANCE_REPORT;
 const emit=value=>fs.appendFileSync(output,JSON.stringify(value)+'\\n');
-fs.appendFileSync('observed.jsonl',JSON.stringify({discovery,cluster,ids:selected.map(test=>test.id),packaged:process.env.HALO_E2E_PACKAGED_APP??null,pid:process.pid})+'\\n');
+fs.appendFileSync('observed.jsonl',JSON.stringify({discovery,cluster,hasRelayKey:!!process.env.TEST_KEY,ids:selected.map(test=>test.id),packaged:process.env.HALO_E2E_PACKAGED_APP??null,pid:process.pid})+'\\n');
 emit({type:'begin',tests:selected});
 if(!discovery){
  if(configuration.hangSource && selected.some(test=>test.id==='source'))await new Promise(()=>setInterval(()=>{},1000));
@@ -122,6 +132,14 @@ export async function execute(root,args,options){
     packageChecks: async () => fs.readFile(path.join(root, 'package-checks.jsonl'), 'utf8').then(value => value.trim().split('\n').length).catch(error => { if (error.code === 'ENOENT') return 0; throw error }),
   }
 }
+
+test('only the isolated relay batch receives the test key path', async context => {
+  const selected = await workspace(context, { relay: true })
+  const result = await selected.run()
+  assert.equal(result.cases.find(item => item.caseId === 'checks.relay').status, 'passed')
+  const observed = await selected.observations()
+  assert.deepEqual(observed.filter(item => item.hasRelayKey).map(item => item.ids), [['relay']])
+})
 
 test('mixed plans keep every case while real source and cluster children clear an inherited package path', async context => {
   const selected = await workspace(context)
