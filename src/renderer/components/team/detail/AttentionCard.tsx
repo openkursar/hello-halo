@@ -9,8 +9,7 @@ export function plainLine(markdown: string): string {
   return markdownPreview(markdown).replace(/^• /gm, '').replace(/\s+/g, ' ').trim()
 }
 
-/** What a line of "Needs attention" is: a failure, a question only this user can answer, or one its owner must confirm. */
-export type AttentionKind = 'error' | 'answer' | 'confirm'
+export type AttentionKind = 'error' | 'answer' | 'confirm' | 'stalled'
 
 export interface AttentionRow {
   key: string
@@ -25,6 +24,7 @@ export interface AttentionRow {
   noteTitle?: string
   /** At the note's end, on the same line: the way to deal with it. */
   action?: ReactNode
+  trailing?: ReactNode
   /** Under the note, the width of the note column: the way to answer a question in place. */
   below?: ReactNode
 }
@@ -37,27 +37,28 @@ export function AttentionDot() {
   return <span aria-hidden="true" className="shrink-0 text-faint-foreground">·</span>
 }
 
-const KIND_ORDER: Record<AttentionKind, number> = { error: 0, answer: 1, confirm: 2 }
-const DOT: Record<AttentionKind, string> = { error: 'bg-halo-error', answer: 'bg-halo-warning', confirm: 'bg-halo-warning' }
-/**
- * The card's heading strip wears the colour of its most pressing line: red for a failure, amber
- * for a question to the user, plain when only an owner can answer. The colour stays in that one
- * band; the edge and every rule stay neutral (a coloured outline alone read as a form field in
- * error, and coloured rules against grey row rules looked mismatched), and the rows stay plain so their chips still read.
- */
+const KIND_ORDER: Record<AttentionKind, number> = { error: 0, answer: 1, confirm: 2, stalled: 3 }
+const DOT: Record<AttentionKind, string> = { error: 'bg-halo-error', answer: 'bg-halo-warning', confirm: 'bg-halo-warning', stalled: 'bg-halo-warning' }
 const SURFACE: Record<AttentionKind, { head: string; title: string }> = {
   error: { head: 'bg-halo-error/[0.06]', title: 'text-destructive' },
   answer: { head: 'bg-halo-warning/[0.08]', title: 'text-halo-warning' },
   confirm: { head: 'bg-secondary/40', title: 'text-halo-warning' },
+  stalled: { head: 'bg-halo-warning/[0.08]', title: 'text-halo-warning' },
 }
 const CHIP: Record<AttentionKind, string> = {
   error: 'bg-destructive/[0.08] text-destructive',
   answer: 'bg-halo-warning/[0.12] text-halo-warning',
   confirm: 'bg-halo-warning/[0.08] text-halo-warning',
+  stalled: 'bg-halo-warning/[0.12] text-halo-warning',
 }
 
 export function attentionLabel(kind: AttentionKind, t: TFunction): string {
-  return kind === 'error' ? t('Errored') : kind === 'answer' ? t('Awaiting your answer') : t('Awaiting confirmation')
+  switch (kind) {
+    case 'error': return t('Errored')
+    case 'answer': return t('Awaiting your answer')
+    case 'confirm': return t('Awaiting confirmation')
+    case 'stalled': return t('Stopped partway')
+  }
 }
 
 function KindChip({ kind }: { kind: AttentionKind }) {
@@ -70,8 +71,9 @@ function KindChip({ kind }: { kind: AttentionKind }) {
  * it says, failures first. Every line reads the same way across, so four lines of
  * trouble compare at a glance instead of reading as four sentences.
  */
-export function AttentionCard({ title, rows, footer, onOpenMember, className = '' }: {
+export function AttentionCard({ title, rows, headerAction, footer, onOpenMember, className = '' }: {
   title: string
+  headerAction?: ReactNode
   rows: readonly AttentionRow[]
   footer?: ReactNode
   /** Turns to a member in this task; absent for a name that is not on the roster. */
@@ -86,6 +88,7 @@ export function AttentionCard({ title, rows, footer, onOpenMember, className = '
       <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${DOT[lead]}`} />
       <h3 className={`min-w-0 truncate font-medium ${surface.title}`}>{title}</h3>
       <span className="shrink-0 tabular-nums text-faint-foreground">{rows.length}</span>
+      {headerAction && <span className="ml-auto text-right">{headerAction}</span>}
     </div>
     {/* No column heads: each cell says what it is ("Needs Ann to handle it"), so a heading row would only repeat it. */}
     <div role="table" aria-label={title} className="attention-table">
@@ -101,10 +104,11 @@ export function AttentionCard({ title, rows, footer, onOpenMember, className = '
           <span role="cell" className="attention-state"><KindChip kind={row.kind} /></span>
           <span role="cell" title={typeof row.on === 'string' ? row.on : undefined} className="attention-on truncate text-subtle-foreground">{row.on}</span>
           <div role="cell" className="attention-note min-w-0">
-            {(row.note || row.action) && <p className="flex min-w-0 items-baseline gap-1.5 text-[12.5px] text-subtle-foreground">
+            {(row.note || row.action || row.trailing) && <p className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap text-[12.5px] text-subtle-foreground">
               {row.note && <span title={row.noteTitle ?? (typeof row.note === 'string' ? markdownPreview(row.note) : undefined)} className="min-w-0 truncate">{typeof row.note === 'string' ? plainLine(row.note) : row.note}</span>}
               {row.note && row.action && <AttentionDot />}
               {row.action && <span className="shrink-0">{row.action}</span>}
+              {row.trailing && <span className="ml-auto shrink-0 text-right">{row.trailing}</span>}
             </p>}
             {row.below}
           </div>

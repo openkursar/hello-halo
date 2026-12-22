@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react'
-import { ArrowUpRight, ChevronRight, Loader2, MinusCircle } from 'lucide-react'
+import { ArrowUpRight, Loader2, MinusCircle } from 'lucide-react'
 import type { TeamActivity, TeamConversation, TeamDetail, TeamPendingEscalation } from '../../../../shared/apps/team-types'
 import { parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
 import { useTranslation } from '../../../i18n'
@@ -14,7 +14,7 @@ import { failureCauseText, failureFix, progressMemberName } from '../workbench/p
 import { openPersonModelSettings } from '../../../utils/people-navigation'
 import { ATTENTION_ACTION, AttentionCard, type AttentionRow } from './AttentionCard'
 import { subtaskBoard } from '../workbench/subtasks'
-import { activeBriefHead, BriefCard, BriefItem, CompletedMark, FinishedBrief, finishedSummary, HeldFooter, useWaitText, WorkingFooter } from '../workbench/task-brief'
+import { activeBriefHead, BriefCard, CompletedMark, FinishedBrief, finishedSummary, HeldFooter, useWaitText, WorkingFooter } from '../workbench/task-brief'
 import { latestActs, newestOutputs, type TaskOutput } from '../workbench/task-record'
 import { formatSpan, taskTime } from '../workbench/time'
 import type { TaskActivityData } from '../workbench/useTaskActivity'
@@ -171,7 +171,7 @@ function StatusLine({ detail, task, stateKey, data, onWaits }: { detail: TeamDet
 function ModelCheckButton({ task }: { task: TeamConversation }) {
   const { t } = useTranslation()
   const { status, check } = useTaskModelCheck(task)
-  return <button type="button" className={`${ATTENTION_ACTION} px-4 py-2`} disabled={status === 'checking'} onClick={check}>
+  return <button type="button" className={`${ATTENTION_ACTION} -my-1 -mr-1.5 max-w-full px-1.5 py-1 hover:bg-secondary/60`} disabled={status === 'checking'} onClick={check}>
     {status === 'checking' ? t('Testing...') : status === 'unavailable' ? t('Check failed — tap to retry')
       : status === 'checked' ? t('Check again') : t('Test connection')}
   </button>
@@ -247,36 +247,50 @@ function Brief({ detail, task, data, progress, stateKey, onOpenMember, onContinu
     : !single?.owner ? t('Waiting for someone')
       : [t('Waiting for {{owner}} to confirm', { owner: single.owner }), single.question && t('Waited {{time}}', { time: formatSpan(Math.max(0, Date.now() - single.question.at), t) })].filter(Boolean).join(' · ')
   const stalled = !rows.length && stateKey === 'stalled'
+  if (stalled) {
+    const byMember = new Map<string | null, { connected: boolean; steps: string[] }>()
+    if (task.recoveredFailureIds?.length) {
+      const recovered = new Set(task.recoveredFailureIds)
+      for (const activity of data.activities) {
+        if (recovered.has(activity.id) && activity.actorAppId) {
+          byMember.set(activity.actorAppId, { connected: true, steps: [] })
+        }
+      }
+    }
+    for (const step of data.tasks) {
+      if (step.status !== 'pending' && step.status !== 'in_progress') continue
+      const appId = step.assigneeAppId ?? null
+      const member = byMember.get(appId)
+      if (member) member.steps.push(step.title)
+      else byMember.set(appId, { connected: false, steps: [step.title] })
+    }
+    if (!byMember.size) byMember.set(null, { connected: !!task.recoveredFailureIds?.length, steps: [] })
+    for (const [appId, { connected, steps }] of byMember) {
+      const note = connected ? t('Connection succeeded at the last check')
+        : steps.length === 1 ? t('Stopped at “{{step}}”; no one has carried it on since.', { step: steps[0] })
+          : steps.length > 1 ? t('{{count}} subtasks left; no one has carried it on since.', { count: steps.length })
+            : t('Stopped partway; no one has carried it on since.')
+      rows.push({ key: `stalled:${appId}`, appId, name: appId || steps.length ? nameOf(appId) : detail.team.name,
+        kind: 'stalled', on: t('Needs you to continue'), note, action: resume })
+    }
+  }
   const { tone, title } = activeBriefHead(errors > 0, decisions.length > 0, stalled ? t('Stopped partway') : heldTitle, t)
   // Work whose member failed or waits is told above; the footer names only work that is moving.
   const working = isLive(stateKey) ? subtaskBoard(data.tasks, progress.members).groups.find(group => group.id === 'working')?.tasks ?? [] : []
   const footer = working.length > 0 ? <WorkingFooter working={working} roster={roster} onOpenMember={onOpenMember} />
     : single && canOpen(single.appId) && <HeldFooter name={nameOf(single.appId)} onOpen={() => onOpenMember(single.appId)} />
   if (rows.length) {
-    const checkable = !task.completed && task.finishedAt === undefined && failed.some(row =>
+    const checkable = task.completed || task.finishedAt !== undefined ? [] : failed.filter(row =>
       row.activityId && !parseSpaceCoordinatorAppId(row.appId) && canCheckModel({ ...row, activityId: row.activityId }) &&
       detail.members.some(member => member.appId === row.appId && !('isTemporary' in member && member.isTemporary)))
-    const actions = checkable ? <div className="min-w-0 flex-1">
-      <ModelCheckButton key={task.epochId} task={task} />
-      {footer}
-    </div> : footer
-    return <AttentionCard title={title} rows={rows} footer={actions || undefined} className={card} onOpenMember={appId => canOpen(appId) && onOpenMember(appId)} />
+    const check = checkable.length ? <ModelCheckButton key={task.epochId} task={task} /> : undefined
+    const singleCheck = checkable.length === 1 && rows.find(row => row.key === `failed:${checkable[0].appId}`)
+    if (singleCheck) singleCheck.trailing = check
+    return <AttentionCard title={title} rows={rows} headerAction={singleCheck ? undefined : check} footer={footer || undefined} className={card} onOpenMember={appId => canOpen(appId) && onOpenMember(appId)} />
   }
 
-  const items: ReactNode[] = []
-  if (stalled) {
-    const open = data.tasks.filter(row => row.status === 'pending' || row.status === 'in_progress')
-    const text = task.recoveredFailureIds?.length ? t('Connection succeeded at the last check')
-      : open.length === 1 ? t('Stopped at “{{step}}”; no one has carried it on since.', { step: open[0].title })
-      : open.length > 1 ? t('{{count}} subtasks left; no one has carried it on since.', { count: open.length })
-        : t('Stopped partway; no one has carried it on since.')
-    items.push(<BriefItem key="stalled" text={<>{text}{onContinue && <button onClick={onContinue} className="ml-1 inline-flex items-center gap-0.5 whitespace-nowrap rounded text-subtle-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-      {t('Continue in conversation')}<ChevronRight size={13} aria-hidden="true" />
-    </button>}</>} />)
-  }
-  if (!items.length) items.push(<p key="calm">{isQuiet(stateKey) ? t('Nothing is running right now.') : t('Going normally, nothing needs you.')}</p>)
   return <BriefCard tone={tone} title={title} className={card} footer={footer}>
-    {items}
+    <p>{isQuiet(stateKey) ? t('Nothing is running right now.') : t('Going normally, nothing needs you.')}</p>
   </BriefCard>
 }
 

@@ -110,7 +110,7 @@ export function teamTaskStatus(task: NativeTeamTask, seenAt: number | undefined,
   switch (teamTaskStateKey(task)) {
     case 'error': return 'error'
     case 'waiting_user': return 'waiting'
-    case 'stalled': return task.recoveredFailureIds?.length ? 'idle' : 'stalled'
+    case 'stalled': return 'stalled'
     case 'waiting_member': return 'waiting-others'
     case 'running': return 'generating'
     case 'idle': return 'idle'

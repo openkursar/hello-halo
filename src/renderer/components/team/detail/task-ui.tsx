@@ -17,7 +17,7 @@ const STATE_DOT: Partial<Record<TaskStateKey, string>> = {
   running: 'bg-primary',
   waiting_user: 'bg-halo-warning',
   waiting_member: 'border-[1.5px] border-halo-warning',
-  stalled: 'bg-halo-error',
+  stalled: 'bg-halo-warning',
   error: 'bg-halo-error',
   idle: 'bg-border',
 }
@@ -192,7 +192,7 @@ export const TaskRow = memo(function TaskRow({ detail, task, selected = false, o
   return <button onClick={() => onOpen(task.epochId)} aria-current={selected ? 'true' : undefined} title={[title, line, formatFullTime(displayAt, i18n.language)].filter(Boolean).join(' · ')}
     className={`task-row relative -mx-3 flex w-[calc(100%+24px)] items-start gap-3 rounded-[10px] px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${selected ? 'bg-secondary' : 'hover:bg-secondary/60'}`}>
     <span className="flex h-[22px] shrink-0 items-center">
-      <StateIcon state={rowState === 'stalled' && task.recoveredFailureIds?.length ? 'idle' : rowState} ended={state.fact.kind === 'ended'} />
+      <StateIcon state={rowState} ended={state.fact.kind === 'ended'} />
     </span>
     <span className="min-w-0 flex-1">
       <span className="flex h-[22px] min-w-0 items-center gap-2">

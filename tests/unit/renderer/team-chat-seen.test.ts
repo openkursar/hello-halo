@@ -11,8 +11,8 @@ const t = (key: string, opts?: Record<string, unknown>) => (opts && 'count' in o
 describe('a team task\'s state in the list', () => {
   it('leaves recovered work stopped, not failed or silently completed', () => {
     const recovered = { recoveredFailureIds: ['old'] }
-    expect(teamTaskStatus(task(recovered), 150, 0)).toBe('idle')
-    expect(teamTaskHoverCard(task(recovered), t).status).toBeUndefined()
+    expect(teamTaskStatus(task(recovered), 150, 0)).toBe('stalled')
+    expect(teamTaskHoverCard(task(recovered), t).status).toBe('stalled')
     expect(teamTaskHoverCard(task(recovered), t).outcome).toBeUndefined()
     expect(teamTaskStatus(task({ ...recovered, failure }), 150, 0)).toBe('error')
     expect(teamTaskStatus(task({ ...recovered, waitingForMe: true }), 150, 0)).toBe('waiting')

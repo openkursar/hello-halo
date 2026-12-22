@@ -767,6 +767,9 @@ html.platform-desktop body::after {
 .attention-state { grid-area: state; }
 .attention-on { grid-area: on; min-width: 0; }
 .attention-note { grid-area: note; }
+@container (min-width: 521px) and (max-width: 820px) {
+  .attention-row:has(.attention-note button) { grid-template-columns: minmax(0, 20%) max-content minmax(0, 18%) minmax(0, 1fr); column-gap: 8px; }
+}
 @container (max-width: 520px) {
   .attention-row { grid-template-columns: minmax(0, max-content) max-content minmax(0, 1fr); grid-template-areas: "member state on" "note note note"; row-gap: 2px; }
 }
@@ -1782,7 +1785,8 @@ html.platform-desktop body::after {
 }
 
 .pulse-dot-waiting,
-.pulse-dot-waiting-others {
+.pulse-dot-waiting-others,
+.pulse-dot-stalled {
   --task-status-color: hsl(var(--halo-warning));
 }
 
@@ -1790,8 +1794,7 @@ html.platform-desktop body::after {
   --task-status-color: hsl(var(--halo-success));
 }
 
-.pulse-dot-error,
-.pulse-dot-stalled {
+.pulse-dot-error {
   --task-status-color: hsl(var(--halo-error));
 }
 

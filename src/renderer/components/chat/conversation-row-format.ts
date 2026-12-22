@@ -94,7 +94,7 @@ export function teamTaskHoverCard(task: NativeTeamTask, t: (s: string, opts?: Re
     time: formatRowTime(task.lastActivityAt, t),
     ...(outcome ? { outcome } : {}),
     // The row's own reading where it has one (it may know more than this task's fields); else the task's.
-    status: outcome || (key === 'stalled' && task.recoveredFailureIds?.length) ? undefined : status && status !== 'idle' && status !== 'completed-unseen' ? status : TEAM_STATE_DOT[key],
+    status: outcome ? undefined : status && status !== 'idle' && status !== 'completed-unseen' ? status : TEAM_STATE_DOT[key],
   }
 }
 

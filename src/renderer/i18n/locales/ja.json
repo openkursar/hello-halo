@@ -2430,6 +2430,7 @@
   "Needs you {{continue}}": "要対応 {{continue}}",
   "Needs you {{continue}} · Running {{running}}": "要対応 {{continue}} · 実行中 {{running}}",
   "Needs you to answer": "あなたの回答が必要",
+  "Needs you to continue": "続行にはあなたの操作が必要です",
   "Needs you to handle it": "あなたの対応が必要",
   "Needs your answer": "回答が必要です",
   "Needs your answer in {{name}}": "{{name}} であなたの回答が必要です",
