@@ -17,6 +17,7 @@ import {
 import { streamOpenAIChatToAnthropic } from '../stream'
 import { proxyFetch } from '../../services/proxy-fetch'
 import { parseProxyRequired } from '../../../shared/constants/proxy-required'
+import { MODEL_RESPONSE_INTEGRITY } from '../../../shared/constants/model-response-integrity'
 import { getEndpointUrlError, isValidEndpointUrl } from './api-type'
 import { getUpstreamError } from './error-response'
 import { applyProviderAdapter, type AdapterContext } from './provider-adapters'
@@ -783,15 +784,17 @@ export async function handleResponsesRequest(
           anthropicRequest.model,
           debug,
           deferInputTokensEstimate(anthropicRequest),
+          { credentials: { apiKey, headers: requestHeaders } },
         )
       }
       return
     }
 
     const openaiResponse = await upstreamResp.json()
+    const credentials = { apiKey, headers: requestHeaders }
     const anthropicResponse = apiType === 'responses'
-      ? convertOpenAIResponsesToAnthropic(openaiResponse)
-      : convertOpenAIChatToAnthropic(openaiResponse, anthropicRequest.model)
+      ? convertOpenAIResponsesToAnthropic(openaiResponse, credentials)
+      : convertOpenAIChatToAnthropic(openaiResponse, anthropicRequest.model, credentials)
     fillResponseUsageFallback(anthropicResponse, anthropicRequest)
     res.json(anthropicToCodexResponse(anthropicResponse, anthropicRequest.model, toolNamespaceMap))
   } catch (error: any) {
@@ -912,7 +915,11 @@ function createCodexAnthropicStreamBridge(
         reasoning = state.reasoning
         if (event.type === 'message_stop' || event.type === 'error') finished = true
       } catch {
-        // Ignore malformed generated SSE chunks.
+        finished = true
+        console.warn('[CodexResponsesHandler] Could not forward a converted event; stopping the response')
+        writeCodexSse(res, 'response.failed', {
+          type: 'response.failed', response: { error: { message: MODEL_RESPONSE_INTEGRITY.damaged } },
+        })
       }
     }
     return true
@@ -922,7 +929,7 @@ function createCodexAnthropicStreamBridge(
       console.warn(`[CodexResponsesHandler] Converted stream ended without a terminal event (model=${model})`)
       writeCodexSse(res, 'response.failed', {
         type: 'response.failed',
-        response: { error: { message: 'The model response ended before completion. Please retry.' } },
+        response: { error: { message: MODEL_RESPONSE_INTEGRITY.missing } },
       })
       finished = true
     }

@@ -12,76 +12,44 @@
 
 import { Readable } from 'node:stream'
 import type { Response as ExpressResponse } from 'express'
-import { BaseStreamHandler, type StreamHandlerOptions } from './base-stream-handler'
-import { safeJsonParse } from '../utils'
+import { BaseStreamHandler, type StreamContext, type StreamHandlerOptions } from './base-stream-handler'
+import { toolInputObject } from '../converters/tool-input'
 import { normalizeAnthropicUsage } from '../converters/response/usage'
 import type { AnthropicStreamEvent } from '../types'
 
 export class AnthropicStreamHandler extends BaseStreamHandler {
+  private readonly serverTools = new Set<number>()
+
   constructor(res: ExpressResponse, options: StreamHandlerOptions = {}, private readonly onRefusal?: () => void) {
     super(res, options)
   }
 
-  async processStream(stream: unknown): Promise<void> {
-    if (!stream) {
-      this.writer.sendError(502, 'api_error', 'Empty stream from provider')
-      return
-    }
-
-    const decoder = new TextDecoder()
-    let buffer = ''
-
-    try {
-      const nodeStream = this.streamToNodeReadable(stream)
-
-      for await (const chunk of nodeStream) {
-        if (this.isFinished) break
-
-        buffer += decoder.decode(chunk as any, { stream: true })
-        const { lines, remaining } = this.parseSSELines(buffer)
-        buffer = remaining
-
-        for (const line of lines) {
-          if (this.isFinished) break
-
-          const { data, isDone } = this.parseSSEData(line)
-          if (isDone && this.state.stopReason === 'refusal') return
-          if (!data) continue
-
-          const event = safeJsonParse<AnthropicStreamEvent>(data)
-          if (!event) continue
-          if (this.state.stopReason === 'refusal') {
-            if (event.type === 'message_stop') return
-            if (event.type === 'error') {
-              console.warn(`[StreamHandler] Ignored upstream error after refusal (model=${this.state.model})`)
-              return
-            }
-          }
-          this.processEvent(event)
-        }
+  processStream(stream: unknown): Promise<void> {
+    return this.consumeStream(stream, frame => {
+      if (frame.event === 'error' || frame.data.error) frame.data.type = 'error'
+      else if (!frame.data.type && frame.event) frame.data.type = frame.event
+      const event = frame.data as unknown as AnthropicStreamEvent
+      if (this.state.stopReason === 'refusal' && event.type !== 'message_delta') {
+        if (event.type === 'error') console.warn('[StreamHandler] Ignored upstream error after refusal')
+        if (event.type === 'error' || event.type === 'message_stop') this.markFinished()
+        return
       }
-      this.processRefusalTail(buffer, decoder)
-    } catch (error) {
-      this.processRefusalTail(buffer, decoder)
-      this.handleStreamError(error)
-    } finally {
-      await this.finishMessage()
-    }
-  }
-
-  // A missing newline, even on a reset, must not hide a complete refusal or its final usage.
-  private processRefusalTail(buffer: string, decoder: TextDecoder): void {
-    if (!buffer || this.isFinished) return
-    const { data } = this.parseSSEData(buffer + decoder.decode())
-    const event = data ? safeJsonParse<AnthropicStreamEvent>(data) : null
-    if (event?.type === 'message_delta' && (event.delta?.stop_reason === 'refusal' || this.state.stopReason === 'refusal')) {
       this.processEvent(event)
-    }
+    }, data => {
+      const event = data as unknown as AnthropicStreamEvent
+      if (event.type === 'message_delta' && (event.delta?.stop_reason === 'refusal' || this.state.stopReason === 'refusal')) {
+        this.processEvent(event)
+      }
+    })
   }
 
   private processEvent(event: AnthropicStreamEvent): void {
     switch (event.type) {
       case 'message_start': {
+        if (this.state.started || this.state.currentBlock || this.toolCallMap.size || this.serverTools.size) {
+          this.rejectTool('unexpected_message_start')
+          return
+        }
         if (event.message?.model) {
           this.updateModel(event.message.model)
         }
@@ -93,16 +61,25 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         break
       }
 
-      case 'content_block_start':
-        this.handleBlockStart(event)
+      case 'content_block_start': {
+        const kind: string | undefined = event.content_block?.type
+        if (!kind || this.serverTools.has(event.index) || this.toolCallMap.has(event.index)) {
+          this.rejectTool('invalid_block_start')
+        } else if (kind === 'server_tool_use') {
+          // Its argument deltas belong to the provider, never to a local tool.
+          this.serverTools.add(event.index)
+        } else {
+          this.handleBlockStart(event)
+        }
         break
+      }
 
       case 'content_block_delta':
         this.handleDelta(event)
         break
 
       case 'content_block_stop':
-        this.endToolBlock(event.index)
+        if (!this.serverTools.delete(event.index)) this.endToolBlock(event.index)
         break
 
       case 'message_delta': {
@@ -124,6 +101,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
       case 'message_stop':
         // The upstream ends the message even when it skipped message_delta.
         this.markStreamCompleted()
+        this.markFinished()
         break
 
       case 'ping':
@@ -131,9 +109,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         break
 
       case 'error':
-        if ('error' in event && event.error?.message) {
-          this.writeError(event.error.message)
-        }
+        this.providerFailure(event)
         break
     }
   }
@@ -152,12 +128,16 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         break
 
       case 'tool_use': {
-        const toolBlock = block as { type: 'tool_use'; id: string; name: string }
-        // Thinking comes in its own blocks here, so a tool call does not end
-        // it: a signed thinking block after the call keeps its text.
+        const input = block.input == null ? {} : toolInputObject(block.input)
+        if (!input || !block.id || !block.name) {
+          this.rejectTool('invalid_tool_start')
+          return
+        }
+        // Signed thinking blocks can follow a tool on this wire.
         const reasoningClosed = this.state.reasoningClosed
-        this.startToolUseBlock(event.index, toolBlock.id, toolBlock.name)
+        this.startToolUseBlock(event.index, block.id, block.name, true)
         this.state.reasoningClosed = reasoningClosed
+        if (Object.keys(input).length) this.writeToolInputDelta(event.index, JSON.stringify(input))
         break
       }
 
@@ -167,8 +147,14 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
   }
 
   private handleDelta(event: AnthropicStreamEvent & { type: 'content_block_delta' }): void {
-    const delta = event.delta as any
-
+    const delta = event.delta
+    if (!delta?.type || (this.toolCallMap.has(event.index) && delta.type !== 'input_json_delta') ||
+        (delta.type === 'text_delta' && typeof delta.text !== 'string') ||
+        (delta.type === 'thinking_delta' && typeof delta.thinking !== 'string') ||
+        (delta.type === 'signature_delta' && typeof delta.signature !== 'string')) {
+      this.rejectTool('invalid_block_delta')
+      return
+    }
     switch (delta.type) {
       case 'thinking_delta':
         if (delta.thinking) {
@@ -183,9 +169,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         break
 
       case 'input_json_delta':
-        if (delta.partial_json !== undefined) {
-          this.writeToolInputDelta(event.index, delta.partial_json)
-        }
+        if (!this.serverTools.has(event.index)) this.writeToolInputDelta(event.index, delta.partial_json)
         break
 
       case 'signature_delta':
@@ -210,9 +194,10 @@ export async function streamAnthropicPassthrough(
   model?: string,
   debug = false,
   estimateInputTokens?: () => Promise<number>,
-  onRefusal?: () => void
+  onRefusal?: () => void,
+  context?: StreamContext
 ): Promise<void> {
-  const handler = new AnthropicStreamHandler(res, { model, debug, estimateInputTokens }, onRefusal)
+  const handler = new AnthropicStreamHandler(res, { model, debug, estimateInputTokens, ...context }, onRefusal)
   await handler.processStream(stream)
 }
 

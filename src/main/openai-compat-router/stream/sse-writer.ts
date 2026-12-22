@@ -54,16 +54,15 @@ export class SSEWriter {
       this.res.write(`event: ${event}\ndata: ${jsonData}\n\n`)
 
       if (this.debug) {
-        console.log(`[SSEWriter] Send: ${event}`, jsonData.slice(0, 200))
+        console.log(`[SSEWriter] Send: ${event} (${jsonData.length} chars)`)
       }
 
       return true
-    } catch (e: unknown) {
-      if (e instanceof TypeError && String((e as Error).message).includes('Controller is already closed')) {
-        this.closed = true
-      } else if (this.debug) {
-        console.error('[SSEWriter] Error writing event:', e)
-      }
+    } catch {
+      // A later block stop would authorize execution with the lost delta missing.
+      this.closed = true
+      console.warn(`[SSEWriter] Response closed after a failed ${event} write`)
+      this.res.destroy?.()
       return false
     }
   }

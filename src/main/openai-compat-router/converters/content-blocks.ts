@@ -30,6 +30,8 @@ import type {
   OpenAIResponsesFunctionCall,
   OpenAIResponsesFunctionCallOutput
 } from '../types'
+import { requireToolInput } from './tool-input'
+import { generateToolCallId } from '../utils/id'
 
 // ============================================================================
 // Anthropic -> OpenAI Chat Completions
@@ -195,20 +197,11 @@ export function anthropicBlockToResponsesInputPart(
  * Convert OpenAI Chat tool call to Anthropic tool_use block
  */
 export function openAIChatToolCallToAnthropicToolUse(toolCall: OpenAIChatToolCall): AnthropicToolUseBlock {
-  let input: Record<string, unknown> = {}
-  try {
-    const args = toolCall.function.arguments || '{}'
-    input = typeof args === 'object' ? args : JSON.parse(args)
-  } catch {
-    // If JSON parsing fails, wrap in text field
-    input = { text: toolCall.function.arguments || '' }
-  }
-
   return {
     type: 'tool_use',
-    id: toolCall.id,
+    id: toolCall.id || generateToolCallId(),
     name: toolCall.function.name,
-    input
+    input: requireToolInput(toolCall.function.arguments)
   }
 }
 
@@ -242,19 +235,11 @@ export function responsesOutputTextToAnthropicText(part: OpenAIResponsesOutputTe
 export function responsesFunctionCallToAnthropicToolUse(
   functionCall: { id?: string; call_id?: string; name: string; arguments: string }
 ): AnthropicToolUseBlock {
-  let input: Record<string, unknown> = {}
-  try {
-    const args = functionCall.arguments || '{}'
-    input = typeof args === 'object' ? args : JSON.parse(args)
-  } catch {
-    input = { text: functionCall.arguments || '' }
-  }
-
   return {
     type: 'tool_use',
-    id: functionCall.id || functionCall.call_id || `call_${Date.now()}`,
+    id: functionCall.call_id || functionCall.id || generateToolCallId(),
     name: functionCall.name,
-    input
+    input: requireToolInput(functionCall.arguments)
   }
 }
 

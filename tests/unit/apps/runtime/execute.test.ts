@@ -314,6 +314,7 @@ import { WorkingDirectoryUnavailableError } from '../../../../src/main/services/
 import { openSessionWriter, loadChatEngineState, saveChatEngineBinding } from '../../../../src/main/apps/runtime/session-store'
 import { ensureEngineAvailable, waitForSessionCleanup } from '../../../../src/main/services/agent'
 import { createScopedBrowserContext } from '../../../../src/main/services/ai-browser'
+import { registerActiveRun } from '../../../../src/main/apps/runtime/active-runs'
 
 // ============================================
 // Fakes
@@ -465,6 +466,8 @@ const resultError: SdkMessage = {
 function systemInit(sessionId = 'cc-session-xyz'): SdkMessage {
   return { type: 'system', subtype: 'init', session_id: sessionId }
 }
+
+const replayStopped = 'Model stream interrupted after tool calls were committed; automatic replay was stopped. Completed tool results were preserved; the request was not replayed.'
 
 const baseTrigger = {
   type: 'schedule' as const,
@@ -828,6 +831,70 @@ describe('executeRun — completion branches', () => {
         error: 'model rate-limited',
         status: 'error',
       }),
+    }))
+  })
+
+  it('leaves a committed action stopped until the user explicitly continues the same run', async () => {
+    nextSession = new FakeSession({ script: [systemInit('s'), { ...resultError, result: replayStopped }] })
+    const store = makeStore()
+    const app = makeApp()
+    const run = await executeRun({ app, trigger: baseTrigger, store, memory: makeMemory() })
+    expect(nextSession.send).toHaveBeenCalledOnce()
+    expect(run).toMatchObject({ outcome: 'error', errorMessage: replayStopped })
+    expect(store.updateRunSessionId).toHaveBeenCalledWith(run.runId, 's')
+
+    nextSession = new FakeSession({ script: [systemInit('s'), assistantReport(), resultOk] })
+    vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
+    const resumed = await executeRun({
+      app, store, memory: makeMemory(), existingRunId: run.runId, existingSessionKey: run.sessionKey,
+      trigger: { type: 'continue_followup', description: 'Continue', continue: { sessionId: 's' } },
+    })
+    expect(nextSession.send.mock.calls).toEqual([['Continue.']])
+    expect(resumed).toMatchObject({ runId: run.runId, outcome: 'useful' })
+  })
+
+  it('does not start a fresh turn when the engine exhausted recovery for a tool-use finish without a call', async () => {
+    const reason = 'The model repeatedly returned no answer or tool call. Please try again or check the model server.'
+    nextSession = new FakeSession({ script: [systemInit('s'), { ...resultError, result: reason, num_turns: 3 }] })
+    const run = await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+    expect(nextSession.send).toHaveBeenCalledOnce()
+    expect(run).toMatchObject({ outcome: 'error', errorMessage: reason })
+  })
+
+  it.each([
+    { source: 'engine', frames: [resultError] },
+    { source: 'tool', frames: [
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'read', name: 'Read' }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'read', is_error: true, content: 'File not found' }] } },
+      resultOk,
+    ] },
+  ])('still allows recovery from an ordinary $source error without a report', async ({ frames }) => {
+    nextSession = new FakeSession()
+    vi.spyOn(nextSession, 'stream')
+      .mockImplementationOnce(async function* () { yield* frames })
+      .mockImplementationOnce(async function* () { yield assistantReport(); yield resultOk })
+    const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+    expect(nextSession.send).toHaveBeenCalledTimes(2)
+    expect(result.outcome).toBe('useful')
+  })
+
+  it.each([false, true])('does not restart work after an engine integrity failure (earlier reminder: %s)', async earlierReminder => {
+    const reason = 'The model response contained damaged stream data. Please retry.'
+    nextSession = new FakeSession()
+    const attempts = vi.spyOn(nextSession, 'stream').mockImplementation(async function* () {
+      if (earlierReminder && attempts.mock.calls.length === 1) {
+        yield resultOk
+        return
+      }
+      yield { ...resultError, result: reason }
+    })
+    const emitEntry = vi.fn()
+    const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory(), emitEntry })
+    expect(attempts).toHaveBeenCalledTimes(earlierReminder ? 2 : 1)
+    expect(result).toMatchObject({ outcome: 'error', errorMessage: reason })
+    expect(emitEntry).toHaveBeenCalledTimes(1)
+    expect(emitEntry).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'run_error', content: expect.objectContaining({ status: 'error', error: reason }),
     }))
   })
 
@@ -1839,6 +1906,47 @@ describe('executeRun — original continuation context', () => {
 
 
 describe('executeRun — live input continuations', () => {
+  it.each(['authentication failure', 'second integrity failure', 'stream exception'])(
+    'drains an accepted correction without losing the replay stop to a later %s', async failure => {
+      const correction = 'Check the receipt before continuing.'
+      let pending: string | undefined
+      const consumed: string[] = []
+      nextSession = Object.assign(new FakeSession(), {
+        sendIntoLiveTurn: (text: string) => { pending = text; return true },
+        hasPendingInput: () => pending !== undefined,
+      })
+      const streams = vi.spyOn(nextSession, 'stream')
+        .mockImplementationOnce(async function* () {
+          yield systemInit('s')
+          yield { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'append', name: 'Append' }] } }
+          vi.mocked(registerActiveRun).mock.calls.at(-1)![0].session.sendIntoLiveTurn!(correction)
+          yield { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'append', content: 'Recorded' }] } }
+          yield { ...resultError, result: replayStopped }
+        })
+        .mockImplementationOnce(async function* () {
+          yield systemInit('s')
+          if (pending) consumed.push(pending)
+          pending = undefined
+          if (failure === 'stream exception') throw new Error('Connection closed')
+          const reason = failure === 'authentication failure'
+            ? 'Anthropic API error (401): Unauthorized'
+            : 'The model response contains invalid tool arguments. Please retry.'
+          yield { ...resultError, result: reason }
+        })
+      const store = makeStore()
+      const run = await executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory() })
+
+      expect(consumed).toEqual([correction])
+      expect(nextSession.send).toHaveBeenCalledOnce()
+      expect(streams).toHaveBeenCalledTimes(2)
+      expect(run).toMatchObject({ outcome: 'error', errorMessage: replayStopped })
+      expect(store.completeRun).toHaveBeenCalledWith(run.runId, expect.objectContaining({ status: 'error', errorMessage: replayStopped }))
+      expect(store.insertEntry).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'run_error', content: expect.objectContaining({ error: replayStopped }),
+      }))
+    },
+  )
+
   it('consumes accepted final-reply input before closing the session or completing the run', async () => {
     let streams = 0
     const session = {

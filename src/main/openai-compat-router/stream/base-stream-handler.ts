@@ -11,8 +11,12 @@ import { Readable } from 'node:stream'
 import type { Response as ExpressResponse } from 'express'
 import { jsonrepair } from 'jsonrepair'
 import { SSEWriter } from './sse-writer'
+import { MODEL_RESPONSE_INTEGRITY } from '../../../shared/constants/model-response-integrity'
 import type { AnthropicStopReason, AnthropicRefusalDetails, AnthropicWebSearchResult, StreamToolCallState } from '../types'
-import { safeJsonParse } from '../utils'
+import { generateToolCallId } from '../utils/id'
+import { providerErrorMessage, type ProviderCredentials } from '../utils/provider-error'
+import { SSEDecoder, SSEDecodeError, type SSEFrame } from './sse-decoder'
+import { sameToolInput, toolInputObject } from '../converters/tool-input'
 import { estimateUsageTokens } from '../utils/usage-estimator'
 import { createEmptyUsage, type NormalizedUsage } from '../converters/response/usage'
 
@@ -51,6 +55,8 @@ interface ToolCallState extends StreamToolCallState {
   output: 'streaming' | 'queued' | 'delivered'
   emittedChars: number
   complete: boolean
+  waitForStop: boolean
+  sealed: boolean
 }
 
 type DeferredBlock =
@@ -89,7 +95,13 @@ function closesAfterWholeValue(args: string, suffix: string): boolean {
 // Base Stream Handler
 // ============================================================================
 
-export interface StreamHandlerOptions {
+export interface StreamContext {
+  credentials?: ProviderCredentials
+  awaitingContent?: () => boolean
+  collecting?: boolean
+}
+
+export interface StreamHandlerOptions extends StreamContext {
   model?: string
   debug?: boolean
   /**
@@ -108,7 +120,7 @@ export abstract class BaseStreamHandler {
 
   // Tool call tracking
   protected toolCallMap = new Map<number, ToolCallState>()
-  protected toolIndexToBlock = new Map<number, number>()
+  protected readonly toolIds = new Set<string>()
   /** Whitespace-only text chunks dropped while a tool call was open. */
   private droppedToolCallWhitespace = 0
   // Only an unfinished tool holds up following blocks. Its arguments can keep
@@ -117,21 +129,111 @@ export abstract class BaseStreamHandler {
   private pendingError: string | null = null
   private streamFailure: string | null = null
 
-  constructor(res: ExpressResponse, options: StreamHandlerOptions = {}) {
+  constructor(res: ExpressResponse, private readonly options: StreamHandlerOptions = {}) {
     this.writer = new SSEWriter(res, { debug: options.debug })
     this.state = createInitialState(options.model || 'unknown')
     this.debug = options.debug ?? false
     this.estimateInputTokens = options.estimateInputTokens
   }
 
-  /**
-   * Process the incoming stream and convert to Anthropic format
-   */
   abstract processStream(stream: unknown): Promise<void>
+
+  protected providerFailure(envelope: unknown): void {
+    if (!this.state.started) {
+      this.estimateInputTokens = undefined
+      const usage = this.state.usage
+      if (usage.inputTokens || usage.outputTokens || usage.cacheReadTokens || usage.cacheCreationTokens) this.ensureMessageStarted()
+    }
+    this.writeError(providerErrorMessage(envelope, this.options.credentials))
+  }
+
+  protected async consumeStream(
+    stream: unknown,
+    receive: (frame: Extract<SSEFrame, { kind: 'data' }>) => void,
+    interruptedTail?: (data: Record<string, unknown>) => void
+  ): Promise<void> {
+    if (!stream) {
+      this.writer.sendError(502, 'api_error', 'Empty stream from provider')
+      return
+    }
+
+    const decoder = new SSEDecoder()
+    const consume = (frames: Iterable<SSEFrame>, unterminated = false) => {
+      for (const frame of frames) {
+        if (frame.kind === 'done') {
+          this.markStreamCompleted()
+          this.markFinished()
+        } else if (frame.kind === 'data') {
+          if (unterminated && this.options.awaitingContent?.() && !this.acceptHeldTail(frame)) {
+            this.writeError(MODEL_RESPONSE_INTEGRITY.missing, 'truncated_event')
+            break
+          }
+          receive(frame)
+        }
+        if (this.isFinished) break
+      }
+    }
+
+    try {
+      const source = Readable.fromWeb(stream as Parameters<typeof Readable.fromWeb>[0])
+      for await (const chunk of source) {
+        consume(decoder.push(chunk))
+        if (this.isFinished) break
+      }
+      if (!this.isFinished) {
+        // EOF can expose a complete last line, but cannot authorize filling in missing tool input.
+        const stopped = this.state.stopReason === 'end_turn' || this.state.stopReason === 'tool_use'
+        consume(decoder.finish(), true)
+        if (!stopped && !this.pendingError && (this.state.stopReason === 'end_turn' || this.state.stopReason === 'tool_use') &&
+            !this.hasOnlyCompleteToolInputs()) this.writeError(MODEL_RESPONSE_INTEGRITY.missing, 'truncated_event')
+      }
+    } catch (error) {
+      if (error instanceof SSEDecodeError) {
+        if (this.state.stopReason === 'refusal') {
+          console.warn(`[StreamHandler] Ignored damaged tail after refusal (reason=${error.code})`)
+        } else if (this.awaitingUsage) {
+          this.streamFailure = `usage tail unavailable, reason=${error.code}`
+        } else {
+          this.writeError(MODEL_RESPONSE_INTEGRITY.damaged, error.code)
+        }
+      } else {
+        // A reset can leave a complete refusal in the last unterminated line, never a new action.
+        if (interruptedTail && !this.isFinished) {
+          try {
+            for (const frame of decoder.finish()) {
+              if (frame.kind === 'data') interruptedTail(frame.data)
+            }
+          } catch {
+            // The original transport failure is reported below.
+          }
+        }
+        this.handleStreamError(error)
+      }
+    } finally {
+      await this.finishMessage()
+    }
+  }
 
   // ============================================================================
   // State Management
   // ============================================================================
+
+  private acceptHeldTail({ data, event }: Extract<SSEFrame, { kind: 'data' }>): boolean {
+    const type = data.type || event
+    if (type === 'error' || event === 'error' || data.error) return true
+    if (!this.isSettlement) return type === 'message_delta' && (data.delta as { stop_reason?: string })?.stop_reason === 'refusal'
+    if (!this.isSettlement(data, event)) return false
+    // A confirmed call may still be waiting for an earlier output position, not for more input.
+    for (const tool of this.toolCallMap.values()) {
+      if (tool.waitForStop || !tool.id || !tool.name) return false
+      if (!this.state.stopReason && !tool.complete && !this.hasCompleteToolInput(tool)) return false
+    }
+    return this.toolCallMap.size > 0 || (!!this.options.collecting &&
+      (/\S/.test(this.state.accumulatedText) || /\S/.test(this.state.accumulatedThinking)))
+  }
+
+  protected isSettlement?(data: Record<string, unknown>, event?: string): boolean
+  protected awaitingUsage = false
 
   protected get isFinished(): boolean {
     return this.state.finished || this.writer.isClosed
@@ -201,9 +303,9 @@ export abstract class BaseStreamHandler {
     return true
   }
 
+  protected finishPendingTools?(): void
+
   protected async finishMessage(): Promise<void> {
-    // Only check if writer is closed, not if state is finished
-    // (state.finished is set when finish_reason is received, but we still need to send final events)
     if (this.writer.isClosed) return
 
     // A stream that errored already holds pendingError, so this is a clean
@@ -215,13 +317,19 @@ export abstract class BaseStreamHandler {
       else if (this.hasOnlyCompleteToolInputs()) {
         this.state.stopReason = 'tool_use'
         stopInferred = true
-      } else this.writeError('The model response ended before completion. Please retry.', 'missing_completion')
+      } else this.writeError(MODEL_RESPONSE_INTEGRITY.missing, 'missing_completion')
     }
 
     if (!this.pendingError) {
       for (const tool of this.toolCallMap.values()) {
+        if (!tool.name) {
+          this.rejectTool('missing_tool_name', tool)
+          break
+        }
+        if (!tool.id) tool.id = generateToolCallId()
         if (tool.output !== 'delivered' && !this.prepareToolArguments(tool)) break
       }
+      if (!this.pendingError && this.toolCallMap.size) this.finishPendingTools?.()
     }
     if (this.pendingError) {
       this.closeCurrentBlock()
@@ -260,7 +368,7 @@ export abstract class BaseStreamHandler {
         console.log(`[LLM] model=${this.state.model} stop=${this.state.stopReason}${inferred} → tool_calls=[${tools.join(',')}]${dropped}`)
         if (this.debug) {
           for (const [idx, tc] of this.toolCallMap) {
-            console.log(`[LLM] tool[${idx}] ${tc.name} args (${tc.arguments.length} chars): ${tc.arguments}`)
+            console.log(`[LLM] tool[${idx}] ${tc.name} args (${tc.arguments.length} chars)`)
           }
         }
       } else if (textPreview) {
@@ -369,7 +477,7 @@ export abstract class BaseStreamHandler {
       const tool = block.toolIndex === undefined ? undefined : this.toolCallMap.get(block.toolIndex)
       if (tool) {
         if (!this.pendingError) {
-          if (tool.complete || this.hasCompleteToolInput(tool)) this.deliverTool(tool)
+          if (tool.complete || (!tool.waitForStop && this.hasCompleteToolInput(tool))) this.deliverTool(tool)
           else this.deferredBlocks = [{ type: 'tool_use', index: block.index, tool }]
         }
       } else {
@@ -380,18 +488,16 @@ export abstract class BaseStreamHandler {
   }
 
   protected endToolBlock(toolIndex: number): void {
+    const tool = this.toolCallMap.get(toolIndex)
+    if (!tool) return
+    tool.waitForStop = false
+    tool.sealed = true
     if (this.state.currentBlock?.toolIndex === toolIndex) this.closeCurrentBlock()
   }
 
-  private hasCompleteToolInput(tool: ToolCallState): boolean {
-    if (!tool.arguments) return false
-    try {
-      const input = JSON.parse(tool.arguments)
-      tool.complete = typeof input === 'object' && input !== null && !Array.isArray(input)
-      return tool.complete
-    } catch {
-      return false
-    }
+  protected hasCompleteToolInput(tool: ToolCallState): boolean {
+    tool.complete = !!tool.arguments && toolInputObject(tool.arguments) !== undefined
+    return tool.complete
   }
 
   private hasOnlyCompleteToolInputs(): boolean {
@@ -406,7 +512,7 @@ export abstract class BaseStreamHandler {
     if (tool.complete || this.hasCompleteToolInput(tool)) return true
 
     if (this.state.stopReason !== 'end_turn' && this.state.stopReason !== 'tool_use') {
-      this.writeError(`The model response stopped with incomplete tool arguments (${this.state.stopReason}). Please retry.`, 'truncated_tool', tool)
+      this.writeError(MODEL_RESPONSE_INTEGRITY.incomplete, 'truncated_tool', tool)
       return false
     }
 
@@ -420,13 +526,13 @@ export abstract class BaseStreamHandler {
       const repaired = jsonrepair(tool.arguments)
       const input = JSON.parse(repaired)
       if (typeof input !== 'object' || input === null || Array.isArray(input) || !repaired.startsWith(tool.arguments)) {
-        this.writeError('The model response contains invalid tool arguments. Please retry.', 'invalid_tool', tool)
+        this.writeError(MODEL_RESPONSE_INTEGRITY.invalid, 'invalid_tool', tool)
         return false
       }
 
       const suffix = repaired.slice(tool.arguments.length)
       if (!closesAfterWholeValue(tool.arguments, suffix)) {
-        this.writeError('The model response contains incomplete tool arguments. Please retry.', 'truncated_tool', tool)
+        this.writeError(MODEL_RESPONSE_INTEGRITY.incomplete, 'truncated_tool', tool)
         return false
       }
       console.warn(
@@ -437,7 +543,7 @@ export abstract class BaseStreamHandler {
       tool.complete = true
       return true
     } catch {
-      this.writeError('The model response contains invalid tool arguments. Please retry.', 'invalid_tool', tool)
+      this.writeError(MODEL_RESPONSE_INTEGRITY.invalid, 'invalid_tool', tool)
       return false
     }
   }
@@ -449,8 +555,7 @@ export abstract class BaseStreamHandler {
       this.writer.writeInputJsonDelta(index, tool.arguments.slice(tool.emittedChars))
       tool.emittedChars = tool.arguments.length
     }
-    this.writer.writeBlockStop(index)
-    tool.output = 'delivered'
+    if (this.writer.writeBlockStop(index)) tool.output = 'delivered'
   }
 
   private flushDeferredBlocks(): void {
@@ -479,10 +584,7 @@ export abstract class BaseStreamHandler {
     this.deferredBlocks = null
   }
 
-  /** Returns the open text block's index, opening one if needed; -1 once finished. */
-  protected startTextBlock(): number {
-    if (this.isFinished) return -1
-
+  private startTextBlock(): number {
     const open = this.state.currentBlock
     if (open?.type === 'text') return open.index
 
@@ -513,31 +615,63 @@ export abstract class BaseStreamHandler {
     return index
   }
 
-  protected startToolUseBlock(toolIndex: number, toolId: string, toolName: string): number {
-    if (this.isFinished) return -1
+  protected rejectTool(reason: string, tool?: StreamToolCallState): void {
+    this.writeError(MODEL_RESPONSE_INTEGRITY.inconsistent, reason, tool)
+  }
 
-    // Check if we already have a block for this tool index
-    if (this.toolIndexToBlock.has(toolIndex)) {
-      return this.toolIndexToBlock.get(toolIndex)!
+  protected startToolUseBlock(toolIndex: number, toolId: string, toolName: string, waitForStop = false): number {
+    if (!this.registerTool(toolIndex, toolId, toolName, waitForStop)) return -1
+    return this.openToolBlock(toolIndex)
+  }
+
+  /** Responses can identify a call before the position of its Messages block is known. */
+  protected registerTool(toolIndex: number, id: string, name: string, waitForStop: boolean): boolean {
+    if (this.isFinished) return false
+    if (!Number.isSafeInteger(toolIndex) || toolIndex < 0 || this.toolCallMap.has(toolIndex) ||
+        typeof id !== 'string' || typeof name !== 'string' || (id && (!id.trim() || this.toolIds.has(id))) ||
+        (name && !name.trim())) {
+      this.rejectTool('invalid_tool_identity')
+      return false
     }
+    if (id) this.toolIds.add(id)
+    this.toolCallMap.set(toolIndex, {
+      id, name, arguments: '', contentBlockIndex: -1, output: 'queued', emittedChars: 0,
+      complete: false, waitForStop, sealed: false
+    })
+    return true
+  }
 
-    const blockIndex = this.beginBlock('tool_use', toolIndex)
-    this.toolIndexToBlock.set(toolIndex, blockIndex)
-
-    const tool: ToolCallState = {
-      id: toolId,
-      name: toolName,
-      arguments: '',
-      contentBlockIndex: blockIndex,
-      output: this.deferredBlocks ? 'queued' : 'streaming',
-      emittedChars: 0,
-      complete: false
+  protected openToolBlock(toolIndex: number): number {
+    const tool = this.toolCallMap.get(toolIndex)!
+    const index = this.beginBlock('tool_use', toolIndex)
+    tool.contentBlockIndex = index
+    // A block start fixes its identity on the Messages wire. Some providers send the ID or name later.
+    if (!tool.id || !tool.name) this.deferredBlocks ??= []
+    if (this.deferredBlocks) this.deferredBlocks.push({ type: 'tool_use', index, tool })
+    else {
+      tool.output = 'streaming'
+      this.writer.writeToolUseBlockStart(index, tool.id, tool.name)
+      if (tool.arguments) {
+        this.writer.writeInputJsonDelta(index, tool.arguments)
+        tool.emittedChars = tool.arguments.length
+      }
     }
-    this.toolCallMap.set(toolIndex, tool)
-    if (this.deferredBlocks) this.deferredBlocks.push({ type: 'tool_use', index: blockIndex, tool })
-    else this.writer.writeToolUseBlockStart(blockIndex, toolId, toolName)
+    return index
+  }
 
-    return blockIndex
+  protected matchTool(toolIndex: number, id?: string, name?: string): boolean {
+    const tool = this.toolCallMap.get(toolIndex)
+    if (!tool || (id && (typeof id !== 'string' || !id.trim() || (tool.id ? tool.id !== id : this.toolIds.has(id)))) ||
+        (name && (typeof name !== 'string' || !name.trim() || (tool.name && tool.name !== name)))) {
+      this.rejectTool('tool_identity_conflict', tool)
+      return false
+    }
+    if (!tool.id && id) {
+      this.toolIds.add(id)
+      tool.id = id
+    }
+    if (!tool.name && name) tool.name = name
+    return true
   }
 
   // ============================================================================
@@ -545,7 +679,8 @@ export abstract class BaseStreamHandler {
   // ============================================================================
 
   protected writeTextDelta(text: string): void {
-    if (this.isFinished || !text) return
+    // A terminal snapshot may just have resolved the order of buffered text and tools.
+    if (this.pendingError || this.writer.isClosed || !text) return
 
     // Some servers stream whitespace as text between a tool call's argument
     // chunks; it must not cut the call off.
@@ -592,36 +727,36 @@ export abstract class BaseStreamHandler {
   }
 
   protected writeToolInputDelta(toolIndex: number, partialJson: string): void {
-    if (this.isFinished || !partialJson) return
-
+    if (this.isFinished) return
     const state = this.toolCallMap.get(toolIndex)
-    if (!state) return
-    if (state.output === 'delivered') {
-      if (partialJson.trim()) this.writeError('The model changed tool arguments after completing the call. Please retry.', 'late_tool_arguments', state)
+    if (!state || typeof partialJson !== 'string') {
+      this.rejectTool('invalid_tool_delta', state)
+      return
+    }
+    if (!partialJson) return
+    if (state.sealed || state.output === 'delivered') {
+      if (partialJson.trim()) this.writeError(MODEL_RESPONSE_INTEGRITY.late, 'late_tool_arguments', state)
       return
     }
     state.arguments += partialJson
-    if (!this.deferredBlocks) {
+    if (state.output === 'streaming' && !this.deferredBlocks) {
       this.writer.writeInputJsonDelta(state.contentBlockIndex, partialJson)
       state.emittedChars = state.arguments.length
     }
   }
 
-  /**
-   * Emit a tool call's full argument JSON when no `…arguments.delta` ever
-   * arrived for it.
-   *
-   * Some Responses backends deliver function-call arguments only on the
-   * completed item and never as deltas — the official Codex backend does exactly
-   * this, and the Codex CLI's own client reads the finished item while
-   * discarding `response.function_call_arguments.delta`. The Anthropic wire has
-   * no "here is the whole input" event, so without this the block closes with
-   * empty input and the SDK receives a tool call with no arguments.
-   */
-  protected writeToolInputIfMissing(toolIndex: number, completeJson: string): void {
-    const state = this.toolCallMap.get(toolIndex)
-    if (!state || state.arguments) return
-    this.writeToolInputDelta(toolIndex, completeJson)
+  protected confirmToolInput(toolIndex: number, snapshot: string): void {
+    const tool = this.toolCallMap.get(toolIndex)
+    if (!tool || typeof snapshot !== 'string') {
+      this.rejectTool('invalid_tool_snapshot', tool)
+      return
+    }
+    if (tool.arguments === snapshot) return
+    if (!tool.sealed && snapshot.startsWith(tool.arguments)) {
+      this.writeToolInputDelta(toolIndex, snapshot.slice(tool.arguments.length))
+    } else if (!sameToolInput(tool.arguments, snapshot)) {
+      this.rejectTool('tool_snapshot_conflict', tool)
+    }
   }
 
   protected writeWebSearchResult(
@@ -641,7 +776,9 @@ export abstract class BaseStreamHandler {
     const tool = this.state.currentBlock?.toolIndex
     const firstDeferred = this.deferredBlocks?.[0]
     const input = rejectedTool ?? (firstDeferred?.type === 'tool_use' ? firstDeferred.tool : undefined) ?? (tool === undefined ? undefined : this.toolCallMap.get(tool))
-    console.warn(`[StreamHandler] Rejected model response (model=${this.state.model}, stop=${this.state.stopReason ?? 'missing'}, reason=${reason}, tool=${input?.name ?? 'none'}, chars=${input?.arguments.length ?? 0}${this.streamFailure ? `, ${this.streamFailure}` : ''})`)
+    const label = (value: string) => typeof value === 'string' && /^[\w.:/-]{1,96}$/.test(value) ? value : 'unknown'
+    const delivered = [...this.toolCallMap.values()].filter(call => call.output === 'delivered').length
+    console.warn(`[StreamHandler] Rejected model response (model=${label(this.state.model)}, stop=${label(this.state.stopReason ?? 'missing')}, reason=${reason}, tool=${label(input?.name ?? 'none')}, chars=${input?.arguments.length ?? 0}, delivered=${delivered}${this.streamFailure ? `, ${this.streamFailure}` : ''})`)
     this.pendingError = message
     this.state.finished = true
   }
@@ -656,43 +793,6 @@ export abstract class BaseStreamHandler {
 
   protected setStopDetails(details: AnthropicRefusalDetails | null | undefined): void {
     this.state.stopDetails = details ?? null
-  }
-
-  // ============================================================================
-  // SSE Parsing Utilities
-  // ============================================================================
-
-  /**
-   * Parse SSE lines from buffer
-   */
-  protected parseSSELines(buffer: string): { lines: string[]; remaining: string } {
-    const lines = buffer.split('\n')
-    const remaining = lines.pop() || ''
-    return { lines, remaining }
-  }
-
-  /**
-   * Parse SSE data line
-   */
-  protected parseSSEData(line: string): { data: string | null; isDone: boolean } {
-    if (!line.startsWith('data:')) {
-      return { data: null, isDone: false }
-    }
-
-    const dataStr = line.slice(5).trim()
-
-    if (dataStr === '[DONE]') {
-      return { data: null, isDone: true }
-    }
-
-    return { data: dataStr, isDone: false }
-  }
-
-  /**
-   * Convert WebStream to Node Readable
-   */
-  protected streamToNodeReadable(stream: unknown): Readable {
-    return Readable.fromWeb(stream as any)
   }
 }
 

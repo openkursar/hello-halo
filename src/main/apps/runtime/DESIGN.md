@@ -493,11 +493,19 @@ protection and inherited tool/permission floor.
 ### 2.11 Auto-Continue on Missing report_to_user
 
 **Decision**: `report_to_user` is the definitive completion signal for
-automation runs. If the LLM ends a turn without calling it (and no SDK error
-occurred), the runtime automatically sends a follow-up message prompting the
+automation runs. If the LLM ends a turn without calling it, including on ordinary
+transient errors, the runtime automatically sends a follow-up message prompting the
 AI to continue — up to `MAX_AUTO_CONTINUES` (10) times. If all auto-retries
 are exhausted the run is marked as `error`, and the user may manually resume
 via the "Continue" button (in the Activity Thread or Session Detail view).
+
+A terminal model-response integrity error blocks automatic reminders, including
+when the engine exhausts recovery for a tool-use finish without an actual call.
+A new instruction could repeat earlier actions. One submission can yield several
+turns: the run still reads input the engine already accepted, but a later failure
+cannot replace the first integrity error or restart reminders. This also applies
+to a reminder submission. Ordinary tool errors and a user's explicit Continue
+are unaffected.
 
 **Auto-continue loop**:
 - Each retry sends a single unified message: `"Continue. " + AUTO_CONTINUE_MESSAGE`

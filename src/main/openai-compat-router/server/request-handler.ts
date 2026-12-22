@@ -44,6 +44,7 @@ export interface RequestHandlerOptions {
   headersTimeoutMs?: number
   /** A repaired stream can still be collecting usage after the account has answered with a refusal. */
   onRefusal?: () => void
+  awaitingContent?: () => boolean
   /** Anthropic SDK headers from the incoming request (anthropic-version, anthropic-beta, etc.) */
   sdkHeaders?: Record<string, string>
   /** Raw query string from the incoming request URL (e.g., "beta=true") */
@@ -416,7 +417,8 @@ async function handleAnthropicPassthrough(
           anthropicRequest.model,
           debug,
           deferInputTokensEstimate(anthropicRequest),
-          options.onRefusal
+          options.onRefusal,
+          { credentials: { apiKey, headers: customHeaders, sdkHeaders }, awaitingContent: options.awaitingContent }
         )
       }
       console.log(`[RequestHandler] stream_end wire=anthropic pipe=${pipeMode} status=${upstreamResp.status} duration_ms=${Date.now() - anthUpstreamStartTs} client_aborted=${clientAbort.signal.aborted} host=${logHost(targetUrl)}`)
@@ -591,8 +593,9 @@ async function handleOpenAIConversion(
       }
     }
 
-    // Handle streaming response
+    const credentials = { apiKey, headers: requestHeaders }
     if (wantStream) {
+      const context = { credentials, awaitingContent: options.awaitingContent }
       // Background input-token estimate backing the usage fallback for
       // providers that omit usage from the stream; computes while the
       // model generates, so stream finish never waits on it.
@@ -607,7 +610,7 @@ async function handleOpenAIConversion(
       // stream and reads `usage` straight off the reply.
       if (anthropicRequest.stream !== true) {
         const collected = await collectAnthropicMessage((sink) =>
-          streamToAnthropic(upstreamBody, sink, anthropicRequest.model, debug, estimateInputTokens))
+          streamToAnthropic(upstreamBody, sink, anthropicRequest.model, debug, estimateInputTokens, { ...context, collecting: true }))
         if (clientAbort.signal.aborted) {
           console.log(`[RequestHandler] client_disconnected wire=openai api_type=${apiType} duration_ms=${Date.now() - oaiUpstreamStartTs} host=${logHost(backendUrl)} — collected stream dropped`)
           return
@@ -626,19 +629,16 @@ async function handleOpenAIConversion(
       res.setHeader('Content-Type', 'text/event-stream')
       res.setHeader('Cache-Control', 'no-cache')
       res.setHeader('Connection', 'keep-alive')
-      await streamToAnthropic(upstreamBody, res, anthropicRequest.model, debug, estimateInputTokens)
+      await streamToAnthropic(upstreamBody, res, anthropicRequest.model, debug, estimateInputTokens, context)
       console.log(`[RequestHandler] stream_end wire=openai api_type=${apiType} status=${upstreamResp.status} duration_ms=${Date.now() - oaiUpstreamStartTs} client_aborted=${clientAbort.signal.aborted} host=${logHost(backendUrl)}`)
       return
     }
 
     // Handle non-streaming response
     const openaiResponse = await upstreamResp.json()
-    if (debug) {
-      console.log(`[RequestHandler] Response body:\n${JSON.stringify(openaiResponse, null, 2)}`)
-    }
     const anthropicResponse = apiType === 'responses'
-      ? convertOpenAIResponsesToAnthropic(openaiResponse)
-      : convertOpenAIChatToAnthropic(openaiResponse, anthropicRequest.model)
+      ? convertOpenAIResponsesToAnthropic(openaiResponse, credentials)
+      : convertOpenAIChatToAnthropic(openaiResponse, anthropicRequest.model, credentials)
 
     fillResponseUsageFallback(anthropicResponse, anthropicRequest)
     res.json(anthropicResponse)
