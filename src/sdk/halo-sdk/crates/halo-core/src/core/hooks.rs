@@ -29,6 +29,11 @@ fn matching_groups<'a>(
         .filter(move |group| tool_name.is_none_or(|name| matches(name, &group["matcher"])))
 }
 
+pub(crate) fn has_output_hook(options: &Value, name: &str) -> bool {
+    matching_groups(&options["hooks"]["PostToolUse"], Some(name))
+        .any(|group| group["hooks"].as_array().is_some_and(|hooks| !hooks.is_empty()))
+}
+
 pub(super) fn has_tool_hooks(options: &Value, tool_name: Option<&str>) -> bool {
     let hooks = &options["hooks"];
     if !hooks.is_object() {
@@ -385,6 +390,7 @@ pub async fn pre_tool_with_harness(
 
 #[derive(Default)]
 pub struct PostResult {
+    pub(super) hook_failed: bool,
     pub output: Option<Value>,
     pub context: Option<String>,
     pub output_index: Option<usize>,
@@ -516,6 +522,7 @@ pub fn merge_post(outputs: &[Value]) -> PostResult {
     let mut result = PostResult::default();
     for (index, out) in outputs.iter().enumerate() {
         if out.get("hookError").is_some() {
+            result.hook_failed = true;
             continue;
         }
         append_context(

@@ -21,7 +21,7 @@ fn context() -> ToolContext {
 fn stalled_search() {
     if std::env::var_os("HALO_GREP_STALLED_CHILD").is_some() {
         println!("ready");
-        println!("partial match");
+        println!("partial match{}", "x".repeat(200_000));
         std::thread::sleep(Duration::from_secs(30));
     }
 }
@@ -41,7 +41,7 @@ async fn child(owner: &Arc<OwnedProcesses>, ctx: &ToolContext) -> Ripgrep {
         .unwrap();
     let mut prefix = Vec::new();
     timeout(Duration::from_secs(5), async {
-        while !prefix.ends_with(b"ready") {
+        while !prefix.ends_with(b"ready\n") {
             prefix.push(child.stdout.read_u8().await.unwrap());
         }
     })
@@ -59,7 +59,7 @@ async fn deadline_reaps_only_the_expired_search_and_discards_partial_output() {
     assert_eq!(owner.count(), 2);
     let error = timeout(
         Duration::from_secs(5),
-        stalled.capture(&ctx, Duration::from_millis(40)),
+        stalled.capture(&ctx, Duration::from_millis(40), 0),
     )
     .await
     .expect("search must not wait for the sleeper")
@@ -72,11 +72,13 @@ async fn deadline_reaps_only_the_expired_search_and_discards_partial_output() {
                 .render(TextId::ToolsGrepTimeout, &[("seconds", "0.04")])
         )
     );
+    assert!(error["content"].as_str().unwrap().ends_with("Narrow the path or pattern before retrying."));
+    assert!(error.get("__haloSdkNativeOutput").is_none());
     assert_eq!(owner.count(), 1);
 
     let cancel = ctx.cancellation.clone();
     let (result, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(concurrent.capture(&ctx, GREP_TIMEOUT), async {
+        tokio::join!(concurrent.capture(&ctx, GREP_TIMEOUT, usize::MAX), async {
             tokio::task::yield_now().await;
             cancel.cancel();
         })
@@ -106,7 +108,7 @@ async fn an_exited_wrapper_stays_owned_while_a_descendant_holds_stderr() {
         .await
         .expect("the wrapper must close stdout")
         .unwrap();
-    let mut pending = Box::pin(child.capture(&ctx, GREP_TIMEOUT));
+    let mut pending = Box::pin(child.capture(&ctx, GREP_TIMEOUT, 0));
     assert!(timeout(Duration::from_millis(100), &mut pending)
         .await
         .is_err());
@@ -188,7 +190,7 @@ async fn a_retargeted_search_root_is_rejected_before_spawn() {
 async fn dropping_execution_without_polling_cancellation_retires_the_child() {
     let owner = Arc::new(OwnedProcesses::default());
     let ctx = context();
-    let mut pending = Box::pin(child(&owner, &ctx).await.capture(&ctx, GREP_TIMEOUT));
+    let mut pending = Box::pin(child(&owner, &ctx).await.capture(&ctx, GREP_TIMEOUT, 0));
     assert!(futures::poll!(pending.as_mut()).is_pending());
     assert_eq!(owner.count(), 1);
     drop(pending);

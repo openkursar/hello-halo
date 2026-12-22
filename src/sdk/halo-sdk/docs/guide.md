@@ -538,8 +538,12 @@ body nor authorizes new actions.
 `getHarnessTextCatalog()` exposes configurable text identifiers, baseline wording
 and required placeholders. `Options.harnessText.templates` supplies common
 overrides; `Options.harnessText.models[modelId]` overrides them for an exact model
-ID. Omitted entries retain the baseline. Templates are resolved once into
-immutable, model-scoped configuration rather than changing global text.
+ID. Omitted entries use the SDK's exact-model defaults, then the baseline.
+For `deepseek-v4.1-flash`, the built-in Bash description distinguishes file
+operations from shell work. Other model IDs, including `deepseek-v4.1-flash-fast`,
+keep the generic wording. To use that wording explicitly, set `tools.bash.description`
+to its text from the catalog. Templates are resolved into immutable, model-scoped
+configuration rather than changing global text.
 
 ```ts
 import { getHarnessTextCatalog } from '@hello-halo/agent-sdk';
@@ -553,7 +557,7 @@ non-string replacements and missing required placeholders reject configuration
 before execution. Overrides affect SDK-authored wording, not host instructions,
 user data, permissions or the tool protocol. Parsed envelopes and protocol grammar
 remain fixed resources outside this override catalog. Evaluate changed wording
-on the intended model and tasks; the baseline is used unless the host opts in.
+on the intended model and tasks.
 
 ## Writing Tools
 

@@ -2415,17 +2415,21 @@ checks, file guards, execution and audit records.
     read them (`foundation/path-containment`: `~` is the home folder);
   - the space's `.halo/` stays closed except for the memory above. Both engines
     get read-deny rules for it (`closedFolderDenyRules`, `Read(//…)` in
-    `disallowedTools`) and apply them while walking — the Halo engine through
-    its `utils/read-deny` — so a search from the workspace root never opens a
-    closed file and nothing about its result window can depend on one. The one
-    exception is `.halo/attachments`, which holds this turn's persisted images
-    and is left to the hook, file by file. Two backstops sit behind the rules:
+    `disallowedTools`) and apply them while walking, before the result window
+    is filled. An attachment folder stays closed unless it contains a file handed
+    to this turn. In that case the hook checks files individually. Searches that
+    can reach such a folder use a conservative hint on nonempty pages rather than
+    reporting whether the engine saw another match. Full windows advance by the
+    requested size; short windows can repeat rows. A wholly filtered page still
+    looks empty. The hook does not enumerate previous attachments.
+    Two backstops sit behind the rules:
     a granted search is rewritten to run at the physical path that was judged
     (`searchPathRewrite`, the pre-tool hook's `updatedInput`; links resolved, so
     `/Volumes/Macintosh HD/…` runs as the workspace itself), and closed lines
     are removed from its output (`filterSearchOutput`) without a trace — no
     count of hidden lines, and the engine's own "no matches" text when nothing
-    is left;
+    is left. The Halo SDK
+    withholds unchecked search pages when the output filter fails or is interrupted;
   - a file in the closed folder cannot be sent out either (`turnFileExportRefusal`,
     checked by the notify tool's export gate, the IM file-send tool and email
     attachments).

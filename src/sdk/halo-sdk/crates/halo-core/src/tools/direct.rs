@@ -187,11 +187,12 @@ impl DirectToolOwner {
             "Glob" => search::glob(&input, &ctx, &denials).await,
             "Grep" => {
                 search::grep(
+                    &implementation,
                     &input,
                     &ctx,
                     &denials,
                     self.processes.clone(),
-                    &crate::core::conventions::process_environment(&context),
+                    &context,
                 )
                 .await
             }

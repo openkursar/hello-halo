@@ -180,6 +180,10 @@ source data and pending errors retain their provenance rather than another model
 rendered feedback. Build-generated JavaScript baseline assets serve synchronous
 constants and error classes without loading a native library or maintaining a
 second authored text source. Native model execution uses the resolved Rust catalog.
+Catalog paragraphs may supply exact-model wording. The build assembles these
+variants from shared paragraphs, so changes to shared guidance reach every model.
+Caller overrides take precedence over both model-specific and generic SDK defaults.
+The public text catalog continues to expose the generic wording.
 Skill invocation and recovery envelopes, and MCP wire feedback, use fixed
 protocol resources borrowed from the immutable baseline. Model wording overrides
 cannot change those parsed structures; wrappers consumed only by the model remain

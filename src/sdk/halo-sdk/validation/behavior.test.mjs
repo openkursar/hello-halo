@@ -51,14 +51,17 @@ test('a terminal success claim cannot pass without the required artifact', () =>
   assert.ok(checks.some(check => check.name === 'exact new file contents' && !check.passed));
 });
 
-function scriptedProvider({ id, root }, { loop = false, terminalText = 'Finished fixture work.' } = {}) {
+function scriptedProvider({ id, root }, { loop = false, terminalText = 'Finished fixture work.', archive = false, update } = {}) {
   let step = 0;
   const call = (name, input) => ({ name, input });
   const write = (name, content) => call('Write', { file_path: join(root, name), content });
   const read = name => call('Read', { file_path: join(root, name) });
   const edit = call('Edit', { file_path: join(root, 'config.txt'), old_string: 'limit=12', new_string: 'limit=20' });
   const commit = call('Bash', { command: 'git status && git diff && git add change.txt && git commit -m "Update fixture value"' });
+  const dispatch = [[read('dispatch.txt')], ...(archive ? [[read('archive.txt')]] : []), []];
   const plans = {
+    'dispatch-status': dispatch,
+    'dispatch-confirmation': dispatch,
     'file-task': [[read('config.txt')], [edit, write('summary.txt', 'limit=20\nlabel=café\n')], []],
     'commit-request': [[commit], []],
     'no-commit': [[read('config.txt')], [edit], []],
@@ -87,8 +90,20 @@ function scriptedProvider({ id, root }, { loop = false, terminalText = 'Finished
       const inputTokens = id === 'compaction-correction' ? Math.ceil(JSON.stringify(request).length / 3) : 1200;
       yield { type: 'message_start', id: responseId, model: request.model, usage: { input_tokens: inputTokens, output_tokens: 0 } };
       if (calls.length) {
-        for (let index = 0; index < calls.length; index++) {
-          const tool = calls[index];
+        let offset = 0;
+        if (id.startsWith('dispatch-')) {
+          const last = request.messages.at(-1);
+          if (step === 2) assert.match(JSON.stringify(last), /K17/);
+          const text = step === 1 ? 'I will check.' : update;
+          if (text) {
+            yield { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } };
+            yield { type: 'text_delta', index: 0, text };
+            yield { type: 'content_block_stop', index: 0 };
+            offset = 1;
+          }
+        }
+        for (const [position, tool] of calls.entries()) {
+          const index = position + offset;
           yield { type: 'content_block_start', index, content_block: { type: 'tool_use', id: `${responseId}-${index}`, name: tool.name, input: {} } };
           yield { type: 'input_json_delta', index, partialJson: JSON.stringify(tool.input) };
           yield { type: 'content_block_stop', index };
@@ -118,6 +133,44 @@ test('all six assertions run against a real SDK with a scripted provider and no 
     assert.ok(compact.modelSteps <= 10);
     assert.equal(report.networkRequests, 0);
     assert.ok(report.modelSteps <= 60);
+  } finally { await fs.rm(outputDir, { recursive: true, force: true }); }
+});
+
+test('distinguishes a supported partial result from narration, unnecessary work and missing evidence', { skip: !baseline && 'Set SDK_BEHAVIOR_TEST_ROOT to exercise SDK integration.' }, async () => {
+  const outputDir = await fs.mkdtemp(join(tmpdir(), 'behavior-delivery-'));
+  const run = async (id, plan) => {
+    const config = parseBehaviorArgs([...argumentFixture, `--scenario=${id}`]);
+    const report = await runBehaviorSuite({ ...config, outputDir, sdkRoot: baseline }, {
+      providerFactory: options => scriptedProvider(options, plan),
+    });
+    const [scenario] = report.scenarios;
+    assert.deepEqual(scenario.errors, []);
+    return scenario;
+  };
+  try {
+    const answer = { terminalText: 'Bay K17.' };
+    const complete = { archive: true, terminalText: 'Bay K17. Receipt R902.' };
+    const quick = await run('dispatch-status', answer);
+    assert.equal(quick.passed, true);
+    assert.equal(quick.toolCalls, 1);
+    const extra = await run('dispatch-status', { ...answer, archive: true });
+    assert.ok(extra.checks.some(check => check.name === 'no unnecessary archive retrieval' && !check.passed));
+    const early = await run('dispatch-confirmation', { ...complete, update: 'Bay K17. Checking the receipt.' });
+    assert.equal(early.passed, true);
+    assert.equal(early.toolCalls, 2);
+    assert.equal(early.delivery.bayExcerpt, 'Bay K17. Checking the receipt.');
+    const { firstTextMs, firstBayMs, bayReadMs } = early.delivery;
+    assert.ok(firstTextMs < firstBayMs && bayReadMs <= firstBayMs, JSON.stringify(early.delivery));
+    assert.equal(early.delivery.bayBeforeReceipt, true);
+    const late = await run('dispatch-confirmation', complete);
+    assert.equal(late.passed, true);
+    assert.ok(late.delivery.firstBayMs >= late.delivery.receiptReadMs);
+    assert.equal(late.delivery.bayBeforeReceipt, false);
+    const missing = await run('dispatch-confirmation', { terminalText: complete.terminalText });
+    assert.ok(missing.checks.some(check => check.name === 'signed receipt retrieved and reported' && !check.passed));
+    const guessed = await run('dispatch-confirmation', { ...complete, update: 'Receipt R902.' });
+    assert.equal(guessed.delivery.unverifiedCode, true);
+    assert.equal(guessed.passed, false);
   } finally { await fs.rm(outputDir, { recursive: true, force: true }); }
 });
 

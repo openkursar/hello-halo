@@ -101,6 +101,13 @@ a blocked system call retains its slot until it actually returns. A late result
 cannot update the session's read state. This does not cover synchronous admission
 or writes. External content search has a separate 120-second execution deadline
 and bounded process cleanup. An incomplete search is not a negative result.
+Grep skips the requested prefix while streaming, then fits consecutive output
+rows and paging feedback into one UTF-16 budget. A preview of an oversized row
+is not a complete match; a skip offset moves past it. Separate searches do not
+share a snapshot or guarantee the same order across files. A host filter may
+shorten a page. Larger replacements still follow the ordinary result cap. For
+an intact or reduced page, each host context addition is capped separately;
+neither hook context nor a repeat reminder cuts rows out of the page.
 
 Whole-file Write does not require a prior or complete Read. Reading is a task
 choice, not write authorization. Existing read records still detect changed files;
@@ -110,7 +117,7 @@ waited, even without a read record; a later independently admitted Write remains
 allowed. Edit retains its read-before-edit requirement. Read assembles a token-bounded
 line range before recording delivery completeness, including external read maps;
 a truncated or partial view never records a complete delivery. Large text files
-are scanned only up to the delivered range. Read text, loaded skill instructions,
+are scanned only up to the delivered range. Read text, Grep pages, loaded skill instructions,
 and foreground Bash or WebFetch results that already apply their own output
 budget carry a private delivery kind, so the ordinary tool-result budget does not
 truncate them a second time. Oversized foreground Bash and WebFetch text is saved
@@ -206,9 +213,14 @@ sibling tasks to settle. Closing the public iterator follows the same cleanup
 path. Operations that ignore cancellation may still finish externally; core
 observes their rejected promises but does not invent an exactly-once guarantee.
 
-Completed results are retained before output hooks. A failing or interrupted
-output hook cannot erase a completed write. Compaction runs after tools settle
-and their result message has been recorded, never across an active exchange.
+Completed effects are retained before output hooks. A failing or interrupted
+output hook cannot erase a completed write. Native Grep pages with output hooks
+are eligible for history only after the hooks complete. With read exclusions and
+a matching output hook, a failed search must not expose raw matches or path
+diagnostics through the failure channel. An interrupted or failed filter must not
+fall back to the unfiltered page.
+Compaction runs after tools settle and their result message has been recorded,
+never across an active exchange.
 
 Public result events contain one tool result each, in admission order. Model
 history and the owner's durable result callback retain the complete batch once.

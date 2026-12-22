@@ -2118,6 +2118,23 @@ async fn glob_keeps_the_newest_allowed_files_and_stable_ties_across_batches() {
 }
 
 #[tokio::test]
+async fn grep_failure_respects_the_registered_output_filter_name() {
+    let fixture = Fixture::new();
+    let mut options = fixture.options();
+    options["nativeReadDenyRoots"] = json!([fixture.path.join("private")]);
+    options["hooks"] = json!({"PostToolUse":[{"matcher":"FindText","hooks":[{"__haloSdkNativeCallback":"filter"}]}]});
+    let mut runtime = ToolRuntime::new(options, Arc::new(NoHost), Arc::new(NoHost));
+    runtime.initialize(&CancellationToken::new()).await.unwrap();
+    runtime.replace_supplied_tools(vec![supplied_builtin("FindText", "Grep"), supplied_builtin("Grep", "Grep")]).unwrap();
+    let input = json!({"pattern":"["});
+    let filtered = runtime.execute("FindText", input.clone(), fixture.context()).await.unwrap();
+    let ordinary = runtime.execute("Grep", input, fixture.context()).await.unwrap();
+    assert_eq!(filtered, failure(fixture.context().harness.text(TextId::ToolsGrepWithheld)));
+    assert!(ordinary["content"].as_str().unwrap().contains("rg exit code 2"));
+    runtime.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn grep_respects_literal_denied_paths_and_javascript_numeric_pagination() {
     let fixture = Fixture::new();
     std::fs::create_dir(fixture.path.join("private[1]")).unwrap();
@@ -2141,8 +2158,12 @@ async fn grep_respects_literal_denied_paths_and_javascript_numeric_pagination() 
         r#"{"pattern":"needle","output_mode":"content","offset":1.0,"head_limit":1.0}"#,
     )
     .unwrap();
-    let result = runtime.execute("Grep", input, context).await.unwrap();
+    let result = runtime.execute("Grep", input.clone(), context).await.unwrap();
     assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["__haloSdkNativeOutput"], "grep_page");
+    let nested = runtime.execute_builtin("Grep", input, fixture.context()).await.unwrap();
+    assert_eq!(nested["content"], result["content"]);
+    assert!(nested.get("__haloSdkNativeOutput").is_none());
     let text = result["content"].as_str().unwrap();
     assert!(text.contains("visible.txt:2:needle second"));
     assert!(text.contains("[Showing lines 2-2 of 3 matching lines."));
@@ -2160,6 +2181,7 @@ async fn grep_respects_literal_denied_paths_and_javascript_numeric_pagination() 
         )
         .await
         .unwrap();
+    assert!(invalid.get("__haloSdkNativeOutput").is_none());
     assert!(invalid["content"]
         .as_str()
         .unwrap()

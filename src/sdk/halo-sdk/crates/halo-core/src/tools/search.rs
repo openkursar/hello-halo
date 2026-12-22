@@ -1,5 +1,7 @@
+mod grep_page;
 mod ripgrep_pattern;
 
+use self::grep_page::GrepPage;
 use super::{failure, file, success, ToolContext};
 use crate::filesystem::bounded::{self, Lane, Progress, Stall};
 use crate::harness::{ResolvedHarness, TextId};
@@ -382,16 +384,23 @@ fn grep_file_matches(glob: &str, relative: &Path) -> Result<bool, globset::Error
 }
 
 pub async fn grep(
+    name: &str,
     input: &Value,
     ctx: &ToolContext,
     denials: &[std::path::PathBuf],
     processes: std::sync::Arc<crate::processes::OwnedProcesses>,
-    base_environment: &Value,
+    options: &Value,
 ) -> Value {
     let harness = &ctx.harness;
     let Some(pattern) = input["pattern"].as_str().filter(|s| !s.is_empty()) else {
         return failure(harness.text(TextId::ToolsSearchMissingPattern));
     };
+    let offset = input["offset"].as_f64().unwrap_or(0.0);
+    let limit = input["head_limit"].as_f64().unwrap_or(250.0);
+    if [offset, limit].iter().any(|value| *value < 0.0 || value.fract() != 0.0) {
+        tracing::warn!(tool_use_id=%ctx.tool_use_id, "Content search refused an invalid result window");
+        return failure(harness.text(TextId::ToolsGrepInvalidWindow));
+    }
     let cwd = ctx.cwd.clone();
     let requested = input["path"].as_str().map(str::to_owned);
     let glob = input["glob"].as_str().filter(|value| !value.is_empty())
@@ -408,8 +417,9 @@ pub async fn grep(
         Err(reason) => return grep_stall(reason, harness),
     };
     let kind = input["type"].as_str().filter(|value| !value.is_empty() && !scope.file);
+    let base_environment = crate::core::conventions::process_environment(options);
     let env =
-        crate::core::conventions::merged_environment(base_environment, &[&ctx.env], cfg!(windows));
+        crate::core::conventions::merged_environment(&base_environment, &[&ctx.env], cfg!(windows));
     let executable = env
         .get("AGENT_RIPGREP_PATH")
         .map(String::as_str)
@@ -553,15 +563,22 @@ pub async fn grep(
             };
         }
     };
-    let GrepOutput { bytes, early, status, errors } = match child.capture(ctx, GREP_TIMEOUT).await {
+    let GrepOutput { page, status, errors } = match child.capture(ctx, GREP_TIMEOUT, offset as usize).await {
         Ok(output) => output,
         Err(result) => return result,
     };
+    let early = page.more;
     let exit_code = status.as_ref().ok().and_then(|status| status.code());
-    let partial = exit_code == Some(2) && !bytes.is_empty();
+    let partial = exit_code == Some(2) && page.has_output();
+    let failed = !early && !matches!(exit_code, Some(0 | 1));
+    // A failed search bypasses the host's success-only result filter. Even stderr can name files.
+    if (partial || failed) && !denials.is_empty() && crate::core::hooks::has_output_hook(options, name) {
+        tracing::warn!(?exit_code, "Failed content search withheld because its output filter cannot run");
+        return failure(harness.text(TextId::ToolsGrepWithheld));
+    }
     if partial {
         tracing::warn!(exit_code = 2, "Content search returned partial results");
-    } else if !early && !matches!(exit_code, Some(0 | 1)) {
+    } else if failed {
         let code = exit_code
             .map(|code| code.to_string())
             .unwrap_or_else(|| "null".into());
@@ -600,58 +617,15 @@ pub async fn grep(
             None,
         );
     }
-    if bytes.is_empty() {
-        return success(harness.text(TextId::ToolsGrepEmptyOutput), None);
-    }
-    let output = scope.display(&String::from_utf8_lossy(&bytes));
-    let lines: Vec<_> = output.lines().collect();
-    let offset = input["offset"].as_f64().unwrap_or(0.0);
-    let limit = input["head_limit"].as_f64().unwrap_or(250.0);
-    let shown: Vec<_> = lines
-        .iter()
-        .skip(if offset > 0.0 { offset as usize } else { 0 })
-        .take(if limit > 0.0 {
-            limit as usize
-        } else {
-            usize::MAX
-        })
-        .copied()
-        .collect();
-    let mut result = if matches!(shown.as_slice(), [""]) {
-        harness.text(TextId::ToolsGrepEmptyLine).to_owned()
-    } else {
-        shown.join("\n")
-    };
-    if offset > 0.0 || shown.len() < lines.len() || early {
-        let first = crate::js::to_string(&serde_json::json!(offset + 1.0));
-        let last = crate::js::to_string(&serde_json::json!(offset + shown.len() as f64));
-        result.push_str(&harness.render(
-            TextId::ToolsGrepPagination,
-            &[
-                ("first", &first),
-                ("last", &last),
-                (
-                    "lower_bound",
-                    if early {
-                        harness.text(TextId::ToolsGrepLowerBound)
-                    } else {
-                        ""
-                    },
-                ),
-                ("total", &lines.len().to_string()),
-            ],
-        ));
-    }
-    if partial {
-        let note = harness.render(TextId::ToolsGrepPartial, &[
-            ("error", &errors.grep_summary(harness)),
-        ]);
-        result = format!("{note}\n\n{result}");
-    }
-    let result = crate::core::truncate::truncate_content_with_harness(
-        &result, 50000, harness.text(TextId::ToolsGrepRecovery), harness,
-    );
-    if partial { failure(result) } else { success(result, None) }
+    let cap = crate::core::truncate::DEFAULT_MAX_RESULT_SIZE_CHARS;
+    let budget = options["toolResultBudget"].as_u64().map_or(cap, |n| (n as usize).min(cap));
+    let warning = partial.then(|| harness.render(
+        TextId::ToolsGrepPartial, &[("error", &errors.grep_summary(harness))],
+    ));
+    let text = page.render(&scope, limit as usize, budget, warning, harness);
+    let mut result = if partial { failure(text) } else { success(text, None) };
+    result["__haloSdkNativeOutput"] = serde_json::json!("grep_page");
+    result
 }
 
 const GREP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -728,25 +702,13 @@ struct SearchProcess {
 }
 
 impl SearchProcess {
-    async fn read_output(&self, mut stdout: tokio::process::ChildStdout) -> std::io::Result<(Vec<u8>, bool)> {
-        let mut bytes = Vec::new();
-        let mut next_size_check = 100_000;
-        let mut buffer = vec![0u8; 65536];
-        loop {
-            let count = stdout.read(&mut buffer).await?;
-            if count == 0 {
-                return Ok((bytes, false));
-            }
-            bytes.extend_from_slice(&buffer[..count]);
-            if bytes.len() > next_size_check {
-                let units = String::from_utf8_lossy(&bytes).encode_utf16().count();
-                if units > 100_000 {
-                    self.owned.as_ref().unwrap().terminate(false).await;
-                    return Ok((bytes, true));
-                }
-                next_size_check = bytes.len() + (100_000 - units);
-            }
+    async fn read_output(&self, mut stdout: tokio::process::ChildStdout, offset: usize) -> std::io::Result<GrepPage> {
+        // Keep the pipe open until the stop signal has been sent, as closing it can end the writer.
+        let page = GrepPage::read(&mut stdout, offset).await?;
+        if page.more {
+            self.owned.as_ref().unwrap().terminate(false).await;
         }
+        Ok(page)
     }
 
     async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
@@ -781,24 +743,23 @@ impl Drop for SearchProcess {
 }
 
 struct GrepOutput {
-    bytes: Vec<u8>,
-    early: bool,
+    page: GrepPage,
     status: std::io::Result<std::process::ExitStatus>,
     errors: SearchErrors,
 }
 
 impl Ripgrep {
-    async fn capture(self, ctx: &ToolContext, timeout: std::time::Duration) -> Result<GrepOutput, Value> {
+    async fn capture(self, ctx: &ToolContext, timeout: std::time::Duration, offset: usize) -> Result<GrepOutput, Value> {
         let Self { mut process, stdout, stderr, .. } = self;
         let capture = async {
             // A wrapper can exit with a descendant still holding either pipe. Keep
             // the process group registered until both pipes have been drained.
-            let ((bytes, early), errors) = tokio::try_join!(
-                process.read_output(stdout),
+            let (page, errors) = tokio::try_join!(
+                process.read_output(stdout, offset),
                 async { Ok(SearchErrors::stderr(stderr).await) },
             )?;
             let status = process.wait().await;
-            Ok::<_, std::io::Error>(GrepOutput { bytes, early, status, errors })
+            Ok::<_, std::io::Error>(GrepOutput { page, status, errors })
         };
         let result = tokio::select! {
             biased;
@@ -891,21 +852,13 @@ impl SearchScope {
     fn directory(&self) -> Option<&std::path::Path> {
         self.inside.then_some(self.shown.as_path())
     }
-    fn display(&self, output: &str) -> String {
-        if !self.inside {
-            return output.to_owned();
-        }
+    fn display<'a>(&self, line: &'a str) -> Cow<'a, str> {
         let separator = std::path::MAIN_SEPARATOR;
-        let shown = self.shown.to_string_lossy();
-        let shown = shown.trim_end_matches(separator);
-        let prefix = format!(".{separator}");
-        output
-            .split_inclusive('\n')
-            .map(|line| match line.strip_prefix(&prefix) {
-                Some(rest) => format!("{shown}{separator}{rest}"),
-                None => line.to_owned(),
-            })
-            .collect()
+        if let Some(rest) = line.strip_prefix('.').filter(|rest| self.inside && rest.starts_with(separator)) {
+            let shown = self.shown.to_string_lossy();
+            return format!("{}{rest}", shown.trim_end_matches(separator)).into();
+        }
+        line.into()
     }
 }
 
@@ -1039,7 +992,8 @@ mod tests {
         let shown = root.to_string_lossy();
         let shown = shown.trim_end_matches(sep);
         let rg = format!(".{sep}src{sep}a.ts:3:needle\n.{sep}b.ts\n--\n.{sep}b.ts-4-context\nplain text\n");
-        assert_eq!(scope.display(&rg), format!("{shown}{sep}src{sep}a.ts:3:needle\n{shown}{sep}b.ts\n--\n{shown}{sep}b.ts-4-context\nplain text\n"));
+        let output: String = rg.split_inclusive('\n').map(|line| scope.display(line)).collect();
+        assert_eq!(output, format!("{shown}{sep}src{sep}a.ts:3:needle\n{shown}{sep}b.ts\n--\n{shown}{sep}b.ts-4-context\nplain text\n"));
     }
 
     #[test]

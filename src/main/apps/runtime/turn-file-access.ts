@@ -292,13 +292,35 @@ export function searchPathRewrite(
   return physical === raw ? null : { ...input, path: physical }
 }
 
-/** The Halo engine's Grep and Glob windows, and the notes it prints under them. */
 const GREP_DEFAULT_HEAD_LIMIT = 250
+const GREP_MAX_CHARS = 50_000
 const GLOB_MAX_RESULTS = 250
-const GREP_PAGE_NOTE = /^\[Showing lines \d+-\d+ of (?:at least )?\d+ matching lines\./
+
+function guardedAttachmentFolders(access: TurnFileAccess): string[] {
+  if (!access.attachedFiles.length) return []
+  const attached = [...canonicalOf(access).attached]
+  return access.hookGuarded.map(canonicalPath).filter(dir => attached.some(file => isCanonicalWithin(file, dir)))
+}
+
 const GLOB_MORE_NOTE = /^\.\.\. and \d+ more files \(showing first \d+ of \d+,/
 const TRUNCATION_NOTE = /^\.\.\. \[output truncated at \d+ chars\./
 const NO_MATCH = /^No (?:matches found for pattern|files matched pattern) /
+
+// Only a final, separate note describes the page. An exact head_limit can also be the last page.
+function grepPage(output: string) {
+  const start = output.lastIndexOf('\n\n')
+  if (start < 0) return { body: output }
+  const note = output.slice(start + 2)
+  const body = output.slice(0, start)
+  if (/^\[Showing lines \d+-\d+ of (?:at least )?\d+ matching lines\.(?: Use offset=\d+ [^\n]*)?\]$/.test(note)) {
+    return { body, more: note.includes('Use offset=') }
+  }
+  if (/^\[Next: offset=\d+\]$/.test(note)) return { body, more: true, compact: true }
+  if (/^\[Line truncated(?:; offset=\d+ skips this line)?\.\]$/.test(note)) {
+    return { body, preview: true, more: note.includes('offset=') }
+  }
+  return { body: output }
+}
 
 /**
  * A Grep or Glob result without the lines that name a closed path — the
@@ -368,52 +390,61 @@ export function filterSearchOutput(
     )
   }
 
-  // What the engine showed, apart from its notes.
-  let truncation: string | null = null
+  const page = toolName === 'Grep' ? grepPage(output) : null
+  if (page?.body === '[No results at this offset.]') return noMatches(toolName, input, cwd)
+  let truncated = false
   const shown: string[] = []
-  for (const line of output.split('\n')) {
-    if (GREP_PAGE_NOTE.test(line) || GLOB_MORE_NOTE.test(line)) continue
+  for (const line of (page?.body ?? output).split('\n')) {
+    if (!page && GLOB_MORE_NOTE.test(line)) continue
     if (TRUNCATION_NOTE.test(line)) {
-      truncation = line
+      truncated = true
       continue
     }
     shown.push(line)
   }
-  while (shown.length && shown[shown.length - 1] === '') shown.pop()
-
-  // Context separators left around dropped lines would still mark where they were.
-  const lines: string[] = []
-  let pendingSeparator = false
-  let visible = 0
-  for (const line of shown) {
-    if (line === '--') {
-      pendingSeparator = lines.length > 0
-      continue
-    }
-    if (line.trim() && isClosed(line.trim())) continue
-    if (pendingSeparator && line.trim()) lines.push('--')
-    if (line.trim()) {
-      pendingSeparator = false
-      visible++
-    }
-    if (line.trim() || lines.length) lines.push(line)
+  if (!page) {
+    while (shown.at(-1) === '') shown.pop()
   }
-  while (lines.length && lines[lines.length - 1] === '') lines.pop()
-  if (lines.length === 0) return noMatches(toolName, input, cwd)
+
+  // Empty rows and context separators consume offsets too. Remove orphaned separators
+  // only when a closed path was actually dropped.
+  const visible = shown.filter(line => !line.trim() || !isClosed(line.trim()))
+  const lines = visible.length === shown.length ? shown : visible.filter((line, i) =>
+    line !== '--' || (i > 0 && i < visible.length - 1 && visible[i - 1] !== '--')
+  )
+  if (!lines.length || (visible.length !== shown.length && !lines.some(line => line.trim() && line !== '--'))) {
+    return noMatches(toolName, input, cwd)
+  }
 
   let result = lines.join('\n')
-  if (toolName === 'Grep') {
-    const limit = typeof input.head_limit === 'number' ? input.head_limit : GREP_DEFAULT_HEAD_LIMIT
-    const offset = typeof input.offset === 'number' ? input.offset : 0
-    if (truncation || (limit > 0 && shown.length >= limit)) {
-      // A full window's size is the caller's own head_limit; a window cut by
-      // size is not, so there the count is of what is shown — re-showing a
-      // few lines is harmless, a count of hidden ones is not.
-      const next = offset + (truncation ? visible : shown.length)
+  if (page) {
+    const offset = typeof input.offset === 'number' && input.offset > 0 ? Math.trunc(input.offset) : 0
+    // A full window may include hidden rows. A short one may have hit the
+    // character cap. Neither the raw count nor the lookahead is public.
+    if (guardedAttachmentFolders(access).some(dir => isCanonicalWithin(dir, physicalRoot))) {
+      const limit = typeof input.head_limit === 'number' ? input.head_limit : GREP_DEFAULT_HEAD_LIMIT
+      const full = limit > 0 && shown.length === limit
+      const next = offset + (full ? limit : lines.length)
+      const hint = `\n\n[Results may be incomplete. To check further, use offset=${next} or narrow the search.]`
+      if (!page.preview && result.length + hint.length <= GREP_MAX_CHARS) return result + hint
+      if (lines.length > 1) {
+        const remaining = lines.slice(0, -1).join('\n')
+        const note = `\n\n[Next: offset=${offset + lines.length - 1}]`
+        if (remaining.length + note.length <= GREP_MAX_CHARS) return remaining + note
+      }
+      const note = `\n\n[Line truncated; offset=${offset + 1} skips this line.]`
+      const prefix = lines[0].slice(0, GREP_MAX_CHARS - note.length).replace(/[\uD800-\uDBFF]$/, '')
+      return prefix + note
+    }
+    const next = offset + lines.length
+    if (page.preview) {
+      result += page.more ? `\n\n[Line truncated; offset=${next} skips this line.]` : '\n\n[Line truncated.]'
+    } else if (page.compact) {
+      result += `\n\n[Next: offset=${next}]`
+    } else if (page.more || truncated) {
       result += `\n\n[More matching lines may follow. Use offset=${next} to continue, ` +
         'or narrow the search with a more specific pattern, glob, type, or path.]'
     }
-    if (truncation) result += `\n${truncation}`
   } else {
     result += '\n'
     if (shown.length >= GLOB_MAX_RESULTS) {
@@ -447,17 +478,16 @@ function noMatches(toolName: string, input: Record<string, unknown>, cwd: string
  *
  * Folders are listed as they stand when the rules are built — every strict
  * turn builds them again, and a changed list rebuilds the session. The memory
- * system's own records are named whether or not they exist yet. Hook-guarded
- * folders are left out on purpose (see {@link TurnFileAccess.hookGuarded}).
+ * system's own records are named whether or not they exist yet. Only folders
+ * containing this turn's attachments need the per-file exception.
  */
 export function closedFolderDenyRules(access: TurnFileAccess): string[] {
   const open = [...access.memoryWritable, ...access.memoryReadable].map(canonicalPath)
-  const guarded = access.hookGuarded.map(canonicalPath)
+  const guarded = guardedAttachmentFolders(access)
   const rules = new Set<string>()
 
   const deny = (path: string, isDir: boolean) => rules.add(`Read(${ccAbsolute(path)}${isDir ? '/**' : ''})`)
-  const leadsToOpen = (path: string) => { const c = canonicalPath(path); return open.some(o => isCanonicalWithin(o, c)) }
-  const skip = (path: string) => { const c = canonicalPath(path); return withinAny(c, open) || withinAny(c, guarded) }
+  const leadsToOpen = (dir: string) => open.some(path => isCanonicalWithin(path, dir))
 
   const walk = (dir: string, depth: number): void => {
     let entries
@@ -468,15 +498,17 @@ export function closedFolderDenyRules(access: TurnFileAccess): string[] {
     }
     for (const entry of entries) {
       const path = join(dir, entry.name)
-      if (skip(path)) continue
-      if (entry.isDirectory() && leadsToOpen(path) && depth < 8) walk(path, depth + 1)
-      else if (!leadsToOpen(path)) deny(path, entry.isDirectory())
+      const target = canonicalPath(path)
+      if (withinAny(target, open) || withinAny(target, guarded)) continue
+      if (!leadsToOpen(target)) deny(path, entry.isDirectory())
+      else if (entry.isDirectory() && depth < 8) walk(path, depth + 1)
     }
   }
 
   for (const root of access.closed) {
     if (!existsSync(root)) continue
-    if (leadsToOpen(root) || access.hookGuarded.some(g => canonicalPath(g).startsWith(canonicalPath(root)))) walk(root, 0)
+    const target = canonicalPath(root)
+    if (leadsToOpen(target) || guarded.some(dir => isCanonicalWithin(dir, target))) walk(root, 0)
     else deny(root, true)
   }
   for (const path of access.memorySystemPaths) {

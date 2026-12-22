@@ -16,8 +16,16 @@
     "slots": []
   },
   "tools.grep.timeout": {
-    "text": "Content search reached its {seconds}-second time limit. The search is incomplete. Any partial results were discarded; matches may exist.",
+    "text": "Content search reached its {seconds}-second time limit. The search is incomplete. Any partial results were discarded; matches may exist. Narrow the path or pattern before retrying.",
     "slots": ["seconds"]
+  },
+  "tools.grep.withheld": {
+    "text": "Search incomplete. No results or path details were returned. Check the pattern or narrow the path before retrying.",
+    "slots": []
+  },
+  "tools.grep.invalid_window": {
+    "text": "Use non-negative whole numbers for offset and head_limit. Only head_limit=0 removes the entry limit.",
+    "slots": []
   },
   "tools.grep.lower_bound": {
     "text": "at least ",
@@ -90,6 +98,10 @@
     "text": "Incomplete search: ripgrep returned matches but could not search all paths (exit code 2). {error}",
     "slots": ["error"]
   },
+  "tools.grep.partial_short": {
+    "text": "Incomplete search: exit code 2.",
+    "slots": []
+  },
   "tools.grep.file_excluded": {
     "text": "The glob excluded the specified file; its contents were not searched.",
     "slots": []
@@ -155,8 +167,24 @@
       "total"
     ]
   },
+  "tools.grep.last_page": {
+    "text": "\n\n[Showing lines {first}-{last} of {total} matching lines.]",
+    "slots": ["first", "last", "total"]
+  },
+  "tools.grep.past_end": {
+    "text": "[No results at this offset.]",
+    "slots": []
+  },
+  "tools.grep.next_page": {
+    "text": "\n\n[Next: offset={last}]",
+    "slots": ["last"]
+  },
+  "tools.grep.skip_line": {
+    "text": "\n\n[Line truncated; offset={next} skips this line.]",
+    "slots": ["next"]
+  },
   "tools.grep.recovery": {
-    "text": "Narrow the pattern or path, or use head_limit and offset to request a smaller page.",
+    "text": "\n\n[Line truncated.]",
     "slots": []
   },
   "tools.code_search.ranked": {

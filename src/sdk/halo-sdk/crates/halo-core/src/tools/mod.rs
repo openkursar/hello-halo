@@ -1204,7 +1204,12 @@ impl ToolRuntime {
         admitted: Option<FileAdmission>,
     ) -> Result<Value> {
         ctx.cancellation = direct::execution_cancellation(name, ctx.cancellation);
-        self.execute_implementation(name, name, input, ctx, admitted).await
+        let mut result = self.execute_implementation(name, name, input, ctx, admitted).await?;
+        // A built-in invoked from a host callback returns a public tool result.
+        if let Some(object) = result.as_object_mut().filter(|_| name == "Grep") {
+            object.shift_remove("__haloSdkNativeOutput");
+        }
+        Ok(result)
     }
     async fn execute_implementation(
         &self,
@@ -1256,11 +1261,12 @@ impl ToolRuntime {
             "Glob" => search::glob(&input, &ctx, &self.files.deny).await,
             "Grep" => {
                 search::grep(
+                    name,
                     &input,
                     &ctx,
                     &self.files.deny,
                     self.processes.clone(),
-                    &crate::core::conventions::process_environment(&self.options),
+                    &self.options,
                 )
                 .await
             }

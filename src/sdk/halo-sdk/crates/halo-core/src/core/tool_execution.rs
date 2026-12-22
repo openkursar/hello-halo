@@ -607,10 +607,13 @@ impl Execution {
         if !budgeted(&result) {
             result["content"] = json!(self.truncate(result["content"].as_str().unwrap_or("")));
         }
-        self.completed
-            .lock()
-            .unwrap()
-            .insert(tool_id.into(), result.clone());
+        // Cancellation recovers completed effects from this map. A search page is not
+        // deliverable until its output hooks have had a chance to remove closed paths.
+        let grep_page = result["__haloSdkNativeOutput"] == "grep_page";
+        let filtered_search = grep_page && hooks::has_output_hook(&self.options, name);
+        if !filtered_search {
+            self.completed.lock().unwrap().insert(tool_id.into(), result.clone());
+        }
         let post = hooks::post_tool_with_harness(
             &self.options,
             name,
@@ -624,8 +627,17 @@ impl Execution {
             &self.harness,
         )
         .await;
+        if filtered_search && post.hook_failed {
+            check(&self.cancellation)?;
+            tracing::warn!(session_id=%self.session_id, tool_use_id=tool_id, "Search page withheld after output hook failure");
+            return Ok(denied(call, self.harness.text(TextId::ToolsGrepWithheld).into()));
+        }
         if let Some(output) = post.output {
-            if result["__haloSdkNativeOutput"].as_str() != Some("skill_instructions") {
+            // A filter may remove rows and replace the footer. Never exempt a larger replacement.
+            let reduced_page = grep_page && output.as_str().is_some_and(|text| {
+                utf16_len(text) <= utf16_len(result["content"].as_str().unwrap_or(""))
+            });
+            if !reduced_page && result["__haloSdkNativeOutput"].as_str() != Some("skill_instructions") {
                 result
                     .as_object_mut()
                     .unwrap()
@@ -650,7 +662,10 @@ impl Execution {
         }
         let mut prefix = String::new();
         let mut suffix = String::new();
+        // Bound host context separately so adding it cannot cut a hole in a paged result.
+        let page_context = grep_page && budgeted(&result);
         if let Some(context) = post.context.filter(|context| !context.is_empty()) {
+            let context = if page_context { self.truncate(&context) } else { context };
             suffix = format!("\n\n{context}");
             result["content"] = json!(format!(
                 "{}{suffix}",
@@ -664,7 +679,11 @@ impl Execution {
             .as_ref()
             .filter(|context| !context.is_empty())
         {
-            prefix = format!("{context}\n\n");
+            prefix = if page_context {
+                format!("{}\n\n", self.truncate(context))
+            } else {
+                format!("{context}\n\n")
+            };
             result["content"] = json!(format!(
                 "{prefix}{}",
                 result["content"].as_str().unwrap_or("")

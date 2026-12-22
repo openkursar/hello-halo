@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createSession, type SDKSession } from '../../index.js';
+import { createSession, getSessionMessages, type SDKSession } from '../../index.js';
 import type { SDKMessage } from '../../contracts/core/query-types.js';
 import type {
   LlmProvider,
@@ -127,7 +127,7 @@ async function makeSession(
     model: 'test-model',
     permissionMode: 'bypassPermissions',
     persistSession: false,
-    tools: ['Read', 'Write', 'Edit'],
+    tools: extra.tools ?? ['Read', 'Write', 'Edit'],
     maxTurns: 10,
     systemPrompt: 'Test assistant.',
   } as Parameters<typeof createSession>[0]);
@@ -184,6 +184,116 @@ function tempDir(): string {
 // ---------------------------------------------------------------------------
 // Scenarios
 // ---------------------------------------------------------------------------
+
+describe('Grep delivery to the next model request', () => {
+  it.each(['partial', 'diagnostic', 'filter error', 'interrupted', 'filtered'])(
+    'keeps unchecked matches and diagnostics out of requests and history: %s', async scenario => {
+      const dir = tempDir();
+      const env = { HOME: dir, USERPROFILE: dir, CLAUDE_CONFIG_DIR: join(dir, 'state') };
+      const executable = join(dir, process.platform === 'win32' ? 'search.cmd' : 'search');
+      const failing = scenario === 'partial' || scenario === 'diagnostic';
+      const hit = scenario !== 'diagnostic';
+      writeFileSync(executable, process.platform === 'win32'
+        ? `@echo off\r\n${hit ? 'echo UNCHECKED_ROW\r\n' : ''}echo PRIVATE_DIAGNOSTIC 1>&2\r\nexit /b ${failing ? 2 : 0}\r\n`
+        : `#!/bin/sh\n${hit ? 'echo UNCHECKED_ROW\n' : ''}echo PRIVATE_DIAGNOSTIC >&2\nexit ${failing ? 2 : 0}\n`,
+      { mode: 0o755 });
+      const { provider, requests } = makeScriptedProvider([
+        { events: toolUseStream('Grep', { pattern: 'needle' }), stop: 'tool_use' },
+        { events: textStream('done') },
+      ]);
+      let entered!: () => void;
+      const started = new Promise<void>(resolve => { entered = resolve; });
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      let filterCalls = 0;
+      const session = await createSession({
+        provider, cwd: dir, env: { ...env, AGENT_RIPGREP_PATH: executable }, model: 'test-model',
+        settingSources: [], permissionMode: 'bypassPermissions', tools: ['Grep'], persistSession: true,
+        systemPrompt: 'Search.', disallowedTools: ['Read(private)'],
+        hooks: { PostToolUse: [{ matcher: 'Grep', hooks: [async () => {
+          filterCalls++;
+          entered();
+          if (scenario === 'interrupted') await pending;
+          if (scenario === 'filter error') throw new Error('Filter unavailable');
+          return { updatedMCPToolOutput: 'Checked row' };
+        }] }] },
+      });
+      try {
+        await session.send('search');
+        const draining = driveTurn(session);
+        if (scenario === 'interrupted') {
+          await Promise.race([started, draining.then(() => { throw new Error('Filter never ran'); })]);
+          await session.interrupt();
+          release();
+        }
+        const turn = await draining;
+        await session.flush();
+        const history = await getSessionMessages(session.sessionId, { cwd: dir, env });
+        expect(filterCalls).toBe(failing ? 0 : 1);
+        expect(turn.toolResults).toHaveLength(1);
+        const text = resultText(turn.toolResults[0]);
+        expect(JSON.stringify(history)).toContain(JSON.stringify(text));
+        if (scenario !== 'interrupted') {
+          expect(requests).toHaveLength(2);
+          expect(JSON.stringify(requests[1].messages)).toContain(JSON.stringify(text));
+          if (scenario === 'filtered') expect(text).toBe('Checked row');
+          else {
+            expect(text).toMatch(/^Search incomplete\./);
+            expect(JSON.stringify(requests[1].messages)).toContain('"is_error":true');
+          }
+        }
+        expect(JSON.stringify([turn, requests, history])).not.toMatch(/UNCHECKED_ROW|PRIVATE_DIAGNOSTIC/);
+      } finally {
+        release();
+        await session.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 10_000,
+  );
+
+  it('keeps whole UTF-16 pages and custom offsets intact alongside the repeated-call reminder', async () => {
+    const dir = tempDir();
+    const lines = Array.from({ length: 6 }, (_, i) => `needle-${i}-${'🦊界'.repeat(30)}`);
+    writeFileSync(join(dir, 'matches.txt'), lines.join('\r\n'));
+    const offsets = [0, 0, 0, 2, 4];
+    const calls = offsets.map(offset => ({
+      events: toolUseStream('Grep', { pattern: 'needle', path: 'matches.txt', output_mode: 'content', offset }),
+      stop: 'tool_use' as const,
+    }));
+    const { provider, requests } = makeScriptedProvider([...calls, { events: textStream('done') }]);
+    const session = await makeSession(provider, dir, {
+      tools: ['Grep'], toolResultBudget: 240,
+      harnessText: { templates: { 'tools.grep.pagination': '\n\n[{first}-{last}/{lower_bound}{total}; offset={last}]' } },
+    });
+    try {
+      await session.send('search');
+      const { toolResults, messages } = await driveTurn(session);
+      expect(requests).toHaveLength(offsets.length + 1);
+      expect(toolResults).toHaveLength(offsets.length);
+      expect(JSON.stringify([messages, requests])).not.toContain('__haloSdkNativeOutput');
+      for (const [index, result] of toolResults.entries()) {
+        const text = resultText(result);
+        const start = offsets[index];
+        const [page, reminder] = text.split('\n\n<system-reminder>');
+        const [body, note] = page.split('\n\n');
+        expect(page.length).toBeLessThanOrEqual(240);
+        expect(body.split('\n')).toEqual(lines.slice(start, start + 2).map((line, i) => `${start + i + 1}:${line}`));
+        if (start < 4) expect(note).toBe(`[${start + 1}-${start + 2}/6; offset=${start + 2}]`);
+        else expect(text).not.toContain('offset=');
+        if (index === 2) {
+          expect(page).toBe(resultText(toolResults[0]));
+          expect(reminder).toContain('The Grep tool was called 3 times with identical input');
+          expect(text.length).toBeGreaterThan(240);
+        } else expect(reminder).toBeUndefined();
+        expect(JSON.stringify(requests[index + 1].messages)).toContain(JSON.stringify(text));
+      }
+    } finally {
+      session.close();
+      await session.flush();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('session scenarios — read-state across sends', () => {
   it('1. Write in send#1, Edit in send#2: the edit must succeed', async () => {
