@@ -2417,19 +2417,14 @@ checks, file guards, execution and audit records.
     get read-deny rules for it (`closedFolderDenyRules`, `Read(//…)` in
     `disallowedTools`) and apply them while walking, before the result window
     is filled. An attachment folder stays closed unless it contains a file handed
-    to this turn. In that case the hook checks files individually. Searches that
-    can reach such a folder use a conservative hint on nonempty pages rather than
-    reporting whether the engine saw another match. Full windows advance by the
-    requested size; short windows can repeat rows. A wholly filtered page still
-    looks empty. The hook does not enumerate previous attachments.
-    Two backstops sit behind the rules:
-    a granted search is rewritten to run at the physical path that was judged
-    (`searchPathRewrite`, the pre-tool hook's `updatedInput`; links resolved, so
-    `/Volumes/Macintosh HD/…` runs as the workspace itself), and closed lines
-    are removed from its output (`filterSearchOutput`) without a trace — no
-    count of hidden lines, and the engine's own "no matches" text when nothing
-    is left. The Halo SDK
-    withholds unchecked search pages when the output filter fails or is interrupted;
+    to this turn. The hook checks individual results without enumerating previous
+    attachments. `searchPathRewrite` resolves links before the search runs so the
+    engine prints paths under the root that was checked. `filterSearchOutput`
+    leaves the engine's response intact unless it removes a closed path. It then
+    reports the exclusion once, even on a wholly filtered page, without listing
+    the removed paths or contents. Grep continuation uses the engine's offset,
+    not the number of visible rows. The Halo SDK withholds unchecked search pages
+    when the output filter fails or is interrupted;
   - a file in the closed folder cannot be sent out either (`turnFileExportRefusal`,
     checked by the notify tool's export gate, the IM file-send tool and email
     attachments).

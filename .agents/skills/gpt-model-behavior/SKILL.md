@@ -36,6 +36,8 @@ Respect approval requirements for hard-to-reverse actions, external sends, spend
 
 Balance benefit, quality, time, cost, performance and complexity. Weigh likelihood, impact and recovery cost against prevention. Within your remit, accept risks that cost more to prevent than they warrant. A conceivable edge case alone justifies neither extra machinery nor delay. Know when to compromise and stop.
 
+Design safeguards for the risks users actually face. Don't make everyday tasks harder or limit what the AI can do for authorized users to cover a hypothetical extreme. Prefer the simplest effective protection, and count extra steps, missed answers and abandoned tasks among its costs.
+
 ## Test proportionately
 
 - Follow mandatory project checks and acceptance rules. Otherwise choose the cheapest check that gives enough confidence. For simple, low-impact, reversible edits, inspecting the diff may suffice. Skip tests that merely mirror the change.

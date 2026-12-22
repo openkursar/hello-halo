@@ -292,47 +292,20 @@ export function searchPathRewrite(
   return physical === raw ? null : { ...input, path: physical }
 }
 
-const GREP_DEFAULT_HEAD_LIMIT = 250
-const GREP_MAX_CHARS = 50_000
-const GLOB_MAX_RESULTS = 250
-
 function guardedAttachmentFolders(access: TurnFileAccess): string[] {
   if (!access.attachedFiles.length) return []
   const attached = [...canonicalOf(access).attached]
   return access.hookGuarded.map(canonicalPath).filter(dir => attached.some(file => isCanonicalWithin(file, dir)))
 }
 
+const SEARCH_EXCLUSION_NOTE = '[Some search results were excluded due to guest access restrictions.]'
 const GLOB_MORE_NOTE = /^\.\.\. and \d+ more files \(showing first \d+ of \d+,/
-const TRUNCATION_NOTE = /^\.\.\. \[output truncated at \d+ chars\./
 const NO_MATCH = /^No (?:matches found for pattern|files matched pattern) /
-
-// Only a final, separate note describes the page. An exact head_limit can also be the last page.
-function grepPage(output: string) {
-  const start = output.lastIndexOf('\n\n')
-  if (start < 0) return { body: output }
-  const note = output.slice(start + 2)
-  const body = output.slice(0, start)
-  if (/^\[Showing lines \d+-\d+ of (?:at least )?\d+ matching lines\.(?: Use offset=\d+ [^\n]*)?\]$/.test(note)) {
-    return { body, more: note.includes('Use offset=') }
-  }
-  if (/^\[Next: offset=\d+\]$/.test(note)) return { body, more: true, compact: true }
-  if (/^\[Line truncated(?:; offset=\d+ skips this line)?\.\]$/.test(note)) {
-    return { body, preview: true, more: note.includes('offset=') }
-  }
-  return { body: output }
-}
+const GREP_FOOTER = /^\[(?:Showing lines \d+-\d+ of (?:at least )?\d+ matching lines\.|Next: offset=|Line truncated[;.])/
 
 /**
- * A Grep or Glob result without the lines that name a closed path — the
- * backstop behind the engines' own read-deny rules, which keep a search from
- * ever opening a closed file (both engines honour {@link closedFolderDenyRules}).
- *
- * Removed lines go without a word, and a result left empty reads exactly as
- * the engine's own "no matches". The engine's paging note counts every line it
- * collected, so it is always replaced by one that depends only on what the
- * caller already knows. The window itself was filled before any removal, so a
- * search this filter had to clean can still differ from one that never met the
- * file; that is why it is only the backstop.
+ * Backstop for paths that cannot be excluded before the search, including
+ * siblings of an attachment granted to this turn. Only report actual omissions.
  *
  * Each line is judged by the path it starts with, in every spelling that can
  * name the same file: as printed, with the search `path` as written replaced
@@ -390,84 +363,27 @@ export function filterSearchOutput(
     )
   }
 
-  const page = toolName === 'Grep' ? grepPage(output) : null
-  if (page?.body === '[No results at this offset.]') return noMatches(toolName, input, cwd)
-  let truncated = false
-  const shown: string[] = []
-  for (const line of (page?.body ?? output).split('\n')) {
-    if (!page && GLOB_MORE_NOTE.test(line)) continue
-    if (TRUNCATION_NOTE.test(line)) {
-      truncated = true
-      continue
-    }
-    shown.push(line)
-  }
-  if (!page) {
-    while (shown.at(-1) === '') shown.pop()
-  }
+  const rows = output.split('\n')
+  const visible = rows.filter(line => !line.trim() || !isClosed(line.trim()))
+  if (visible.length === rows.length) return null
 
-  // Empty rows and context separators consume offsets too. Remove orphaned separators
-  // only when a closed path was actually dropped.
-  const visible = shown.filter(line => !line.trim() || !isClosed(line.trim()))
-  const lines = visible.length === shown.length ? shown : visible.filter((line, i) =>
-    line !== '--' || (i > 0 && i < visible.length - 1 && visible[i - 1] !== '--')
-  )
-  if (!lines.length || (visible.length !== shown.length && !lines.some(line => line.trim() && line !== '--'))) {
-    return noMatches(toolName, input, cwd)
+  let continuation = ''
+  const footer = rows.at(-1) ?? ''
+  if (toolName === 'Grep' && rows.at(-2) === '' && GREP_FOOTER.test(footer)) {
+    // The engine advances over the original page, including the removed rows.
+    visible.splice(-2)
+    const next = footer.match(/offset=(\d+)/)?.[1]
+    if (next) continuation = `[Next: offset=${next}]`
   }
-
-  let result = lines.join('\n')
-  if (page) {
-    const offset = typeof input.offset === 'number' && input.offset > 0 ? Math.trunc(input.offset) : 0
-    // A full window may include hidden rows. A short one may have hit the
-    // character cap. Neither the raw count nor the lookahead is public.
-    if (guardedAttachmentFolders(access).some(dir => isCanonicalWithin(dir, physicalRoot))) {
-      const limit = typeof input.head_limit === 'number' ? input.head_limit : GREP_DEFAULT_HEAD_LIMIT
-      const full = limit > 0 && shown.length === limit
-      const next = offset + (full ? limit : lines.length)
-      const hint = `\n\n[Results may be incomplete. To check further, use offset=${next} or narrow the search.]`
-      if (!page.preview && result.length + hint.length <= GREP_MAX_CHARS) return result + hint
-      if (lines.length > 1) {
-        const remaining = lines.slice(0, -1).join('\n')
-        const note = `\n\n[Next: offset=${offset + lines.length - 1}]`
-        if (remaining.length + note.length <= GREP_MAX_CHARS) return remaining + note
-      }
-      const note = `\n\n[Line truncated; offset=${offset + 1} skips this line.]`
-      const prefix = lines[0].slice(0, GREP_MAX_CHARS - note.length).replace(/[\uD800-\uDBFF]$/, '')
-      return prefix + note
+  const lines = visible.filter((line, i) => {
+    if (toolName === 'Glob' && GLOB_MORE_NOTE.test(line)) {
+      continuation = 'Narrow the pattern or search a subdirectory to see the rest.'
+      return false
     }
-    const next = offset + lines.length
-    if (page.preview) {
-      result += page.more ? `\n\n[Line truncated; offset=${next} skips this line.]` : '\n\n[Line truncated.]'
-    } else if (page.compact) {
-      result += `\n\n[Next: offset=${next}]`
-    } else if (page.more || truncated) {
-      result += `\n\n[More matching lines may follow. Use offset=${next} to continue, ` +
-        'or narrow the search with a more specific pattern, glob, type, or path.]'
-    }
-  } else {
-    result += '\n'
-    if (shown.length >= GLOB_MAX_RESULTS) {
-      result += `\n... and possibly more files (showing the first ${GLOB_MAX_RESULTS}, sorted by most recent ` +
-        'modification). Narrow the pattern or search a subdirectory to see the rest.\n'
-    }
-  }
-  return result === output ? null : result
-}
-
-/** The engine's own words for a search that found nothing (Halo engine). */
-function noMatches(toolName: string, input: Record<string, unknown>, cwd: string): string {
-  const pattern = String(input.pattern ?? '')
-  const raw = typeof input.path === 'string' && input.path ? input.path : null
-  const root = raw ? (isAbsolute(raw) ? raw : resolve(cwd, raw)) : cwd
-  if (toolName !== 'Grep') return `No files matched pattern "${pattern}" in ${root}`
-  const filters = ['glob', 'type']
-    .filter(name => typeof input[name] === 'string' && input[name] !== '')
-    .map(name => `${name} "${input[name]}"`)
-    .join(' and ')
-  return filters
-    ? `No matches found for pattern "${pattern}" in ${root} with ${filters}. Check the pattern syntax (ripgrep regex), broaden the pattern or the filters, or search a different path. A glob is matched against paths relative to the search path.`
-    : `No matches found for pattern "${pattern}" in ${root}. Check the pattern syntax (ripgrep regex), broaden the pattern, or search a different path.`
+    return line !== '--' || (i > 0 && i < visible.length - 1 && visible[i - 1] !== '--')
+  })
+  while (lines.at(-1) === '') lines.pop()
+  return [lines.join('\n'), SEARCH_EXCLUSION_NOTE, continuation].filter(Boolean).join('\n\n')
 }
 
 /**

@@ -51,11 +51,11 @@ describe('Windows spellings of a search path', () => {
     }
   })
 
-  it('a match only in .halo reads as none', () => {
+  it('reports a fully filtered page without disclosing the closed path', () => {
     const out = filterSearchOutput(
       access, 'Grep', { pattern: 'SECRET-A', path: 'C:/Users/ada/space/' },
       'C:/Users/ada/space/.halo/apps/dh/runs/chat-alice.jsonl:1:SECRET-ALICE'
     )
-    expect(out).toBe('No matches found for pattern "SECRET-A" in C:/Users/ada/space/. Check the pattern syntax (ripgrep regex), broaden the pattern, or search a different path.')
+    expect(out).toBe('[Some search results were excluded due to guest access restrictions.]')
   })
 })
