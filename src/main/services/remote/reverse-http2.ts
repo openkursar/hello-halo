@@ -73,7 +73,7 @@ function forward(stream: ServerHttp2Stream, headers: H2Headers, port: number) {
 }
 
 export interface ReverseOptions {
-  hostname: string; port: number; localPort: number; ca?: Buffer
+  hostname: string; port: number; localPort: number; ca?: string[]
   deviceId: string; ticket: string; grantEpoch: string; signal: AbortSignal
   registerViewer?: (encoded: unknown, agent: unknown) => { ref: string; dispose: () => void }
   activated: () => void

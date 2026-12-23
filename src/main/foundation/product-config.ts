@@ -335,8 +335,8 @@ export interface ProductConfig {
   relayDisplayName?: string
   /** Pin the distribution's tunnel backend. Never fail over between providers. */
   tunnelProvider?: 'halo' | 'cloudflare'
-  /** Dedicated HTTPS control endpoint and its public CA, scoped to Halo Relay. */
-  relayTrust?: { serverUrl: string; caPem: string; browserUrl?: string }
+  /** Dedicated HTTPS endpoint; an optional exclusive CA replaces runtime and system roots. */
+  relayTrust?: { serverUrl: string; caPem?: string; browserUrl?: string }
   /** OS protocol handler owned by this product; defaults to halo. */
   deepLinkScheme?: string
   authProviders: AuthProviderConfig[]

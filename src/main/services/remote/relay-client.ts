@@ -75,7 +75,7 @@ export function startRelayClient(localPort: number, productName: string, relay =
     relay = { serverUrl: trust.serverUrl }
   }
   if (!relay?.serverUrl?.trim()) return
-  let ca: Buffer | undefined
+  let ca: string[] | undefined
   let endpoint: URL
   try {
     endpoint = new URL(relay.serverUrl.trim())
@@ -91,7 +91,7 @@ export function startRelayClient(localPort: number, productName: string, relay =
     if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535 || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(deviceId)) throw Error()
     if (relay.deviceId === undefined) {
       if (relay.deviceToken) throw Error()
-      saveConfig({ relay: { deviceId, deviceToken: '', ...(ca ? { serverUrl: endpoint.href } : {}) } })
+      saveConfig({ relay: { deviceId, deviceToken: '', ...(trust ? { serverUrl: endpoint.href } : {}) } })
       if (readTunnelConfig().relay?.deviceId !== deviceId) throw Error()
     }
   } catch { stop(configError); throw Error(configError) }
@@ -105,7 +105,7 @@ export function startRelayClient(localPort: number, productName: string, relay =
   })
 }
 
-async function loop(endpoint: URL, deviceId: string, hostname: string, productName: string, localPort: number, signal: AbortSignal, ca?: Buffer) {
+async function loop(endpoint: URL, deviceId: string, hostname: string, productName: string, localPort: number, signal: AbortSignal, ca?: string[]) {
   const base = endpoint.href.replace(/\/+$/, '') + '/desktop/'
   const name = `${hostname} · ${productName}`
   const post = (path: string, cancel: AbortSignal, token?: string, claimKey?: string) => {

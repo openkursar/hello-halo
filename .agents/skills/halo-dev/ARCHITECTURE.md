@@ -2,7 +2,7 @@
 
 ## Remote access boundaries
 
-- Optional distribution `relayTrust` binds a dedicated public CA to one HTTPS control URL. `providers.ts` selects the product policy; `relay-tls.ts` validates it and scopes trust to control requests and the same host’s reverse TLS connection. Never change global trust or move saved credentials to a new endpoint. Relay can terminate control TLS directly using its tunnel key pair.
+- Optional distribution `relayTrust` binds one HTTPS control URL to runtime and system roots, or exclusively to one public root when `caPem` is supplied. `providers.ts` selects the product policy; `relay-tls.ts` validates it and scopes trust to control requests and the same host’s reverse TLS connection. Never change global trust or move saved credentials to a new endpoint. Relay can terminate control TLS directly using its tunnel key pair.
 
 - Desktop-only `remote:client-count` carries the current WebSocket count, not identities or a full status snapshot. It counts connections, not distinct authenticated users, and invalidates the local roster on authentication changes. Only the desktop settings panel reads `remote:connections` over IPC; never include its authenticated remote-control rows in HTTP status or WS broadcasts. The bridge passes display-only Relay identity through a one-use, process-local reference.
 

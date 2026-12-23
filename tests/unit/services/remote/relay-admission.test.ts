@@ -43,6 +43,12 @@ it('rejects plaintext control URLs before sending a credential', () => {
   expect(() => startRelayClient(3456, 'Halo', { ...env.relay, serverUrl: 'http://relay.invalid' })).toThrow()
   expect(post).not.toHaveBeenCalled()
 })
+it('does not move a saved credential to a different distribution endpoint without a private CA', () => {
+  expect(() => startRelayClient(3456, 'Halo', env.relay, undefined, { serverUrl: 'https://other.invalid' })).toThrow()
+  expect(post).not.toHaveBeenCalled()
+  expect(env.relay.serverUrl).toBe('https://relay.invalid')
+  expect(env.relay.deviceToken).toBe(token)
+})
 it('does not import a legacy token without an epoch', async () => {
   env.relay.grantEpoch = ''
   startRelayClient(3456, 'Halo'); await vi.advanceTimersByTimeAsync(0)

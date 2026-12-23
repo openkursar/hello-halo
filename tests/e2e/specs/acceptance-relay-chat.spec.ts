@@ -48,9 +48,12 @@ async function pair(session: AcceptanceApp, relay: RelayHarness, page: Page, nam
   return { window, name, space, password, project }
 }
 
-async function withDesktop(relay: RelayHarness, page: Page, info: TestInfo, name: string, project: string, foreign: string, use: (desktop: Desktop) => Promise<void>) {
+async function withDesktop(relay: RelayHarness, page: Page, info: TestInfo, trustMode: 'exclusive' | 'runtime', name: string, project: string, foreign: string, use: (desktop: Desktop) => Promise<void>) {
   const productConfigPath = info.outputPath(`${name}.json`)
-  writeFileSync(productConfigPath, JSON.stringify({ name: 'Halo', authProviders: [], relayDisplayName: name, tunnelProvider: 'halo', relayTrust: relay.trust }))
+  // Give only the runtime-mode child the fixture root, without changing the machine trust store.
+  const relayTrust = trustMode === 'runtime' ? { serverUrl: relay.trust!.serverUrl } : relay.trust
+  const electronEnvironment = trustMode === 'runtime' ? { forProfile: () => ({ NODE_EXTRA_CA_CERTS: process.env.TEST_CA! }) } : undefined
+  writeFileSync(productConfigPath, JSON.stringify({ name: 'Halo', authProviders: [], relayDisplayName: name, tunnelProvider: 'halo', relayTrust }))
   const model = await startAcceptanceModel()
   try {
     model.respond(request => {
@@ -64,7 +67,7 @@ async function withDesktop(relay: RelayHarness, page: Page, info: TestInfo, name
       return { text: `Recorded ${project}` }
     })
     const aiSource = { provider: 'openai', apiKey: 'local-scripted-endpoint', apiUrl: model.url, model: 'gpt-4o' }
-    await withAcceptanceApp({ model, aiSource, sdkEngine: 'halo', productConfigPath }, async session => {
+    await withAcceptanceApp({ model, aiSource, sdkEngine: 'halo', productConfigPath, electronEnvironment }, async session => {
       await use(await pair(session, relay, page, name, project))
     }, info)
   } finally { await model.close() }
@@ -141,8 +144,8 @@ test('resume the original conversation after switching relay desktops', acceptan
       await context.addCookies([{ name: 'dev_user', value: 'fixture', url: relay.url }])
       const page = await context.newPage()
       const first = `Apollo-${randomUUID().slice(0, 8)}`, second = `Mars-${randomUUID().slice(0, 8)}`
-      await withDesktop(relay, page, info, 'Desktop A', first, second, async a => {
-        await withDesktop(relay, page, info, 'Desktop B', second, first, async b => {
+      await withDesktop(relay, page, info, 'exclusive', 'Desktop A', first, second, async a => {
+        await withDesktop(relay, page, info, 'runtime', 'Desktop B', second, first, async b => {
           const ma = await select(page, relay, a, b)
           const ca = await send(page, a)
           const mb = await select(page, relay, b, a, ma)

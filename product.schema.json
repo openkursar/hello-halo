@@ -31,7 +31,7 @@
     },
     "relayTrust": {
       "type": "object",
-      "description": "Trust anchor for a deployment's Halo Relay: the HTTPS control endpoint desktops dial, its public CA, and optionally the browser entry users open. When present without an explicit tunnelProvider, the relay backend is selected by default.",
+      "description": "Trust anchor for a deployment's Halo Relay: the HTTPS control endpoint desktops dial, optionally a dedicated public CA and a separate browser entry. When present without an explicit tunnelProvider, the relay backend is selected by default.",
       "properties": {
         "serverUrl": {
           "type": "string",
@@ -41,7 +41,7 @@
         "caPem": {
           "type": "string",
           "minLength": 1,
-          "description": "PEM bundle of the public CAs trusted for serverUrl, replacing public roots for that endpoint."
+          "description": "One self-signed PEM root CA, replacing all other roots for relay control and tunnel connections. Omit to use runtime and operating-system trust stores."
         },
         "browserUrl": {
           "type": "string",
@@ -49,7 +49,7 @@
           "description": "Browser entry the pairing QR code encodes when it differs from the dial endpoint, e.g. behind a login gateway or on another host. Keeps its own sub-path. No trailing slash, credentials, query or fragment. Omit to derive '/relay/manage' from serverUrl."
         }
       },
-      "required": ["serverUrl", "caPem"],
+      "required": ["serverUrl"],
       "additionalProperties": false
     },
     "dataFolderName": {

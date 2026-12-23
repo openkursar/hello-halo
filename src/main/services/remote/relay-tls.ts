@@ -1,21 +1,31 @@
 import { X509Certificate } from 'node:crypto'
 import { request } from 'node:https'
+import { getCACertificates } from 'node:tls'
+import type { ProductConfig } from '../../foundation/product-config'
 
-export interface RelayTrust { serverUrl: string; caPem: string }
+export type RelayTrust = NonNullable<ProductConfig['relayTrust']>
 
 // Distribution policy only. Never read trust material from a user profile or ticket.
-export function relayCA(policy: RelayTrust, endpoint: URL): Buffer {
+export function relayCA(policy: RelayTrust, endpoint: URL): string[] {
+  if (endpoint.protocol !== 'https:' || endpoint.href !== new URL(policy.serverUrl).href) {
+    throw Error('Invalid Relay trust policy')
+  }
+  // Snapshot once per client start. Both connections use exactly these roots.
+  if (policy.caPem === undefined) {
+    const roots = new Set([...getCACertificates('default'), ...getCACertificates('system')])
+    if (!roots.size) throw Error('No trusted Relay roots available')
+    return [...roots]
+  }
   const root = new X509Certificate(policy.caPem)
-  if (endpoint.protocol !== 'https:' || endpoint.href !== new URL(policy.serverUrl).href ||
-      !root.ca || !root.checkIssued(root) || !root.verify(root.publicKey) ||
+  if (!root.ca || !root.checkIssued(root) || !root.verify(root.publicKey) ||
       policy.caPem.replace(/\r/g, '').trim() !== root.toString().trim()) {
     throw Error('Invalid Relay trust policy')
   }
-  return Buffer.from(root.toString())
+  return [root.toString()]
 }
 
 // No global agent, redirects, cookie jar or implicit trust expansion. Control replies are tiny.
-export function postRelay(url: string, signal: AbortSignal, body: URLSearchParams, ca: Buffer, token?: string): Promise<Response> {
+export function postRelay(url: string, signal: AbortSignal, body: URLSearchParams, ca: string[], token?: string): Promise<Response> {
   return new Promise((resolve, reject) => {
     const req = request(url, {
       method: 'POST', agent: false, ca, rejectUnauthorized: true, signal,
