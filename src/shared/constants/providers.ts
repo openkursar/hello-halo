@@ -422,7 +422,7 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
       { id: 'qwen/qwen3.5-27b', name: 'Qwen3.5 27B' }
     ],
     description: 'Atlas Cloud OpenAI-compatible model API',
-    website: 'https://www.atlascloud.ai/',
+    website: 'https://www.atlascloud.ai/?utm_source=github&utm_medium=link&utm_campaign=hello-halo',
     region: 'global',
     icon: 'cloud'
   },
