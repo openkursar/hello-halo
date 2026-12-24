@@ -6,6 +6,12 @@
 
 Every window and remote client keeps its own copy of the saved sources. `listed-sources.ts` follows the foundation's successful-save subscription and emits `ai-sources:catalog-changed` with the affected source/group ids whenever what clients list changes, whoever wrote it (a login from another client, a catalog refresh, a deletion). Credential renewals change only tokens and timestamps and stay silent. The channel name predates the wider meaning and is kept for installed mobile clients.
 
+## Image generation
+
+`getImageSource()` reads only the manager's existing saved snapshot. ChatGPT accounts participate automatically. `aiSources.images` holds an independent default and OpenAI Images endpoints, either references to a specific API-key account or dedicated credentials outside the chat catalog. Only an unambiguous choice is automatic. A removed default remains pinned until the owner chooses another account. `resolveImageSource(id)` verifies selection again after OAuth renewal, and only the selected account supplies headers.
+
+`ai-sources:change-image-settings` and the owner-only `POST /api/ai-sources/image-settings` use the same revision-checked write. Whole-config saves preserve it. Dedicated keys use the foundation credential roster and remain masked on desktop and remote; editing an address requires entering the key again. Saved revisions reuse the listing notification.
+
 ## Subagent model assignments
 
 `subagent-models.ts` owns targeted assignment writes under `aiSources.subagentModels`. It stores logical source/model or group references only, never credentials or provider connection data. Generic client config saves preserve this managed field.

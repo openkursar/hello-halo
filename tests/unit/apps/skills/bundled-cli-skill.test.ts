@@ -12,6 +12,13 @@ import { createSkillLibrary, subscribeToolSkillSync } from '../../../../src/main
 import { signedBundleBytes } from '../../../../src/main/services/cli-tools/contract/signature'
 import { buildBundle, removeTree, writePackage, type BundleSpec, type Files, type PackageSpec } from '../../services/cli-tools/helpers'
 
+vi.mock('../../../../src/main/services/office-runtime/runtime', () => ({
+  applyOfficeRuntimeEnv: vi.fn(),
+  ensureOfficeRuntimeShim: () => null,
+  getOfficeModulesDir: () => null,
+  getOfficeFontsDir: () => null,
+}))
+
 vi.mock('node:os', async importOriginal => ({
   ...await importOriginal<typeof import('node:os')>(), homedir: () => globalThis.__HALO_TEST_DIR__,
 }))
@@ -114,16 +121,17 @@ async function checkNoTool(host: Host, cliRoot = toolRoot): Promise<void> {
   expect(existsSync(join(cliRoot, 'tools', id))).toBe(false)
 }
 
-function setupSkillLibrary(trashItem: (path: string) => Promise<void> = async () => { throw new Error('Unexpected removal') }) {
-  const db = createDatabaseManager(join(root, 'database'))
+function setupSkillLibrary(trashItem: (path: string) => Promise<void> = async () => { throw new Error('Unexpected removal') },
+  isToolSkillCurrent?: Host['isToolSkillCurrent'], home = root) {
+  const db = createDatabaseManager(join(home, 'database'))
   const appDb = db.getAppDatabase()
   db.runMigrations(appDb, MIGRATION_NAMESPACE, migrations)
   const manager = createAppManagerService({
     store: new AppManagerStore(appDb), getSpacePath: () => null, getAppDataPath: () => null,
-    getGlobalAppDir: () => join(root, 'halo'), trashItem,
+    getGlobalAppDir: () => join(home, 'halo'), trashItem,
   })
   const library = createSkillLibrary({ context: spaceId => ({
-    manager, spaceId, haloDir: join(root, 'halo'), workDir: null, spaceDataPath: null, legacyGlobalRoots: [],
+    manager, spaceId, isToolSkillCurrent, haloDir: join(home, 'halo'), workDir: null, spaceDataPath: null, legacyGlobalRoots: [],
   }), trash: async () => { throw new Error('Unexpected removal') }, openFolder: () => undefined })
   return { db, manager, library }
 }
@@ -150,6 +158,10 @@ async function coldStart(config: 'preset' | 'empty' | 'unconfigured' = 'preset')
 }
 
 it('installs the offline CLI skill with its launcher when the store is prepared, and sessions add nothing to their environment', async () => {
+  const cliEnv = (env: Record<string, string | undefined>) => Object.fromEntries(
+    Object.entries(env).filter(([key]) => /HALO_CLI|CLI_TOOLS/.test(key)),
+  )
+  const inheritedCli = cliEnv(process.env)
   const { db, manager, library } = setupSkillLibrary()
   const { host, startup, start, registerAppBridge } = await coldStart()
   shipBundle(1, skillFiles('Cold-start guide description', 'Cold-start usage', { 'refs/notes.md': 'Bundled notes' }))
@@ -172,7 +184,8 @@ it('installs the offline CLI skill with its launcher when the store is prepared,
     expect(readFileSync(join(root, '.agents', 'skills', name, 'refs', 'notes.md'), 'utf8')).toBe('Bundled notes')
     expect(manager.listManagedToolSkillFolders()).toContain(join(root, '.agents', 'skills', name))
     expect(text).not.toMatch(/HALO_CLI_TOOLS_BIN|TOOLS\.md/)
-    expect(Object.keys(session.env).filter(key => /HALO_CLI|CLI_TOOLS/.test(key))).toEqual([])
+    expect(cliEnv(process.env)).toEqual(inheritedCli)
+    expect(cliEnv(session.env)).toEqual(inheritedCli)
     expect(String(session.env.PATH ?? '')).not.toContain(join(toolRoot, 'tools'))
     runLauncher()
   } finally {
@@ -262,6 +275,86 @@ async function pushSkills(host: Host, manager: ReturnType<typeof setupSkillLibra
   } finally { await sync.dispose() }
 }
 
+it.each(['disable', 'revoke', 'remove'] as const)('stops offering a skill before reconciliation and after failed trash: %s', async action => {
+  const { host, start, startup, registerAppBridge } = await coldStart('empty')
+  const trash = vi.fn(async () => { throw new Error('Trash unavailable') })
+  const { db, manager, library } = setupSkillLibrary(trash, host.isToolSkillCurrent)
+  registerAppBridge({ getAppManager: () => manager, onMcpAppsChange: () => () => {}, createHaloAppsMcpServer: () => null,
+    getEffectiveSkillCatalog: library.effectiveCatalog })
+  try {
+    const { archiveSha256 } = await host.previewUserPackage(sourceArchive)
+    const install = () => host.importUserPackage(sourceArchive, { archiveSha256, makeCurrent: true })
+    await install()
+    await pushSkills(host, manager)
+    const skill = await skillOf(host)
+    const file = join(root, '.agents', 'skills', skill.name, 'SKILL.md')
+    expect((await start()).catalog).toEqual([expect.objectContaining({ name: skill.name })])
+    await host.batchCurrentToolChanges(async () => {
+      if (action === 'remove') await host.removeCliTool(id)
+      else if (action === 'revoke') await host.applyCatalogRevocations({ [id]: true })
+      else await host.setCliToolDisabled(id, true)
+      expect(existsSync(file)).toBe(true)
+      expect((await start()).catalog).toEqual([])
+      expect(library.runtimeCopies('test-space')).toEqual([])
+    })
+    await pushSkills(host, manager)
+    expect(trash).toHaveBeenCalledOnce()
+    expect(existsSync(file)).toBe(false)
+    expect((await start()).catalog).toEqual([])
+    if (action === 'remove') {
+      await install()
+      expect(host.isToolSkillCurrent(id, skill.installId)).toBe(false)
+    } else if (action === 'revoke') await host.applyCatalogRevocations({ [id]: false })
+    else await host.setCliToolDisabled(id, false)
+    await pushSkills(host, manager)
+    expect((await start()).catalog).toEqual([expect.objectContaining({ name: skill.name })])
+  } finally { await startup.dispose(); db.closeAll() }
+})
+
+it('does not offer another installation’s new or reinstalled guide as a personal skill', async () => {
+  const a = setupSkillLibrary()
+  const b = setupSkillLibrary(async path => { renameSync(path, join(root, 'retired')) }, undefined, join(root, 'other'))
+  try {
+    const host = await boot()
+    await pushSkills(host, a.manager)
+    const skill = await skillOf(host)
+    expect.soft(b.library.effectiveCatalog('test-space')).toEqual([])
+    await b.manager.reconcileManagedToolSkill(skill)
+    await a.manager.removeManagedToolSkill(id)
+    expect(a.library.effectiveCatalog('test-space')).toEqual([])
+    await b.manager.removeManagedToolSkill(id)
+    const next = { ...skill, installId: 'second-install' }
+    const file = await b.manager.reconcileManagedToolSkill(next)
+    expect.soft(a.library.effectiveCatalog('test-space')).toEqual([])
+    await b.manager.reconcileManagedToolSkill(next)
+    expect.soft(a.library.list({ spaceId: null }).total).toBe(0)
+    expect(b.library.effectiveCatalog('test-space').map(entry => entry.name)).toEqual([skill.name])
+    writeFileSync(file!, `---\nname: ${skill.name}\ndescription: My instructions\n---\nMy notes`)
+    expect(a.library.effectiveCatalog('test-space').map(entry => entry.description)).toEqual(['My instructions'])
+  } finally { a.db.closeAll(); b.db.closeAll() }
+})
+
+it('does not rediscover a shared guide as personal after withdrawal, but keeps a manual replacement', async () => {
+  const a = setupSkillLibrary()
+  const b = setupSkillLibrary(async path => { renameSync(path, join(root, 'replaced')) }, undefined, join(root, 'other'))
+  try {
+    const host = await boot()
+    await pushSkills(host, a.manager)
+    const skill = await skillOf(host)
+    const file = await b.manager.reconcileManagedToolSkill(skill)
+    await a.manager.removeManagedToolSkill(id)
+    expect(a.manager.listManagedToolSkillIds()).toEqual([])
+    expect(a.library.effectiveCatalog('test-space')).toEqual([])
+    expect(b.library.effectiveCatalog('test-space')).toEqual([expect.objectContaining({ name: skill.name })])
+    await b.manager.reconcileManagedToolSkill({ ...skill, contentKey: 'updated', body: 'Updated guide' })
+    expect(a.library.effectiveCatalog('test-space')).toEqual([])
+    await b.manager.reconcileManagedToolSkill({ ...skill, contentKey: 'extra', attachments: [{ path: 'extra.md', bytes: Buffer.from('extra') }] })
+    expect(a.library.effectiveCatalog('test-space')).toEqual([])
+    writeFileSync(file!, `---\nname: ${skill.name}\ndescription: ${skill.description}\n---\nMy own notes`)
+    expect(a.library.effectiveCatalog('test-space')).toEqual([expect.objectContaining({ name: skill.name })])
+  } finally { a.db.closeAll(); b.db.closeAll() }
+})
+
 it('follows a newer bundle revision of the same version and preserves a customized skill file', async () => {
   const { db, manager, library } = setupSkillLibrary()
   shipBundle(1, skillFiles('First description', 'First usage'))
@@ -332,12 +425,13 @@ it.each([
   const text = `---\ndescription: ${description}\n---\nUse.\n`
   expect(Buffer.byteLength(text)).toBeLessThanOrEqual(64 * 1024)
   const pkg = writePackage(root, { ...packageSpec, extra: { 'guide/usage.md': text } })
+  const preview = await (await coldStart('empty')).host.previewUserPackage(pkg)
   const { db, manager, library } = setupSkillLibrary()
   shipBundle(1, { 'SKILL.md': text })
   const host = await boot()
   try {
     await pushSkills(host, manager)
-    const preview = await host.previewUserPackage(pkg)
+    await expect(host.previewUserPackage(pkg)).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
     const card = (await host.getCliToolsOverview()).tools[0]
     const catalog = library.effectiveCatalog('test-space')
     expect.soft(preview.skill.description === description).toBe(true)

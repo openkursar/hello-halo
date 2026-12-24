@@ -12,10 +12,13 @@
 import { useState } from 'react'
 import { AlertTriangle, Loader2, ShieldOff } from 'lucide-react'
 import { useTranslation } from '../../i18n'
+import { useCliToolActivity } from '../../hooks/useCliToolInstall'
+import { useCliToolsStore } from '../../stores/cli-tools.store'
+import { PreparationBadge } from './CliToolPreparation'
 import { Disclosure } from '../ui/Disclosure'
 import { CapabilityDialog } from './CapabilityDialog'
-import { authLabel, formatSize, sideEffectsLabel, skillSourceLabel, sourceLabel } from '../../services/cli-tools-labels'
-import type { CliExternalPick, CliPackagePreviewView } from '../../../shared/types/cli-tools'
+import { authLabel, formatSize, sideEffectsLabel, skillSourceLabel } from '../../services/cli-tools-labels'
+import { externalCliToolId, type CliExternalPick, type CliPackagePreviewView } from '../../../shared/types/cli-tools'
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -28,19 +31,21 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 
 export function CliImportDialog({ preview, signatureUnchecked = false, publisherKeys = false, onClose, onConfirm }: {
   preview: CliPackagePreviewView
-  /** Store tools reach this build, which checks no publisher signatures. */
+  /** Store packages are checked against the catalog only. */
   signatureUnchecked?: boolean
   /** The build ships its organization's publisher keys, so an imported package is one it did not sign. */
   publisherKeys?: boolean
   onClose: () => void
-  onConfirm: (makeCurrent: boolean) => Promise<boolean>
+  onConfirm: () => Promise<boolean>
 }) {
   const { t } = useTranslation()
-  const hasCurrent = !!preview.existing?.current
-  // An existing choice from another source is kept unless the user asks.
-  const [makeCurrent, setMakeCurrent] = useState(!hasCurrent)
+  const existing = preview.existing
+  const otherSource = existing && existing.currentSource !== 'user-import'
   const [working, setWorking] = useState(false)
-  const blocked = preview.sameVersion !== null
+  const { busy, step } = useCliToolActivity(preview.id)
+  const beginWrite = useCliToolsStore(state => state.beginWrite)
+  const endWrite = useCliToolsStore(state => state.endWrite)
+  const blocked = otherSource || preview.sameVersion !== null
 
   const sideEffects = sideEffectsLabel(t, preview.sideEffects) ?? t('Not declared')
   const auth = authLabel(t, preview.auth) ?? t('Not declared')
@@ -90,30 +95,28 @@ export function CliImportDialog({ preview, signatureUnchecked = false, publisher
           {signatureUnchecked && (
             <p className="flex items-start gap-2 text-xs text-muted-foreground" data-testid="cli-signature-note">
               <ShieldOff className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-              <span>{t('This build does not check publisher signatures. Tools from the store are checked against the store\'s own record only.')}</span>
+              <span>{t('This build checks store tools against the store record, not a publisher signature.')}</span>
             </p>
           )}
         </Disclosure>
 
-        {preview.sameVersion === 'identical' && <p className="text-xs text-muted-foreground">{t('This exact version is already installed.')}</p>}
-        {preview.sameVersion === 'conflict' && (
-          <p role="alert" className="text-xs text-halo-error">{t('This version is already installed with different content. Ask the publisher for a new version, or delete the installed one first.')}</p>
+        {otherSource ? (
+          <p role="alert" className="text-xs text-halo-error">{t('This package cannot replace a tool from another source.')}</p>
+        ) : preview.sameVersion === 'identical' ? (
+          <p className="text-xs text-muted-foreground">{t('This exact version is already installed.')}</p>
+        ) : preview.sameVersion === 'conflict' ? (
+          <p role="alert" className="text-xs text-halo-error">{t('This version is already installed with different content. Ask the publisher for a new version or remove the imported tool first.')}</p>
+        ) : existing?.current && (
+          <p className="text-xs text-halo-warning">{t('This package will replace the copy you imported (v{{version}}).', { version: existing.current })}</p>
         )}
-        {!blocked && hasCurrent && (
-          <div className="rounded-lg border border-border px-3 py-2 text-xs">
-            <p>{t('This tool already uses {{version}} ({{source}}). Importing keeps that choice unless you set this one as current.', {
-              version: preview.existing!.currentSource === 'external' ? t('Program on this computer') : preview.existing!.current,
-              source: preview.existing!.currentSource ? sourceLabel(t, preview.existing!.currentSource) : '',
-            })}</p>
-            <label className="mt-1.5 flex items-center gap-2">
-              <input type="checkbox" checked={makeCurrent} onChange={e => setMakeCurrent(e.target.checked)} />
-              {t('Set as current')}
-            </label>
-          </div>
-        )}
-        <div className="flex justify-end pt-1">
-          <button disabled={blocked || working}
-            onClick={async () => { setWorking(true); try { await onConfirm(makeCurrent) } finally { setWorking(false) } }}
+        <div className="flex items-center justify-end gap-2 pt-1">
+          {step && <PreparationBadge step={step} />}
+          <button disabled={blocked || busy || working}
+            onClick={async () => {
+              if (!beginWrite(preview.id, 'change')) return
+              setWorking(true)
+              try { await onConfirm() } finally { endWrite(preview.id); setWorking(false) }
+            }}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground disabled:opacity-50">
             {working && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{t('Trust and import')}
           </button>
@@ -139,17 +142,22 @@ export function CliExternalDialog({ pick, onClose, onSubmit }: {
   const [error, setError] = useState<string | null>(null)
   const [working, setWorking] = useState(false)
   const commandValid = COMMAND_PATTERN.test(command)
+  const toolId = externalCliToolId(command)
+  const { busy, step } = useCliToolActivity(toolId)
+  const beginWrite = useCliToolsStore(state => state.beginWrite)
+  const endWrite = useCliToolsStore(state => state.endWrite)
 
   return (
     <CapabilityDialog title={t('Add a program on this computer')} onClose={onClose}>
       <form className="space-y-3 p-4 text-sm" data-testid="cli-external-form"
         onSubmit={async e => {
           e.preventDefault()
-          if (!commandValid || !name.trim()) return
+          if (!commandValid || !name.trim() || working || !beginWrite(toolId, 'change')) return
           setWorking(true)
           try {
             setError(await onSubmit({ command, name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}) }))
           } finally {
+            endWrite(toolId)
             setWorking(false)
           }
         }}>
@@ -178,8 +186,9 @@ export function CliExternalDialog({ pick, onClose, onSubmit }: {
             className="mt-1 w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" />
         </label>
         {error && <p role="alert" className="text-xs text-halo-error">{error}</p>}
-        <div className="flex justify-end pt-1">
-          <button type="submit" disabled={!commandValid || !name.trim() || working}
+        <div className="flex items-center justify-end gap-2 pt-1">
+          {step && <PreparationBadge step={step} />}
+          <button type="submit" disabled={!commandValid || !name.trim() || busy || working}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground disabled:opacity-50">
             {working && <Loader2 className="h-3.5 w-3.5 animate-spin" />}{t('Add program')}
           </button>

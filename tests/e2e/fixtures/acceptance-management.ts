@@ -6,7 +6,7 @@ import type { HaloAPI } from '../../../src/preload'
 import type { InstalledApp } from '../../../src/shared/apps/app-types'
 import { cleanupTestConfigDir, createTestConfigDir, getAppEntryPath, launchElectronApp } from './electron'
 import { seedDigitalHumanChat, type SeededDigitalHumanChat } from './seed-digital-human-chat'
-import { navigateToApps, navigateToChat, navigateToWorkspaces, startNewDigitalHumanConversation, waitForHomePage } from './helpers'
+import { navigateToApps, navigateToChat, navigateToSettings, navigateToWorkspaces, startNewDigitalHumanConversation, waitForHomePage } from './helpers'
 import { closeManagementApp, trackManagementApp, type OwnedManagementApp } from './acceptance-management-process'
 
 export interface ManagedSpace {
@@ -190,6 +190,12 @@ export async function listManagedConversations(page: Page, spaceId = 'halo-temp'
   const result = await page.evaluate(spaceId => (window as unknown as { halo: HaloAPI }).halo.listConversations(spaceId), spaceId)
   expect(result.success).toBe(true)
   return result.data as Array<Omit<ManagedConversation, 'messages'>>
+}
+
+/** Leaving chat makes the list re-read conversations seeded through the API. */
+export async function refreshConversationList(page: Page): Promise<void> {
+  await navigateToSettings(page)
+  await navigateToChat(page)
 }
 
 export function conversationRow(page: Page, title: string): Locator {

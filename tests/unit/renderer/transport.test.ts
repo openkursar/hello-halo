@@ -102,6 +102,7 @@ describe('Git repository API routing', () => {
   const operations = [
     { method: 'gitDiscoverRepository', route: 'discover-repository', field: 'filePath' },
     { method: 'gitOpenRepository', route: 'open-repository', field: 'repoRoot' },
+    { method: 'gitRemoveRepository', route: 'remove-repository', field: 'repoRoot' },
   ] as const
 
   it.each(operations)('routes $method directly through the desktop bridge', async ({ method }) => {

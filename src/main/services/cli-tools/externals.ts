@@ -3,9 +3,10 @@
 import { createHash } from 'crypto'
 import { promises as fsp } from 'fs'
 import { isAbsolute } from 'path'
+import { externalCliToolId } from '../../../shared/types/cli-tools'
 import type { CliToolContext } from './context'
 import { CliToolError, isCliToolError } from './contract/errors'
-import { COMMAND_NAME_PATTERN, EXTERNAL_VERSION, type CliToolRecord, type CliToolState } from './state'
+import { assertToolOrigin, COMMAND_NAME_PATTERN, EXTERNAL_VERSION, type CliToolRecord, type CliToolState } from './state'
 
 export interface RegisterExternalOptions {
   path: string
@@ -59,10 +60,11 @@ export async function registerExternal(ctx: CliToolContext, options: RegisterExt
   const name = options.name.trim()
   if (!name || name.length > 128) throw new CliToolError('EXTERNAL_INVALID', 'display name is required (max 128)')
   const description = options.description?.trim().slice(0, 1024)
-  const id = options.toolId ?? `external.${options.command.replace(/[._]+/g, '-').replace(/^-+|-+$/g, '')}`
+  const id = options.toolId ?? externalCliToolId(options.command)
   if (!TOOL_ID_PATTERN.test(id) || id.length > 128) throw new CliToolError('EXTERNAL_INVALID', 'tool id is not valid')
-  const fp = await fingerprint(ctx, options.path, options.interpreter)
   const state = await ctx.readState()
+  assertToolOrigin(state.tools[id], 'external', EXTERNAL_VERSION)
+  const fp = await fingerprint(ctx, options.path, options.interpreter)
   if (options.toolId && !state.tools[id]) throw new CliToolError('NOT_FOUND', `${id} is not installed`)
   const tool: CliToolRecord = state.tools[id] ?? { current: null, revoked: false, versions: {} }
   if (tool.versions[EXTERNAL_VERSION]) {

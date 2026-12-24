@@ -584,5 +584,12 @@ export const migrations: Migration[] = [
     up(db) {
       db.exec('ALTER TABLE team_epochs ADD COLUMN task_ended_by TEXT')
     }
+  },
+  {
+    version: 29,
+    description: 'Track the roster reporting revision',
+    up(db) {
+      db.exec('ALTER TABLE teams ADD COLUMN roster_revision INTEGER NOT NULL DEFAULT 0')
+    }
   }
 ]

@@ -264,7 +264,7 @@ class AISourceManager {
   private readonly catalogSlots = new CatalogReadSlots()
   /** The failure last logged per API-key account, so a repeating one is logged once. */
   private modelListFailures = new Map<string, string>()
-  private savedCatalogSources: readonly AISource[]
+  private savedSources: AISourcesConfig
   private readonly accountGenerations = new Map<string, number>()
   private nextAccountGeneration = 0
   /** Keyed by source and model; see resolveRequestCredentials. */
@@ -287,8 +287,8 @@ class AISourceManager {
     }
 
     const aiSources = this.getAiSourcesConfig()
-    this.savedCatalogSources = aiSources.sources
-    onAiSourcesConfigChange(saved => this.updateCatalogAccounts(saved?.sources ?? []))
+    this.savedSources = aiSources
+    onAiSourcesConfigChange(saved => this.updateCatalogAccounts(saved ?? createEmptyAISourcesConfig()))
     this.syncBuiltinModels(aiSources)
 
     // Edits that bypass this manager (settings saved as a whole) still reach cached request credentials.
@@ -1702,10 +1702,15 @@ class AISourceManager {
     }
   }
 
-  private updateCatalogAccounts(sources: readonly AISource[]): void {
-    if (sources === this.savedCatalogSources) return
-    const previous = this.savedCatalogSources
-    this.savedCatalogSources = sources
+  getSavedSources(): Readonly<AISourcesConfig> {
+    return this.savedSources
+  }
+
+  private updateCatalogAccounts(config: AISourcesConfig): void {
+    const previous = this.savedSources.sources
+    this.savedSources = config
+    const { sources } = config
+    if (sources === previous) return
     const byId = new Map(previous.map(source => [source.id, source]))
     for (const source of sources) {
       const before = byId.get(source.id)
@@ -2149,6 +2154,10 @@ class AISourceManager {
 // ============================================================================
 
 let managerInstance: AISourceManager | null = null
+
+export function peekSavedSources(): Readonly<AISourcesConfig> | undefined {
+  return managerInstance?.getSavedSources()
+}
 
 export function getAISourceManager(): AISourceManager {
   if (!managerInstance) {

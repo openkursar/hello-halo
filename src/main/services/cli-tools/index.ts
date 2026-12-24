@@ -1,6 +1,6 @@
 /**
  * cli-tools — installed command-line tools, each with launchers at a fixed
- * path and a skill naming them, run on the bundled runtime. Public surface
+ * path and a skill naming them. Public surface
  * only; see DESIGN.md.
  */
 
@@ -21,16 +21,21 @@ export {
   reconfirmExternalProgram,
   registerExternalProgram,
   removeCliTool,
-  removeCliToolVersion,
   setCliToolCurrent,
   setCliToolDisabled,
   initCliTools,
   installCatalogBundle,
+  realignCatalogBundle,
   isCliToolSnapshotPrepared,
   isCliToolUsable,
+  isToolSkillCurrent,
   prepareCliTools,
+  prepareForCatalogInstall,
   getPreparedCurrentToolsRevision,
   onDidChangeCurrentTools,
+  onDidChangePreparation,
+  peekCliToolPreparation,
+  peekCliToolState,
   readCurrentToolSkills,
   readCliToolGuide,
   readCliToolState,

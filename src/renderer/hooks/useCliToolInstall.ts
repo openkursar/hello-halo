@@ -1,15 +1,8 @@
-/**
- * Installing or updating a command-line tool from the store, the same way in
- * the store tab and in the capability library: no confirmation (the earlier
- * version stays installed and can be chosen again), and the result belongs to
- * the row that was clicked.
- */
-
 import { useCallback, useState } from 'react'
 import { api } from '../api'
 import { useTranslation } from '../i18n'
 import { cliCatalogErrorText } from '../services/cli-tools-labels'
-import { sameDeviceCheck } from '../stores/cli-tools.store'
+import { sameDeviceCheck, useCliToolsStore } from '../stores/cli-tools.store'
 import type { CliCatalogTool } from '../../shared/store/store-types'
 
 export interface CliToolInstallResult {
@@ -18,20 +11,28 @@ export interface CliToolInstallResult {
   text: string
 }
 
-export function useCliToolInstall(onInstalled?: (tool: CliCatalogTool) => void) {
+export function useCliToolActivity(id: string) {
+  const write = useCliToolsStore(state => state.writes.get(id))
+  const step = useCliToolsStore(state => state.overview?.preparation?.pending[id] ?? state.catalogPreparation?.pending[id])
+  return { busy: !!write || !!step, step: step ?? (write === 'install' ? 'installing' as const : undefined) }
+}
+
+export function useCliToolInstall(id: string, onInstalled?: (tool: CliCatalogTool) => void) {
   const { t } = useTranslation()
-  const [busyId, setBusyId] = useState<string | null>(null)
+  const activity = useCliToolActivity(id)
+  const beginWrite = useCliToolsStore(state => state.beginWrite)
+  const endWrite = useCliToolsStore(state => state.endWrite)
   const [result, setResult] = useState<CliToolInstallResult | null>(null)
 
   const install = useCallback(async (tool: { id: string; name: string }, version: string): Promise<boolean> => {
-    setBusyId(tool.id)
+    if (!beginWrite(tool.id, 'install')) return false
     setResult(null)
     const sameDevice = sameDeviceCheck()
     try {
       const res = await api.storeInstallCliTool({ id: tool.id, version })
       if (!sameDevice()) return false
       if (res.success && res.data) {
-        setResult({ id: tool.id, ok: true, text: t('{{name}} {{version}} installed.', { name: tool.name, version }) })
+        setResult({ id: tool.id, ok: true, text: t('{{name}} installed.', { name: tool.name }) })
         onInstalled?.(res.data)
         return true
       }
@@ -40,10 +41,10 @@ export function useCliToolInstall(onInstalled?: (tool: CliCatalogTool) => void) 
       console.warn('[CliToolInstall] Install request failed', error)
       if (sameDevice()) setResult({ id: tool.id, ok: false, text: cliCatalogErrorText(t, 'UNEXPECTED') })
     } finally {
-      setBusyId(null)
+      endWrite(tool.id)
     }
     return false
-  }, [onInstalled, t])
+  }, [beginWrite, endWrite, onInstalled, t])
 
-  return { busyId, result, install }
+  return { ...activity, result: result?.id === id ? result : null, install }
 }

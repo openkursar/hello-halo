@@ -67,9 +67,13 @@ describe('perf telemetry contract', () => {
     }
   })
 
-  it('perf.* is routed to the Telemetry provider only', () => {
+  it('performance uses the diagnostic entry instead of product routing', () => {
     const service = readSource('src/main/services/analytics/analytics.service.ts')
-    expect(service).toMatch(/providersForEvent\(eventName, this\.providers\)/)
-    expect(service).toContain("const PERF_PROVIDER_NAME = 'Telemetry'")
+    expect(service).toContain('trackDiagnostic')
+    expect(service).toContain('DIAGNOSTIC_EVENT_PREFIX')
+    expect(service).not.toContain('providersForEvent')
+    const perf = readSource('src/main/services/perf/perf-reporting.ts')
+    expect(perf).toContain('analytics.trackDiagnostic')
+    expect(perf).not.toMatch(/analytics\.track\('perf\./)
   })
 })

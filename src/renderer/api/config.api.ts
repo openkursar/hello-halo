@@ -156,6 +156,11 @@ export const configApi = {
     return reportIfNotSaved(await httpRequest('POST', '/api/ai-sources/sources', source as Record<string, unknown>))
   },
 
+  changeImageSettings: async (change: import('../../shared/image-sources').ImageSettingsChange): Promise<ApiResponse> => {
+    if (isElectron()) return reportIfNotSaved(await window.halo.changeImageSettings(change))
+    return reportIfNotSaved(await httpRequest('POST', '/api/ai-sources/image-settings', change))
+  },
+
   aiSourcesUpdateSource: async (sourceId: string, updates: unknown): Promise<ApiResponse> => {
     if (isElectron()) {
       return reportIfNotSaved(await window.halo.aiSourcesUpdateSource(sourceId, updates))

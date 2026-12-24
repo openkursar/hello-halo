@@ -282,6 +282,19 @@ describe('app-chat sink turn ownership', () => {
     expect(pushToChat).toHaveBeenCalledWith('room-1', 'background task finished', 'group')
   })
 
+  it('records whether the settling turn asked the user', async () => {
+    const sink = makeSink()
+    const round = sink.beginRound({})
+
+    sink.onTurnStart()
+    sink.noteAskedUser()
+    feedText(sink, 'Which option?')
+    sink.onTurnComplete(makeResult())
+
+    await expect(round.done).resolves.toBeUndefined()
+    expect(round.askedUser).toBe(true)
+  })
+
   it('settles a thinking-only round from result.finalContent when no text block was streamed', async () => {
     const sink = makeSink()
     const onReply = vi.fn()
@@ -430,6 +443,29 @@ describe('app-chat sink turn ownership', () => {
     sink.onTurnComplete(makeResult({ wasAborted: true, stopReason, hasMeaningfulContent: false,
       hasErrorThought: true, errorThought: { type: 'error', content: reason } }))
     await expect(round.done).rejects.toThrow(reason)
+    expect(onReply).not.toHaveBeenCalled()
+  })
+
+  it('closes an unanswered inbound message once even when another message joined the turn', async () => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const round = sink.beginRound({ onReply, replyOnEmpty: true })
+    sink.onTurnStart()
+    const joined = sink.observeLiveTurn({ onReply, replyOnEmpty: true })
+    feedThinkingOnly(sink)
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false }))
+    await Promise.all([round.done, joined.done])
+    expect(onReply.mock.calls).toEqual([['']])
+  })
+
+  it.each(['asked', 'stopped', 'quiet', 'no recipient'])('does not manufacture an empty reply when the turn was %s', async mode => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const round = sink.beginRound({ onReply, replyOnEmpty: mode !== 'no recipient' })
+    sink.onTurnStart()
+    if (mode === 'asked') sink.noteAskedUser()
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, wasAborted: mode === 'stopped', endedQuietly: mode === 'quiet' }))
+    await round.done
     expect(onReply).not.toHaveBeenCalled()
   })
 

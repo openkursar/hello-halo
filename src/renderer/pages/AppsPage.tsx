@@ -91,7 +91,8 @@ export function AppsPage() {
   useEffect(() => { if (currentTab !== 'my-skills') setSelectedSkill(null) }, [currentTab])
   const [selectedCliTool, setSelectedCliTool] = useState<string | null>(null)
   // A tool removed while its detail is open (here or elsewhere) takes the page back to the wall.
-  const cliToolGone = useCliToolsStore(state => selectedCliTool !== null && !!state.overview && !state.overview.tools.some(tool => tool.id === selectedCliTool))
+  const cliToolGone = useCliToolsStore(state => selectedCliTool !== null && !!state.overview
+    && !state.overview.preparation?.pending[selectedCliTool] && !state.overview.tools.some(tool => tool.id === selectedCliTool))
   useEffect(() => { if (currentTab !== 'my-cli' || cliToolGone) setSelectedCliTool(null) }, [currentTab, cliToolGone])
 
   /** Maps the current tab to the AppType filter used for visibility */

@@ -12,7 +12,7 @@ import { read, type RepoContext } from './context'
 import { GitError } from './errors'
 import { isNestedRepositoryEntry, markGenerated, measureUntracked, untrackedFile } from './files'
 import { parsePorcelainV2, parseRawAndNumstat, stateFromLetter, type NumstatEntry } from './parse'
-import { rememberRepository, repositoryFromBranch, requireRepository } from './repositories'
+import { rememberRepository, repositoryFromBranch, requireSelectedRepository } from './repositories'
 
 /**
  * `--ignore-submodules=dirty`: a submodule counts as changed when its commit
@@ -110,7 +110,7 @@ export async function getWorkingTreeStatus(spaceId: string, repoRoot: string, re
   if (typeof remember !== 'boolean') throw new GitError('GIT_INVALID_ARGUMENT', 'Repository remembering requires a boolean')
   const dataPath = remember ? getSpace(spaceId)?.path : undefined
   const workingDir = remember ? getSpaceDir(spaceId) : undefined
-  const ctx = await requireRepository(spaceId, repoRoot, true)
+  const ctx = await requireSelectedRepository(spaceId, repoRoot)
   const status = await readWorkingTreeStatus(ctx)
   if (!remember) return status
   if (!workingDir || resolve(workingDir) !== ctx.spaceDir || getSpaceDir(spaceId) !== workingDir || getSpace(spaceId)?.path !== dataPath) {

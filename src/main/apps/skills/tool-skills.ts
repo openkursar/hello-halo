@@ -117,16 +117,21 @@ export function subscribeToolSkillSync(deps: ToolSkillSyncDeps) {
     if (removed.length || changed.length) {
       // A crash between a file change and the new stamp must invalidate the old fast path.
       await writeStamp(deps.stampPath, 'pending\n')
+      const failures: Error[] = []
       for (const toolId of removed) {
         if (disposed) return
-        await deps.remove(toolId)
+        try { await deps.remove(toolId) }
+        catch (cause) { failures.push(new Error(`Cannot withdraw skill for ${toolId}`, { cause })) }
       }
       for (const skill of changed) {
         if (disposed) return
-        const description = await skill.describe()
-        if (disposed) return
-        await deps.upsert(description)
+        try {
+          const description = await skill.describe()
+          if (disposed) return
+          await deps.upsert(description)
+        } catch (cause) { failures.push(new Error(`Cannot install skill for ${skill.toolId}`, { cause })) }
       }
+      if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('; '))
     }
     if (disposed) return
     const body = JSON.stringify(next)

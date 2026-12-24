@@ -18,6 +18,33 @@ fn matches(name: &str, pattern: &Value) -> bool {
             .is_some_and(|prefix| name.starts_with(prefix))
 }
 
+fn matching_groups<'a>(
+    groups: &'a Value,
+    tool_name: Option<&'a str>,
+) -> impl Iterator<Item = &'a Value> {
+    groups
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(move |group| tool_name.is_none_or(|name| matches(name, &group["matcher"])))
+}
+
+pub(crate) fn has_output_hook(options: &Value, name: &str) -> bool {
+    matching_groups(&options["hooks"]["PostToolUse"], Some(name))
+        .any(|group| group["hooks"].as_array().is_some_and(|hooks| !hooks.is_empty()))
+}
+
+pub(super) fn has_tool_hooks(options: &Value, tool_name: Option<&str>) -> bool {
+    let hooks = &options["hooks"];
+    if !hooks.is_object() {
+        return !hooks.is_null();
+    }
+    ["PreToolUse", "PostToolUse", "PostToolUseFailure"]
+        .into_iter()
+        .filter_map(|event| hooks.get(event))
+        .any(|groups| !groups.is_array() || matching_groups(groups, tool_name).next().is_some())
+}
+
 fn output_field<'a>(output: &'a Value, event: &str, name: &str) -> &'a Value {
     let envelope = &output["hookSpecificOutput"];
     if envelope["hookEventName"] == event
@@ -164,18 +191,13 @@ pub async fn run_protocol(
         references: Vec::new(),
         pre: PreResult::default(),
     };
-    let Some(matchers) = options["hooks"][event]
-        .as_array()
-        .filter(|matchers| !matchers.is_empty())
-    else {
+    let mut matchers = matching_groups(&options["hooks"][event], tool_name).peekable();
+    if matchers.peek().is_none() {
         return run;
-    };
+    }
     let chain = uuid::Uuid::new_v4().to_string();
     let mut reference: Option<String> = None;
     for matcher in matchers {
-        if tool_name.is_some_and(|name| !matches(name, &matcher["matcher"])) {
-            continue;
-        }
         let timeout = crate::js::number(&matcher["timeout"])
             .filter(|_| truthy(&matcher["timeout"]))
             .map(|seconds| seconds * 1000.0)
@@ -368,6 +390,7 @@ pub async fn pre_tool_with_harness(
 
 #[derive(Default)]
 pub struct PostResult {
+    pub(super) hook_failed: bool,
     pub output: Option<Value>,
     pub context: Option<String>,
     pub output_index: Option<usize>,
@@ -499,6 +522,7 @@ pub fn merge_post(outputs: &[Value]) -> PostResult {
     let mut result = PostResult::default();
     for (index, out) in outputs.iter().enumerate() {
         if out.get("hookError").is_some() {
+            result.hook_failed = true;
             continue;
         }
         append_context(

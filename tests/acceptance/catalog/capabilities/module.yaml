@@ -16,7 +16,13 @@ paths:
   - src/main/apps/manager/skill-sync.ts
   - src/main/apps/skill-discovery.ts
   - src/main/services/skills/**
-  - src/shared/types/skills.ts
+  - src/main/services/cli-tools/**
+  - src/main/ipc/cli-tools.ts
+  - src/shared/rpc/contracts/cli-tools.contract.ts
+  - src/renderer/components/apps/CliTool*.tsx
+  - src/renderer/hooks/useCliTool*.ts*
+  - src/renderer/stores/cli-tools.store.ts
+  - src/shared/types/cli-tools.ts
   - src/shared/rpc/contracts/skills.contract.ts
   - src/main/ipc/skills.ts
   - src/main/http/routes/skills*

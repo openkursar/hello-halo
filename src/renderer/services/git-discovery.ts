@@ -8,6 +8,8 @@ const RETRY_AFTER_MS = 60_000
 
 interface Probe {
   spaceId: string
+  root?: string
+  ignoredRoots?: Set<string>
   expiresAt: number
   pending: Promise<void> | null
 }
@@ -74,6 +76,11 @@ export class GitDiscovery {
         console.warn('[GitDiscovery] Opened-file repository could not be discovered:', response.code, response.error)
       } else if (response.data && this.probes.get(key) === probe) {
         const { repository, remembered, recordError } = response.data
+        if (probe.ignoredRoots?.has(repository.root)) {
+          this.probes.delete(key)
+          return
+        }
+        probe.root = repository.root
         this.reportRecordFailure(spaceId, repository.root, recordError)
         const entry: GitRepositoryEntry = { ...repository, remembered }
         for (const listener of this.listeners.get(spaceId) ?? []) listener(entry)
@@ -84,7 +91,18 @@ export class GitDiscovery {
       this.pendingCount--
       probe.expiresAt = Date.now() + RETRY_AFTER_MS
       probe.pending = null
+      probe.ignoredRoots = undefined
     })
+  }
+
+  /** In-flight probes do not know their repository until the host responds. */
+  forgetRepository(spaceId: string, root: string): void {
+    for (const [key, probe] of this.probes) {
+      if (probe.spaceId !== spaceId) continue
+      if (probe.root === root) this.probes.delete(key)
+      else if (probe.pending) (probe.ignoredRoots ??= new Set()).add(root)
+    }
+    this.recordFailures.delete(JSON.stringify([spaceId, root]))
   }
 
   forget(spaceId?: string): void {

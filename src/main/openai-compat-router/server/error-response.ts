@@ -69,7 +69,10 @@ export function getUpstreamError(status: number, errorText: string, apiKey = '',
   const raw = parseGatewayError(errorText)
   const quotaExhausted = isQuotaExhausted(status, raw.type, raw.code, raw.envelopeType, raw.envelopeCode, raw.reason)
   const error = formatGatewayError(raw, secretOf(apiKey), options)
-  return { ...error, type: error.type ?? STATUS_ERROR_MAP[status] ?? 'api_error', message: error.message ?? `HTTP ${status}`, quotaExhausted }
+  // Conversion otherwise loses a structured context refusal behind a generic HTTP 413.
+  const contextCode = status === 413 && [raw.code, raw.envelopeCode, raw.envelopeType].find(value =>
+    value === 'context_length_exceeded' || value === 'context_window_exceeded' || value === 'prompt_too_long')
+  return { ...error, type: contextCode || error.type || STATUS_ERROR_MAP[status] || 'api_error', message: error.message ?? `HTTP ${status}`, quotaExhausted }
 }
 
 /**
@@ -78,6 +81,8 @@ export function getUpstreamError(status: number, errorText: string, apiKey = '',
  * status, so a 429 stays a 429 instead of collapsing into a generic 500.
  */
 function resolveStatus(errorType: string, upstreamStatus: number | undefined): number {
+  // A generic invalid_request_error must not hide a transport rejection.
+  if (upstreamStatus === 413) return 413
   const mapped = ERROR_STATUS_MAP[errorType]
   if (mapped) return mapped
   if (upstreamStatus !== undefined && upstreamStatus >= 400 && upstreamStatus < 600) return upstreamStatus

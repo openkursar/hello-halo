@@ -165,6 +165,37 @@ pub(super) fn command_timeout(input: &Value) -> u64 {
     })
     .clamp(0., 600000.) as u64
 }
+pub(super) fn background_receipt(
+    harness: &ResolvedHarness,
+    warning: &str,
+    id: &str,
+    path: Option<&str>,
+    timeout: Option<u64>,
+    budget: usize,
+    managed: bool,
+) -> String {
+    let deadline = timeout
+        .map(|value| harness.render(TextId::ToolsShellDeadline, &[("timeout", &value.to_string())]))
+        .unwrap_or_else(|| harness.text(TextId::ToolsShellNoDeadline).into());
+    let base = [("warning", warning), ("id", id), ("deadline", deadline.as_str())];
+    let Some(path) = path else {
+        return harness.render(TextId::ToolsShellBackgroundNoFile, &base);
+    };
+    let fields = [("warning", warning), ("id", id), ("path", path), ("deadline", deadline.as_str())];
+    let started = TextId::ToolsShellBackgroundStarted;
+    if managed || harness.has_override(started) {
+        let message = harness.render(started, &fields);
+        if harness.has_override(started) || crate::js::utf16_len(&message) <= budget {
+            return message;
+        }
+    }
+    let receipt = harness.render(TextId::ToolsShellBackgroundReceipt, &fields);
+    if crate::js::utf16_len(&receipt) > budget && !harness.has_override(TextId::ToolsShellBackgroundReceipt) {
+        return harness.render(TextId::ToolsShellBackgroundPathOmitted, &base);
+    }
+    receipt
+}
+
 fn shell_path(env: &Value) -> Result<String, Error> {
     let lookup = |name: &str| env[name].as_str().map(str::to_owned);
     let supported = |s: &str| s.contains("bash") || s.contains("zsh");
@@ -1389,6 +1420,43 @@ mod encoding_tests {
         let output = shell.task("TaskOutput", &json!({"task_id": id, "block": block}), ctx).await;
         assert_eq!(output["isError"], false, "{}", output["content"]);
         serde_json::from_str(output["content"].as_str().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn live_input_wakes_waiters_without_stopping_the_background_task() {
+        let (directory, shell, ctx) = fixture();
+        let command = "printf started; while [ ! -f release ]; do sleep 0.02; done; printf done";
+        let launch = shell.execute(&json!({"command":command,"run_in_background":true,"timeout":20000}), ctx.clone()).await;
+        let id = &launch["metadata"]["task_id"];
+        wait_for_raw(launch["metadata"]["output_file"].as_str().unwrap(), b"started").await;
+        let input = json!({"task_id":id,"timeout":10000});
+        let (sender, signal) = tokio::sync::watch::channel(false);
+        let wait = || shell.task_with_input("TaskOutput", &input, &ctx, Some(&signal));
+        let mut first = Box::pin(wait());
+        assert!(futures::poll!(&mut first).is_pending());
+        sender.send_replace(true);
+        let (during, before) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(first, wait())
+        }).await.unwrap();
+        for result in [during, before] {
+            let value: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+            assert_eq!(value["retrieval_status"], "not_ready");
+            assert_eq!(value["task"]["status"], "running");
+            assert_eq!(value["task"]["task_id"], *id);
+        }
+        sender.send_replace(false);
+        let mut resumed = Box::pin(wait());
+        assert!(futures::poll!(&mut resumed).is_pending());
+        tokio::fs::write(directory.path().join("release"), "").await.unwrap();
+        let done = task_output(&shell, &ctx, id, true).await;
+        sender.send_replace(true);
+        let result = resumed.await;
+        let simultaneous: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+        assert_eq!(simultaneous, done);
+        assert_eq!(done["retrieval_status"], "success");
+        assert_eq!(done["task"]["result"], "starteddone");
+        assert!(*signal.borrow());
+        shell.close().await;
     }
 
     #[tokio::test]
@@ -2866,6 +2934,11 @@ impl ShellTools {
         }
     }
 
+    pub(super) async fn working_directory(&self, fallback: &str) -> PathBuf {
+        let state = self.state.lock().await;
+        PathBuf::from(if state.cwd.is_empty() { fallback } else { &state.cwd })
+    }
+
     pub async fn execute(&self, input: &Value, ctx: ToolContext) -> Value {
         self.execute_with_environment(
             input,
@@ -2896,7 +2969,7 @@ impl ShellTools {
                 }
                 json!({"cwd":state.cwd,"envVars":state.env.iter().map(|(name,value)| json!([name,value])).collect::<Vec<_>>()})
             };
-            return super::shell_external::start(command, state, input, &ctx, bridge).await;
+            return super::shell_external::start(command, state, input, &ctx, bridge, self.result_budget).await;
         }
         self.execute_with_environment(
             input,
@@ -3432,35 +3505,27 @@ impl ShellTools {
                 return result;
             }
         }
+        let warning = cwd_warning
+            .map(|warning| format!("{}\n", warning.render(&harness)))
+            .unwrap_or_default();
         success(
-            harness.render(
-                TextId::ToolsShellBackgroundStarted,
-                &[
-                    (
-                        "warning",
-                        &cwd_warning
-                            .map(|warning| format!("{}\n", warning.render(&harness)))
-                            .unwrap_or_default(),
-                    ),
-                    ("id", &id),
-                    ("path", &path.to_string_lossy()),
-                    (
-                        "deadline",
-                        &timeout
-                            .map(|ms| {
-                                harness.render(
-                                    TextId::ToolsShellDeadline,
-                                    &[("timeout", &ms.to_string())],
-                                )
-                            })
-                            .unwrap_or_else(|| harness.text(TextId::ToolsShellNoDeadline).into()),
-                    ),
-                ],
+            background_receipt(
+                &harness, &warning, &id, Some(&path.to_string_lossy()), timeout, self.result_budget, true,
             ),
             Some(json!({"task_id":id,"output_file":path})),
         )
     }
-    pub async fn task(&self, name: &str, input: &Value, ctx: &ToolContext) -> Value {
+    #[cfg(test)]
+    async fn task(&self, name: &str, input: &Value, ctx: &ToolContext) -> Value {
+        self.task_with_input(name, input, ctx, None).await
+    }
+    pub(super) async fn task_with_input(
+        &self,
+        name: &str,
+        input: &Value,
+        ctx: &ToolContext,
+        live_input: Option<&tokio::sync::watch::Receiver<bool>>,
+    ) -> Value {
         let harness = &ctx.harness;
         let Some(id) = input["task_id"].as_str().filter(|s| !s.is_empty()) else {
             return failure(harness.text(TextId::ToolsShellMissingTaskId));
@@ -3497,7 +3562,21 @@ impl ShellTools {
                 .as_f64()
                 .unwrap_or(30000.)
                 .clamp(0., 600000.) as u64;
-            tokio::select! {_=notified=>{},_=tokio::time::sleep(Duration::from_millis(timeout))=>{},_=ctx.cancellation.cancelled()=>return failure(harness.render(TextId::ToolsShellWaitCancelled, &[("id", id)]))}
+            let input_ready = async {
+                if let Some(mut pending) = live_input.cloned() {
+                    if pending.wait_for(|ready| *ready).await.is_ok() {
+                        return;
+                    }
+                }
+                std::future::pending::<()>().await
+            };
+            tokio::select! {
+                biased;
+                _ = ctx.cancellation.cancelled() => return failure(harness.render(TextId::ToolsShellWaitCancelled, &[("id", id)])),
+                _ = notified => {},
+                _ = input_ready => {},
+                _ = tokio::time::sleep(Duration::from_millis(timeout)) => {},
+            }
         }
         let mut value = task
             .value

@@ -218,7 +218,7 @@ describe.each(wires)('$name truncated tool calls', wire => {
       await textReady
       expect(toolCallsAtStop(parseEvents(chunks.join('')))).toEqual([{ name: 'Read', input: { file_path: 'a.ts' } }])
       expect(chunks.join('')).not.toContain('event: message_stop')
-      send(wire.events([], 'normal'))
+      send(wire.events([], 'normal').filter(event => (event as { type?: string }).type !== 'message_start'))
     } finally {
       controller.close()
       await processing
@@ -252,7 +252,7 @@ describe.each(wires)('$name truncated tool calls', wire => {
     const result = await convertEvents(wire, [
       ...wire.events([{ name: 'Bash', args: '{"command":"echo truncated' }], 'missing'),
       ...textEvents(wire, 'Later text'),
-      ...wire.events([], finish)
+      ...wire.events([], finish).filter(event => (event as { type?: string }).type !== 'message_start')
     ])
     await expect(result.final).rejects.toThrow(/incomplete tool arguments/)
     expect(result.acceptedTools).toEqual([])
@@ -291,22 +291,26 @@ describe.each(wires)('$name truncated tool calls', wire => {
     expect(result.acceptedTools).toEqual([])
   })
 
-  it('logs a late stream failure once without rejecting a completed response', async () => {
+  it('only observes a late reset on a stream still waiting for optional usage', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const result = await convert(wire, [{ name: 'Read', args: '{"file_path":"a.ts"}' }], 'normal', true)
     await result.final
-    expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn.mock.calls[0][0]).toContain('Stream failed after completion')
-    expect(warn.mock.calls[0][0]).toContain('code=ECONNRESET')
+    expect(result.acceptedTools).toEqual(['Read'])
+    if (wire.name === 'Chat Completions') {
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(warn.mock.calls[0][0]).toContain('Stream failed after completion')
+      expect(warn.mock.calls[0][0]).toContain('code=ECONNRESET')
+    } else expect(warn).not.toHaveBeenCalled()
   })
 
-  it('combines a late stream failure with the tool rejection in one warning', async () => {
+  it('reports the tool rejection once even if the connection later resets', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const result = await convert(wire, [{ name: 'Bash', args: '{"command":"echo private-input' }], 'limit', true)
     await expect(result.final).rejects.toThrow(/incomplete tool arguments/)
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn.mock.calls[0][0]).toContain('reason=truncated_tool')
-    expect(warn.mock.calls[0][0]).toContain('code=ECONNRESET')
+    if (wire.name === 'Chat Completions') expect(warn.mock.calls[0][0]).toContain('code=ECONNRESET')
+    else expect(warn.mock.calls[0][0]).not.toContain('code=ECONNRESET')
     expect(warn.mock.calls[0][0]).not.toContain('private-input')
   })
 
@@ -473,6 +477,20 @@ describe('truncated response forwarding', () => {
       { type: `response.${status}`, response: { status } }
     ]), sink, 'test'))
     expect(result).toHaveProperty('error')
+  })
+
+  it('stops a converted Codex call when an argument event cannot be decoded', () => {
+    const chunks: string[] = []
+    const response = { write: (chunk: unknown) => { chunks.push(String(chunk)); return true }, end() {} }
+    const bridge = createCodexStreamBridgeForTest(response as unknown as ExpressResponse, 'test')
+    bridge.write('event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"Read","id":"t"}}\n\n')
+    bridge.write('event: content_block_delta\ndata: {"type":"content_block_delta",\n\n')
+    bridge.write('event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n')
+    bridge.write('event: message_stop\ndata: {"type":"message_stop"}\n\n')
+    bridge.end()
+    const body = chunks.join('')
+    expect(body.match(/event: response.failed/g)).toHaveLength(1)
+    expect(body).not.toMatch(/event: response\.(output_item.done|completed)/)
   })
 
   it('preserves a truncation error through the Codex stream bridge', async () => {

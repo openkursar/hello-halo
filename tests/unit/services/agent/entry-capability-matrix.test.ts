@@ -24,13 +24,22 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vites
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import type { EngineId } from '../../../../src/shared/types/engine'
 
 const authority = vi.hoisted(() => ({ current: null as ReturnType<typeof import('../../apps/runtime/fixtures/participant-service').createScopedParticipantService> | null }))
+vi.mock('../../../../src/main/services/office-runtime/runtime', () => ({
+  applyOfficeRuntimeEnv: vi.fn(),
+  ensureOfficeRuntimeShim: () => null,
+  getOfficeModulesDir: () => null,
+  getOfficeFontsDir: () => null,
+}))
+
 vi.mock('../../../../src/main/apps/team', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../../src/main/apps/team')>()
   const { createScopedParticipantService } = await import('../../apps/runtime/fixtures/participant-service')
   authority.current = createScopedParticipantService()
-  return { ...actual, getTeamService: () => ({ participants: authority.current!.service, getCollabForConversation: () => null, getCollaborationScope: () => null }) }
+  return {
+  ...actual, reportingTeamName: () => undefined, getTeamService: () => ({ participants: authority.current!.service, getCollabForConversation: () => null, getCollaborationScope: () => null }) }
 })
 
 // ============================================
@@ -44,14 +53,14 @@ const state = vi.hoisted(() => ({
   ccConfigDir: '',
   /** Options the session layer received, most recent last. */
   sessions: [] as Array<Record<string, any>>,
-  engineId: 'anthropic',
+  engineId: 'anthropic' as EngineId,
   /** The model the user selected, as the captured credential carries it. */
   selectedModel: 'test-model',
   engine: { features: { permissionRules: true, hooks: true } } as unknown,
   teamContext: null as unknown,
   memoryEnabled: true,
   sent: [] as string[],
-  disabledMcpTools: null as Record<string, string[]> | null,
+  disabledMcpTools: null as { exact: Record<string, string[]>; legacy: Record<string, string[]> } | null,
   onReported: undefined as (() => void) | undefined,
   appDisabledTools: undefined as string[] | undefined,
 }))
@@ -71,6 +80,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
 }))
 
 vi.mock('../../../../src/main/foundation/config.service', () => ({
+  isProjectMcpEnabled: () => false,
   getConfig: () => state.config,
   saveConfig: vi.fn(),
   getHaloDir: () => '/tmp/halo-matrix',
@@ -122,6 +132,7 @@ vi.mock('../../../../src/main/services/agent/sdk-config', async (importOriginal)
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
   getSessionEngineId: () => undefined, isSessionBusy: () => false,
   v2Sessions: new Map(),
+  hasDispatchedTurn: () => false,
   closeV2Session: vi.fn(),
   getConsumerHandle: () => null,
   getRunningConsumerIds: () => [],
@@ -136,8 +147,11 @@ vi.mock('../../../../src/main/services/agent/session-manager', () => ({
     // What the real session manager does at creation.
     if (buildMcpServers) {
       const record = buildMcpServers()
-      if (record && Object.keys(record).length > 0) sdkOptions.mcpServers = record
-      else delete sdkOptions.mcpServers
+      if (record && Object.keys(record).length > 0) {
+        sdkOptions.mcpServers = record
+        const { applyMcpToolChoices } = await import('../../../../src/main/services/agent/sdk-config')
+        applyMcpToolChoices(sdkOptions, state.engineId, _spaceId)
+      } else delete sdkOptions.mcpServers
     }
     state.sessions.push(sdkOptions)
     const session = { send: vi.fn((message: string) => state.sent.push(message)), setMaxThinkingTokens: vi.fn(), close: vi.fn() }
@@ -218,6 +232,10 @@ vi.mock('../../../../src/main/services/web-search', () => ({
 vi.mock('../../../../src/main/services/official-docs-mcp', () => ({
   createOfficialDocsSession: () => ({ server: { _isMcpServer: true, name: 'halo-docs' }, guideConsulted: () => false }),
 }))
+const imageSource = vi.hoisted(() => vi.fn<[], { id: string } | undefined>())
+vi.mock('../../../../src/main/services/ai-sources', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../src/main/services/ai-sources')>(), getImageSource: imageSource,
+}))
 vi.mock('../../../../src/main/services/ocr', () => ({
   createOcrMcpServer: () => ({ _isMcpServer: true, name: 'ocr' }),
 }))
@@ -267,6 +285,7 @@ vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
   analytics: { track: vi.fn(async () => {}), trackErrorSurface: vi.fn() },
 }))
 vi.mock('../../../../src/main/services/conversation.service', () => ({
+  onConversationDeleted: vi.fn(),
   addMessage: vi.fn((_s: string, _c: string, msg: Record<string, unknown>) => ({ id: 'msg-1', timestamp: 't', ...msg })),
   updateMessageById: vi.fn(),
   getConversation: vi.fn(() => ({ id: 'conv-1', sessionId: undefined, messages: [] })),
@@ -363,6 +382,7 @@ vi.mock('../../../../src/main/apps/runtime/app-chat-sink', () => ({
 }))
 
 vi.mock('../../../../src/main/apps/runtime/team', async (importOriginal) => ({
+  reportingTeamName: () => undefined,
   ...(await importOriginal<Record<string, unknown>>()),
   getActiveTeamRuntime: () => ({
     buildPromptContext: () => state.teamContext,
@@ -399,7 +419,7 @@ const { app, environment } = vi.hoisted(() => {
       system_prompt: 'You test things.',
       config_schema: [],
       permissions: [],
-      requires: { mcps: [] },
+      requires: { mcps: [] as Array<{ id: string; enabled?: boolean }> },
     },
   }
   return {
@@ -466,6 +486,7 @@ import { setImPermissionContext, clearImPermissionContext } from '../../../../sr
 import { buildImSessionKey, buildTeamSessionKey } from '../../../../src/shared/apps/im-keys'
 import { createSession } from '../../../../src/main/services/agent/resolved-sdk'
 import { usesOnDemandToolLoading } from '../../../../src/main/services/agent/tool-discovery'
+import { getDbMcpServers, getMcpServersForRequires } from '../../../../src/main/services/agent/helpers'
 import { DEFAULT_DISABLED_TOOLS } from '../../../../src/shared/constants/disabled-tools'
 import { generatePromptInstructions, MEMORY_FILE_FORMAT, TOPIC_FILE_FORMAT } from '../../../../src/main/platform/memory'
 import { describeSelfInstance, formatInstanceTag } from '../../../../src/main/apps/runtime/live-instances'
@@ -477,6 +498,7 @@ import { describeSelfInstance, formatInstanceTag } from '../../../../src/main/ap
 interface Observed {
   /** Every in-process/external MCP server the session was started with. */
   servers: string[]
+  imageServer: unknown
   maxTurns: number
   disallowedTools: string[]
   systemPrompt: string
@@ -489,6 +511,7 @@ function observe(options: Record<string, any>): Observed {
   const prompt = options.systemPrompt
   return {
     servers: Object.keys(options.mcpServers ?? {}).sort(),
+    imageServer: options.mcpServers?.['image-gen'],
     maxTurns: options.maxTurns,
     disallowedTools: options.disallowedTools ?? [],
     systemPrompt: typeof prompt === 'string' ? prompt : (prompt?.append ?? ''),
@@ -682,6 +705,45 @@ describe('entry x capability: servers each entry starts with', () => {
   }
 })
 
+describe('entry x configured image generation', () => {
+  it.each(['space chat', 'digital human chat (owner)', 'automation run'] as const)('%s preserves an installed image-gen server', async row => {
+    imageSource.mockReturnValue({ id: 'configured' })
+    const installed = { type: 'stdio', command: 'image-service' }
+    const servers = { 'image-gen': installed }
+    if (row === 'automation run') vi.mocked(getMcpServersForRequires).mockReturnValueOnce(servers)
+    else vi.mocked(getDbMcpServers).mockReturnValueOnce(servers)
+    try {
+      expect((await ROW_DRIVERS[row]()).imageServer).toBe(installed)
+    } finally {
+      imageSource.mockReset()
+    }
+  })
+
+  it.each(['digital human chat (owner)', 'automation run'] as const)('%s does not replace a disabled dependency with the built-in', async row => {
+    imageSource.mockReturnValue({ id: 'configured' })
+    app.spec.requires.mcps.push({ id: 'image-gen', enabled: false })
+    try {
+      expect((await ROW_DRIVERS[row]()).servers).not.toContain('image-gen')
+    } finally {
+      app.spec.requires.mcps.pop()
+      imageSource.mockReset()
+    }
+  })
+
+  it.each(ROWS)('%s: only owner-authorized turns receive the tool', async row => {
+    imageSource.mockReturnValue({ id: 'configured' })
+    try {
+      for (const engine of ['halo', 'anthropic'] as const) {
+        state.engineId = engine
+        const observed = await ROW_DRIVERS[row]()
+        expect(observed.servers.includes('image-gen'), engine).toBe(!row.includes('guest'))
+      }
+    } finally {
+      imageSource.mockReset()
+    }
+  })
+})
+
 describe('entry x tool loading', () => {
   it.each(ROWS)('%s: requests on-demand loading only for the Halo engine on a listed model', async row => {
     for (const [engineId, model, onDemand] of [
@@ -695,7 +757,7 @@ describe('entry x tool loading', () => {
 })
 
 describe('independent run delegation across engines', () => {
-  for (const engine of ['halo', 'anthropic', 'codex', 'dsh']) {
+  for (const engine of ['halo', 'anthropic', 'codex', 'dsh'] as const) {
     it(`${engine}: mounts hosted collaboration without enabling native delegation`, async () => {
       state.engineId = engine
       const observed = await ROW_DRIVERS['automation run']()
@@ -720,11 +782,22 @@ describe('independent run delegation across engines', () => {
 
 describe('entry x MCP tools turned off on a server card', () => {
   it.each(ROWS)('%s: leaves them out by the names the engine gives them', async row => {
-    state.disabledMcpTools = { 'data-gateway': ['drop_table', 'run.sql'] }
+    state.disabledMcpTools = { exact: { 'data-gateway': ['run.sql'] }, legacy: { 'data-gateway': ['drop_table'] } }
 
     const { disallowedTools } = await ROW_DRIVERS[row]()
 
     expect(disallowedTools).toEqual(expect.arrayContaining(['mcp__data-gateway__drop_table', 'mcp__data-gateway__run_sql']))
+  })
+
+  it('hands stored and newly selected names to separate scoped Halo rules', async () => {
+    state.engineId = 'halo'
+    state.disabledMcpTools = { exact: { 'data-gateway': ['run_sql'] }, legacy: { 'data-gateway': ['drop_table'] } }
+
+    const { disallowedTools } = await ROW_DRIVERS['space chat']()
+
+    expect(disallowedTools.some(tool => tool.startsWith('mcp__data-gateway__'))).toBe(false)
+    expect(state.sessions.at(-1)?.disabledMcpTools).toEqual({ 'data-gateway': ['run_sql', 'drop_table'] })
+    expect(state.sessions.at(-1)?.disabledMcpToolAliases).toEqual({ 'data-gateway': ['drop_table'] })
   })
 })
 

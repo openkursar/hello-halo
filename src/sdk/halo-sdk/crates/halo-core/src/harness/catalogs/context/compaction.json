@@ -55,6 +55,26 @@
       "reminder"
     ]
   },
+  "context.compaction.reduced_handover": {
+    "text": "Earlier summary (not a new request):\n{summary}\n\nRecent tool activity may not be covered by this summary.",
+    "slots": ["summary"]
+  },
+  "context.compaction.minimal": {
+    "text": "History omitted. Verify prior actions before repeating them.",
+    "slots": []
+  },
+  "context.compaction.recent_only": {
+    "text": "Only recent conversation was retained. No summary is available for the omitted history.",
+    "slots": []
+  },
+  "context.compaction.omitted_work": {
+    "text": "{history}\nTool exchanges and intermediate work were omitted. {actions}Continue the same task under the latest instructions and existing permissions. Check recorded outcomes before repeating any action with external effects; if uncertain, verify the current state first. {recovery}",
+    "slots": ["history", "actions", "recovery"]
+  },
+  "context.compaction.recorded_actions": {
+    "text": "Recent tool calls, newest first (outcomes not shown): {calls}. ",
+    "slots": ["calls"]
+  },
   "context.compaction.retry_handover": {
     "text": "{prompt}\nReturn a complete, concise text handover only. Do not call tools. Preserve the current request, later corrections, permissions and unfinished work; omit repeated investigation.",
     "slots": [

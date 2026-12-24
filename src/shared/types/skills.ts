@@ -5,7 +5,13 @@ export interface SkillRef {
   id: string
 }
 
-export type SkillSource = 'personal' | 'store' | 'digital-human' | 'builtin'
+export type SkillSource = 'personal' | 'store' | 'digital-human' | 'builtin' | 'claude-plugin'
+
+export interface ClaudePluginOrigin {
+  plugin: string
+  marketplace: string
+}
+
 export type SkillGroupSource = 'mine' | 'digital-human' | 'builtin'
 export type SkillAvailability = 'available' | 'disabled' | 'overridden' | 'conflict' | 'missing' | 'invalid'
 
@@ -23,6 +29,7 @@ export interface SkillCopy {
   scope: 'global' | 'space'
   spaceId: string | null
   source: SkillSource
+  claudePlugin?: ClaudePluginOrigin
   owners: Array<{ id: string; name: string; kind?: SkillInstallationOwner['kind'] }>
   enabled: boolean
   availability: SkillAvailability
@@ -116,6 +123,7 @@ export interface SkillCatalogEntry {
   description: string
   whenToUse?: string
   argumentHint?: string
+  haloOnly?: boolean
   source: { kind: 'file'; path: string }
 }
 

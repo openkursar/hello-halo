@@ -115,6 +115,17 @@ pub struct ManagedTool {
     config_revision: u64,
 }
 impl ManagedTool {
+    pub(in crate::tools) fn excluded<'a>(&self, names: impl Iterator<Item = &'a str>) -> bool {
+        super::identity::matches_deny(
+            self.tool.definition["name"].as_str().unwrap_or_default(),
+            &self.tool.model_server,
+            &self.tool.original_identity,
+            names,
+        )
+    }
+    pub(in crate::tools) fn excluded_by_alias(&self, aliases: &std::collections::HashSet<String>) -> bool {
+        aliases.contains(&super::identity::normalize(&self.tool.original_identity))
+    }
     pub fn definition(&self, harness: &ResolvedHarness) -> Value {
         let mut definition = self.tool.definition_with_harness(harness);
         definition["mcpSource"] = self.tool.mcp_source.clone();
@@ -853,6 +864,17 @@ impl McpTools {
             else {json!({"name":server.name,"status":"failed","error":live.get(if live["state"]=="disconnected" {"lastError"}else{"error"}).cloned().unwrap_or_else(crate::js::undefined)})}
         }).collect()
     }
+    pub fn original_tool_names(&self) -> Value {
+        let _catalog = self.state.catalog.read().unwrap();
+        let mut names = serde_json::Map::new();
+        for server in self.state.servers.read().unwrap().values() {
+            if let Some(snapshot) = server.snapshot.read().unwrap().as_ref() {
+                names.insert(server.name.clone(), Value::Array(snapshot.tools.iter()
+                    .map(|tool| tool.mcp_source["name"].clone()).collect()));
+            }
+        }
+        Value::Object(names)
+    }
     pub fn instructions(&self) -> String {
         self.all_servers()
             .iter()
@@ -1072,15 +1094,18 @@ impl McpTools {
         harness: &ResolvedHarness,
         initial_error: Option<&Error>,
     ) -> Result<Value> {
-        let name = tool.definition["name"].as_str().unwrap_or("");
         let snapshot = {
             let _binding = server.binding.lock().unwrap();
             let snapshot = server.snapshot.read().unwrap().clone();
             if !self.current(&server)
                 || server.config_revision.load(Ordering::Acquire) != config_revision
                 || snapshot.as_ref().is_none_or(|snapshot| {
+                    // A changed model-facing name means the issued alias no
+                    // longer identifies this tool in the current catalog.
                     !snapshot.tools.iter().any(|current| {
-                        current.original == tool.original && current.fingerprint == tool.fingerprint
+                        current.definition["name"] == tool.definition["name"]
+                            && current.original == tool.original
+                            && current.fingerprint == tool.fingerprint
                     })
                 })
             {
@@ -1105,11 +1130,11 @@ impl McpTools {
             )));
         }
         if snapshot.hosted() {
-            return snapshot.execute(name, input, cancel, harness).await;
+            return snapshot.execute(tool, input, cancel, harness).await;
         }
         let generation = server.generation.load(Ordering::Acquire);
         let result = snapshot
-            .execute(name, input.clone(), cancel, harness)
+            .execute(tool, input.clone(), cancel, harness)
             .await
             .unwrap_or_else(|error| {
                 failure(harness.render(
@@ -1134,7 +1159,9 @@ impl McpTools {
                     let valid = server.config_revision.load(Ordering::Acquire) == config_revision
                         && current.as_ref().is_some_and(|s| {
                             s.tools.iter().any(|t| {
-                                t.original == tool.original && t.fingerprint == tool.fingerprint
+                                t.definition["name"] == tool.definition["name"]
+                                    && t.original == tool.original
+                                    && t.fingerprint == tool.fingerprint
                             })
                         });
                     if !valid {
@@ -1143,7 +1170,7 @@ impl McpTools {
                     if tool.readonly || tool.idempotent {
                         return Ok(current
                             .unwrap()
-                            .execute(name, input, cancel, harness)
+                            .execute(tool, input, cancel, harness)
                             .await
                             .unwrap_or_else(|error| {
                                 failure(harness.render(

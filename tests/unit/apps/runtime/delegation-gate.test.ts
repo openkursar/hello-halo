@@ -222,6 +222,7 @@ const RG = join(RG_DIR, process.platform === 'win32' ? 'rg.exe' : 'rg')
 
 describe('a restricted turn is held to its file boundary', () => {
   const conv = 'conv-files'
+  const exclusion = '[Some search results were excluded due to guest access restrictions.]'
   let space = ''
   let access: TurnFileAccess
   const signal = new AbortController().signal
@@ -413,9 +414,8 @@ describe('a restricted turn is held to its file boundary', () => {
     ].join('\n')
     const result = await runPostToolUseHooks(hooks, 'Glob', { pattern: '**/*' }, listing, 'tu-g', 'session', space, signal)
     const out = String(result.updatedToolOutput)
-    expect(out).toContain('src/a.ts')
-    expect(out).toContain('topics/faq.md')
-    expect(out).not.toContain('alice')
+    expect(out).toBe(`${join(space, 'src/a.ts')}\n${join(space, '.halo/apps/dh/memory/topics/faq.md')}\n\n${exclusion}`)
+    expect(filterSearchOutput(access, 'Glob', { pattern: '*' }, listing.split('\n')[1])).toBe(exclusion)
     expect(filterSearchOutput(access, 'Glob', { pattern: '**/*' }, `${join(space, 'src/a.ts')}\n`)).toBeNull()
   })
 
@@ -631,20 +631,22 @@ describe('a restricted turn is held to its file boundary', () => {
       }
     })
 
-    it('a match only in .halo reads exactly as no match at all', async () => {
+    it('reports only results the hook removed, not files skipped by the engine', async () => {
       for (const withoutRules of [false, true]) {
         for (const output_mode of ['content', 'files_with_matches', 'count']) {
           for (const path of [undefined, `${space}/./`]) {
             const probe = (pattern: string) =>
               haloSearch('Grep', { pattern, glob: '*', output_mode, ...(path ? { path } : {}) }, { withoutRules })
-            // Character by character: each guess must read the same as a miss.
-            for (const [hit, miss] of [['SECRET-A', 'SECRET-B'], ['SECRET-AL', 'SECRET-AX'], ['13800001', '13800009']]) {
-              const hidden = await probe(hit)
-              const none = await probe(miss)
-              if (withoutRules) expect(hidden.raw, 'the engine did find it').toContain('alice')
-              else expect(hidden.raw.replace(hit, '<p>')).toBe(none.raw.replace(miss, '<p>'))
-              expect(hidden.text.replace(hit, '<p>')).toBe(none.text.replace(miss, '<p>'))
-              expect(hidden.text).toMatch(/^No matches found for pattern /)
+            const hidden = await probe('SECRET-A')
+            const none = await probe('SECRET-B')
+            expect(none.text).toBe(none.raw)
+            expect(none.text).toMatch(/^No matches found for pattern /)
+            if (withoutRules) {
+              expect(hidden.raw).toContain('alice')
+              expect(hidden.text).toBe(exclusion)
+            } else {
+              expect(hidden.raw.replace('SECRET-A', '<p>')).toBe(none.raw.replace('SECRET-B', '<p>'))
+              expect(hidden.text).toBe(hidden.raw)
             }
           }
         }
@@ -655,7 +657,7 @@ describe('a restricted turn is held to its file boundary', () => {
     })
 
     it.each([{}, { glob: '*' }, { type: 'json' }, { glob: '*', type: 'json' }])(
-      'keeps hidden matches indistinguishable with search filters %j', async filters => {
+      'omits closed paths and contents with search filters %j', async filters => {
         writeFileSync(join(space, '.halo/conversations/alice.json'), 'SECRET-ALICE\n')
         for (const output_mode of ['content', 'files_with_matches', 'count']) {
           const probe = (pattern: string) => haloSearch('Grep', {
@@ -664,7 +666,8 @@ describe('a restricted turn is held to its file boundary', () => {
           const hidden = await probe('SECRET-ALI')
           const none = await probe('SECRET-ALX')
           expect(hidden.raw).toContain('alice')
-          expect(hidden.text.replace('SECRET-ALI', '<p>')).toBe(none.text.replace('SECRET-ALX', '<p>'))
+          expect(hidden.text).toBe(exclusion)
+          expect(none.text).toBe(none.raw)
         }
       }
     )
@@ -681,21 +684,130 @@ describe('a restricted turn is held to its file boundary', () => {
           const none = await probe(miss)
           expect(hidden.raw.replace(hit, '<p>'), `${output_mode} ${hit}`).toBe(none.raw.replace(miss, '<p>'))
           expect(hidden.text.replace(hit, '<p>')).toBe(none.text.replace(miss, '<p>'))
-          expect(hidden.text).not.toMatch(/More matching lines/)
+          expect(hidden.text).toBe(hidden.raw)
         }
       }
     })
 
-    it('the paging note names nothing the caller does not already know', async () => {
+    it('preserves the engine paging note when the hook removed nothing', async () => {
       for (let i = 0; i < 5; i++) writeFileSync(join(space, 'src', `f${i}.ts`), 'SECRET\n')
       const paged = await haloSearch('Grep', { pattern: 'SECRET', glob: '*', output_mode: 'content', head_limit: 2 })
       expect(paged.raw).toMatch(/of \d+ matching lines/)
-      expect(paged.text).not.toMatch(/of \d+|lines from the workspace|alice|OTHER/)
-      expect(paged.text).toContain('[More matching lines may follow. Use offset=2 to continue')
-  })
+      expect(paged.text).not.toMatch(/alice|OTHER/)
+      expect(paged.text).toBe(paged.raw)
+    })
+
+    it('follows the visible rows across size-limited pages and stops at the last match', async () => {
+      const path = join(space, 'src', 'wide.txt')
+      const rows = Array.from({ length: 300 }, (_, i) => `row-${i}-${'界🦊'.repeat(100)}`)
+      writeFileSync(path, rows.join('\r\n'))
+      const input = { pattern: 'row-', path, output_mode: 'content', head_limit: 0 }
+      const first = await haloSearch('Grep', input)
+      const offset = Number(first.text.match(/Use offset=(\d+) to continue/)?.[1])
+      expect(offset).toBeGreaterThan(0)
+      expect(offset).toBeLessThan(rows.length)
+      expect(first.text).toBe(first.raw)
+      const last = await haloSearch('Grep', { ...input, offset, head_limit: rows.length - offset })
+      expect(last.text).toBe(last.raw)
+      expect(last.text).not.toContain('offset=')
+      expect([...first.text.split('\n\n')[0].split('\n'), ...last.text.split('\n\n')[0].split('\n')])
+        .toEqual(rows.map((row, i) => `${i + 1}:${row}`))
+      const exact = await haloSearch('Grep', { ...input, pattern: '^row-0-', head_limit: 1 })
+      expect(exact.text).toBe(`1:${rows[0]}`)
+    })
+
+    it('keeps the caller’s full-window offset when a later attachment is filtered', async () => {
+      const dir = join(space, '.halo/attachments')
+      const current = join(dir, 'current.txt')
+      writeFileSync(current, 'public-one\npublic-two\n')
+      access = { ...access, attachedFiles: [current] }
+      withAccess({ allowedTools: ['Read', 'Grep'] })
+      const rules = closedFolderDenyRules(access)
+      const one = await haloSearch('Grep', { pattern: 'public-one', glob: '*', output_mode: 'content', head_limit: 1 })
+      const other = join(dir, 'later.txt')
+      writeFileSync(other, 'unrelated\nunrelated\n')
+      expect(closedFolderDenyRules(access)).toEqual(rules)
+      const a = `${current}:1:public-one`
+      const b = `${current}:2:public-two`
+      const hidden = `${other}:1:unrelated`
+      // File order is not stable across searches. Supply both windows in a fixed order.
+      const filter = (raw: string, head_limit: number, offset = 0) =>
+        filterSearchOutput(access, 'Grep', { pattern: 'public-|unrelated', head_limit, offset }, raw) ?? raw
+      expect(one.text).toContain('public-one')
+      expect(one.text).toBe(one.raw)
+      const first = filter(`${a}\n${hidden}\n\n[Showing lines 1-2 of 4 matching lines. Use offset=2 to continue.]`, 2)
+      expect(first).toBe(`${a}\n\n${exclusion}\n\n[Next: offset=2]`)
+      const offset = Number(first.match(/offset=(\d+)/)?.[1])
+      const rows = [a, hidden, hidden, b]
+      const last = rows.slice(offset, offset + 2).join('\n') + '\n\n[Showing lines 3-4 of 4 matching lines.]'
+      expect(filter(last, 2, offset)).toBe(`${b}\n\n${exclusion}`)
+      const direct = await haloSearch('Grep', { pattern: 'public-one', path: current, output_mode: 'content', head_limit: 1 })
+      expect(direct.text).toBe('1:public-one')
+    })
+
+    it('keeps continuation available when wide visible rows fill a guarded search by size', async () => {
+      const current = join(space, '.halo/attachments/current.txt')
+      writeFileSync(current, 'current\n')
+      access = { ...access, attachedFiles: [current] }
+      withAccess({ allowedTools: ['Read', 'Grep'] })
+      const path = join(space, 'src', 'wide.txt')
+      writeFileSync(path, `wide-one-${'x'.repeat(30000)}\nwide-two-${'y'.repeat(30000)}\n`)
+      const input = { pattern: 'wide-', glob: '*', output_mode: 'content', head_limit: 0 }
+      const first = await haloSearch('Grep', input)
+      expect(first.text).toContain('wide-one-')
+      expect(first.text).toContain('offset=1')
+      expect((await haloSearch('Grep', { ...input, offset: 1 })).text).toContain('wide-two-')
+      const long = `wide-${'🦊'.repeat(52000)}`
+      writeFileSync(path, long)
+      const last = await haloSearch('Grep', input)
+      writeFileSync(path, `${long}\nwide-next\n`)
+      const more = await haloSearch('Grep', input)
+      expect(last.text).toBe(last.raw)
+      expect(more.text).toBe(more.raw)
+      expect(last.text.length).toBeLessThanOrEqual(50000)
+      expect(last.text.endsWith('[Line truncated.]')).toBe(true)
+      expect(more.text).toContain('offset=1 skips this line')
+      expect(last.text).not.toMatch(/[\uD800-\uDBFF]\n/)
+    })
+
+    it('retains the engine cursor but not the contents of a filtered preview', async () => {
+      const path = join(space, 'src', 'preview.txt')
+      const rows = `huge-${'x'.repeat(110_000)}\nhuge-next\n`
+      writeFileSync(path, rows)
+      const input = { pattern: 'huge-', output_mode: 'content' }
+      const first = await haloSearch('Grep', { ...input, path })
+      expect(first.text).toMatch(/^1:huge-x+\n\n\[Line truncated; offset=1 skips this line\.\]$/)
+      const last = await haloSearch('Grep', { ...input, path, offset: 1 })
+      expect(last.text).toBe(last.raw)
+      expect(last.text).toContain('2:huge-next')
+      writeFileSync(join(space, '.halo', 'attachments', 'other-guest.txt'), rows.replaceAll('huge-', 'hidden-'))
+      const probe = (pattern: string) => haloSearch('Grep', { ...input, pattern, glob: '*' })
+      expect((await probe('hidden-')).raw).not.toContain('other-guest.txt')
+      const attached = join(space, '.halo/attachments/current.txt')
+      writeFileSync(attached, 'handed-to-this-turn\n')
+      access = { ...access, attachedFiles: [attached] }
+      withAccess({ allowedTools: ['Read', 'Grep'] })
+      expect((await probe('handed-to-this-turn')).text).toContain('current.txt')
+      const hidden = await probe('hidden-')
+      expect(hidden.raw).toContain('other-guest.txt')
+      expect(hidden.text).toBe(`${exclusion}\n\n[Next: offset=1]`)
+      const absent = await probe('absent-')
+      expect(absent.text).toBe(absent.raw)
+    })
   })
 
-  it('filters Grep lines in every output form, memory kept, without a word about it', () => {
+  it('preserves compact cursors even when every row is filtered', () => {
+    const closed = join(space, '.halo/attachments/other-guest.txt')
+    const visible = `${join(space, 'src/a.ts')}:1:visible`
+    const filter = (text: string) => filterSearchOutput(access, 'Grep', { pattern: 'value', offset: 7 }, text) ?? text
+    expect(filter(`${closed}:1:hidden\n${visible}\n\n[Next: offset=9]`)).toBe(`${visible}\n\n${exclusion}\n\n[Next: offset=9]`)
+    expect(filter(`${visible}\n--\n\n${visible}\n\n[Next: offset=11]`)).toContain('[Next: offset=11]')
+    expect(filter(`${closed}:1:hidden\n\n[Next: offset=8]`)).toBe(`${exclusion}\n\n[Next: offset=8]`)
+    expect(filter('[No results at this offset.]')).toBe('[No results at this offset.]')
+    expect(filter(`${visible}\n[Next: offset=8]\n${visible}`)).toContain('\n[Next: offset=8]\n')
+  })
+
+  it('reports exclusions once across Grep output forms and keeps memory visible', () => {
     const closed = join(space, '.halo/apps/dh/runs/chat-wecom-bot-direct-alice.jsonl')
     const faq = join(space, '.halo/apps/dh/memory/topics/faq.md')
     const out = filterSearchOutput(access, 'Grep', { pattern: 'secret' }, [
@@ -711,7 +823,7 @@ describe('a restricted turn is held to its file boundary', () => {
     expect(out).toContain('src/a.ts:1:secret')
     expect(out).toContain(`${faq}:3:secret`)
     expect(out).toContain(`${faq}-4-context`)
-    expect(out).not.toMatch(/not shown|lines from/)
+    expect(out.split(exclusion)).toHaveLength(2)
   })
 
   it('leaves no context separator where dropped lines were', () => {
@@ -719,9 +831,9 @@ describe('a restricted turn is held to its file boundary', () => {
     const a = join(space, 'src/a.ts')
     const b = join(space, 'src/b.ts')
     const filter = (lines: string[]) => filterSearchOutput(access, 'Grep', { pattern: 'x' }, lines.join('\n'))
-    expect(filter([`${a}:1:x`, '--', `${closed}:1:x`, '--', `${b}:1:x`])).toBe([`${a}:1:x`, '--', `${b}:1:x`].join('\n'))
-    expect(filter([`${closed}:1:x`, '--', `${a}:1:x`])).toBe(`${a}:1:x`)
-    expect(filter([`${a}:1:x`, '--', `${closed}:1:x`])).toBe(`${a}:1:x`)
+    expect(filter([`${a}:1:x`, '--', `${closed}:1:x`, '--', `${b}:1:x`])).toBe(`${a}:1:x\n--\n${b}:1:x\n\n${exclusion}`)
+    expect(filter([`${closed}:1:x`, '--', `${a}:1:x`])).toBe(`${a}:1:x\n\n${exclusion}`)
+    expect(filter([`${a}:1:x`, '--', `${closed}:1:x`])).toBe(`${a}:1:x\n\n${exclusion}`)
   })
 
   it('filters Grep output as well as Glob, under both matcher readings', () => {

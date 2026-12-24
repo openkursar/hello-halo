@@ -10,12 +10,16 @@ story:
 basis: observed
 references:
   - tests/e2e/specs/transcript-scroll.spec.ts
+  - tests/e2e/specs/acceptance-prompt-navigation.spec.ts
   - tests/e2e/specs/digital-human-chat.spec.ts
   - src/renderer/components/chat/transcript/DESIGN.md
   - tests/e2e/specs/acceptance-conversation-reading.spec.ts
   - tests/e2e/specs/acceptance-conversation-draft.spec.ts
   - tests/e2e/specs/acceptance-conversation-time.spec.ts
 promises:
+  prompts:
+    en: I can find a previous question in the current conversation without remembering a keyword. Browsing previews does not scroll the conversation.
+    zh: 在当前对话中不用记住关键词也能找回之前的提问。浏览预览不会移动正文。
   anchor:
     en: Reading old messages is not interrupted by new streamed content.
     zh: 阅读旧消息时不会被新流式内容强行拖走。
@@ -254,6 +258,26 @@ scenarios:
     notes:
       en: Seeded history and injected stream events prove renderer scrolling, not actual model streaming or backend history durability.
       zh: 预置历史和注入输出事件证明界面滚动，不证明真实模型输出或后端历史持久性。
+  - id: conversations.read.prompts
+    title:
+      en: Find and revisit a question from the right edge of the chat
+      zh: 从聊天区右侧找回历史提问
+    verifies: [prompts, history]
+    platforms: *a1
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    variants:
+      viewport: [desktop, dense, narrow]
+    steps:
+      - Open a seeded long conversation. On desktop sweep past several questions, then pause on one. On narrow screens open the list instead.
+      - In a grouped list, search for a question outside the selected group, try a reply-only term, then clear the query. Select a matching question and reopen the list.
+      - Select a question directly or from the list for a dense conversation, and return to the latest reply.
+    expected:
+      - Passing over marks shows no stale preview. Pausing shows the question, not the reply, without moving the reading position.
+      - Grouped search highlights matches across loaded questions only, keeps original turn numbers and restores the list position on clear. Desktop accepts typing immediately; narrow screens wait for a tap. Reopening starts without a query.
+      - The selected question is visible, earlier and later messages remain reachable and returning reaches the newest answer.
   - id: conversations.read.composer-growth
     title:
       en: Keep the reading position while the composer grows

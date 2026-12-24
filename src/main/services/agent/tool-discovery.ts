@@ -1,6 +1,7 @@
 import type { ToolDiscoveryOptions } from '@hello-halo/agent-sdk'
 import type { InstalledApp } from '../../../shared/apps/app-types'
 import { DEFAULT_MCP_CONTEXT_LOADING } from '../../../shared/apps/mcp-context'
+import { IMAGE_SERVER_ID } from '../../../shared/apps/builtin-mcp'
 import { supportsOnDemandToolLoading } from '../../../shared/constants/model-tool-loading'
 import type { ApiCredentials } from './types'
 
@@ -9,7 +10,7 @@ type ServiceContext = ToolDiscoveryOptions['services'][string]
 // Transport records are also consumed by external engines; host policy stays out of them.
 const installedContexts = new WeakMap<object, { appId: string; policy: ServiceContext }>()
 
-const deferredCapabilities = new Set(['ai-terminal'])
+const deferredCapabilities = new Set(['ai-terminal', IMAGE_SERVER_ID])
 const deferredBuiltins = new Map([
   // Called rarely by design; only this line stays in every request.
   ['canvas', 'Bring a page, terminal or file in front of the user in Halo\'s canvas.'],
@@ -36,6 +37,25 @@ export function markInstalledMcpContext<T extends object>(server: T, app: Instal
     }),
   }))
   return server
+}
+
+export function mountedMcpAppId(server: unknown): string | undefined {
+  return server && typeof server === 'object' ? installedContexts.get(server)?.appId : undefined
+}
+
+const sessionMcpApps = new WeakMap<object, ReadonlyMap<string, string>>()
+
+export function recordSessionMcpApps(session: object, servers: Record<string, unknown> | undefined): void {
+  const apps = new Map<string, string>()
+  for (const [name, server] of Object.entries(servers ?? {})) {
+    const appId = mountedMcpAppId(server)
+    if (appId) apps.set(name, appId)
+  }
+  if (apps.size) sessionMcpApps.set(session, apps)
+}
+
+export function getSessionMcpApps(session: object): ReadonlyMap<string, string> | undefined {
+  return sessionMcpApps.get(session)
 }
 
 /** The final mounted server set is the boundary; a stored preference never adds a server. */

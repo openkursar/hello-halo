@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HeldResponse } from '../../../src/main/openai-compat-router/server/held-response'
+import { SSEWriter } from '../../../src/main/openai-compat-router/stream/sse-writer'
 
 /** The slice of a connection a handler's reply ends up on. */
 class FakeConnection extends EventEmitter {
@@ -19,7 +20,8 @@ class FakeConnection extends EventEmitter {
   write(chunk: string | Buffer) { this.headersSent = true; this.chunks.push(String(chunk)); return true }
   end(chunk?: string | Buffer) { if (chunk) this.chunks.push(String(chunk)); this.writableEnded = true; return this }
   json(body: unknown) { this.headers.set('content-type', 'application/json'); return this.end(JSON.stringify(body)) }
-  get untouched() { return this.chunks.length === 0 && this.headers.size === 0 && this.statusCode === 200 && !this.writableEnded }
+  destroy = vi.fn()
+  get untouched() { return this.chunks.length === 0 && this.headers.size === 0 && this.statusCode === 200 && !this.writableEnded && !this.destroy.mock.calls.length }
 }
 
 function setup(options?: ConstructorParameters<typeof HeldResponse>[1]) {
@@ -205,6 +207,54 @@ describe('a streamed reply', () => {
     out.write(start + textStart + delta('Hi'))
     vi.advanceTimersByTime(5000)
     expect(await held.outcome).toEqual({ kind: 'committed' })
+  })
+})
+
+describe('a failed response write', () => {
+  it('settles the held attempt even without a deadline, leaving the connection for another member', async () => {
+    const { real, held, out, closed } = setup()
+    openStream(out)
+    const writer = new SSEWriter(held.response)
+    writer.writeMessageStart('m', 'test')
+    vi.spyOn(held.response, 'write').mockImplementationOnce(() => { throw new Error('lost write') })
+    expect(writer.writeTextDelta(0, 'lost')).toBe(false)
+    expect(await Promise.race([held.outcome, 'pending'])).toMatchObject({ kind: 'failed', failure: { cause: 'stream-error' } })
+    expect(closed).toHaveBeenCalledOnce()
+    expect(real.listenerCount('close')).toBe(0)
+    out.write(delta('late'))
+    out.end()
+    expect(real.untouched).toBe(true)
+  })
+
+  it('settles an explicit refusal even when sending headers throws outside the stream writer', async () => {
+    const { real, held, out, closed } = setup()
+    openStream(out)
+    out.write(start)
+    vi.spyOn(real, 'setHeader').mockImplementationOnce(() => { throw new Error('invalid header') })
+    expect(() => held.commit()).toThrow()
+    expect(await Promise.race([held.outcome, 'pending'])).toEqual({ kind: 'committed' })
+    expect(real.destroy).toHaveBeenCalledOnce()
+    expect(closed).toHaveBeenCalledOnce()
+    expect(real.listenerCount('close')).toBe(0)
+    real.emit('close')
+    expect(closed).toHaveBeenCalledOnce()
+    expect(real.chunks).toEqual([])
+  })
+
+  it('cannot replay the member if flushing the held prefix throws', async () => {
+    const { real, held, out, closed } = setup({ firstContentTimeoutMs: 1000 })
+    openStream(out)
+    const writer = new SSEWriter(held.response)
+    writer.writeMessageStart('m', 'test')
+    vi.spyOn(real, 'write').mockImplementationOnce(() => { throw new Error('lost prefix') })
+    expect(writer.writeToolUseBlockStart(0, 'call', 'Read')).toBe(false)
+    expect(await Promise.race([held.outcome, 'pending'])).toEqual({ kind: 'committed' })
+    expect(real.destroy).toHaveBeenCalledOnce()
+    expect(closed).toHaveBeenCalledOnce()
+    out.write(frame('content_block_stop', { index: 0 }))
+    out.end()
+    expect(real.chunks).toEqual([])
+    expect(real.writableEnded).toBe(false)
   })
 })
 

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { useSkillInventory } from '../../../src/renderer/hooks/useSkillInventory'
 
 const env = vi.hoisted(() => ({
-  runner: null as any, api: {} as any, confirm: vi.fn(), navigate: vi.fn(), composer: vi.fn(), load: vi.fn(), inventory: vi.fn(),
+  runner: null as any, api: {} as any, confirm: vi.fn(), navigate: vi.fn(), composer: vi.fn(), load: vi.fn(), createConversation: vi.fn(async () => true), inventory: vi.fn(),
   desktop: false, updates: [] as any[], updateStart: vi.fn(), updateFlow: vi.fn(), locale: 'en',
   t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, key: string) => String(values?.[key] ?? '')),
 }))
@@ -21,7 +21,7 @@ vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: env.t
 vi.mock('../../../src/renderer/stores/space.store', () => ({ useSpaceStore: (select: any) => select({ currentSpace: { id: 'a' }, haloSpace: null, spaces: [{ id: 'a', name: 'Alpha' }, { id: 'b', name: 'Empty workspace' }] }) }))
 vi.mock('../../../src/renderer/stores/apps-page.store', () => ({ useAppsPageStore: (select: any) => select({ availableUpdates: env.updates }) }))
 vi.mock('../../../src/renderer/components/store/useStoreUpdateFlow', () => ({ useStoreUpdateFlow: env.updateFlow }))
-vi.mock('../../../src/renderer/stores/chat.store', () => ({ useChatStore: { getState: () => ({ loadConversations: env.load }) } }))
+vi.mock('../../../src/renderer/stores/chat.store', () => ({ useChatStore: { getState: () => ({ loadConversations: env.load, createConversation: env.createConversation }) } }))
 vi.mock('../../../src/renderer/hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ showConfirm: env.confirm, DialogComponent: null }) }))
 vi.mock('../../../src/renderer/hooks/useSkillInventory', () => ({ useSkillInventory: env.inventory }))
 vi.mock('../../../src/renderer/utils/conversation-navigation', () => ({ navigateToConversation: env.navigate, openSkillInComposer: env.composer }))
@@ -89,7 +89,7 @@ beforeEach(() => {
   env.desktop = false; env.updates = []; env.locale = 'en'
   env.updateFlow.mockReturnValue({ busy: false, dialogs: null, start: env.updateStart })
   vi.stubGlobal('document', { addEventListener: vi.fn(), removeEventListener: vi.fn() })
-  for (const method of ['skillsList', 'skillsRead', 'skillsSave', 'skillsDelete', 'skillsMovePreview', 'skillsMove', 'skillsCopy', 'skillsSetEnabled', 'skillsOpenFolder', 'skillsDeleteLegacy', 'skillsRestoreLegacy', 'createConversation', 'sendMessage']) env.api[method] = vi.fn().mockResolvedValue({ success: true })
+  for (const method of ['skillsList', 'skillsRead', 'skillsSave', 'skillsDelete', 'skillsMovePreview', 'skillsMove', 'skillsCopy', 'skillsSetEnabled', 'skillsOpenFolder', 'skillsDeleteLegacy', 'skillsRestoreLegacy', 'sendMessage']) env.api[method] = vi.fn().mockResolvedValue({ success: true })
   env.api.skillsRead.mockResolvedValue({ success: true, data: detail() })
   env.api.skillsList.mockResolvedValue({ success: true, data: { groups: [{ name: 'review', effectiveId: 'copy-a', copies: [detail().copy] }], warnings: [], truncated: false } })
   env.confirm.mockResolvedValue(true)
@@ -153,11 +153,9 @@ it('rejects move preview conflicts before confirmation and mutation', async () =
 })
 
 it('uses a new conversation and composer without automatically sending', async () => {
-  env.api.createConversation.mockResolvedValue({ success: true, data: { id: 'new-chat' } })
   const { render } = await card()
   more(render, 'Use in a new conversation').props.onClick(); await settle()
-  expect(env.api.createConversation).toHaveBeenCalledWith('a')
-  expect(env.load).toHaveBeenCalledWith('a'); expect(env.navigate).toHaveBeenCalledWith('a', 'new-chat')
+  expect(env.createConversation).toHaveBeenCalledWith('a')
   expect(env.composer).toHaveBeenCalledWith({ spaceId: 'a', name: 'review', description: 'Review code' })
   expect(env.api.sendMessage).not.toHaveBeenCalled()
 })
@@ -169,7 +167,7 @@ it('refuses both Use actions when the actual workspace selects another copy', as
   expect(env.api.skillsList).toHaveBeenLastCalledWith({ spaceId: 'a', q: 'review', limit: 100 })
   expect(env.composer).not.toHaveBeenCalled()
   more(render, 'Use in a new conversation').props.onClick(); await settle()
-  expect(env.api.createConversation).not.toHaveBeenCalled()
+  expect(env.createConversation).not.toHaveBeenCalled()
   expect(alert(render())).toContain('different version of this skill')
 })
 
@@ -618,7 +616,7 @@ it('keeps current skill viewing and Use available despite another skill warning'
   button(render(), 'Use').props.onClick(); await settle()
   expect(env.composer).toHaveBeenCalledWith({ spaceId: 'a', name: 'review', description: 'Review code' })
   expect(env.api.sendMessage).not.toHaveBeenCalled()
-  expect(env.api.createConversation).not.toHaveBeenCalled()
+  expect(env.createConversation).not.toHaveBeenCalled()
 })
 
 it.each(['ENOENT: /private/review/SKILL.md', 'EACCES: permission denied /private/review/SKILL.md'])('presents a recoverable local error instead of %s', async failure => {
@@ -686,7 +684,6 @@ it('matches the command identity rather than another skill with the same display
 it.each([false, true])('ignores a stale Use check after switching details (new conversation: %s)', async newConversation => {
   const { render, run, props } = await card()
   const pending = deferred(); env.api.skillsList.mockReturnValueOnce(pending.promise)
-  env.api.createConversation.mockResolvedValue({ success: true, data: { id: 'obsolete-chat' } })
   if (newConversation) more(render, 'Use in a new conversation').props.onClick()
   else button(render(), 'Use').props.onClick()
   props.skillRef = { spaceId: 'b', id: 'copy-b' }
@@ -694,7 +691,7 @@ it.each([false, true])('ignores a stale Use check after switching details (new c
   render(); run.flush(); render(); run.flush(); await settle()
   pending.resolve({ success: true, data: { groups: [{ name: 'review', effectiveId: 'copy-a', copies: [detail().copy] }], warnings: [], truncated: false } }); await settle()
   expect(instructions(render())).toBe('Current instructions')
-  expect(env.api.createConversation).not.toHaveBeenCalled()
+  expect(env.createConversation).not.toHaveBeenCalled()
   expect(env.navigate).not.toHaveBeenCalled()
   expect(env.composer).not.toHaveBeenCalled()
   expect(env.api.sendMessage).not.toHaveBeenCalled()

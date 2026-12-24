@@ -96,23 +96,43 @@ describe('collectAnthropicMessage', () => {
     ])
   })
 
-  it('keeps empty tool input as an object and unparseable input as text', async () => {
+  it('keeps empty tool input as an object', async () => {
     const collected = await collectAnthropicMessage(async (sink) => {
       const w = new SSEWriter(sink)
       w.writeMessageStart('msg_1', 'model-x')
       w.writeToolUseBlockStart(0, 'call_1', 'Ping')
       w.writeBlockStop(0)
-      w.writeToolUseBlockStart(1, 'call_2', 'Read')
-      w.writeInputJsonDelta(1, '{"path": a.ts')
-      w.writeBlockStop(1)
       w.writeMessageDelta('tool_use', usage)
       w.end()
     })
-
     expect('message' in collected && collected.message.content).toEqual([
-      { type: 'tool_use', id: 'call_1', name: 'Ping', input: {} },
-      { type: 'tool_use', id: 'call_2', name: 'Read', input: { text: '{"path": a.ts' } }
+      { type: 'tool_use', id: 'call_1', name: 'Ping', input: {} }
     ])
+  })
+
+  it('rejects a damaged call rather than turning its bytes into a valid text argument', async () => {
+    const collected = await collectAnthropicMessage(async sink => {
+      const w = new SSEWriter(sink)
+      w.writeMessageStart('msg_1', 'model-x')
+      w.writeToolUseBlockStart(0, 'call_1', 'Send')
+      w.writeInputJsonDelta(0, '{"text":"private')
+      w.writeBlockStop(0)
+      w.writeMessageDelta('tool_use', usage)
+      w.end()
+    })
+    expect(collected).toMatchObject({ error: { type: 'api_error' } })
+    expect(JSON.stringify(collected)).not.toContain('private')
+  })
+
+  it('does not return a runnable partial message when a collected write fails', async () => {
+    const collected = await collectAnthropicMessage(async sink => {
+      const writer = new SSEWriter(sink)
+      writer.writeMessageStart('msg_1', 'model-x')
+      writer.writeToolUseBlockStart(0, 'call_1', 'Append')
+      writer.writeInputJsonDelta(0, '{"batch":17}')
+      sink.destroy()
+    })
+    expect(collected).toMatchObject({ error: { type: 'api_error' } })
   })
 
   it('returns an error the stream reported instead of a partial message', async () => {

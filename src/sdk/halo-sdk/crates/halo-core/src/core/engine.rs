@@ -39,6 +39,7 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
         session.prepared_working.clone(),
     );
     tools.set_harness(resolved_harness.clone());
+    tools.attach_live_input(session.live_input_signal());
     if let Some(binding) = &session.inherited_collaboration {
         tools.attach_collaboration(binding.clone());
     } else if let Some(settings) = crate::collaboration::local_settings(&options)? {
@@ -142,7 +143,8 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
                     }
                     messages = repaired;
                 }
-                Err(error) if options["strictResume"] == true => return Err(error),
+                Err(error) if options["strictResume"] == true
+                    || error.code == crate::history::UNSUPPORTED_MEDIA_VERSION => return Err(error),
                 Err(error) => {
                     tracing::warn!(session_id=%session.session_id, code=%error.code, "Resume history unavailable; starting without history")
                 }
@@ -153,6 +155,15 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
         .as_object_mut()
         .unwrap()
         .shift_remove("nativeCheckpoint");
+    // A supplied ID or an earlier resume boundary can append to a journal whose tail was not read.
+    let reused = session.explicit_session_id || options["resume"].is_string();
+    let read_tail = options["resume"].is_string() && !imported_history && !options["resumeSessionAt"].is_string();
+    if reused && !read_tail && options["persistSession"] != false && options["nativeQuery"] != true {
+        let path = transcript_path(&session.session_id, &options);
+        if tokio::fs::try_exists(&path).await? {
+            crate::history::read_report(&path, None).await?;
+        }
+    }
     let mut journal = Journal::new(&session.session_id, &options).await?;
     *session.transcript.lock().unwrap() = Some(journal.clone());
     // A recorded empty history holds no legacy records, so it adopts discovery like a new session.
@@ -280,6 +291,7 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
         .envelope(json!({"kind":"ready","sessionId":session.session_id}))
         .await?;
     session.preparation_delivered().await?;
+    let mut reported_mcp_revision = None;
     let result: Result<()> = async {
         loop {
             if session.lifetime.is_cancelled() { break; }
@@ -338,6 +350,7 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
                         let mut init = json!({"type":"system","subtype":"init","session_id":session.session_id,"tools":definitions.iter().map(|tool| &tool["name"]).collect::<Vec<_>>(),
                             "model":options["model"],"cwd":options["cwd"],"permissionMode":options["permissionMode"].as_str().unwrap_or("default"),"mcp_servers":tools.mcp_statuses(),
                             "slash_commands":commands.iter().map(|command| &command["name"]).collect::<Vec<_>>(),"skills":skills,"apiKeySource":"user","sdk_version":"1.0.0","uuid":id()});
+                        if let Some(names) = tools.mcp_tool_names(&mut reported_mcp_revision) { init["mcp_tool_names"] = names; }
                         if let Some(betas)=options.get("betas").filter(|value|!crate::js::is_undefined(value)){init["betas"]=betas.clone();}
                         if !admit_iteration(&session, &mut combined, collaboration.as_ref(), &cancellation, init).await? { break; }
                         session.permission_denials.lock().unwrap().clear();

@@ -7,10 +7,9 @@ It does not create engine sessions or own digital-human execution.
 
 ## Sources and authority
 
-Every skill is a file in the user's `.agents/skills` of its scope, with existing
-`.claude/skills` and command-file compatibility; there is no Halo-private skill
-folder. Only preferences and references are retained for discovered files, not
-their instruction bodies. Store, bundled and built-in skill records keep their
+Ordinary skills are files in the user's `.agents/skills` of their scope, with
+existing `.claude/skills` and command-file compatibility. Only preferences and
+references are retained for those discovered files, not their instruction bodies. Store, bundled and built-in skill records keep their
 package in App Manager and are written to the same folders, named by command
 name, and never over a skill that already stands there. Their `spec.name` is a
 command identity, not an ownership proof. Records found under the retired
@@ -24,6 +23,17 @@ provenance and completed migration. Personal external-file preferences use a
 small versioned per-file store in `services/skills`, shared with manager entry
 points so workspaces sharing a project share availability. No watcher or
 all-space disk scan is needed to maintain either.
+
+### Claude Code plugin instructions
+
+A desktop owner may opt in to read static instructions from supported, enabled
+Claude Code user plugins. The first Halo SDK initialization for each conversation
+captures the available instructions; the skill library shows the latest discovery.
+No scan runs for disabled sources or when browsing the library. Local copies are
+content-addressed: later discoveries reuse unchanged files and never replace files
+used by earlier conversations. Plugin integration code and supporting files are
+not imported. Plugin skills are read-only, Halo SDK-only and excluded from guest
+and borrowed contexts.
 
 ## Public operations
 
@@ -89,7 +99,8 @@ installation. The first check in a process reads only
 a fixed-size stamp header for an unchanged revision; later requests for a
 reconciled revision do not read it again. A changed revision compares per-tool
 fingerprints before updating managed skills. An interrupted pass leaves the
-stamp pending; the next pass reconciles actual managed records. The stamp is
+stamp pending; one failed tool does not block other withdrawals or updates.
+The next pass reconciles actual managed records. The stamp is
 bookkeeping, not a second skill store.
 
 Tool skills live in the ordinary global `.agents/skills` root, with every file
@@ -102,8 +113,11 @@ shared, customized and colliding personal files are preserved.
 A tool skill belongs to its tool, which the user manages under Command-line
 tools: the library list (and so the Skills wall, its switcher and the
 `skill_manage` list) leaves out every copy with a CLI owner, and the library
-refuses to enable, disable, move or delete one. The engines still receive it
-through the effective catalog, and reading it by its record id still works. A
+refuses to enable, disable, move or delete one. The effective catalog checks
+CLI ownership against the current installation in memory before resolving names,
+without waiting for asynchronous withdrawal. An installation being published or
+withdrawn supplies no skill. A shared guide left for another installation must
+not reappear as a personal skill here. A
 copy the user changed has lost its CLI owner and is an ordinary skill again.
 Each stamp version passes every tool skill through once; version 3 lifts a
 pause set on a tool skill while the library still offered that switch, but only

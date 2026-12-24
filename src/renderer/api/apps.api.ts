@@ -23,6 +23,7 @@ import type { ReasoningEffortLevel } from '../../shared/constants/reasoning-effo
 import type { MemoryStatus } from '../../shared/types/memory'
 import type { ConversationReminderView } from '../../shared/apps/conversation-reminders'
 import type { Thought, TranscriptMessage } from '../../shared/types/transcript'
+import { isCapacitor } from './transport'
 import { ensureExtendedServicesReady } from './bootstrap-ready'
 
 export const appsApi = {
@@ -456,7 +457,12 @@ export const appsApi = {
     if (isElectron()) {
       return window.halo.appChatSend(request)
     }
-    return httpRequest('POST', `/api/apps/${request.appId}/chat/send`, request as unknown as Record<string, unknown>)
+    // A body field, not a custom header: an older host must still parse the
+    // request, and CORS preflight cannot reject it. Attribution only.
+    return httpRequest('POST', `/api/apps/${request.appId}/chat/send`, {
+      ...request,
+      clientSource: isCapacitor() ? 'mobile_app' : 'remote_web',
+    } as unknown as Record<string, unknown>)
   },
 
   appChatStop: async (appId: string, conversationId?: string): Promise<ApiResponse> => {
@@ -477,6 +483,7 @@ export const appsApi = {
       conversationId: input.conversationId,
       message: input.message,
       ...(input.references ? { references: input.references } : {}),
+      clientSource: isCapacitor() ? 'mobile_app' : 'remote_web',
     })
   },
 

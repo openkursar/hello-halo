@@ -83,9 +83,10 @@ import { isConversationCollabEnabled } from '../../../shared/apps/app-types'
 interface ChatViewProps {
   isCompact?: boolean
   isVisible?: boolean
+  promptSlot?: HTMLElement | null
 }
 
-export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps) {
+export function ChatView({ isCompact = false, isVisible = true, promptSlot }: ChatViewProps) {
   const { t } = useTranslation()
   const { currentSpace } = useSpaceStore()
   // Subscriptions are per field on purpose. The chat store is the shared
@@ -556,7 +557,11 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
   const inputArea = (
     <>
     <EngineRecoveryNotice engineId={composerEngineId} spaceId={currentSpaceId} failure={errorType === 'engine_unavailable' ? error : null} />
-    <GroupSwitchNotice />
+    <div className={isCompact ? 'px-3' : 'px-6'}>
+      <div className="mx-auto w-full max-w-chat">
+        <GroupSwitchNotice />
+      </div>
+    </div>
     {isFullTakeoverEmpty && <OrgSignInHomeLine />}
     <InputArea
       key={activeConversationId ?? 'none'}
@@ -667,6 +672,8 @@ export function ChatView({ isCompact = false, isVisible = true }: ChatViewProps)
                 isCompact={isCompact}
                 pendingQuestion={pendingQuestion}
                 onAnswerQuestion={activeConversationId ? (answers) => answerQuestion(activeConversationId, answers) : undefined}
+                promptNavigation={isVisible}
+                promptSlot={promptSlot}
                 onAtBottomStateChange={handleAtBottomStateChange}
                 onLoadEarlier={hasEarlier ? handleLoadEarlier : undefined}
                 footerExtra={isDigitalHuman

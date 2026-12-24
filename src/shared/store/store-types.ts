@@ -9,6 +9,7 @@
  */
 
 import type { AppType } from '../apps/spec-types'
+import type { CliToolsPreparation } from '../types/cli-tools'
 
 // ============================================
 // Registry Source Configuration
@@ -644,7 +645,7 @@ export interface CliCatalogVersion {
   size: number
   /** `<platform>-<arch>` values, or `any`. */
   platforms: string[]
-  /** Whether this device can install it (platform only; the runtime check runs at install). */
+  /** In the store response, only the catalog target compatible with this device is supported. */
   supported: boolean
   minNode?: string
   sideEffects?: 'read-only' | 'writes'
@@ -666,6 +667,7 @@ export interface CliCatalogTool {
   source: string
   /** Revoked by an administrator: never installed, and excluded from new executions here. */
   revoked: boolean
+  /** Platform-selected target for this device, or empty when nothing can be installed. */
   latest: string
   /** Newest first. */
   versions: CliCatalogVersion[]
@@ -675,6 +677,8 @@ export interface CliCatalogTool {
 
 export interface CliCatalog {
   tools: CliCatalogTool[]
+  /** Set while this device's tool store is being prepared: installed state may be incomplete and installing waits. */
+  preparation?: CliToolsPreparation
 }
 
 /** What one read of the CLI catalog changed on this device. */
@@ -685,7 +689,7 @@ export interface CliCatalogSyncResult {
   failed: Array<{ id: string; version: string }>
   /** Installed tools whose status, skill or current version changed. */
   changed: number
-  /** Installed tools with a higher catalog version that waits for the user. */
+  /** Kept for older clients. Platform-managed updates never wait for a user choice. */
   updates: number
 }
 

@@ -4,9 +4,7 @@
  * installed from the store, imported, or a program already on the computer.
  * It follows the skill and MCP walls: cards here, a tool's detail behind them.
  *
- * Opening the wall reads the store's catalog when it is due, which installs
- * only what the administrator delivers; everything else reads the local tool
- * store (see services/cli-tools/DESIGN.md).
+ * Opening the wall asks the store to sync if due. The overview itself is local.
  */
 
 import { useEffect, useState } from 'react'
@@ -19,6 +17,8 @@ import { sameDeviceCheck, useCliToolsStore } from '../../stores/cli-tools.store'
 import { useStoreCapabilities } from '../../hooks/useStoreCapabilities'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover'
 import { CliImportDialog, CliExternalDialog } from './CliToolDialogs'
+import { useCliToolPreparationUpdates } from '../../hooks/useCliToolPreparationUpdates'
+import { arrivingTools, PreparationBadge, PreparationNotice, ToolReadRetry } from './CliToolPreparation'
 import { CliToolCard } from './CliToolCard'
 import { cliCatalogErrorText, cliToolsErrorText, toolDescription } from '../../services/cli-tools-labels'
 import type { RpcResponse } from '../../../shared/rpc/define'
@@ -41,7 +41,6 @@ function syncSummary(t: Translate, r: CliCatalogSyncResult): string {
   const updated = r.changed - r.installed.length
   if (updated > 0) parts.push(t('{{count}} updated', { count: updated }))
   if (r.failed.length) parts.push(t('{{count}} could not be installed', { count: r.failed.length }))
-  if (r.updates) parts.push(t('{{count}} update(s) available to install', { count: r.updates }))
   return parts.length ? parts.join(' · ') : t('Command-line tools are up to date.')
 }
 
@@ -60,6 +59,7 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
   const { t } = useTranslation()
   const showToast = useNotificationStore(s => s.show)
   const { cliTools: hasCatalog } = useStoreCapabilities()
+  useCliToolPreparationUpdates(false)
   const overview = useCliToolsStore(s => s.overview)
   const loadFailed = useCliToolsStore(s => s.loadFailed)
   const load = useCliToolsStore(s => s.load)
@@ -77,23 +77,25 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
     void load()
     // Opening the wall reads the catalog when it is due; reload only if it was read.
     const sameDevice = sameDeviceCheck()
-    void api.storeSyncCliCatalog().then(res => { if (res.success && res.data && sameDevice()) void load() }, () => {})
+    void api.storeSyncCliCatalog().then(res => { if (res.success && res.data && sameDevice()) void load(res.data.changed > 0) }, () => {})
   }, [load])
 
   const syncNow = async () => {
     const sameDevice = sameDeviceCheck()
     setSyncing(true)
+    let changed = false
     try {
       const res = await api.storeSyncCliCatalog({ force: true })
       if (!sameDevice()) return
       if (res.success && res.data) {
+        changed = res.data.changed > 0
         showToast({ title: syncSummary(t, res.data), variant: res.data.failed.length ? 'warning' : 'success', duration: 5000 })
       } else {
         showToast({ title: cliCatalogErrorText(t, res.code), variant: 'error', duration: 6000 })
       }
     } finally {
       setSyncing(false)
-      if (sameDevice()) await load()
+      if (sameDevice()) await load(changed)
     }
   }
 
@@ -146,13 +148,15 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
 
   // A failed delivery belongs on its tool; only a tool that is not here at all is named on the wall.
   const notInstalledFailures = overview.deliveryFailures.filter(f => !overview.tools.some(tool => tool.id === f.id))
-  const empty = overview.available && overview.tools.length === 0
+  const arriving = arrivingTools(overview)
+  const empty = overview.available && overview.tools.length === 0 && !overview.preparation
   const q = query.trim().toLowerCase()
+  const shownArriving = q ? arriving.filter(({ id, name }) => id.toLowerCase().includes(q) || name.toLowerCase().includes(q)) : arriving
   const shownTools = q ? overview.tools.filter(tool => matchesQuery(tool, q)) : overview.tools
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      {overview.tools.length > 0 && (
+      {(overview.tools.length > 0 || !!overview.preparation) && (
         <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-2.5 sm:px-10">
           <div className="relative min-w-[150px] flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -161,7 +165,7 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {hasCatalog && (
-              <button type="button" disabled={syncing || !overview.available} onClick={() => void syncNow()} title={t('Refresh')} aria-label={t('Refresh')}
+              <button type="button" disabled={syncing || !!overview.preparation || !overview.available} onClick={() => void syncNow()} title={t('Refresh')} aria-label={t('Refresh')}
                 className="rounded-md p-2 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-50">
                 <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
               </button>
@@ -172,10 +176,12 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
         </div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 sm:px-10">
+        <ToolReadRetry />
+        {overview.preparation && <PreparationNotice />}
         {overview.signature === 'broken' && (
           <div role="note" className="mb-4 flex items-start gap-2 rounded-lg border border-border-soft px-4 py-3 text-xs text-muted-foreground">
             <ShieldOff className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-            <span>{t('This build\'s signing keys cannot be used, so tools from the store cannot be installed.')}</span>
+            <span>{t('Command-line tools from the store cannot be installed because the signing keys cannot be used.')}</span>
           </div>
         )}
         {notInstalledFailures.length > 0 && (
@@ -211,7 +217,7 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
               )}
             </div>
           </div>
-        ) : shownTools.length === 0 ? (
+        ) : q && shownTools.length === 0 && shownArriving.length === 0 ? (
           <div className="py-12 text-center">
             <p className="text-sm text-muted-foreground">{t('No matching command-line tools')}</p>
             <button type="button" onClick={() => setQuery('')} className="mt-2 text-xs text-primary hover:underline">{t('Clear search')}</button>
@@ -222,6 +228,12 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
               <CliToolCard key={tool.id} tool={tool} onOpen={() => onOpen(tool.id)}
                 deliveryFailed={overview.deliveryFailures.some(f => f.id === tool.id)} />
             ))}
+            {shownArriving.map(({ id, step, name }) => (
+              <button key={id} type="button" onClick={() => onOpen(id)} data-testid={`cli-tool-arriving-${id}`}
+                className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border-soft bg-card p-4 text-left hover:border-border hover:shadow-sm focus-visible:ring-2 focus-visible:ring-primary">
+                <span className="truncate text-sm font-semibold" title={id}>{name}</span><PreparationBadge step={step} />
+              </button>
+            ))}
           </div>
         )}
       </div>
@@ -229,8 +241,8 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
       {preview && (
         <CliImportDialog preview={preview} signatureUnchecked={overview.signature === 'off' && hasCatalog} publisherKeys={overview.signature !== 'off'}
           onClose={() => { void api.cliToolsCancelImport({ previewId: preview.previewId }); setPreview(null) }}
-          onConfirm={async makeCurrent => {
-            const res = await call(api.cliToolsConfirmImport({ previewId: preview.previewId, makeCurrent }))
+          onConfirm={async () => {
+            const res = await call(api.cliToolsConfirmImport({ previewId: preview.previewId }))
             setPreview(null)
             if (!res.ok) {
               showToast({ title: cliToolsErrorText(t, res.code, res.message), variant: 'error', duration: 6000 })
@@ -253,7 +265,12 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
               showToast({ title: t('Program added. The AI can run it as {{command}}.', { command: input.command }), variant: 'success', duration: 4000 })
               return null
             }
-            if (res.code === 'EXPIRED') setExternalPick(null)
+            if (res.code === 'EXPIRED') {
+              setExternalPick(null)
+              showToast({ title: cliToolsErrorText(t, res.code, res.message), variant: 'error', duration: 6000 })
+              return null
+            }
+            if (res.code === 'VERSION_CONFLICT') return t('This command name conflicts with an installed tool. Choose another name.')
             return cliToolsErrorText(t, res.code, res.message)
           }}
         />

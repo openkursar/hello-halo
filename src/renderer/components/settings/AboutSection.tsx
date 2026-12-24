@@ -142,8 +142,8 @@ export function AboutSection() {
         </div>
 
         <div className="flex justify-between">
-          <span className="text-muted-foreground">{t('Build')}</span>
-          <span>Powered by Claude Code</span>
+          <span className="text-muted-foreground">{t('Product')}</span>
+          <span>{t('Halo AI Workstation')}</span>
         </div>
 
         {/* Resource links */}

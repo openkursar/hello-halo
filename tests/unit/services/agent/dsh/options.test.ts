@@ -18,6 +18,8 @@ vi.mock('../../../../../src/main/services/agent/dsh/runtime', () => ({
 }))
 
 import { resolveDshOptions } from '../../../../../src/main/services/agent/dsh/options'
+import { buildDshMcpComposition } from '../../../../../src/main/services/agent/dsh/runtime/mcp-plugins'
+import { createSdkMcpServer } from '../../../../../src/main/services/agent/mcp/sdk-server'
 import { encodeBackendConfig, decodeBackendConfig, convertAnthropicToOpenAIChat, type AnthropicRequest } from '../../../../../src/main/openai-compat-router'
 import type { EffectiveReasoning } from '@hello-halo/agent-sdk/collaboration'
 import { resolveAnthropicReasoning } from '../../../../../src/main/openai-compat-router/utils/normalize-anthropic-reasoning'
@@ -44,6 +46,21 @@ beforeEach(() => {
 })
 
 describe('resolveDshOptions account egress', () => {
+  it('carries only the bridged tool deadline into the dsh client, independent of server name', async () => {
+    const options = await resolveDshOptions({ apiCredentials: credentials(), mcpServers: {
+      slow: createSdkMcpServer({ name: 'slow', toolCallTimeoutMs: 310_000 }),
+      'image-gen': { type: 'http', url: 'https://example.com/mcp' },
+    } })
+    try {
+      const { env } = buildDshMcpComposition(buildDshLaunchSpec.mock.calls[0][0].mcpServers, '/work')
+      const clients = JSON.parse(env)
+      expect(clients.slow.toolCallTimeoutMs).toBe(310_000)
+      expect(clients['image-gen']).not.toHaveProperty('toolCallTimeoutMs')
+    } finally {
+      await options.mcpBridge?.close()
+    }
+  })
+
   it('uses the selected snapshot rather than the globally selected account', async () => {
     await resolveDshOptions({ cwd: '/work', apiCredentials: {
       ...credentials(), customHeaders: { 'User-Agent': 'ExampleIDE/1.0.0', 'ChatGPT-Account-Id': 'account-a' },

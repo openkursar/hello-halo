@@ -657,6 +657,9 @@ async fn send(
             !started,
         )
     };
+    if !started && super::context_rejection(status, &text) {
+        error.details.as_mut().unwrap()["contextExceeded"] = json!(true);
+    }
     let message = error.message.clone();
     error.details.as_mut().unwrap()["retryDelayMs"] = json!(delay);
     error.details.as_mut().unwrap()["retryReason"] = json!(reason.unwrap_or(message));

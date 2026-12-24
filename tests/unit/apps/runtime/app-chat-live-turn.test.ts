@@ -438,10 +438,13 @@ describe('live app-chat input preparation', () => {
   it('sends prepared text to the engine while keeping the original content and images in the transcript', () => {
     const send = vi.fn()
     liveTurn(CONVO, send)
+    const invalidate = vi.fn()
+    v2Sessions.get(CONVO).invalidateImageAttachments = invalidate
     livePreparation.handler = () => ({ text: 'use OCR on saved-image.png' })
     const images = [{ id: 'img', type: 'image' as const, mediaType: 'image/png' as const, data: 'aGVsbG8=' }]
     expect(injectIntoAppChatBatch(CONVO, [{ text: 'read this', images }], () => {})).toBe(true)
     expect(send).toHaveBeenCalledWith('use OCR on saved-image.png')
+    expect(invalidate).toHaveBeenCalledOnce()
     expect(writeTrigger).toHaveBeenCalledWith('read this', images, undefined, undefined, undefined)
   })
 

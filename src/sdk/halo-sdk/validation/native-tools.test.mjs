@@ -68,10 +68,81 @@ test('direct native file tools use the caller read map and direct shell calls re
     assert.equal(written.isError, false, written.content);
     assert.equal(await readFile(path, 'utf8'), 'changed\n'); assert.equal(observed.length, 2); assert.equal(observed[1].content, 'changed\n');
     const aborted = new AbortController(); aborted.abort();
-    assert.equal((await execute('Read', { file_path: path }, { ...context, abortSignal: aborted.signal })).isError, false);
+    const reused = { ...context, abortSignal: aborted.signal };
+    assert.equal((await execute('Read', { file_path: path }, reused)).isError, false);
+    assert.match((await execute('Glob', { pattern: '*.txt' }, reused)).content, /file\.txt/);
+    const denied = await execute('Read', { file_path: path }, { ...reused, readDenyRoots: [root] });
+    assert.equal(denied.isError, true);
+    assert.doesNotMatch(denied.content, /changed\n/);
     const first = await execute('Bash', { command: 'export FIXTURE_VALUE=retained' }); assert.equal(first.isError, false);
     const second = await execute('Bash', { command: 'printf "%s" "$FIXTURE_VALUE"' }); assert.equal(second.isError, false); assert.match(second.content, /retained/);
   } finally { await releaseNativeToolOwner(context.sessionId); await rm(root, { recursive: true, force: true }); }
+});
+
+test('live input preserves the result of a running Grep and defers the next call', { timeout: 20_000 }, async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'halo-grep-live-')));
+  const windows = process.platform === 'win32';
+  const executable = join(root, windows ? 'search.cmd' : 'search');
+  const script = join(root, 'search.cjs');
+  const requests = [];
+  const update = 'Use the existing result.';
+  let session;
+  const provider = { id: 'fixture', name: 'Fixture',
+    capabilities: () => ({ streaming: true, toolCalling: true, imageInput: false, thinking: false,
+      pdfInput: false, audioInput: false, videoInput: false, caching: false, systemPromptStyle: 'top_level' }),
+    async createMessage() { throw new Error('Unexpected summary'); },
+    async *createMessageStream(request) {
+      requests.push(structuredClone(request.messages));
+      const first = requests.length === 1;
+      yield { type: 'message_start', id: randomUUID(), model: 'fixture', usage: { input_tokens: 10, output_tokens: 1 } };
+      yield { type: 'content_block_start', index: 0, content_block: first
+        ? { type: 'tool_use', id: 'running', name: 'Grep', input: { pattern: 'needle' } }
+        : { type: 'text', text: 'Done.' } };
+      yield { type: 'content_block_stop', index: 0 };
+      if (first) {
+        const until = Date.now() + 8_000;
+        while (true) {
+          try { await readFile(join(root, 'started')); break; }
+          catch (error) { if (error.code !== 'ENOENT' || Date.now() >= until) throw error; }
+          await delay(10);
+        }
+        assert.equal(session.sendIntoLiveTurn(update), true);
+        await writeFile(join(root, 'release'), 'ready');
+        yield { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'pending', name: 'Grep', input: { pattern: 'later' } } };
+        yield { type: 'content_block_stop', index: 1 };
+      }
+      yield { type: 'message_delta', stopReason: first ? 'tool_use' : 'end_turn' };
+      yield { type: 'message_stop' };
+    } };
+  try {
+    await writeFile(script, `const fs = require('node:fs');
+fs.appendFileSync('started', 'started\\n');
+const until = Date.now() + 10_000;
+const timer = setInterval(() => {
+  if (fs.existsSync('release')) { clearInterval(timer); console.log('confirmed-match.ts'); }
+  else if (Date.now() >= until) process.exit(2);
+}, 10);`);
+    await writeFile(executable, windows ? '@echo off\r\n"%TEST_NODE%" "%~dp0search.cjs"\r\n'
+      : '#!/bin/sh\nexec "$TEST_NODE" ./search.cjs\n', { mode: 0o700 });
+    session = await sdk.createSession({ model: 'fixture', provider, cwd: root,
+      env: { HOME: root, AGENT_RIPGREP_PATH: executable, TEST_NODE: process.execPath }, tools: ['Grep'],
+      settingSources: [], collaboration: false, persistSession: false, systemPrompt: 'Fixture.', permissionMode: 'bypassPermissions',
+      turnEndChecks: { completion: false, openWork: false }, thinking: { type: 'disabled' } });
+    await session.send('Search.');
+    for await (const _event of session.stream()) {}
+    assert.equal(requests.length, 2);
+    const results = requests[1].flatMap(message => Array.isArray(message.content) ? message.content : [])
+      .filter(block => block.type === 'tool_result');
+    assert.deepEqual(results.map(block => block.tool_use_id), ['running', 'pending']);
+    assert.equal(results[0].content, 'confirmed-match.ts');
+    assert.equal(results[1].is_error, true);
+    assert.match(results[1].content, /not executed/i);
+    assert.ok(JSON.stringify(requests[1]).includes(update));
+    assert.equal(await readFile(join(root, 'started'), 'utf8'), 'started\n');
+  } finally {
+    if (session) await session[Symbol.asyncDispose]();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('search, edit and shell verification agree on the file, and a stale write preserves external changes', async () => {

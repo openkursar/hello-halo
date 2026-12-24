@@ -456,10 +456,15 @@ export interface Options {
    * Different from `allowedTools`, which is a permission bypass and does not
    * affect the tool pool.
    *
-   * A `Read(<path>)` entry removes no tool: it closes that path to Read, Glob
-   * and Grep, in the `Read(<path>)` rule syntax (see utils/read-deny).
+   * A `Read(<path>)` entry closes that path to Read, Glob and Grep. A
+   * `Bash(<pattern>)` entry denies matching built-in shell calls without
+   * removing the tool. Scoped shell denials take priority over preapproval.
    */
   disallowedTools?: string[];
+  /** MCP tools excluded by configured server key and exact name returned by the server. Use this to distinguish tools that normalize to the same model name. */
+  disabledMcpTools?: Record<string, readonly string[]>;
+  /** Previously normalized MCP tool names to deny, scoped by exact configured server key. */
+  disabledMcpToolAliases?: Record<string, readonly string[]>;
   /**
    * Base built-in tool set available to the model.
    *
@@ -613,6 +618,12 @@ export interface Options {
    */
   anthropicBaseUrl?: string;
   /**
+   * Optional positive UTF-8 JSON byte limit for the built-in Anthropic transport.
+   * Omit older base64 images on the wire to fit or recover from HTTP 413;
+   * never remove the newest image or change session history. Off by default.
+   */
+  anthropicMaxRequestBytes?: number;
+  /**
    * Optional request identity injected into every Anthropic API request.
    * When provided, custom headers, a system-prompt prefix block, and
    * body-level metadata are included. The SDK ships no provider-specific
@@ -654,6 +665,8 @@ export interface QueryConfig {
   allowedTools?: string[];
   /** Blacklist — tools removed from the model's visible pool. */
   disallowedTools?: string[];
+  disabledMcpTools?: Options['disabledMcpTools'];
+  disabledMcpToolAliases?: Options['disabledMcpToolAliases'];
   /** Canonical paths closed by Read rules and session-owned internal cache protection. Never undefined. */
   readDenyRoots: string[];
   mcpServers?: Record<string, McpServerConfig>;

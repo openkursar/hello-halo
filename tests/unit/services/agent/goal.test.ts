@@ -22,7 +22,9 @@ vi.mock('../../../../src/main/services/space.service', () => ({ hasSpace: () => 
 vi.mock('../../../../src/main/services/agent/events', () => ({ emitAgentEvent }))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({ getEngineCapabilities }))
 vi.mock('../../../../src/main/services/agent/engine-routing', () => ({ resolveConversationEngine: async () => getEngineCapabilities()?.engineId }))
-vi.mock('../../../../src/main/services/agent/session-manager', () => ({ ensureSessionWarm, v2Sessions, getSessionEngineId: () => undefined, isSessionBusy: () => false }))
+const { busy } = vi.hoisted(() => ({ busy: vi.fn(() => false) }))
+vi.mock('../../../../src/main/services/agent/session-manager', () => ({ ensureSessionWarm, v2Sessions, getSessionEngineId: () => undefined, isSessionBusy: busy }))
+vi.mock('../../../../src/main/services/agent/project-mcp', () => ({ getProjectMcpMount: (session: object) => 'projectTools' in session }))
 vi.mock('../../../../src/main/services/conversation.service', () => ({ getConversation }))
 
 import {
@@ -83,6 +85,19 @@ describe('engine without goals', () => {
 })
 
 describe('live session', () => {
+  it('allows a remote read, but only the desktop owner can edit a busy project turn', async () => {
+    const session = { ...goalSession(), projectTools: true }
+    v2Sessions.set(CONV, { session })
+    busy.mockReturnValue(true)
+    try {
+      expect(await getConversationGoal(SPACE, CONV)).toBeNull()
+      await expect(setConversationGoal(SPACE, CONV, { objective: 'remote' })).rejects.toThrow(/desktop app/)
+      expect(session.setGoal).not.toHaveBeenCalled()
+      await setConversationGoal(SPACE, CONV, { objective: 'desktop' }, 'desktop-owner')
+      busy.mockReturnValue(false)
+      expect((await setConversationGoal(SPACE, CONV, { objective: 'remote when idle' }))?.objective).toBe('remote when idle')
+    } finally { busy.mockReturnValue(false) }
+  })
   it('sets through the session, keeps a draft until the session id is recorded, and announces the change', async () => {
     const session = goalSession()
     v2Sessions.set(CONV, { session })
@@ -124,7 +139,7 @@ describe('no live session', () => {
 
     await setConversationGoal(SPACE, CONV, { objective: 'o' })
 
-    expect(ensureSessionWarm).toHaveBeenCalledWith(SPACE, CONV, expect.any(AbortSignal))
+    expect(ensureSessionWarm).toHaveBeenCalledWith(SPACE, CONV, expect.any(AbortSignal), 'goal')
     expect(session.setGoal).toHaveBeenCalled()
   })
 

@@ -3,9 +3,10 @@ import { constants, promises as fsp, type Stats } from 'fs'
 import { isAbsolute, join, parse, relative, sep } from 'path'
 import { CliToolError } from './contract/errors'
 import { isSafeRelativePath } from './contract/manifest'
+import { ASAR_FILE, physicalFiles } from './physical-files'
 
 export const BASE_SUPPORT_FILE = '.halo-support.json'
-const PACKAGE_ROOTS = new Set(['payload', 'manifest.json', 'guide', 'licenses'])
+const PACKAGE_ROOTS = new Set(['payload', ASAR_FILE, 'manifest.json', 'guide', 'licenses'])
 const MAX_FILE_BYTES = 1024 * 1024
 const MAX_FILES = 32
 const SUPPORT_OPEN_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
@@ -192,12 +193,18 @@ export async function placeSupportFiles(dir: string, files: SupportFile[], log: 
 }
 
 export async function copyPackageTree(source: string, destination: string): Promise<void> {
-  for (const entry of await fsp.readdir(source, { withFileTypes: true })) {
+  const fs = physicalFiles()
+  for (const entry of await fs.readdir(source, { withFileTypes: true })) {
     if (!PACKAGE_ROOTS.has(entry.name.toLowerCase())) continue
-    await fsp.cp(join(source, entry.name), join(destination, entry.name), {
+    if (entry.name === ASAR_FILE) {
+      if (!entry.isFile()) throw supportError()
+      await fs.copyFile(join(source, entry.name), join(destination, entry.name), constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL)
+      continue
+    }
+    await fs.cp(join(source, entry.name), join(destination, entry.name), {
       recursive: true, force: false, errorOnExist: true, mode: constants.COPYFILE_FICLONE,
       filter: async path => {
-        const stat = await fsp.lstat(path)
+        const stat = await fs.lstat(path)
         if (stat.isFile() || stat.isDirectory()) return true
         throw supportError()
       },

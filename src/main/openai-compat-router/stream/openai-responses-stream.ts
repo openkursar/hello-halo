@@ -1,340 +1,315 @@
-/**
- * OpenAI Responses API Stream Handler
- *
- * Converts OpenAI Responses API SSE stream to Anthropic format
- */
-
 import type { Response as ExpressResponse } from 'express'
-import {
-  BaseStreamHandler,
-  OPENAI_RESPONSES_STOP_REASON_MAP,
-  type StreamHandlerOptions
-} from './base-stream-handler'
-import { safeJsonParse } from '../utils'
+import { BaseStreamHandler, OPENAI_RESPONSES_STOP_REASON_MAP, type StreamContext } from './base-stream-handler'
 import { normalizeOpenAIUsage } from '../converters/response/usage'
-import type { AnthropicStopReason } from '../types'
+import { MODEL_RESPONSE_INTEGRITY } from '../../../shared/constants/model-response-integrity'
 
-// Event types from OpenAI Responses API
-type ResponsesEventType =
-  | 'response.created'
-  | 'response.in_progress'
-  | 'response.completed'
-  | 'response.incomplete'
-  | 'response.failed'
-  | 'response.output_item.added'
-  | 'response.output_item.done'
-  | 'response.output_text.delta'
-  | 'response.output_text.done'
-  | 'response.function_call_arguments.delta'
-  | 'response.function_call_arguments.done'
-  | 'response.reasoning_summary_text.delta'
-  | 'response.reasoning_summary_text.done'
-  | 'response.reasoning_summary_part.added'
-  | 'response.reasoning_summary_part.done'
-  // Non-spec spellings observed from OpenAI-compatible gateways
-  | 'response.done'
-  | 'response.error'
-  | 'done'
-  | 'error'
+interface OutputItem {
+  type: string
+  id?: string
+  call_id?: string
+  name?: string
+  arguments?: string
+  status?: string
+  summary?: Array<{ type: string; text?: string }>
+}
+
+interface ResponseSnapshot {
+  model?: string
+  status?: string
+  stop_reason?: string
+  usage?: Parameters<typeof normalizeOpenAIUsage>[0]
+  error?: unknown
+  output?: OutputItem[]
+  incomplete_details?: { reason?: string }
+}
+
+interface ResponseEvent extends ResponseSnapshot {
+  type?: string
+  event?: string
+  response?: ResponseSnapshot
+  output_index?: number
+  item_id?: string
+  item?: OutputItem
+  name?: string
+  call_id?: string
+  arguments?: string
+  delta?: string
+}
+
+interface OutputSlot {
+  index: number
+  id?: string
+  tool: boolean
+  inProgress: boolean
+  messageOpen?: boolean
+  bufferedText?: string
+  paragraphs?: string[]
+}
 
 export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
-  constructor(res: ExpressResponse, options: StreamHandlerOptions = {}) {
-    super(res, options)
+  private readonly slots = new Map<number, OutputSlot>()
+  // Null reserves the ID for text without guessing its position. Never evict aliases mid-response.
+  private readonly itemIndices = new Map<string, number | null>()
+  private nextOutput = 0
+  private lastOrderedIndex = -1
+
+  processStream(stream: unknown): Promise<void> {
+    return this.consumeStream(stream, frame => this.processEvent(frame.data, frame.event)).finally(() => {
+      this.itemIndices.clear()
+      this.slots.clear()
+    })
   }
 
-  /**
-   * Process OpenAI Responses API stream
-   */
-  async processStream(stream: unknown): Promise<void> {
-    if (!stream) {
-      this.writer.sendError(502, 'api_error', 'Empty stream from provider')
+  protected override isSettlement(event: ResponseEvent, label?: string): boolean {
+    const type = event.type || event.event || label
+    const response = event.response || event
+    if (type !== 'response.completed' && type !== 'response.done' && type !== 'done' && type !== 'response.incomplete') return false
+    return response.output === undefined || (Array.isArray(response.output) && response.output.every((item, index) =>
+      item?.type !== 'function_call' || this.toolCallMap.has(index)))
+  }
+
+  private processEvent(event: ResponseEvent, label?: string): void {
+    const type = event.type || event.event || label
+    const response = event.response || event
+    const usage = normalizeOpenAIUsage(response.usage ?? event.usage)
+    if (usage) this.updateUsage(usage)
+    if (type === 'error' || type === 'response.error' || type === 'response.failed' || label === 'error' ||
+        label === 'response.error' || label === 'response.failed' || response.error || event.error || response.status === 'failed') {
+      this.providerFailure(response.error ? response : event)
       return
     }
-
-    const decoder = new TextDecoder()
-    let buffer = ''
-
-    try {
-      const nodeStream = this.streamToNodeReadable(stream)
-
-      for await (const chunk of nodeStream) {
-        if (this.isFinished) break
-
-        buffer += decoder.decode(chunk as any, { stream: true })
-        const { lines, remaining } = this.parseSSELines(buffer)
-        buffer = remaining
-
-        for (const line of lines) {
-          if (this.isFinished) break
-
-          const { data, isDone } = this.parseSSEData(line)
-          if (isDone) {
-            this.markStreamCompleted()
-            this.markFinished()
-            break
-          }
-          if (!data) continue
-
-          if (this.debug) {
-            console.log('[OpenAIResponsesStream] Received:', data.slice(0, 200))
-          }
-
-          const chunkJson = safeJsonParse<any>(data)
-          if (!chunkJson) continue
-
-          this.processEvent(chunkJson)
-        }
-      }
-    } catch (error) {
-      this.handleStreamError(error)
-    } finally {
-      await this.finishMessage()
+    if (type === 'response.cancelled' || type === 'response.canceled' || response.status === 'cancelled' || response.status === 'canceled') {
+      this.rejectTool('cancelled_response')
+      return
     }
-  }
-
-  /**
-   * Process a single event from the stream
-   */
-  private processEvent(event: any): void {
-    const eventType: ResponsesEventType = event.type || event.event || ''
-    const responseObj = event.response || event
-
-    // Update model from response
-    if (responseObj.model) {
-      this.updateModel(responseObj.model)
-    }
-
-    // Update usage from response
-    const usage = normalizeOpenAIUsage(responseObj.usage)
-    if (usage) {
-      this.updateUsage(usage)
-    }
-
-    // Ensure message has started
+    if (response.model) this.updateModel(response.model)
     this.ensureMessageStarted()
 
-    // Handle error events
-    if (eventType === 'error' || eventType === 'response.error' || responseObj.error) {
-      this.writeError(JSON.stringify(responseObj.error || event.error || {}))
-      this.markFinished()
-      return
-    }
-
-    // Route to specific handler based on event type
-    switch (eventType) {
+    switch (type) {
       case 'response.output_text.delta':
-        this.handleTextDelta(event)
-        break
-
       case 'response.output_text.done':
-        this.handleTextDone()
-        break
-
-      case 'response.output_item.added':
-        this.handleOutputItemAdded(event)
-        break
-
-      case 'response.output_item.done':
-        this.handleOutputItemDone(event)
-        break
-
-      case 'response.function_call_arguments.delta':
-        this.handleFunctionCallArgumentsDelta(event)
-        break
-
-      case 'response.function_call_arguments.done':
-        // Arguments complete, block will be closed by output_item.done
-        break
-
       case 'response.reasoning_summary_text.delta':
-        this.handleReasoningSummaryTextDelta(event)
-        break
-
       case 'response.reasoning_summary_text.done':
-      case 'response.reasoning_summary_part.added':
-      case 'response.reasoning_summary_part.done':
-        // Lifecycle events for reasoning, content handled by delta
+      case 'response.content_part.added':
+      case 'response.content_part.done': {
+        const slot = this.textSlot(event.output_index, event.item_id)
+        if (this.isFinished) return
+        if (type === 'response.output_text.delta' || type === 'response.output_text.done') {
+          const done = type === 'response.output_text.done'
+          if (!done && typeof event.delta !== 'string') return this.rejectTool('invalid_text_delta')
+          if (slot) slot.inProgress = !done
+          this.outputText(slot, done ? undefined : event.delta)
+        } else if (type === 'response.reasoning_summary_text.delta') {
+          if (typeof event.delta !== 'string') return this.rejectTool('invalid_text_delta')
+          this.writeThinkingDelta(event.delta)
+        } else if (slot && type !== 'response.reasoning_summary_text.done') {
+          slot.inProgress = type === 'response.content_part.added'
+        }
+        if (slot?.index === this.nextOutput && !slot.inProgress && !slot.messageOpen) this.openContiguousItems()
         break
-
+      }
+      case 'response.output_item.added':
+      case 'response.output_item.done': {
+        const item = event.item
+        if (!item?.type) return this.rejectTool('invalid_output_item')
+        const done = type === 'response.output_item.done'
+        if (item.type !== 'function_call') {
+          const slot = this.textSlot(event.output_index, item.id)
+          if (this.isFinished) return
+          if (slot) {
+            slot.messageOpen = !done && item.type === 'message'
+            if (done) slot.inProgress = false
+          }
+          if (done && item.type === 'reasoning' && Array.isArray(item.summary)) {
+            for (const part of item.summary) {
+              if (part.type === 'summary_text' && typeof part.text === 'string') this.writeThinkingDelta(part.text)
+            }
+          }
+          if (slot?.index === this.nextOutput) this.openContiguousItems()
+        } else {
+          const index = event.output_index ?? (item.id ? this.itemIndices.get(item.id) : undefined) ?? 0
+          if (done) this.completeCall(index, item, false)
+          else this.addCall(index, item)
+        }
+        break
+      }
+      case 'response.function_call_arguments.delta':
+      case 'response.function_call_arguments.done': {
+        const index = event.output_index ?? (event.item_id ? this.itemIndices.get(event.item_id) : undefined) ?? 0
+        if (!this.matchItem(index, event.item_id, true) || !this.matchTool(index, event.call_id, event.name)) return
+        if (type === 'response.function_call_arguments.delta') {
+          if (typeof event.delta !== 'string') return this.rejectTool('invalid_tool_delta')
+          this.writeToolInputDelta(index, event.delta)
+        } else {
+          if (typeof event.arguments !== 'string') return this.rejectTool('invalid_tool_snapshot')
+          this.confirmToolInput(index, event.arguments)
+          this.toolCallMap.get(index)!.sealed = true
+        }
+        break
+      }
       case 'response.completed':
       case 'response.done':
-      case 'done':
-        this.handleCompletion(responseObj)
-        break
-
       case 'response.incomplete':
-        this.handleIncomplete(responseObj)
+      case 'done':
+        this.handleCompletion(response, type)
         break
-
-      case 'response.failed':
-        this.handleFailed(responseObj)
-        break
-
-      case 'response.created':
-      case 'response.in_progress':
-        // Lifecycle events, no action needed
-        break
-
       default:
-        // Check for completion status in response object
-        if (responseObj.status === 'completed') {
-          this.handleCompletion(responseObj)
-        }
+        if (response.status === 'completed' || response.status === 'incomplete') this.handleCompletion(response)
     }
   }
 
-  /**
-   * Handle text delta event
-   */
-  private handleTextDelta(event: { delta?: string }): void {
-    const textDelta = event.delta
-    if (typeof textDelta === 'string' && textDelta !== '') {
-      this.writeTextDelta(textDelta)
-    }
+  private textSlot(position: number | undefined, id?: string): OutputSlot | undefined {
+    if (position != null) return this.matchItem(position, id, false)
+    if (!id) return
+    const index = this.itemIndices.get(id)
+    if (index != null) return this.matchItem(index, id, false)
+    if (index === undefined && typeof id === 'string') this.itemIndices.set(id, null)
   }
 
-  /**
-   * Handle text done event
-   */
-  private handleTextDone(): void {
-    if (this.state.currentBlock?.type === 'text') {
-      this.closeCurrentBlock()
+  private matchItem(index: number, id: string | undefined, tool: boolean): OutputSlot | undefined {
+    const prior = this.slots.get(index)
+    if (!Number.isSafeInteger(index) || index < 0 || (prior && prior.tool !== tool)) {
+      this.rejectTool('tool_item_conflict')
+      return
     }
-  }
-
-  /**
-   * Handle output item added event
-   */
-  private handleOutputItemAdded(event: { item?: any; output_index?: number }): void {
-    const item = event.item
-    if (!item) return
-
-    if (item.type === 'function_call') {
-      const toolId = item.call_id || item.id || `call_${Date.now()}`
-      const toolName = item.name || 'unknown_function'
-      const outputIndex = event.output_index ?? 0
-
-      this.startToolUseBlock(outputIndex, toolId, toolName)
-    } else if (item.type === 'reasoning') {
-      // Reasoning item added - thinking block will be started on first delta
-      // No immediate action needed, writeThinkingDelta handles block creation
-    }
-  }
-
-  /**
-   * Handle output item done event
-   */
-  private handleOutputItemDone(event: { item?: any; output_index?: number }): void {
-    const item = event.item
-    if (!item) return
-
-    if (item.type === 'function_call') {
-      const outputIndex = event.output_index ?? 0
-      const blockIndex = this.toolIndexToBlock.get(outputIndex)
-
-      if (blockIndex !== undefined) {
-        // Backends that never stream argument deltas deliver the whole call here.
-        if (typeof item.arguments === 'string') {
-          this.writeToolInputIfMissing(outputIndex, item.arguments)
-        }
-        this.endToolBlock(outputIndex)
+    if (prior && (id == null || prior.id === id)) return prior
+    const slot = prior ?? { index, tool, inProgress: false }
+    if (id != null) {
+      const owner = this.itemIndices.get(id)
+      if (typeof id !== 'string' || !id.trim() || (tool && (prior?.id || owner === null)) ||
+          (owner != null && owner !== index)) {
+        this.rejectTool('tool_item_conflict')
+        return
       }
-    } else if (item.type === 'reasoning') {
-      // Reasoning item complete
-      // Extract summary text if present in the done event
-      if (item.summary && Array.isArray(item.summary)) {
-        for (const part of item.summary) {
-          if (part.type === 'summary_text' && part.text) {
-            this.writeThinkingDelta(part.text)
-          }
-        }
+      slot.id = id
+      if (owner == null) this.itemIndices.set(id, index)
+    }
+    if (!prior) this.slots.set(index, slot)
+    return slot
+  }
+
+  private outputText(slot: OutputSlot | undefined, delta?: string): void {
+    if (this.lastOrderedIndex >= this.nextOutput && (!slot || slot.index > this.nextOutput)) {
+      slot ??= this.slots.get(this.lastOrderedIndex)!
+      this.lastOrderedIndex = Math.max(this.lastOrderedIndex, slot.index)
+      if (delta !== undefined) slot.bufferedText = (slot.bufferedText ?? '') + delta
+      else if (slot.bufferedText) {
+        (slot.paragraphs ??= []).push(slot.bufferedText)
+        slot.bufferedText = undefined
       }
-      // Close thinking block if open (will be handled by closeCurrentBlock in finishMessage)
+    } else if (delta !== undefined) this.writeTextDelta(delta)
+    else if (this.state.currentBlock?.type === 'text') this.closeCurrentBlock()
+  }
+
+  // Opening the next Messages block is irreversible. A late predecessor can still have more text.
+  private openContiguousItems(): void {
+    while (true) {
+      const slot = this.slots.get(this.nextOutput)
+      if (!slot) return
+      this.publishSlot(slot)
+      if (!slot.tool && (slot.messageOpen || slot.inProgress)) return
+      this.nextOutput++
     }
   }
 
-  /**
-   * Handle function call arguments delta event
-   */
-  private handleFunctionCallArgumentsDelta(event: { delta?: string; output_index?: number }): void {
-    const argsDelta = event.delta
-    const outputIndex = event.output_index ?? 0
-
-    if (typeof argsDelta === 'string') {
-      this.writeToolInputDelta(outputIndex, argsDelta)
+  private publishSlot(slot: OutputSlot): void {
+    if (slot.tool) {
+      this.openToolBlock(slot.index)
+      if (!this.toolCallMap.get(slot.index)!.waitForStop) this.endToolBlock(slot.index)
+    }
+    if (slot.paragraphs) {
+      for (const text of slot.paragraphs) {
+        this.writeTextDelta(text)
+        if (this.state.currentBlock?.type === 'text') this.closeCurrentBlock()
+      }
+      slot.paragraphs = undefined
+    }
+    if (slot.bufferedText) {
+      this.writeTextDelta(slot.bufferedText)
+      slot.bufferedText = undefined
     }
   }
 
-  /**
-   * Handle reasoning summary text delta event
-   */
-  private handleReasoningSummaryTextDelta(event: { delta?: string }): void {
-    const delta = event.delta
-    if (typeof delta === 'string' && delta !== '') {
-      this.writeThinkingDelta(delta)
+  private addCall(index: number, item: OutputItem): void {
+    const slot = this.matchItem(index, item.id, true)
+    if (!slot) return
+    if (item.status != null && item.status !== 'in_progress' && item.status !== 'completed') return this.rejectTool('unfinished_tool_item')
+    slot.inProgress = item.status === 'in_progress'
+    if (!this.registerTool(index, item.call_id || item.id || '', item.name ?? '', true)) return
+    this.lastOrderedIndex = Math.max(this.lastOrderedIndex, index)
+    this.openContiguousItems()
+    if (item.arguments != null && (item.arguments !== '{}' || item.status === 'completed')) this.writeToolInputDelta(index, item.arguments)
+  }
+
+  private completeCall(index: number, item: OutputItem, batch: boolean): void {
+    if (item.status != null && item.status !== 'completed') return this.rejectTool('unfinished_tool_item')
+    const slot = this.matchItem(index, item.id, true)
+    if (!slot) return
+    if (!this.toolCallMap.has(index)) {
+      const id = item.call_id || item.id
+      if (!item.name || !item.arguments || !id) return this.rejectTool('missing_tool_start')
+      if (!this.registerTool(index, id, item.name, true)) return
+      this.lastOrderedIndex = Math.max(this.lastOrderedIndex, index)
+    } else if (!this.matchTool(index, item.call_id, item.name)) return
+    if (item.arguments !== undefined) this.confirmToolInput(index, item.arguments)
+    if (this.isFinished) return
+    slot.inProgress = false
+    if (!batch) {
+      this.openContiguousItems()
+      this.endToolBlock(index)
     }
   }
 
-  /**
-   * Handle completion event
-   */
-  private handleCompletion(response: any): void {
-    const stopReason = this.mapStopReason(response.stop_reason || response.status)
-    this.setStopReason(stopReason)
-
-    // Update final usage
-    const usage = normalizeOpenAIUsage(response.usage)
-    if (usage) {
-      this.updateUsage(usage)
-    }
-
-    this.markFinished()
-  }
-
-  /**
-   * Handle incomplete event
-   */
-  private handleIncomplete(response: any): void {
-    const reason = response.incomplete_details?.reason
-    if (reason !== 'max_output_tokens') {
+  private handleCompletion(response: ResponseSnapshot, type?: string): void {
+    if (response.status === 'in_progress' || response.status === 'queued') return this.rejectTool('unfinished_response')
+    const limited = type === 'response.incomplete' || response.status === 'incomplete'
+    if (limited && response.incomplete_details?.reason !== 'max_output_tokens') {
       this.writeError('The model response was incomplete. Please retry.', 'incomplete_response')
       return
     }
-    this.setStopReason('max_tokens')
+    // A limit can follow a completed call. Its snapshot is still authoritative, not a license to run a prefix.
+    if (Array.isArray(response.output) && (this.toolCallMap.size || response.output.some(item => item?.type === 'function_call'))) {
+      // Some gateways omit the redundant list on success. It cannot confirm or repair a pending call.
+      const emptySummary = !limited && response.output.length === 0 && !response.incomplete_details &&
+        (response.status === 'completed' || (type === 'response.completed' && response.status === undefined))
+      for (const [index, tool] of this.toolCallMap) {
+        if (emptySummary && !tool.waitForStop && (tool.complete || this.hasCompleteToolInput(tool))) continue
+        if (response.output[index]?.type !== 'function_call') return this.rejectTool('missing_tool_item', tool)
+      }
+      for (const [index, item] of response.output.entries()) {
+        if (item?.type === 'function_call') {
+          if (limited && item.status !== 'completed' && this.toolCallMap.get(index)?.waitForStop !== false) {
+            return this.rejectTool('unfinished_tool_item')
+          }
+          this.completeCall(index, item, true)
+        } else if (item && !this.matchItem(index, item.id, false)) return
+        if (this.isFinished) return
+      }
+    }
+    const reason = response.stop_reason || response.status || 'end_turn'
+    this.setStopReason(limited ? 'max_tokens' : OPENAI_RESPONSES_STOP_REASON_MAP[String(reason).toLowerCase()] || 'end_turn')
     this.markFinished()
   }
 
-  /**
-   * Handle failed event
-   */
-  private handleFailed(response: any): void {
-    this.writeError(response.error ? JSON.stringify(response.error) : 'The model response failed. Please retry.')
-  }
-
-  /**
-   * Map stop reason to Anthropic format
-   */
-  private mapStopReason(reason: string | null | undefined): AnthropicStopReason {
-    if (!reason) return 'end_turn'
-    const normalized = String(reason).toLowerCase()
-    return OPENAI_RESPONSES_STOP_REASON_MAP[normalized] || 'end_turn'
+  protected override finishPendingTools(): void {
+    for (const [index, tool] of this.toolCallMap) {
+      if (this.slots.get(index)?.inProgress) return this.writeError(MODEL_RESPONSE_INTEGRITY.incomplete, 'unfinished_tool_item', tool)
+    }
+    // Some gateways omit non-tool slots. At the terminal boundary there can be no further insertions.
+    if (this.lastOrderedIndex < this.nextOutput) return
+    const pending = [...this.slots.values()].filter(slot => slot.index >= this.nextOutput)
+    for (const slot of pending.sort((a, b) => a.index - b.index)) this.publishSlot(slot)
   }
 }
 
-// ============================================================================
-// Convenience Function
-// ============================================================================
-
-/**
- * Stream OpenAI Responses API response to Anthropic format
- */
 export async function streamOpenAIResponsesToAnthropic(
   stream: unknown,
   res: ExpressResponse,
   model?: string,
   debug = false,
-  estimateInputTokens?: () => Promise<number>
+  estimateInputTokens?: () => Promise<number>,
+  context?: StreamContext
 ): Promise<void> {
-  const handler = new OpenAIResponsesStreamHandler(res, { model, debug, estimateInputTokens })
+  const handler = new OpenAIResponsesStreamHandler(res, { model, debug, estimateInputTokens, ...context })
   await handler.processStream(stream)
 }

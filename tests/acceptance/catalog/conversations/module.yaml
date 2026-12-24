@@ -9,6 +9,9 @@ description:
 paths:
   - src/main/services/conversation.service.ts
   - src/renderer/components/chat/ConversationList.tsx
+  - src/renderer/components/chat/PromptNavigation.tsx
+  - src/renderer/components/chat/PromptPicker.tsx
+  - src/renderer/components/chat/transcript/**
   - src/renderer/stores/conversation-list-prefs.store.ts
   - src/renderer/stores/chat.store.ts
   - src/renderer/stores/app-chat-sessions.ts

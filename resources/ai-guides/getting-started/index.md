@@ -183,7 +183,7 @@ the app always starts (`src/main/platform/store/database-manager.ts`, `openDatab
 
 ## 6. Claude CLI coexistence (`configDirMode`)
 
-Settings → Advanced → "Claude CLI Integration" (`src/renderer/components/settings/CLIConfigSection.tsx`)
+Settings → Advanced → "Claude Code compatibility" (`src/renderer/components/settings/CLIConfigSection.tsx`)
 lets a user choose where Halo reads skills/MCP/agent config from:
 
 | Mode | Path | Notes |

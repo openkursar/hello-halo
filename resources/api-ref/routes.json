@@ -37,6 +37,10 @@
   },
   {
     "method": "POST",
+    "path": "/api/ai-sources/image-settings"
+  },
+  {
+    "method": "POST",
     "path": "/api/ai-sources/switch-source",
     "group": "settings"
   },
@@ -1495,6 +1499,10 @@
   },
   {
     "method": "POST",
+    "path": "/api/git/remove-repository"
+  },
+  {
+    "method": "POST",
     "path": "/api/git/status"
   },
   {
@@ -1635,15 +1643,7 @@
   },
   {
     "method": "POST",
-    "path": "/api/cli-tools/set-current"
-  },
-  {
-    "method": "POST",
     "path": "/api/cli-tools/set-disabled"
-  },
-  {
-    "method": "POST",
-    "path": "/api/cli-tools/remove-version"
   },
   {
     "method": "POST",

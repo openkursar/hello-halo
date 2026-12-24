@@ -6,8 +6,8 @@ import type { GitRepository, GitRepositoryDiscovery, GitRepositoryEntry, GitRepo
 import { getSpace, getSpaceDir } from '../space.service'
 import { GitError } from './errors'
 import { execGit, runGit } from './cli'
-import { assertRepoPath, requireSpaceDirectory } from './paths'
-import { readRepositoryRecords, rememberRepositoryRoot } from './repository-store'
+import { assertRepoPath, MissingSpaceDirectory, requireSpaceDirectory } from './paths'
+import { readRepositoryRecords, rememberRepositoryRoot, removeRepositoryRoot, type RepositoryRecords } from './repository-store'
 import { Gate } from './gate'
 import { getGitAvailability, requireGitExecutable } from './locate'
 import { parseRefLines, parseTrack, type BranchHeader } from './parse'
@@ -234,7 +234,7 @@ export async function listRepositories(spaceId: string, options: GitRepositoryLi
   const spaceDir = requireSpaceDir(spaceId)
   const state = spaceRepositories(spaceId, spaceDir)
   const revision = state.revision
-  let records = { roots: [] as string[] }
+  let records: RepositoryRecords = { roots: [], manualRoots: [] }
   let recordError: GitRepositoryRecordFailure | undefined
   try {
     records = await readRepositoryRecords(spaceId, spaceDir)
@@ -248,12 +248,15 @@ export async function listRepositories(spaceId: string, options: GitRepositoryLi
     throw new GitError('GIT_INVALID_ARGUMENT', 'The space changed while listing repositories')
   }
   if (state.revision !== revision) throw new GitError('GIT_BUSY', 'Repository records changed while listing; retry the request')
-  const roots = [...new Set([...shallow, ...records.roots, ...state.roots])]
+  const manual = new Set(records.manualRoots)
+  const dismissed = new Set(records.dismissedRoots)
+  const roots = [...new Set([...shallow, ...records.roots, ...state.roots])].filter((root) => !dismissed.has(root))
   const repositories: GitRepositoryEntry[] = roots.map((root) => ({
     root,
     name: basename(root),
     relativePath: relative(spaceDir, root).split(sep).join('/'),
     remembered: remembered.has(root),
+    ...(manual.has(root) && root !== spaceDir ? { removable: true } : {}),
   }))
   return { git, repositories, ...(recordError ? { recordError } : {}) }
 }
@@ -343,12 +346,52 @@ export async function openRepository(spaceId: string, repoRoot: string): Promise
   if (getSpace(spaceId)?.path !== dataPath || requireSpaceDir(spaceId) !== spaceDir) {
     throw new GitError('GIT_INVALID_ARGUMENT', 'The space changed while opening a repository')
   }
-  await rememberRepositoryRoot(spaceId, ctx.spaceDir, ctx.root)
+  await rememberRepositoryRoot(spaceId, ctx.spaceDir, ctx.root, undefined, true)
   const state = spaceRepositories(spaceId, ctx.spaceDir)
   state.revision++
   state.probes.clear()
   rememberRoot(state, ctx.root)
   return summary
+}
+
+async function forgetRoot(spaceId: string, state: SpaceRepositories, root: string, mode: 'manual' | 'missing'): Promise<boolean> {
+  const revision = state.revision
+  const isCurrent = () => spaces.get(spaceId) === state && state.revision === revision
+  if (!await removeRepositoryRoot(spaceId, state.spaceDir, root, mode, isCurrent)) return false
+  state.revision++
+  state.roots.delete(root)
+  state.probes.clear()
+  return true
+}
+
+export async function removeRepository(spaceId: string, repoRoot: string): Promise<void> {
+  const state = spaceRepositories(spaceId, requireSpaceDir(spaceId))
+  if (!await forgetRoot(spaceId, state, repoRoot, 'manual')) {
+    throw new GitError('GIT_INVALID_ARGUMENT', 'Only explicitly opened repositories can be removed from the list')
+  }
+}
+
+/** Only a selected status read may retire a missing path. A failed Git probe alone proves nothing. */
+export async function requireSelectedRepository(spaceId: string, repoRoot: string): Promise<RepoContext> {
+  try {
+    return await requireRepository(spaceId, repoRoot, true)
+  } catch (error) {
+    if (!(error instanceof MissingSpaceDirectory) || error.directory !== repoRoot) throw error
+    const spaceDir = requireSpaceDir(spaceId)
+    const state = spaceRepositories(spaceId, spaceDir)
+    const revision = state.revision
+    // A disconnected ancestor, permission failure or broken .git must stay retryable.
+    await requireSpaceDirectory(spaceDir, dirname(repoRoot))
+    try {
+      await lstat(repoRoot)
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === 'ENOENT' && state.revision === revision &&
+          await forgetRoot(spaceId, state, repoRoot, 'missing')) {
+        throw new GitError('GIT_REPOSITORY_GONE', `Removed missing repository from the list for space ${spaceId}: ${repoRoot}`)
+      }
+    }
+    throw error
+  }
 }
 
 /** Remember a shallow root only after its selected status was verified. */

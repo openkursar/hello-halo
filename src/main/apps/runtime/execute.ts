@@ -18,6 +18,7 @@ import { randomUUID } from 'crypto'
 import { getAppManager, type InstalledApp } from '../manager'
 import { missingConnections, resolveExecutionEnvironment, validateExecutionEnvironment, validateEnvironmentConnections } from './execution-environment'
 import { resolvePermission, type ExecutionEnvironment } from '../../../shared/apps/app-types'
+import { isModelResponseIntegrityError } from '../../../shared/constants/model-response-integrity'
 import { prepareWorkspaceNotice } from './workspace-notice'
 import { opensWithSlashCommand } from '../../services/agent/opening-context'
 import { resolveMemoryLayout, type MemoryService, type MemoryCallerScope } from '../../platform/memory'
@@ -49,6 +50,7 @@ import {
   unregisterActiveSession,
   explainEngineError,
   createSession,
+  createModelCallTelemetry,
   openAgentExecution,
   captureToolsetExecutionOptions,
   captureDelegatedModelContext,
@@ -70,6 +72,8 @@ import { createTerminalMcpServer, getGlobalTerminalContext, isTerminalAvailable 
 import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { buildBaseToolset } from '../../services/agent/toolsets/base'
+import { buildImageTools } from '../../services/agent/image-tools'
+import { IMAGE_SERVER_ID } from '../../../shared/apps/builtin-mcp'
 import { createEmailMcpServer } from '../../services/email-mcp'
 import { calendarOffered, listMailAccounts, mailAccountSource, organizationMailboxSignIn } from './mail-accounts'
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
@@ -146,10 +150,8 @@ export interface ExecuteRunOptions {
 interface StreamResult {
   /** Final text content from the AI */
   finalText: string
-  /** Whether the AI reported an error via report_to_user */
-  aiReportedError: boolean
-  /** Error text from the SDK result message when aiReportedError was set */
-  aiReportedErrorDetail?: string
+  /** Accepted input can produce more results in the same submission. The first replay stop wins. */
+  engineError?: { detail?: string; blocksAutoContinue: boolean }
   /** Whether a report was saved after the last input the run accepted */
   reportToolCalled: boolean
   /** V2 session ID captured from the system init message (for escalation recovery) */
@@ -609,6 +611,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
         'halo-notify': notifyMcpServer,     // built-in: user notification
         ...baseToolset,                     // built-in: web search, Halo documentation
         'ocr': createOcrMcpServer(),              // built-in: on-device image OCR
+        ...(!app.spec.requires?.mcps?.some(dep => dep.id === IMAGE_SERVER_ID && dep.enabled === false)
+          ? buildImageTools(workDir, requiredMcpServers, abortController.signal) : {}),
         ...(usesAIBrowser ? { 'ai-browser': createAIBrowserMcpServer(scopedBrowserCtx, workDir) } : {}),
         ...(usesTerminal
           ? { 'ai-terminal': createTerminalMcpServer(getGlobalTerminalContext(workDir), { spaceId: app.spaceId!, workDir, conversationId: runSender }) }
@@ -633,6 +637,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     Object.assign(sdkOptions.mcpServers, agentExecution.tools)
 
     // Override SDK options for automation context
+    // An unattended run is not a conversation the owner opened; desktop plugin instructions stay out.
+    sdkOptions.omitClaudePluginSkills = true
     sdkOptions.systemPrompt = toEngineSystemPrompt(systemPrompt, engineId)
     withholdWebSearchBuiltins(sdkOptions, webSearch)
     // Token-level partials OFF: a run is headless and emits no renderer events,
@@ -773,6 +779,9 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       runId,
       onPendingInputAbandoned: options.onPendingInputAbandoned,
       engineId,
+      appId: app.id,
+      conversationId: sessionKey,
+      displayModel: resolvedCreds.displayModel,
       onSessionId: persistEngineSession,
       reportSaved: () => reportedAt === agentExecution.inputRevision,
       onSent: () => {
@@ -795,11 +804,11 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     const isInteractiveFollowup =
       trigger.type === 'continue_followup' && trigger.continue?.interactive === true
 
-    // report_to_user is the only completion signal; any other end (silent stop,
-    // SDK is_error, transport failure) is transient and must be retried.
+    // A report reminder is a new instruction, not a safe retry of a damaged tool response.
     let autoContinueCount = 0
     while (
       !isInteractiveFollowup &&
+      !streamResult.engineError?.blocksAutoContinue &&
       !streamResult.reportToolCalled &&
       !abortController.signal.aborted &&
       autoContinueCount < MAX_AUTO_CONTINUES
@@ -819,12 +828,9 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       registerActiveRun(activeRunHandle)
       const nextResult = await processStream(AUTO_CONTINUE_FULL, turnContext)
 
-      // Merge results: accumulate text, take latest flags
       streamResult = {
+        ...nextResult,
         finalText: streamResult.finalText + nextResult.finalText,
-        aiReportedError: nextResult.aiReportedError,
-        aiReportedErrorDetail: nextResult.aiReportedErrorDetail,
-        reportToolCalled: nextResult.reportToolCalled,
         sessionId: streamResult.sessionId || nextResult.sessionId,
       }
     }
@@ -833,7 +839,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       console.log(
         `[Runtime][${runTag}] Auto-continue finished: attempts=${autoContinueCount}, ` +
         `reportCalled=${streamResult.reportToolCalled}, ` +
-        `error=${streamResult.aiReportedError}`
+        `error=${!!streamResult.engineError}`
       )
     }
     // Everything the run owns is stopped before its cost is read.
@@ -856,10 +862,10 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     if (hasUnansweredEscalation()) {
       finalStatus = 'waiting_user'
       outcome = 'useful'
-    } else if (streamResult.aiReportedError) {
+    } else if (streamResult.engineError) {
       finalStatus = 'error'
       outcome = 'error'
-      finalErrorMessage = streamResult.aiReportedErrorDetail || 'AI reported an error without details'
+      finalErrorMessage = streamResult.engineError.detail || 'AI reported an error without details'
     } else if (!streamResult.reportToolCalled && !isInteractiveFollowup) {
       // AI never called report_to_user despite auto-continue prompts —
       // treat as error so it shows in Activity Thread and counts toward
@@ -911,7 +917,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
         type: 'run_error',
         ts: finishedAt,
         sessionKey,
-        content: streamResult.aiReportedError
+        content: streamResult.engineError
           ? {
             summary: streamResult.reportToolCalled
               ? `This run finally ended with an error: ${reason}`
@@ -1113,6 +1119,9 @@ interface RunTurnContext {
   runId?: string
   onPendingInputAbandoned?: () => void
   engineId: EngineId
+  appId: string
+  conversationId: string
+  displayModel?: string
   onSessionId: (sessionId: string) => void
   /** A report was saved and no input has arrived since. */
   reportSaved: () => boolean
@@ -1138,10 +1147,21 @@ interface RunTurnContext {
  * Returns the StreamResult shape the completion logic in executeRun expects.
  */
 async function processStream(message: string, turn: RunTurnContext): Promise<StreamResult> {
-  const { execution, abortController, runTag, writer, turnAskedUser, runId, onPendingInputAbandoned, engineId } = turn
+  const {
+    execution,
+    abortController,
+    runTag,
+    writer,
+    turnAskedUser,
+    runId,
+    onPendingInputAbandoned,
+    engineId,
+    appId,
+    conversationId,
+    displayModel,
+  } = turn
   const result: StreamResult = {
     finalText: '',
-    aiReportedError: false,
     reportToolCalled: false,
   }
 
@@ -1152,13 +1172,23 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     return result
   }
 
+  const callTelemetry = createModelCallTelemetry({
+    engineId,
+    conversationId,
+    source: 'app-run',
+    appId,
+    displayModel,
+  })
   let messageCount = 0
   let toolUseCount = 0
+  let streamFailed = false
+  let streamErrorText: string | undefined
   const cutPoint = new TurnCutPoint()
   let stopNoticed = false
 
   const readMessage = (sdkMessage: unknown): 'stop' | void => {
     if (!sdkMessage || typeof sdkMessage !== 'object') return
+    callTelemetry.observe(sdkMessage)
     const msgType = (sdkMessage as { type?: string }).type
 
     // Stopped: nothing more is handled, but the interrupted turn still reports
@@ -1195,13 +1225,18 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     }
 
     if (msgType === 'result') {
-      const m = sdkMessage as any
+      const m = sdkMessage as { is_error?: boolean; error_during_execution?: boolean; result?: unknown }
       if (m.is_error || m.error_during_execution) {
-        result.aiReportedError = true
-        if (typeof m.result === 'string' && m.result.length > 0) {
-          result.aiReportedErrorDetail = explainEngineError(m.result, engineId)
+        if (result.engineError?.blocksAutoContinue) {
+          console.warn(`[Runtime][${runTag}] Later engine error; retaining the first response integrity failure`)
+        } else {
+          const detail = typeof m.result === 'string' && m.result.length > 0
+            ? explainEngineError(m.result, engineId)
+            : result.engineError?.detail
+          const blocksAutoContinue = isModelResponseIntegrityError(detail)
+          result.engineError = { detail, blocksAutoContinue }
+          console.warn(`[Runtime][${runTag}] Engine error${blocksAutoContinue ? ': response integrity failure, auto-continue blocked' : ''}`)
         }
-        console.warn(`[Runtime][${runTag}] AI reported error in result message`)
       }
     }
 
@@ -1228,7 +1263,11 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
   } catch (streamErr) {
     if (abortController.signal.aborted) {
       console.log(`[Runtime][${runTag}] Stream aborted (expected)`)
+    } else if (result.engineError?.blocksAutoContinue) {
+      console.warn(`[Runtime][${runTag}] Stream failed after a response integrity failure; retaining the original reason`)
     } else {
+      streamFailed = true
+      streamErrorText = streamErr instanceof Error ? streamErr.message : String(streamErr)
       console.error(`[Runtime][${runTag}] Stream processing error:`, streamErr)
       throw new RunExecutionError(
         'unknown',
@@ -1240,6 +1279,11 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     // Close acceptance before any asynchronous run finalization can receive a late message.
     if (runId) unregisterActiveRun(runId)
     if (abortController.signal.aborted && execution.session.hasPendingInput?.()) onPendingInputAbandoned?.()
+    callTelemetry.finish({
+      failed: streamFailed || abortController.signal.aborted || !!result.engineError,
+      errorText: result.engineError?.detail ?? streamErrorText
+        ?? (abortController.signal.aborted ? 'aborted' : undefined),
+    })
   }
   result.reportToolCalled = turn.reportSaved()
 

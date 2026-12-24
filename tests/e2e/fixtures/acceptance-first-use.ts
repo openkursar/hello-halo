@@ -57,7 +57,7 @@ export const test = base.extend<Fixtures>({
     const open = async () => {
       let registered: { app: ElectronApplication; owned: OwnedManagementApp | null } | undefined
       try {
-        const app = await launchElectronApp(entry, profile, { bootstrapDirectory: project })
+        const app = await launchElectronApp(entry, profile, { bootstrapDirectory: project, packagedCommandPolicy: 'system-only' })
         registered = { app, owned: null }
         applications.push(registered)
         registered.owned = trackManagementApp(app)
@@ -121,6 +121,7 @@ export async function completeFirstPreferences(page: Page) {
   await expect(preferences.or(skipGitBash).first()).toBeVisible({ timeout: 15000 })
   const skippedGitBash = await skipGitBash.isVisible()
   if (skippedGitBash) {
+    expect(process.env.HALO_E2E_PACKAGED_APP, 'A Windows package must not require a separate shell installation').toBeFalsy()
     await skipGitBash.check()
     await expect(skipGitBash).toBeChecked()
     await page.getByRole('button', { name: 'Continue', exact: true }).click()

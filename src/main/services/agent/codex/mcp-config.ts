@@ -21,6 +21,7 @@ export interface CodexMcpServerConfig {
   bearer_token_env_var?: string
   /** Tools of the server codex leaves out, by the server's own tool names. */
   disabled_tools?: string[]
+  tool_timeout_sec?: number
 }
 
 export interface PreparedCodexMcpServers {
@@ -49,7 +50,8 @@ export async function prepareCodexMcpServers(
   if (Object.keys(sdk).length > 0) {
     bridge = new SdkMcpBridge(sdk)
     for (const [name, url] of Object.entries(await bridge.start())) {
-      mcpServers[name] = { url }
+      const timeout = sdk[name].toolCallTimeoutMs
+      mcpServers[name] = timeout ? { url, tool_timeout_sec: Math.ceil(timeout / 1000) } : { url }
     }
   }
 

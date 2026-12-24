@@ -15,6 +15,8 @@ paths:
   - src/renderer/components/layout/**
   - src/renderer/stores/app.store.ts
   - src/main/bootstrap/**
+  - src/main/services/git-bash/**
+  - scripts/lib/git-bash-runtime.mjs
 dependsOn: []
 scope:
   en: Desktop owner on macOS, Windows and Linux; fresh or configured profile; startup failure and navigation recovery. Mobile connection setup belongs to remote.

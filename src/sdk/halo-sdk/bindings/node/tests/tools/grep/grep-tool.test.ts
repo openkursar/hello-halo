@@ -184,6 +184,19 @@ describe('Grep native facade', () => {
     expect(result.content).toMatch(/^Incomplete search:.*permission denied\n\nfound\.ts$/);
   });
 
+  it('retains partial failure and diagnostics across a skipped prefix and an exhausted page', async () => {
+    const ctx = await executable(`
+      process.stdout.write('x'.repeat(250_000) + '\\r\\nnext\\r\\nlast');
+      console.error('permission denied'); process.exitCode = 2;
+    `);
+    const page = await tool().execute({ pattern: 'needle', offset: 1, head_limit: 1 }, ctx);
+    expect(page.isError).toBe(true);
+    expect(page.content).toMatch(/^Incomplete search:.*permission denied\n\nnext\n\n\[Showing lines 2-2 of 3 .*offset=2/);
+    const end = await tool().execute({ pattern: 'needle', offset: 3 }, ctx);
+    expect(end.isError).toBe(true);
+    expect(end.content).toMatch(/^Incomplete search:.*permission denied\n\n\[No results at this offset\.\]$/);
+  });
+
   it.each([false, true])('bounds error details while retaining matches and an exact omitted count (matches=%s)', async matches => {
     const ctx = await executable(`
       if (${matches}) console.log('first-hit.ts');
@@ -320,7 +333,20 @@ describe('Grep native facade', () => {
     expect(result.content).toContain('4:needle TWO');
     expect(result.content).not.toContain('needle ONE');
     expect(result.content).toContain('Showing lines 2-2 of 2');
-    expect(result.content).toContain('offset=2');
+    expect(result.content).not.toContain('offset=');
+    for (const offset of [2, 20]) {
+      const beyond = await tool().execute({ pattern: 'needle', path: 'src/a.ts', output_mode: 'content', offset }, context());
+      expect(beyond).toMatchObject({ isError: false, content: '[No results at this offset.]' });
+    }
+  });
+
+  it('does not turn an invalid page size into an unlimited window', async () => {
+    for (const args of [{ head_limit: 0.5 }, { offset: 0.5 }, { head_limit: -1 }, { offset: -1 }]) {
+      const result = await tool().execute({ pattern: 'needle', ...args }, context());
+      expect(result.isError).toBe(true);
+      expect(result.content).toContain('whole numbers');
+      expect(result.content).not.toContain('a.ts');
+    }
   });
 
   it('defaults to 250 entries and permits an unlimited line window', async () => {
@@ -335,12 +361,53 @@ describe('Grep native facade', () => {
     expect(unlimited.content).not.toContain('Showing lines');
   });
 
-  it('bounds oversized output with an explicit truncation notice', async () => {
-    await writeFile(join(root, 'large.txt'), 'a'.repeat(101_000));
-    const result = await tool().execute({ pattern: 'a', path: 'large.txt', output_mode: 'content', head_limit: 0 }, context());
-    expect(result.isError).toBe(false);
-    expect((result.content as string).length).toBeLessThan(101_100);
-    expect(result.content).toContain('truncated');
+  it.each([300, 1000])('retrieves every complete row by following the returned offsets (width %i)', async width => {
+    const lines = Array.from({ length: 300 }, (_, i) => `needle-${i + 1}-${'a'.repeat(width)}`);
+    await writeFile(join(root, 'large.txt'), lines.join('\n'));
+    const input = { pattern: 'needle', path: 'large.txt', output_mode: 'content' };
+    const received: string[] = [];
+    for (let page = 0; page < 10; page++) {
+      const offset = received.length;
+      const result = await tool().execute({ ...input, offset }, context());
+      expect(result.isError).toBe(false);
+      expect(result.content.length).toBeLessThanOrEqual(50_000);
+      expect(result).not.toHaveProperty('__haloSdkNativeOutput');
+      const [body, note] = result.content.split('\n\n');
+      const rows = body.split('\n');
+      expect(rows.length).toBeGreaterThan(0);
+      received.push(...rows);
+      expect(note).toContain(`Showing lines ${offset + 1}-${received.length} of `);
+      if (received.length === lines.length) {
+        expect(note).toContain('of 300 matching lines.');
+        expect(note).not.toContain('offset=');
+        break;
+      }
+      expect(note).toContain(`Use offset=${received.length} to continue`);
+    }
+    expect(received).toEqual(lines.map((line, i) => `${i + 1}:${line}`));
+    if (width === 1000) {
+      const late = await tool().execute({ ...input, offset: 200, head_limit: 5 }, context());
+      expect(late.content.split('\n\n')[0].split('\n')).toEqual(received.slice(200, 205));
+      expect(late.content).toContain('offset=205');
+    }
+  });
+
+  it('labels a single oversized match and only offers to skip it when a later row exists', async () => {
+    const input = { pattern: 'needle', path: 'long.txt', output_mode: 'content', head_limit: 0 };
+    const line = `needle${'🦊界'.repeat(120_000)}tail`;
+    for (const more of [false, true]) {
+      await writeFile(join(root, input.path), more ? `${line}\r\nneedle last\r\n` : line);
+      const result = await tool().execute(input, context());
+      expect(result.isError).toBe(false);
+      expect(result.content.length).toBeLessThanOrEqual(50_000);
+      const [body, note] = result.content.split('\n\n');
+      expect(body.length).toBeGreaterThan(49_000);
+      expect(`1:${line}`.startsWith(body)).toBe(true);
+      expect(body).not.toContain('\uFFFD');
+      expect(note).toBe(more ? '[Line truncated; offset=1 skips this line.]' : '[Line truncated.]');
+    }
+    const next = await tool().execute({ ...input, offset: 1 }, context());
+    expect(next).toMatchObject({ isError: false, content: '2:needle last\n\n[Showing lines 2-2 of 2 matching lines.]' });
   });
 
   it('reports cancellation without returning matches', async () => {

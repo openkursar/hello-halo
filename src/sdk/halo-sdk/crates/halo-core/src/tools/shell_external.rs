@@ -28,6 +28,7 @@ pub(super) async fn start(
     input: &Value,
     ctx: &ToolContext,
     bridge: Option<&Arc<dyn HostBridge>>,
+    budget: usize,
 ) -> Value {
     let harness = &ctx.harness;
     let Some(bridge) = bridge else { return failure(harness.text(TextId::ToolsShellServicesRequired)); };
@@ -49,7 +50,7 @@ pub(super) async fn start(
         }
     };
     let id = crate::js::to_string(&task["id"]);
-    let path = crate::js::to_string(task.get("outputFile").unwrap_or(&crate::js::undefined()));
+    let path = task["outputFile"].as_str().filter(|path| !path.is_empty());
     let metadata = json!({"task_id":task["id"],"output_file":task.get("outputFile").cloned().unwrap_or_else(crate::js::undefined)});
     if task["status"] == "failed" {
         let mut result = failure(harness.render(
@@ -65,33 +66,13 @@ pub(super) async fn start(
         result["metadata"] = metadata;
         return result;
     }
+    let warning = if crate::js::truthy(&task["cwdWarning"]) {
+        format!("{}\n", crate::js::to_string(&task["cwdWarning"]))
+    } else {
+        String::new()
+    };
     success(
-        harness.render(
-            TextId::ToolsShellBackgroundStarted,
-            &[
-                (
-                    "warning",
-                    &if crate::js::truthy(&task["cwdWarning"]) {
-                        format!("{}\n", crate::js::to_string(&task["cwdWarning"]))
-                    } else {
-                        String::new()
-                    },
-                ),
-                ("id", &id),
-                ("path", &path),
-                (
-                    "deadline",
-                    &timeout
-                        .map(|value| {
-                            harness.render(
-                                TextId::ToolsShellDeadline,
-                                &[("timeout", &value.to_string())],
-                            )
-                        })
-                        .unwrap_or_else(|| harness.text(TextId::ToolsShellNoDeadline).into()),
-                ),
-            ],
-        ),
+        super::shell::background_receipt(harness, &warning, &id, path, timeout, budget, false),
         Some(metadata),
     )
 }
@@ -160,22 +141,15 @@ pub(super) async fn task(
         let preview = &output["preview"];
         let mut result = preview["output"].as_str().unwrap_or("").to_owned();
         if preview["truncated"] == true && preview["noticesIncluded"] != true {
-            let shown = result.len();
-            let path = entry["outputFile"].as_str().unwrap_or("");
-            let notice = if entry["outputTruncated"] == true {
-                harness.render(
-                    TextId::ToolsShellTaskOutputIncomplete,
-                    &[
-                        ("shown_bytes", &shown.to_string()),
-                        ("path", path),
-                        ("byte_limit", &(8 * 1024 * 1024).to_string()),
-                    ],
-                )
-            } else {
-                harness.render(
+            let notice = match entry["outputFile"].as_str().filter(|path| !path.is_empty()) {
+                None => harness.text(TextId::ToolsShellExternalPreviewCut).to_owned(),
+                Some(_) if entry["outputTruncated"] == true => {
+                    harness.text(TextId::ToolsShellExternalCaptureCut).to_owned()
+                }
+                Some(path) => harness.render(
                     TextId::ToolsShellTaskOutputMore,
-                    &[("shown_bytes", &shown.to_string()), ("path", path)],
-                )
+                    &[("shown_bytes", &result.len().to_string()), ("path", path)],
+                ),
             };
             if !result.is_empty() {
                 result.push('\n');

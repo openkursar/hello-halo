@@ -204,7 +204,7 @@
     "slots": []
   },
   "tools.shell.notice": {
-    "text": "Background Bash task {id} {status}{error}. {truncated}Output file: {path}. Use Read for output or TaskOutput with task_id \"{id}\" for status.",
+    "text": "Background Bash task {id} {status}{error}. {truncated}Output file: {path}",
     "slots": [
       "id",
       "status",
@@ -235,13 +235,37 @@
     "slots": []
   },
   "tools.shell.background_started": {
-    "text": "{warning}Command running in background with ID: {id}.\nOutput file: {path}\n{deadline}Completion is reported at the next active turn. Use Read for output, TaskOutput for status, or TaskStop to stop it. Background tasks stop when the session is closed or interrupted.",
+    "text": "{warning}Background task ID: {id}.\nOutput file: {path}\n{deadline}The task stops when the session is closed or interrupted.",
     "slots": [
       "warning",
       "id",
       "path",
       "deadline"
     ]
+  },
+  "tools.shell.background_no_file": {
+    "text": "{warning}Background task ID: {id}. No output path was supplied.\n{deadline}",
+    "slots": ["warning", "id", "deadline"]
+  },
+  "tools.shell.background_receipt": {
+    "text": "{warning}Background task ID: {id}.\nOutput file: {path}\n{deadline}",
+    "slots": ["warning", "id", "path", "deadline"]
+  },
+  "tools.shell.background_path_omitted": {
+    "text": "{warning}Background task ID: {id}.\n{deadline}Output path omitted for length.",
+    "slots": ["warning", "id", "deadline"]
+  },
+  "tools.shell.wait_hint": {
+    "text": "Use TaskOutput to wait instead of sleeping.",
+    "slots": []
+  },
+  "tools.shell.stop_hint": {
+    "text": "Use TaskStop to cancel it.",
+    "slots": []
+  },
+  "tools.shell.read_hint": {
+    "text": "Read can inspect partial output, not confirm completion.",
+    "slots": []
   },
   "tools.shell.missing_task_id": {
     "text": "Missing required parameter: task_id",
@@ -304,7 +328,7 @@
     "slots": []
   },
   "tools.shell.output_reached": {
-    "text": "[Command output reached the {budget}; the first and last sections are shown, with the middle omitted. Full captured output: {path}. If you need omitted details, the file is available through Read or Grep.]",
+    "text": "[Command output reached the {budget}; the first and last sections are shown, with the middle omitted. Full captured output: {path}. Consult the saved file for omitted details.]",
     "slots": [
       "budget",
       "path"
@@ -377,6 +401,14 @@
   "tools.shell.task_output_file_limit": {
     "text": "[The preview represents {shown_bytes} captured bytes. The saved file is also incomplete: {path}. Saving stopped at the {byte_limit}-byte file limit.]",
     "slots": ["shown_bytes", "path", "byte_limit"]
+  },
+  "tools.shell.external_preview_cut": {
+    "text": "[The task service returned an incomplete output preview.]",
+    "slots": []
+  },
+  "tools.shell.external_capture_cut": {
+    "text": "[The task service truncated the captured output. The preview and the output file are incomplete.]",
+    "slots": []
   },
   "tools.shell.task_output_more": {
     "text": "[Showing the first {shown_bytes} bytes of saved output. Additional captured output is available at {path}.]",

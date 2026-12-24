@@ -63,6 +63,7 @@ const { consumers, v2Sessions, closeV2Session, stopGeneration, destroyChatBrowse
 })
 
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
+  hasDispatchedTurn: () => false,
   v2Sessions,
   closeV2Session,
   getConsumerHandle: (id: string) => consumers.get(id) ?? null,
@@ -101,7 +102,7 @@ vi.mock('../../../../src/main/services/agent/permission-handler', () => ({
   createCanUseTool: vi.fn(),
 }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
-  analytics: { track: vi.fn(), trackErrorSurface: vi.fn() },
+  analytics: { track: vi.fn(async () => {}), trackErrorSurface: vi.fn() },
 }))
 
 vi.mock('../../../../src/main/services/agent/events', () => ({
@@ -143,6 +144,8 @@ vi.mock('../../../../src/main/services/email-mcp', () => ({
 // Config + space services. onAgentConfigChange is consumed by the logging
 // controller at module load — must be a no-op subscriber stub.
 vi.mock('../../../../src/main/foundation/config.service', () => ({
+  getHaloDir: () => '/tmp/halo-test',
+  isProjectMcpEnabled: () => false,
   getConfig: vi.fn().mockReturnValue({}),
   getTempSpacePath: vi.fn().mockReturnValue('/tmp/halo-test/temp'),
   onApiConfigChange: vi.fn(),

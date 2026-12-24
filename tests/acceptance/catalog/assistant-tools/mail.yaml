@@ -12,6 +12,10 @@ references:
   - src/main/services/email-mcp/index.ts
   - src/main/services/email-mcp/tools/email-send.ts
   - src/main/services/email-mcp/tools/calendar-create.ts
+  - src/main/services/email-mcp/message-id.ts
+  - src/main/services/email-mcp/mailboxes.ts
+  - tests/e2e/specs/acceptance-mail-read.spec.ts
+  - tests/e2e/fixtures/acceptance-mail-imap.ts
   - tests/e2e/specs/acceptance-mail.spec.ts
   - tests/e2e/fixtures/acceptance-mail-smtp.ts
   - tests/e2e/fixtures/acceptance-mail-caldav.ts
@@ -40,13 +44,18 @@ scenarios:
       - regression
     evidence: integration
     mode: scripted
-    automation: planned
+    automation: automated
+    requirements:
+      - halo-sdk
+    notes:
+      en: A scripted model masks the configured address in tool results before reusing the message id in a new conversation. The isolated Electron process redirects loopback IMAP port 993 to the fixture's random port without replacing the mail client or changing TLS settings. This checks one synthetic mailbox, not real provider masking, multi-account setup or delivery.
+      zh: 脚本模型在工具结果中掩码配置的邮箱地址，再跨会话使用邮件标识。仅在隔离 Electron 进程中将回环 IMAP 端口 993 转至测试服务的随机端口，不替换邮件客户端或修改 TLS 设置。仅验证一个合成邮箱，不验证真实服务商掩码、多账号配置或投递。
     preconditions:
-      - en: A local protocol fixture exposes synthetic messages and attachments.
-        zh: 本地协议测试服务提供合成邮件及附件。
+      - en: OpenSSL is available to generate an ephemeral certificate for the local TLS fixture serving synthetic mail and attachments.
+        zh: 可用 OpenSSL 生成临时证书，供本地 TLS 测试服务提供合成邮件及附件。
     steps:
-      - en: Search and read a specific message and its attachment.
-        zh: 搜索并读取指定邮件和附件。
+      - en: List and search a nested folder, mask the mailbox address in the results, then use the returned id to read the message and download its attachment.
+        zh: 列出并搜索多层文件夹，掩码结果中的邮箱地址，再用返回的标识读取邮件并下载附件。
     expected:
       - en: Returned content matches the selected item without exposing another mailbox.
         zh: 返回内容匹配选定项目，不暴露其他邮箱。
@@ -66,8 +75,8 @@ scenarios:
     requirements:
       - halo-sdk
     notes:
-      en: Send, calendar-create and calendar-delete have scripted integration bindings through a real installed digital human, native chat APIs, MCP tools and production protocol clients. Only the external services are replaced by owned IPv4-loopback SMTP/HTTP CalDAV fixtures with random ports and generated test credentials. Independent MIME parsing and persisted iCalendar bytes verify recipients, attachments, account/UID scope, authentication refusal, temporary refusal and actual recovery; selected chat records also survive restart. Control files and calendar records remain unchanged. This does not verify the email configuration UI, TLS, invitations delivered by a real calendar service, public mail delivery, every MIME/calendar feature or old SDK context recovery. Read, reply and move remain unbound; the current IMAP client uses fixed TLS port 993, which requires a separately owned protocol fixture and readiness check.
-      zh: 发送、创建日历项和删除日历项已通过真实安装的数字人、原生聊天 API、MCP 工具及生产协议客户端建立脚本模型集成绑定。仅外部服务使用自有 IPv4 回环 SMTP/HTTP CalDAV 测试服务替代，采用随机端口及生成的测试凭据。独立 MIME 解析和持久化 iCalendar 字节验证收件人、附件、账户与 UID 范围、认证拒绝、临时拒绝及实际恢复；所选聊天记录也须在重启后保留，对照文件及日历记录不变。不据此验证邮件配置界面、TLS、真实日历服务的邀请送达、公开邮件投递、所有 MIME/日历特性或旧 SDK 上下文恢复。读取、回复和移动仍未绑定；当前 IMAP 客户端固定使用 TLS 993 端口，需要单独拥有的协议服务与就绪检查。
+      en: Send, calendar-create and calendar-delete have scripted integration bindings through a real installed digital human, native chat APIs, MCP tools and production protocol clients. Only the external services are replaced by owned IPv4-loopback SMTP/HTTP CalDAV fixtures with random ports and generated test credentials. Independent MIME parsing and persisted iCalendar bytes verify recipients, attachments, account/UID scope, authentication refusal, temporary refusal and actual recovery; selected chat records also survive restart. Control files and calendar records remain unchanged. This does not verify the email configuration UI, TLS, invitations delivered by a real calendar service, public mail delivery, every MIME/calendar feature or old SDK context recovery. Reply and move remain unbound.
+      zh: 发送、创建日历项和删除日历项已通过真实安装的数字人、原生聊天 API、MCP 工具及生产协议客户端建立脚本模型集成绑定。仅外部服务使用自有 IPv4 回环 SMTP/HTTP CalDAV 测试服务替代，采用随机端口及生成的测试凭据。独立 MIME 解析和持久化 iCalendar 字节验证收件人、附件、账户与 UID 范围、认证拒绝、临时拒绝及实际恢复；所选聊天记录也须在重启后保留，对照文件及日历记录不变。不据此验证邮件配置界面、TLS、真实日历服务的邀请送达、公开邮件投递、所有 MIME/日历特性或旧 SDK 上下文恢复。回复和移动仍未绑定。
     preconditions:
       - en: All email and calendar endpoints are isolated fixtures.
         zh: 所有邮件及日历端点均为隔离测试服务。

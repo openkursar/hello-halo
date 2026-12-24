@@ -149,6 +149,85 @@ describe('mixed-content protocol block identity', () => {
     expect(blocks[2].input).toEqual({ type: 'run_complete', message: 'Complete' })
   })
 
+  it.each([true, false])('keeps text on both sides of a tool with a late preceding slot (numbered: %s)', async numbered => {
+    const first = numbered ? { output_index: 0, item_id: 'before' } : {}
+    const call = { type: 'function_call', id: 'fc', call_id: 'lookup', name: 'Read', status: 'completed', arguments: '{"path":"a"}' }
+    const output = [{ type: 'message', id: 'before' }, call, { type: 'message', id: 'after' }]
+    const blocks = content(await convert('responses', [
+      { type: 'response.output_text.delta', ...first, delta: 'Before' },
+      { type: 'response.output_text.done', ...first },
+      { type: 'response.output_item.done', output_index: 1, item: call },
+      { type: 'response.output_text.delta', output_index: 2, item_id: 'after', delta: 'Af' },
+      { type: 'response.output_text.delta', output_index: 2, item_id: 'after', delta: 'ter' },
+      { type: 'response.output_text.done', output_index: 2, item_id: 'after' },
+      { type: 'response.completed', response: { status: 'completed', output } },
+    ]))
+    expect(blocks).toEqual([{ type: 'text', text: 'Before' }, { type: 'tool_use', id: 'lookup', name: 'Read', input: { path: 'a' } }, { type: 'text', text: 'After' }])
+  })
+
+  const read = { type: 'function_call', id: 'fc', call_id: 'lookup', name: 'Read', status: 'completed', arguments: '{"path":"a"}' }
+  const readBlock = { type: 'tool_use', id: read.call_id, name: read.name, input: { path: 'a' } }
+  const early = { type: 'response.output_item.done', output_index: 1, item: read }
+  const text = (delta: string, output_index?: number) => ({ type: 'response.output_text.delta', output_index, delta })
+  const endText = (output_index?: number) => ({ type: 'response.output_text.done', output_index })
+
+  it.each([undefined, 2])('keeps all paragraph boundaries after a queued tool (index: %s)', async index => {
+    const blocks = content(await convert('responses', [
+      text('Before'), endText(), early, text('Step ', index), text('complete.', index), endText(index),
+      text('Final ', index), text('answer.', index), endText(index), text('More.', index), complete,
+    ]))
+    expect(blocks).toEqual([
+      { type: 'text', text: 'Before' }, readBlock, { type: 'text', text: 'Step complete.' },
+      { type: 'text', text: 'Final answer.' }, { type: 'text', text: 'More.' },
+    ])
+  })
+
+  it('does not insert a completed tool between fragments of its predecessor', async () => {
+    const message = { type: 'message', id: 'head' }
+    const frames = [
+      { type: 'response.output_item.added', output_index: 0, item: message },
+      { type: 'response.content_part.added', output_index: 0, item_id: message.id },
+      text('be', 0), text('fore', 0), endText(0), { type: 'response.output_item.done', output_index: 0, item: message },
+    ]
+    for (const start of [0, 1, 2]) {
+      for (let at = start; at <= frames.length; at++) {
+        const input = [...frames.slice(start, at), early, ...frames.slice(at), complete]
+        expect(content(await convert('responses', input)), `start=${start}, at=${at}`).toEqual([{ type: 'text', text: 'before' }, readBlock])
+      }
+    }
+  })
+
+  it('keeps a later tool behind every part of an explicitly open message', async () => {
+    const item = { type: 'message', id: 'before', status: 'in_progress' }
+    const blocks = content(await convert('responses', [
+      early, { type: 'response.output_item.added', output_index: 0, item },
+      ...['Step one.', 'Step two.'].flatMap((delta, content_index) => [
+        { type: 'response.content_part.added', item_id: item.id, content_index },
+        { ...text(delta), item_id: item.id, content_index }, { ...endText(), item_id: item.id, content_index },
+        { type: 'response.content_part.done', item_id: item.id, content_index },
+      ]),
+      { type: 'response.output_item.done', output_index: 0, item: { ...item, status: 'completed' } }, complete,
+    ]))
+    expect(blocks).toEqual([{ type: 'text', text: 'Step one.' }, { type: 'text', text: 'Step two.' }, readBlock])
+  })
+
+  it('keeps both sides of a buffered paragraph when a gap closes before its last fragment', async () => {
+    const output = await convert('responses', [early, text('Af', 2), text('Be', 0), text('fore', 0), endText(0), text('ter', 2), endText(2), complete])
+    expect(content(output)).toEqual([{ type: 'text', text: 'Before' }, readBlock, { type: 'text', text: 'After' }])
+  })
+
+  it('retains a buffered answer if one of several gaps closes during streaming', async () => {
+    const call = { type: 'function_call', id: 'fc', call_id: 'lookup', name: 'Read', status: 'completed', arguments: '{"path":"a"}' }
+    const blocks = content(await convert('responses', [
+      { type: 'response.output_item.done', output_index: 1, item: call },
+      { type: 'response.output_text.delta', output_index: 3, item_id: 'after', delta: 'Af' },
+      { type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', id: 'before' } },
+      { type: 'response.output_text.delta', output_index: 3, item_id: 'after', delta: 'ter' },
+      { type: 'response.output_text.done', output_index: 3, item_id: 'after' }, complete,
+    ]))
+    expect(blocks).toEqual([{ type: 'tool_use', id: 'lookup', name: 'Read', input: { path: 'a' } }, { type: 'text', text: 'After' }])
+  })
+
   it('preserves Responses tool indices when output items finish in reverse order', async () => {
     const blocks = content(await convert('responses', [
       { type: 'response.output_item.added', output_index: 0, item: { type: 'function_call', call_id: 'report-a', name: 'report_to_user' } },

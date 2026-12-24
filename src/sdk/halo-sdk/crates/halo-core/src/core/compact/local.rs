@@ -12,18 +12,20 @@ pub fn reminder(path: Option<&str>) -> String {
     reminder_with_harness(path, &crate::harness::baseline())
 }
 pub fn reminder_with_harness(path: Option<&str>, harness: &ResolvedHarness) -> String {
-    let recovery = path
-        .filter(|path| !path.is_empty())
+    let recovery = recovery_hint(path, harness);
+    harness.render(
+        TextId::ContextCompactionReminder,
+        &[("recovery", &recovery)],
+    )
+}
+pub(super) fn recovery_hint(path: Option<&str>, harness: &ResolvedHarness) -> String {
+    path.filter(|path| !path.is_empty())
         .map(|path| harness.render(TextId::ContextCompactionRecoveryPath, &[("path", path)]))
         .unwrap_or_else(|| {
             harness
                 .text(TextId::ContextCompactionRecoveryGeneric)
                 .into()
-        });
-    harness.render(
-        TextId::ContextCompactionReminder,
-        &[("recovery", &recovery)],
-    )
+        })
 }
 pub fn format_summary(raw: &str) -> String {
     format_summary_with_harness(raw, &crate::harness::baseline())

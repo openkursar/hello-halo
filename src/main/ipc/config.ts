@@ -2,12 +2,15 @@
  * Config IPC Handlers (v2)
  */
 
+import { ipcMain } from 'electron'
+import { isDesktopOwner } from './desktop-owner'
 import { getConfig, getCredentialDecodeFailures } from '../foundation/config.service'
 import { getAISourceManager } from '../services/ai-sources'
 import { decryptString } from '../foundation/secure-storage.service'
 import { maskDesktopConfigFields, maskOAuthFields } from '../foundation/config-encryption'
 import { validateApiConnection } from '../services/api-validator.service'
 import {
+  changeImageSettings,
   getConfigReadMetadata,
   fetchModels as controllerFetchModels,
   getConfigReadFailure as controllerGetConfigReadFailure,
@@ -21,7 +24,8 @@ import { logHost } from '../../shared/log-fields'
 import { registerRawRpcHandlers } from './rpc'
 
 export function registerConfigHandlers(): void {
-  registerRawRpcHandlers(configRpc, {
+  const handlers = {
+    changeImageSettings,
     // Get configuration
     getConfig: async () => {
       console.log('[Settings] config:get - Loading settings')
@@ -68,7 +72,7 @@ export function registerConfigHandlers(): void {
     getConfigReadFailure: async () => controllerGetConfigReadFailure(),
 
     // Save configuration. `snapshotEpoch`: stamp of the settings this save was built on.
-    setConfig: async (updates: Record<string, unknown>, snapshotEpoch?: number) => {
+    setConfig: async (updates: Record<string, unknown>, snapshotEpoch?: number, desktopOwner = false) => {
       // Log what's being updated (without sensitive data)
       const updateKeys = Object.keys(updates)
       console.debug('[IPC] config:set keys:', updateKeys.join(', '), updates.agent ? `agent=${JSON.stringify(updates.agent)}` : '')
@@ -94,7 +98,7 @@ export function registerConfigHandlers(): void {
       }
 
       try {
-        const saved = updateConfig({ ...updates }, snapshotEpoch)
+        const saved = updateConfig({ ...updates }, snapshotEpoch, desktopOwner)
         if (!saved.success) {
           console.warn('[Settings] config:set - Not saved:', saved.code || 'CONFIG_WRITE_FAILED')
           return saved
@@ -290,7 +294,12 @@ export function registerConfigHandlers(): void {
         return { success: false, error: err.message }
       }
     },
-  })
+  }
+  const { setConfig, ...configMethods } = configRpc
+  const { setConfig: saveSettings, ...rawHandlers } = handlers
+  ipcMain.handle(setConfig.channel, (event, updates: Record<string, unknown>, snapshotEpoch?: number) =>
+    saveSettings(updates, snapshotEpoch, isDesktopOwner(event)))
+  registerRawRpcHandlers(configMethods, rawHandlers)
 
   console.log('[Settings] Config handlers registered')
 }

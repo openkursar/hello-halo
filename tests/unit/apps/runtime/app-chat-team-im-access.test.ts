@@ -358,6 +358,8 @@ const TEAM_ID = 'team-1'
 const GUEST_POLICY = { allowedTools: ['Read', 'Glob', 'Grep'] }
 const IM_GROUP = { channel: 'wecom-bot', chatType: 'group' as const, displayName: 'Ops group', sessionId: 'inst-1:g1' }
 
+vi.mock('../../../../src/main/services/agent/image-tools', () => ({ buildImageTools: () => ({ 'image-gen': { type: 'sdk' } }) }))
+
 const guest: ImPermissionContext = {
   senderId: 'stranger', senderName: 'Stranger', isOwner: false, guestPolicy: GUEST_POLICY, ownerIds: ['boss'],
 }
@@ -510,6 +512,7 @@ describe('a guest in a team-fronted chat is held exactly like a guest of a digit
 
     expect(Object.keys(lastOptions().mcpServers)).toEqual(expect.arrayContaining(['halo-team', 'halo-report']))
     expect(teamToolsOrigin()).toBe('guest')
+    expect(buildUserSessionSdkOptions.mock.calls.at(-1)![0].mcpServers).not.toHaveProperty('image-gen')
   })
 
   it('is told who the owners are, as the guest of a digital human is', async () => {
@@ -535,6 +538,7 @@ describe('the owner\u2019s organization sign-in stays with the owner\u2019s turn
     setImPermissionContext(chat.conversationId, listedOwner)
     await sendAppChatMessage(imTurn(chat))
     expect(buildUserSessionSdkOptions.mock.calls.at(-1)![0].organizationAccess).toBe(true)
+    expect(buildUserSessionSdkOptions.mock.calls.at(-1)![0].mcpServers).toHaveProperty('image-gen')
 
     const plain = plainImTurn('g-org')
     setImPermissionContext(plain.conversationId!, guest)

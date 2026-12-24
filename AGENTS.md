@@ -37,3 +37,9 @@ This project is 100% AI-generated, so humans may not necessarily know more than 
 - Preserve the distinction between product expectations, executable coverage and actual evidence. Missing environments, skipped tests and partial UI checks never establish a complete user journey.
 - Keep product changes, scenario bindings and verification records aligned. Existing documented behavior can be tested directly; new product choices require explicit human direction.
 - After changing Halo user-visible behavior, run the affected modules through the acceptance system and read its findings before reporting the work done; the skill describes how, and what to say when a run is not possible.
+
+**Testing and verification**
+
+- Do not write tests for reversible, low-impact changes that mirror the implementation. If you do choose to verify your work with tests, make sure that the tests are meaningful and necessary to verify implementation.
+
+  Run tests appropriate to the change and complete required checks. Once those pass, broaden or repeat testing only when new changes, failures, or unresolved concerns justify it; otherwise, continue toward completing the task.

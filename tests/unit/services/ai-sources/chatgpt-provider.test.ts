@@ -303,6 +303,8 @@ describe('ChatGPTProvider', () => {
       expect(payload.modelOverrides).toBeUndefined()
     })
 
+    const shipped = [...CODEX_SUBSCRIPTION_MODELS].sort((a, b) => a.priority - b.priority)
+
     it('merges the overlay onto the shipped list instead of replacing it', async () => {
       // Synthetic slugs: which real models are list or hidden is the backend's
       // call and changes over time, so a fixture naming real ones would age
@@ -310,7 +312,7 @@ describe('ChatGPTProvider', () => {
       proxyFetch.mockResolvedValueOnce(
         catalogResponse([
           { slug: 'model-hidden', display_name: 'Hidden', visibility: 'hide', priority: 0 },
-          { slug: 'model-second', display_name: 'Second', visibility: 'list', priority: 2 }
+          { slug: 'model-second', display_name: 'Second', visibility: 'list', priority: shipped[1].priority - 0.5 }
         ])
       )
 
@@ -321,36 +323,23 @@ describe('ChatGPTProvider', () => {
       // priority; the hidden entry is dropped and the shipped models the
       // backend did not mention survive.
       expect(availableModels).toEqual([
-        'gpt-6.1-sol',
-        'gpt-6-astra',
+        shipped[0].slug,
         'model-second',
-        'gpt-6-sol',
-        'gpt-6-luna',
-        'gpt-5.6-sol',
-        'gpt-5.6-terra',
-        'gpt-5.6-luna',
-        'gpt-5.5'
+        ...shipped.slice(1).map((model) => model.slug)
       ])
       expect(modelNames['model-second']).toBe('Second')
-      expect(modelNames['gpt-6-astra']).toBe('GPT-6-Astra')
+      expect(modelNames[shipped[1].slug]).toBe(shipped[1].name)
     })
 
     it('lets the backend hide a shipped model', async () => {
+      const hidden = shipped[shipped.length - 1]
       proxyFetch.mockResolvedValueOnce(
-        catalogResponse([{ slug: 'gpt-5.5', display_name: 'GPT-5.5', visibility: 'hide', priority: 12 }])
+        catalogResponse([{ slug: hidden.slug, display_name: hidden.name, visibility: 'hide', priority: hidden.priority }])
       )
 
       const { availableModels } = modelsOf(await getChatGPTProvider().refreshConfig(configWith()))
 
-      expect(availableModels).toEqual([
-        'gpt-6.1-sol',
-        'gpt-6-astra',
-        'gpt-6-sol',
-        'gpt-6-luna',
-        'gpt-5.6-sol',
-        'gpt-5.6-terra',
-        'gpt-5.6-luna'
-      ])
+      expect(availableModels).toEqual(shipped.slice(0, -1).map((model) => model.slug))
     })
 
     it('queries the catalog endpoint with the CLI version and identity headers', async () => {

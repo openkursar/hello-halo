@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  BETTER_SQLITE3_TARGETS,
   getBetterSqlite3PrebuildPath,
   validateBetterSqlite3Prebuild,
 } from '../../scripts/lib/better-sqlite3-prebuilds.mjs'
@@ -30,12 +31,13 @@ function darwinBinary(minimumMacOSMajor) {
   return data
 }
 
-function linuxBinary() {
+function linuxBinary(machine = 62) {
   const data = Buffer.alloc(600 * 1024)
   data.write('7f454c46', 0, 'hex')
   data[4] = 2
   data[5] = 1
-  data.writeUInt16LE(62, 18)
+  data.writeUInt16LE(3, 16)
+  data.writeUInt16LE(machine, 18)
   return data
 }
 
@@ -71,6 +73,25 @@ test('macOS prebuilds must not exceed the macOS 12 deployment floor', () => {
     const result = validateBetterSqlite3Prebuild(binary, { platform: 'darwin', arch: 'arm64' })
     assert.equal(result.valid, false)
     assert.match(result.reason, /exceeds baseline/)
+  })
+})
+
+test('ARM Linux only accepts a little-endian AArch64 shared object', () => {
+  withTemporaryDirectory(root => {
+    const target = BETTER_SQLITE3_TARGETS['linux-arm64']
+    const binary = getBetterSqlite3PrebuildPath(root, target)
+    fs.mkdirSync(path.dirname(binary), { recursive: true })
+    assert.equal(path.basename(binary), 'linux-arm64.node')
+    const data = linuxBinary(183)
+    fs.writeFileSync(binary, data)
+    assert.equal(validateBetterSqlite3Prebuild(binary, target).valid, true)
+    assert.equal(validateBetterSqlite3Prebuild(binary, BETTER_SQLITE3_TARGETS.linux).valid, false)
+    for (const [offset, value] of [[4, 1], [5, 2], [16, 2], [18, 62]]) {
+      const invalid = Buffer.from(data)
+      invalid[offset] = value
+      fs.writeFileSync(binary, invalid)
+      assert.equal(validateBetterSqlite3Prebuild(binary, target).valid, false)
+    }
   })
 })
 

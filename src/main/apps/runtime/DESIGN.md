@@ -493,11 +493,19 @@ protection and inherited tool/permission floor.
 ### 2.11 Auto-Continue on Missing report_to_user
 
 **Decision**: `report_to_user` is the definitive completion signal for
-automation runs. If the LLM ends a turn without calling it (and no SDK error
-occurred), the runtime automatically sends a follow-up message prompting the
+automation runs. If the LLM ends a turn without calling it, including on ordinary
+transient errors, the runtime automatically sends a follow-up message prompting the
 AI to continue — up to `MAX_AUTO_CONTINUES` (10) times. If all auto-retries
 are exhausted the run is marked as `error`, and the user may manually resume
 via the "Continue" button (in the Activity Thread or Session Detail view).
+
+A terminal model-response integrity error blocks automatic reminders, including
+when the engine exhausts recovery for a tool-use finish without an actual call.
+A new instruction could repeat earlier actions. One submission can yield several
+turns: the run still reads input the engine already accepted, but a later failure
+cannot replace the first integrity error or restart reminders. This also applies
+to a reminder submission. Ordinary tool errors and a user's explicit Continue
+are unaffected.
 
 **Auto-continue loop**:
 - Each retry sends a single unified message: `"Continue. " + AUTO_CONTINUE_MESSAGE`
@@ -735,6 +743,10 @@ Consequences that matter:
   failure callback: unexpected termination checkpoints the user message and failure,
   emits error/completion synchronously, then discards delayed predecessor failures.
   An empty interrupted/errored turn rejects rather than leaving an IM stream open.
+  An inbound IM request opts into a reply even if the model finishes normally
+  without text. The channel closes its reply with a notice once; this neither
+  replays work nor writes placeholder content into model history. An explicit
+  stop, a question already delivered or a quiet end does not need that notice.
 - **A turn that stopped short says so** (`turn-ending.ts`). Reaching the step
   limit, or being cut off other than by the person's own stop, leaves the answer
   unfinished. The round hands its caller the ending with whatever was written
@@ -2411,17 +2423,16 @@ checks, file guards, execution and audit records.
     read them (`foundation/path-containment`: `~` is the home folder);
   - the space's `.halo/` stays closed except for the memory above. Both engines
     get read-deny rules for it (`closedFolderDenyRules`, `Read(//…)` in
-    `disallowedTools`) and apply them while walking — the Halo engine through
-    its `utils/read-deny` — so a search from the workspace root never opens a
-    closed file and nothing about its result window can depend on one. The one
-    exception is `.halo/attachments`, which holds this turn's persisted images
-    and is left to the hook, file by file. Two backstops sit behind the rules:
-    a granted search is rewritten to run at the physical path that was judged
-    (`searchPathRewrite`, the pre-tool hook's `updatedInput`; links resolved, so
-    `/Volumes/Macintosh HD/…` runs as the workspace itself), and closed lines
-    are removed from its output (`filterSearchOutput`) without a trace — no
-    count of hidden lines, and the engine's own "no matches" text when nothing
-    is left;
+    `disallowedTools`) and apply them while walking, before the result window
+    is filled. An attachment folder stays closed unless it contains a file handed
+    to this turn. The hook checks individual results without enumerating previous
+    attachments. `searchPathRewrite` resolves links before the search runs so the
+    engine prints paths under the root that was checked. `filterSearchOutput`
+    leaves the engine's response intact unless it removes a closed path. It then
+    reports the exclusion once, even on a wholly filtered page, without listing
+    the removed paths or contents. Grep continuation uses the engine's offset,
+    not the number of visible rows. The Halo SDK withholds unchecked search pages
+    when the output filter fails or is interrupted;
   - a file in the closed folder cannot be sent out either (`turnFileExportRefusal`,
     checked by the notify tool's export gate, the IM file-send tool and email
     attachments).

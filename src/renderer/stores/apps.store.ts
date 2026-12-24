@@ -16,7 +16,7 @@ import { useMemo } from 'react'
 import { api } from '../api'
 import i18n from '../i18n'
 import { useNotificationStore } from './notification.store'
-import { BUILTIN_MCP_SERVER_IDS } from '../../shared/apps/builtin-mcp'
+import { isInstallableMcp } from '../../shared/apps/builtin-mcp'
 import type {
   InstalledApp,
   AppStatus,
@@ -974,7 +974,7 @@ export function useMcpDependents(): Record<string, McpDependent[]> {
       const deps = app.spec.requires?.mcps
       if (!deps) continue
       for (const dep of deps) {
-        if (BUILTIN_MCP_SERVER_IDS.has(dep.id)) continue
+        if (!isInstallableMcp(dep.id)) continue
         const list = result[dep.id] ?? (result[dep.id] = [])
         list.push({ appId: app.id, name: app.spec.name, enabled: dep.enabled !== false })
       }

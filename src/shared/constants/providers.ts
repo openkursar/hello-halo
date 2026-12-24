@@ -287,7 +287,8 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     apiUrl: 'https://api.minimaxi.com/anthropic',
     models: [
       { id: 'MiniMax-M2.7', name: 'MiniMax M2.7' },
-      { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed' }
+      { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed' },
+      { id: 'DeepSeek-Flash', name: 'DeepSeek Flash' }
     ],
     description: 'MiniMax Token Plan (China mainland, Anthropic compatible)',
     website: 'https://platform.minimaxi.com/subscribe/token-plan',
@@ -303,7 +304,8 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     apiUrl: 'https://api.minimax.io/anthropic',
     models: [
       { id: 'MiniMax-M2.7', name: 'MiniMax M2.7' },
-      { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed' }
+      { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed' },
+      { id: 'DeepSeek-Flash', name: 'DeepSeek Flash' }
     ],
     description: 'MiniMax Token Plan (Global, Anthropic compatible)',
     website: 'https://platform.minimaxi.com/subscribe/token-plan',
@@ -638,13 +640,15 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     apiUrl: 'https://chatgpt.com/backend-api/codex',
     apiType: 'responses',
     models: [
+      { id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra' },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol' },
+      { id: 'gpt-6.2-astra', name: 'GPT-6.2-Astra' },
+      { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra' },
+      { id: 'gpt-6.1-sol', name: 'GPT-6.1-Sol' },
       { id: 'gpt-6-astra', name: 'GPT-6-Astra' },
       { id: 'gpt-6-sol', name: 'GPT-6-Sol' },
       { id: 'gpt-6-luna', name: 'GPT-6-Luna' },
-      { id: 'gpt-5.6-sol', name: 'GPT-5.6-Sol' },
-      { id: 'gpt-5.6-terra', name: 'GPT-5.6-Terra' },
-      { id: 'gpt-5.6-luna', name: 'GPT-5.6-Luna' },
-      { id: 'gpt-5.5', name: 'GPT-5.5' }
+      { id: 'gpt-5.6-luna', name: 'GPT-5.6-Luna' }
     ],
     description: 'Login with ChatGPT account (Plus/Pro/Business subscription)',
     website: 'https://chatgpt.com/',

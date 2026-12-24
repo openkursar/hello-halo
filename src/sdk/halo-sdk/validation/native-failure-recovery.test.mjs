@@ -161,6 +161,43 @@ test('approved parameter changes reach the real file tool before execution', dea
   assert.equal((await f.send()).result.is_error, false);
 });
 
+test('a session routes normalized MCP name collisions and excludes genuinely ambiguous tools', deadline, async t => {
+  const names = ['KBS查询', 'KBS搜索'];
+  const calls = [];
+  const peer = await createModelServer((request, response, message) => {
+    if (request.method === 'DELETE' || !message || !Object.hasOwn(message, 'id')) {
+      response.writeHead(204); response.end(); return;
+    }
+    let result;
+    if (message.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } };
+    else if (message.method === 'tools/list') result = { tools: [...names, 'duplicate', 'duplicate'].map(name =>
+      ({ name, description: name, inputSchema: { type: 'object' } })) };
+    else {
+      assert.equal(message.method, 'tools/call');
+      calls.push(message.params.name);
+      result = { content: [text(message.params.name)] };
+    }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
+  });
+  try {
+    const f = await fixture(t, (request, count) => {
+      if (count <= names.length) {
+        const tools = request.tools.filter(tool => tool.name.startsWith('mcp__catalog__'));
+        assert.equal(tools.length, 2);
+        const tool = tools.find(item => item.description.includes(names[count - 1]));
+        assert.ok(tool);
+        return [call(`request-${count}`, tool.name)];
+      }
+      assert.deepEqual(calls, names);
+      return [text('Both tools responded.')];
+    }, { mcpServers: { catalog: { type: 'http', url: `${peer.url}/mcp` } } });
+    assert.equal((await f.send()).result.is_error, false);
+    assert.deepEqual(calls, names);
+    await f.session[Symbol.asyncDispose]();
+  } finally { await peer.close(); }
+});
+
 test('an external MCP response lost after its effect is not replayed on recovery or resume', deadline, async t => {
   let effects = 0, deletions = 0, file;
   const peer = await createModelServer(async (request, response, message) => {

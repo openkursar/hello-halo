@@ -14,6 +14,9 @@ import { handleGroupMessagesRequest } from './group-dispatch'
 import { resolveGroupPlan } from './request-groups'
 import { withCurrentCredentials } from './request-credentials'
 
+// The sending engine uses the same uncompressed JSON ceiling as the parser.
+export const ROUTER_MAX_REQUEST_BYTES = 50 * 1024 * 1024
+
 export interface RouterOptions {
   debug?: boolean
   timeoutMs?: number
@@ -30,11 +33,20 @@ export function createApp(options: RouterOptions = {}): Express {
   // verify callback captures the raw body buffer before JSON parsing,
   // enabling zero-cost forwarding when interceptors don't modify the request.
   app.use(express.json({
-    limit: '50mb',
+    limit: ROUTER_MAX_REQUEST_BYTES,
     verify: (req: any, _res, buf) => {
       req.rawBody = buf
     }
   }))
+
+  app.use((error: unknown, _req: Request, res: Response, next: express.NextFunction) => {
+    if ((error as { type?: string } | null)?.type !== 'entity.too.large') return next(error)
+    console.warn(`[Router] request_rejected reason=entity_too_large limit_bytes=${ROUTER_MAX_REQUEST_BYTES}`)
+    res.status(413).json({
+      type: 'error',
+      error: { type: 'request_too_large', message: `The request exceeds the local ${ROUTER_MAX_REQUEST_BYTES} byte limit. Reduce the size of the attached files or conversation.` }
+    })
+  })
 
   // Health check endpoint
   app.get('/health', (_req, res) => {

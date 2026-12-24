@@ -2,7 +2,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { SkillCatalogEntry, SkillNotice } from '../../../shared/types/skills'
 import { getHaloDir } from '../../foundation/config.service'
-import { getEffectiveSkillCatalogForSession, waitForSkillCatalogProvider } from '../app-bridge'
+import { getConversationSkillCatalog, getEffectiveSkillCatalogForSession, waitForSkillCatalogProvider } from '../app-bridge'
 import { linkSkillsForClaudeCode } from './engine-skill-links'
 
 interface SessionSkills {
@@ -17,12 +17,17 @@ export async function prepareSessionSkills(options: Record<string, any>): Promis
   const signal = options.abortController?.signal as AbortSignal | undefined
   signal?.throwIfAborted()
   try {
-    let catalog = getEffectiveSkillCatalogForSession(spaceId, options.cwd)
-    if (catalog === undefined && await waitForSkillCatalogProvider(signal)) {
-      catalog = getEffectiveSkillCatalogForSession(spaceId, options.cwd)
+    const read = () => {
+      if (typeof options.pluginSkillConversationId === 'string' && !options.omitClaudePluginSkills) {
+        return getConversationSkillCatalog(spaceId, options.cwd, options.pluginSkillConversationId) ??
+          getEffectiveSkillCatalogForSession(spaceId, options.cwd)
+      }
+      return getEffectiveSkillCatalogForSession(spaceId, options.cwd)
     }
+    let catalog = await read()
+    if (catalog === undefined && await waitForSkillCatalogProvider(signal)) catalog = await read()
     signal?.throwIfAborted()
-    if (catalog !== undefined) return { catalog }
+    if (catalog !== undefined) return { catalog: options.omitClaudePluginSkills ? catalog.filter(entry => !entry.haloOnly) : catalog }
     console.warn('[Agent] Skills omitted for this session: catalog provider did not become ready within 10s', { spaceId })
   } catch (error) {
     if (signal?.aborted) throw error
@@ -67,12 +72,12 @@ export function skillsOutsideClaudeRoots(catalog: readonly SkillCatalogEntry[], 
 
 /**
  * Claude Code finds skills by itself, but only in its own folders. The skills Halo lists from
- * anywhere else are added as one extra directory of links, so every skill works on every engine.
+ * anywhere else are added as one extra directory of links. Plugin snapshots are Halo SDK only.
  */
 export function withClaudeCodeSkills(options: Record<string, any>): Record<string, any> {
   const catalog = readReadySessionSkills(options)
   if (!catalog?.length) return options
-  const outside = skillsOutsideClaudeRoots(catalog, options)
+  const outside = skillsOutsideClaudeRoots(catalog.filter(entry => !entry.haloOnly), options)
   const directory = outside.length ? linkSkillsForClaudeCode(outside, join(getHaloDir(), 'skill-links')) : undefined
   return directory ? { ...options, additionalDirectories: [...(options.additionalDirectories ?? []), directory] } : options
 }

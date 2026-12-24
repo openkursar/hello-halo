@@ -68,7 +68,7 @@ export type {
 export { sendMessage } from './send-message'
 
 // Inject message into active session mid-turn (Agent Team / deadlock recovery)
-export { injectMessage } from './inject-message'
+export { injectMessage, ProjectTurnInputError } from './inject-message'
 
 // Turn-in-flight probe + persistence-free mid-turn delivery, for callers that
 // own their own record of the message (an app chat's transcript)
@@ -78,6 +78,8 @@ export type { LiveInputOptions } from './live-turn'
 // Stream processor (shared core for main agent + app chat)
 export { processStream } from './stream-processor'
 export type { ProcessStreamParams, StreamCallbacks, StreamResult } from './stream-processor'
+export { createModelCallTelemetry } from './model-call-telemetry'
+export type { ModelCallTelemetry, ModelCallTelemetryContext, ModelCallSource } from './model-call-telemetry'
 // A reply that ended before its answer was done, as its record keeps it
 export { replyEndingOf } from './reply-ending'
 
@@ -126,7 +128,7 @@ export { initializeSdkRuntime, closeSdkRuntime, getSdkDiagnostics, getActiveEngi
 export { getSessionEngineId } from './session-manager'
 export { resolveCredentialsForSdk, buildUserSessionSdkOptions, buildInternalTaskSdkOptions } from './sdk-config'
 // Whether built session options load tools on demand; per-call gates must agree with the session.
-export { usesOnDemandToolLoading } from './tool-discovery'
+export { mountedMcpAppId, usesOnDemandToolLoading } from './tool-discovery'
 export { buildSystemPrompt, buildSystemPromptWithAIBrowser, toEngineSystemPrompt } from './system-prompt'
 
 // ============================================
@@ -145,7 +147,7 @@ export type { McpProbeResult } from './mcp-probe'
 // Re-exports for Internal Use
 // ============================================
 
-export { createCanUseTool, resolveQuestion, rejectQuestion, rejectAllQuestions } from './permission-handler'
+export { createCanUseTool, resolveQuestion, rejectQuestion, rejectAllQuestions, getPendingQuestionConversation } from './permission-handler'
 export type { ToolGate } from './permission-handler'
 export { listToolsets, openToolsetByUser, closeToolsetByUser } from './toolsets'
 /**
@@ -191,7 +193,7 @@ export type { V2SessionLease } from './session-manager'
 /** Headless callers protect manager-owned sessions until their execution reaches its release boundary. */
 export { createSessionState, registerActiveSession, unregisterActiveSession } from './session-manager'
 // Whether a conversation's session must not be disturbed: a turn in flight, or team agents still working between turns.
-export { isSessionBusy, hasPendingSessionInput } from './session-manager'
+export { isSessionBusy, hasPendingSessionInput, hasProjectMcpSession } from './session-manager'
 export { listResidentSessions, evictIdleSession, setResidentSessionLimit, getSessionEvictionCount, getResidentSessionLimit } from './session-manager'
 export type { ResidentSessionInfo } from './session-manager'
 export type { SessionGates } from './session-manager'

@@ -277,6 +277,8 @@ export class TeamStore implements ITeamStore {
   private readonly stmtUpdateTeamLeadAppId: Database.Statement
   private readonly stmtUpdateTeamCurrentEpoch: Database.Statement
   private readonly stmtDeleteTeam: Database.Statement
+  private readonly stmtBumpRosterRevision: Database.Statement
+  private readonly stmtGetRosterRevision: Database.Statement
   // team_members
   private readonly stmtAddMember: Database.Statement
   private readonly stmtSetMemberScope: Database.Statement
@@ -406,6 +408,10 @@ export class TeamStore implements ITeamStore {
       UPDATE teams SET current_epoch_id = @current_epoch_id, updated_at = @updated_at WHERE id = @id
     `)
     this.stmtDeleteTeam = db.prepare(`DELETE FROM teams WHERE id = ?`)
+    this.stmtBumpRosterRevision = db.prepare(`
+      UPDATE teams SET roster_revision = roster_revision + 1 WHERE id = ?
+    `)
+    this.stmtGetRosterRevision = db.prepare(`SELECT roster_revision FROM teams WHERE id = ?`)
 
     // ── team_members ──────────────────────────────
     this.stmtAddMember = db.prepare(`
@@ -841,6 +847,16 @@ export class TeamStore implements ITeamStore {
       if (removed) this.onWorkRemoved?.(teamId)
       return removed
     })()
+  }
+
+  bumpRosterRevision(teamId: string): number {
+    this.stmtBumpRosterRevision.run(teamId)
+    return this.getRosterRevision(teamId)
+  }
+
+  getRosterRevision(teamId: string): number {
+    const row = this.stmtGetRosterRevision.get(teamId) as { roster_revision: number } | undefined
+    return row?.roster_revision ?? 0
   }
 
   /**

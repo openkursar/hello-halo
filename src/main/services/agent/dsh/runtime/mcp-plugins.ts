@@ -47,6 +47,7 @@ type DshMcpClientConfig =
       serverName: string
       url: string
       headers: Record<string, string>
+      toolCallTimeoutMs?: number
       failOnStartupError: false
     }
 
@@ -118,6 +119,7 @@ function toDshMcpClient(
       serverName,
       url: server.url,
       headers: server.headers,
+      toolCallTimeoutMs: server.toolCallTimeoutMs,
       failOnStartupError: false,
     }
   }

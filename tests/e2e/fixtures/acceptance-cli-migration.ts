@@ -125,6 +125,8 @@ export function cliAcceptance(caseId: string, variant: Record<string, string> = 
 
 export async function cliPanel(page: Page, title: string): Promise<Locator> {
   if (!(await page.locator('#advanced').isVisible())) await navigateToSettings(page)
+  const compatibility = page.getByRole('button', { name: 'Claude Code compatibility', exact: true })
+  if (await compatibility.getAttribute('aria-expanded') === 'false') await compatibility.click()
   const trigger = page.locator('#advanced').getByRole('button').filter({ has: page.getByText(title, { exact: true }) })
   await expect(trigger).toHaveCount(1)
   await trigger.scrollIntoViewIfNeeded()

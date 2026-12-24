@@ -34,6 +34,7 @@ beforeAll(async () => {
             unavailableRoots: new Set(options.unavailable ?? []), disabled: !!options.disabled,
             onSelectRepository: path => window.calls.push(['select', path]),
             onOpenRepository: async path => { window.calls.push(['open', path]); return window.failure },
+            onRemoveRepository: async path => { window.calls.push(['remove', path]); return window.failure },
           };
           const topBar = { spaceId: 'space', scope: { kind: 'uncommitted' }, review: null, snapshotMissing: false,
             onScope: scope => window.calls.push(['scope', scope]), totals: null, page: 'changes', onPage: () => {},
@@ -126,6 +127,34 @@ describe('repository picker (isolated browser UI, mocked application API)', () =
     expect(await page.locator('button button').count()).toBe(0)
     await group.getByRole('menuitemradio').click()
     expect(await calls()).toEqual([['select', '/space/gone']])
+  })
+
+  it.each([390, 960])('removes only the manual row without selecting it at %s px', async (width) => {
+    await page.setViewportSize({ width, height: 844 })
+    await mount({ repositories: [
+      { root: '/space', name: 'space', relativePath: '', remembered: true, removable: true },
+      { root: '/space/manual', name: 'manual', relativePath: 'manual', remembered: true, removable: true },
+      { root: '/space/auto', name: 'auto', relativePath: 'auto', remembered: true },
+    ] })
+    await menu()
+    expect(await page.getByRole('menuitem', { name: /Remove/ }).count()).toBe(1)
+    const remove = page.getByRole('menuitem', { name: 'Remove manual from list' })
+    expect(await page.locator('button button').count()).toBe(0)
+    const bounds = (await remove.boundingBox())!
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width)
+    expect(bounds.width).toBeGreaterThanOrEqual(width === 390 ? 40 : 32)
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('ArrowDown')
+    expect(await remove.evaluate((button) => button === document.activeElement)).toBe(true)
+    await page.evaluate(() => { (window as any).failure = { code: 'GIT_FAILED' } })
+    await page.keyboard.press('Enter')
+    await page.getByRole('alert').waitFor()
+    expect(await calls()).toEqual([['remove', '/space/manual']])
+    await page.evaluate(() => { (window as any).failure = null })
+    await remove.click()
+    await page.getByRole('menu').waitFor({ state: 'detached' })
+    expect(await calls()).toEqual([['remove', '/space/manual'], ['remove', '/space/manual']])
+    expect(await page.getByRole('button').evaluate((button) => button === document.activeElement)).toBe(true)
   })
 
   it('keeps unavailable paths selectable for a retry and retains the selected path label without a branch', async () => {

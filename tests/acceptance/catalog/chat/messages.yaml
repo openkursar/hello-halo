@@ -85,6 +85,28 @@ scenarios:
         zh: 下一模型步骤收到补充，最终记录中仅保留一次。
     requirements:
       - halo-sdk
+  - id: chat.messages.cc-live-input
+    title:
+      en: Supplement a real tool running in Claude Code
+      zh: Claude Code 真实工具执行时补充信息
+    verifies: [live]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [local-claude-code]
+    variants:
+      protocol: [openai, anthropic]
+    preconditions:
+      - en: A space conversation uses the explicitly selected external Claude Code engine with either a scripted OpenAI Chat Completions or a scripted Anthropic Messages endpoint.
+        zh: 空间对话明确选择外部 Claude Code 引擎，使用脚本化 OpenAI Chat Completions 或 Anthropic Messages 模型端点。
+    steps:
+      - en: Send two supplements through the composer while a controlled tool runs, then release the tool.
+        zh: 可控制的工具运行时通过输入框发送两条补充，再让工具结束。
+    expected:
+      - en: The next model request includes the tool result and both supplements exactly once in order, and the same turn produces one stored reply.
+        zh: 下一次模型请求带有工具结果及依次出现的两条补充，每条只出现一次；原轮次只保存一条回复。
   - id: chat.messages.isolation
     title:
       en: Switch conversations while one is working

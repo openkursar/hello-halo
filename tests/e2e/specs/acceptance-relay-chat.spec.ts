@@ -23,6 +23,11 @@ async function pair(session: AcceptanceApp, relay: RelayHarness, page: Page, nam
   expect(created.success).toBe(true)
   const space = (created.data as { id: string }).id
   await app.evaluate(installRemoteLoopbackGuard)
+  // Remote handlers register during extended bootstrap, after space creation is available.
+  await expect.poll(() => window.evaluate(async () => {
+    const status = await (globalThis as unknown as DesktopWindow).halo.getBootstrapStatus()
+    return status.data?.extendedReady
+  }), { timeout: 20000 }).toBe(true)
   const port = await freePort()
   const enabled = await window.evaluate(port => (globalThis as unknown as DesktopWindow).halo.enableRemoteAccess(port), port)
   expect(enabled.success).toBe(true)

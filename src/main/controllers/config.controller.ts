@@ -18,7 +18,7 @@ import {
 import { maskConfigFields, unmaskSentinels } from '../foundation/config-encryption'
 import { getProductFederationGatewayUrl } from '../foundation/product-config'
 import { validateApiConnection } from '../services/api-validator.service'
-import { fetchModelList, noteModelListRead, withBackendMarks } from '../services/ai-sources'
+import { changeImageSettings as saveImageChange, fetchModelList, noteModelListRead, withBackendMarks } from '../services/ai-sources'
 import { ModelFetchError } from '../../shared/model-fetch-error'
 import { CONFIG_RELOAD_REQUIRED_CODE, CONFIG_UNREADABLE_CODE, type ConfigReadMetadata } from '../../shared/rpc/contracts/config.contract'
 import type { AISourcesConfig } from '../../shared/types/ai-sources'
@@ -28,6 +28,16 @@ export interface ControllerResponse<T = unknown> {
   data?: T
   error?: string
   code?: string
+}
+
+export async function changeImageSettings(change: import('../../shared/image-sources').ImageSettingsChange): Promise<ControllerResponse> {
+  try {
+    const images = saveImageChange(change)
+    return notSavedWhileConfigUnreadable() ?? { success: true, data: images }
+  } catch {
+    console.warn('[Settings] Image source change rejected; reload settings or check the endpoint and key')
+    return notSavedWhileConfigUnreadable() ?? { success: false, error: 'Image source change rejected' }
+  }
 }
 
 export function getConfigReadMetadata(): ConfigReadMetadata {
@@ -147,7 +157,7 @@ export function preserveManagedSources(updates: Record<string, unknown>, existin
     ? current!.currentId
     : sources.some(source => source.id === incoming.currentId) ? incoming.currentId : sources[0]?.id ?? null
   // Groups change only through their own operations. An account this save drops leaves its models out of them.
-  const { groups: _staleGroups, currentGroupId: _staleGroup, subagentModels: _staleSubagentModels, ...rest } = incoming
+  const { groups: _staleGroups, currentGroupId: _staleGroup, subagentModels: _staleSubagentModels, images: _staleImages, ...rest } = incoming
   const kept = new Set(sources.map(source => source.id))
   const groups = (current?.version === 2 ? current.groups : undefined)
     ?.map(group => ({ ...group, members: group.members.filter(member => kept.has(member.sourceId)) }))
@@ -156,6 +166,7 @@ export function preserveManagedSources(updates: Record<string, unknown>, existin
     sources,
     currentId,
     ...(groups ? { groups } : {}),
+    ...(current?.images !== undefined ? { images: current.images } : {}),
     ...(current?.subagentModels ? { subagentModels: current.subagentModels } : {}),
     ...(current?.version === 2 && current.currentGroupId ? { currentGroupId: current.currentGroupId } : {}),
   }
@@ -166,12 +177,13 @@ export function preserveManagedSources(updates: Record<string, unknown>, existin
  * replaced with the current value so unchanged secrets are preserved.
  * `snapshotEpoch` is the stamp of the settings the client built this save on.
  */
-export function updateConfig(updates: Record<string, unknown>, snapshotEpoch?: number): ControllerResponse {
+export function updateConfig(updates: Record<string, unknown>, snapshotEpoch?: number, desktopOwner = false): ControllerResponse {
   try {
     const existing = serviceGetConfig() as unknown as Record<string, unknown>
     const reloadRequired = reloadRequiredBeforeSave(snapshotEpoch)
     if (reloadRequired) return reloadRequired
     const agent = updates.agent
+    if (Object.hasOwn(updates, 'agent') && (!agent || typeof agent !== 'object' || Array.isArray(agent))) throw new Error('Invalid agent settings')
     if (agent && typeof agent === 'object') {
       const preferences = { ...agent } as Record<string, unknown>
       for (const key of ['ccRuntime', 'codexRuntime'] as const) {
@@ -187,6 +199,19 @@ export function updateConfig(updates: Record<string, unknown>, snapshotEpoch?: n
     if (updates.agent && typeof updates.agent === 'object') {
       const { legacySdkEngine: _legacyEngine, ...preferences } = updates.agent as Record<string, unknown>
       const storedAgent = existing.agent as Record<string, unknown> | undefined
+      if (Object.hasOwn(preferences, 'includeProjectMcp')) {
+        if (!desktopOwner) {
+          if (preferences.includeProjectMcp !== (storedAgent?.includeProjectMcp === true)) {
+            console.warn('[Config] Project MCP preference change refused outside the desktop main window')
+            return { success: false, error: 'Change project MCP settings in the desktop app.' }
+          }
+          delete preferences.includeProjectMcp
+        } else if (typeof preferences.includeProjectMcp !== 'boolean') {
+          console.warn('[Config] Invalid project MCP preference refused')
+          return { success: false, error: 'Invalid project MCP setting.' }
+        }
+      }
+      if ('includeClaudePluginSkills' in preferences && typeof preferences.includeClaudePluginSkills !== 'boolean') throw new Error('Invalid Claude Code plugin setting')
       if ('sdkEngine' in preferences && !isEngineId(preferences.sdkEngine)) throw new Error('Unknown agent engine')
       if (isEngineId(preferences.sdkEngine) && preferences.sdkEngine !== (storedAgent?.sdkEngine ?? 'halo') && !isEngineId(storedAgent?.legacySdkEngine)) {
         preferences.legacySdkEngine = getDefaultEngine()
@@ -208,6 +233,15 @@ export function updateConfig(updates: Record<string, unknown>, snapshotEpoch?: n
 
 /** Remote callers receive masked secrets; desktop IPC applies its own response masking. */
 export function setConfig(updates: Record<string, unknown>, snapshotEpoch?: number): ControllerResponse {
+  const agent = updates?.agent
+  if (agent && typeof agent === 'object' && 'includeClaudePluginSkills' in agent) {
+    const { includeClaudePluginSkills, ...preferences } = agent
+    if (includeClaudePluginSkills !== (serviceGetConfig().agent?.includeClaudePluginSkills ?? false)) {
+      console.warn('[Config] Remote Claude Code plugin preference change refused')
+      return { success: false, error: 'Change Claude Code plugin settings in the desktop app.' }
+    }
+    updates = { ...updates, agent: preferences }
+  }
   const result = updateConfig(updates, snapshotEpoch)
   if (result.success) return { ...result, data: maskConfigFields(result.data as Record<string, unknown>) }
   return result

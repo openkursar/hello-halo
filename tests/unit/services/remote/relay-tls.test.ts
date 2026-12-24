@@ -7,7 +7,9 @@ vi.mock('node:tls', async importOriginal => ({ ...await importOriginal<typeof im
 const roots = vi.mocked(getCACertificates)
 const serverUrl = 'https://relay.invalid/control'
 const endpoint = new URL(serverUrl)
-afterEach(() => roots.mockReset())
+afterEach(() => {
+  roots.mockReset()
+})
 
 it('merges runtime and system roots only for the configured endpoint', () => {
   roots.mockImplementation(source => source === 'system' ? ['shared', 'system'] : ['runtime', 'shared'])

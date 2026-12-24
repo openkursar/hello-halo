@@ -292,25 +292,20 @@ export function searchPathRewrite(
   return physical === raw ? null : { ...input, path: physical }
 }
 
-/** The Halo engine's Grep and Glob windows, and the notes it prints under them. */
-const GREP_DEFAULT_HEAD_LIMIT = 250
-const GLOB_MAX_RESULTS = 250
-const GREP_PAGE_NOTE = /^\[Showing lines \d+-\d+ of (?:at least )?\d+ matching lines\./
+function guardedAttachmentFolders(access: TurnFileAccess): string[] {
+  if (!access.attachedFiles.length) return []
+  const attached = [...canonicalOf(access).attached]
+  return access.hookGuarded.map(canonicalPath).filter(dir => attached.some(file => isCanonicalWithin(file, dir)))
+}
+
+const SEARCH_EXCLUSION_NOTE = '[Some search results were excluded due to guest access restrictions.]'
 const GLOB_MORE_NOTE = /^\.\.\. and \d+ more files \(showing first \d+ of \d+,/
-const TRUNCATION_NOTE = /^\.\.\. \[output truncated at \d+ chars\./
 const NO_MATCH = /^No (?:matches found for pattern|files matched pattern) /
+const GREP_FOOTER = /^\[(?:Showing lines \d+-\d+ of (?:at least )?\d+ matching lines\.|Next: offset=|Line truncated[;.])/
 
 /**
- * A Grep or Glob result without the lines that name a closed path — the
- * backstop behind the engines' own read-deny rules, which keep a search from
- * ever opening a closed file (both engines honour {@link closedFolderDenyRules}).
- *
- * Removed lines go without a word, and a result left empty reads exactly as
- * the engine's own "no matches". The engine's paging note counts every line it
- * collected, so it is always replaced by one that depends only on what the
- * caller already knows. The window itself was filled before any removal, so a
- * search this filter had to clean can still differ from one that never met the
- * file; that is why it is only the backstop.
+ * Backstop for paths that cannot be excluded before the search, including
+ * siblings of an attachment granted to this turn. Only report actual omissions.
  *
  * Each line is judged by the path it starts with, in every spelling that can
  * name the same file: as printed, with the search `path` as written replaced
@@ -368,75 +363,27 @@ export function filterSearchOutput(
     )
   }
 
-  // What the engine showed, apart from its notes.
-  let truncation: string | null = null
-  const shown: string[] = []
-  for (const line of output.split('\n')) {
-    if (GREP_PAGE_NOTE.test(line) || GLOB_MORE_NOTE.test(line)) continue
-    if (TRUNCATION_NOTE.test(line)) {
-      truncation = line
-      continue
-    }
-    shown.push(line)
-  }
-  while (shown.length && shown[shown.length - 1] === '') shown.pop()
+  const rows = output.split('\n')
+  const visible = rows.filter(line => !line.trim() || !isClosed(line.trim()))
+  if (visible.length === rows.length) return null
 
-  // Context separators left around dropped lines would still mark where they were.
-  const lines: string[] = []
-  let pendingSeparator = false
-  let visible = 0
-  for (const line of shown) {
-    if (line === '--') {
-      pendingSeparator = lines.length > 0
-      continue
-    }
-    if (line.trim() && isClosed(line.trim())) continue
-    if (pendingSeparator && line.trim()) lines.push('--')
-    if (line.trim()) {
-      pendingSeparator = false
-      visible++
-    }
-    if (line.trim() || lines.length) lines.push(line)
+  let continuation = ''
+  const footer = rows.at(-1) ?? ''
+  if (toolName === 'Grep' && rows.at(-2) === '' && GREP_FOOTER.test(footer)) {
+    // The engine advances over the original page, including the removed rows.
+    visible.splice(-2)
+    const next = footer.match(/offset=(\d+)/)?.[1]
+    if (next) continuation = `[Next: offset=${next}]`
   }
-  while (lines.length && lines[lines.length - 1] === '') lines.pop()
-  if (lines.length === 0) return noMatches(toolName, input, cwd)
-
-  let result = lines.join('\n')
-  if (toolName === 'Grep') {
-    const limit = typeof input.head_limit === 'number' ? input.head_limit : GREP_DEFAULT_HEAD_LIMIT
-    const offset = typeof input.offset === 'number' ? input.offset : 0
-    if (truncation || (limit > 0 && shown.length >= limit)) {
-      // A full window's size is the caller's own head_limit; a window cut by
-      // size is not, so there the count is of what is shown — re-showing a
-      // few lines is harmless, a count of hidden ones is not.
-      const next = offset + (truncation ? visible : shown.length)
-      result += `\n\n[More matching lines may follow. Use offset=${next} to continue, ` +
-        'or narrow the search with a more specific pattern, glob, type, or path.]'
+  const lines = visible.filter((line, i) => {
+    if (toolName === 'Glob' && GLOB_MORE_NOTE.test(line)) {
+      continuation = 'Narrow the pattern or search a subdirectory to see the rest.'
+      return false
     }
-    if (truncation) result += `\n${truncation}`
-  } else {
-    result += '\n'
-    if (shown.length >= GLOB_MAX_RESULTS) {
-      result += `\n... and possibly more files (showing the first ${GLOB_MAX_RESULTS}, sorted by most recent ` +
-        'modification). Narrow the pattern or search a subdirectory to see the rest.\n'
-    }
-  }
-  return result === output ? null : result
-}
-
-/** The engine's own words for a search that found nothing (Halo engine). */
-function noMatches(toolName: string, input: Record<string, unknown>, cwd: string): string {
-  const pattern = String(input.pattern ?? '')
-  const raw = typeof input.path === 'string' && input.path ? input.path : null
-  const root = raw ? (isAbsolute(raw) ? raw : resolve(cwd, raw)) : cwd
-  if (toolName !== 'Grep') return `No files matched pattern "${pattern}" in ${root}`
-  const filters = ['glob', 'type']
-    .filter(name => typeof input[name] === 'string' && input[name] !== '')
-    .map(name => `${name} "${input[name]}"`)
-    .join(' and ')
-  return filters
-    ? `No matches found for pattern "${pattern}" in ${root} with ${filters}. Check the pattern syntax (ripgrep regex), broaden the pattern or the filters, or search a different path. A glob is matched against paths relative to the search path.`
-    : `No matches found for pattern "${pattern}" in ${root}. Check the pattern syntax (ripgrep regex), broaden the pattern, or search a different path.`
+    return line !== '--' || (i > 0 && i < visible.length - 1 && visible[i - 1] !== '--')
+  })
+  while (lines.at(-1) === '') lines.pop()
+  return [lines.join('\n'), SEARCH_EXCLUSION_NOTE, continuation].filter(Boolean).join('\n\n')
 }
 
 /**
@@ -447,17 +394,16 @@ function noMatches(toolName: string, input: Record<string, unknown>, cwd: string
  *
  * Folders are listed as they stand when the rules are built — every strict
  * turn builds them again, and a changed list rebuilds the session. The memory
- * system's own records are named whether or not they exist yet. Hook-guarded
- * folders are left out on purpose (see {@link TurnFileAccess.hookGuarded}).
+ * system's own records are named whether or not they exist yet. Only folders
+ * containing this turn's attachments need the per-file exception.
  */
 export function closedFolderDenyRules(access: TurnFileAccess): string[] {
   const open = [...access.memoryWritable, ...access.memoryReadable].map(canonicalPath)
-  const guarded = access.hookGuarded.map(canonicalPath)
+  const guarded = guardedAttachmentFolders(access)
   const rules = new Set<string>()
 
   const deny = (path: string, isDir: boolean) => rules.add(`Read(${ccAbsolute(path)}${isDir ? '/**' : ''})`)
-  const leadsToOpen = (path: string) => { const c = canonicalPath(path); return open.some(o => isCanonicalWithin(o, c)) }
-  const skip = (path: string) => { const c = canonicalPath(path); return withinAny(c, open) || withinAny(c, guarded) }
+  const leadsToOpen = (dir: string) => open.some(path => isCanonicalWithin(path, dir))
 
   const walk = (dir: string, depth: number): void => {
     let entries
@@ -468,15 +414,17 @@ export function closedFolderDenyRules(access: TurnFileAccess): string[] {
     }
     for (const entry of entries) {
       const path = join(dir, entry.name)
-      if (skip(path)) continue
-      if (entry.isDirectory() && leadsToOpen(path) && depth < 8) walk(path, depth + 1)
-      else if (!leadsToOpen(path)) deny(path, entry.isDirectory())
+      const target = canonicalPath(path)
+      if (withinAny(target, open) || withinAny(target, guarded)) continue
+      if (!leadsToOpen(target)) deny(path, entry.isDirectory())
+      else if (entry.isDirectory() && depth < 8) walk(path, depth + 1)
     }
   }
 
   for (const root of access.closed) {
     if (!existsSync(root)) continue
-    if (leadsToOpen(root) || access.hookGuarded.some(g => canonicalPath(g).startsWith(canonicalPath(root)))) walk(root, 0)
+    const target = canonicalPath(root)
+    if (leadsToOpen(target) || guarded.some(dir => isCanonicalWithin(dir, target))) walk(root, 0)
     else deny(root, true)
   }
   for (const path of access.memorySystemPaths) {

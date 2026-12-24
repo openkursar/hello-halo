@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { approximateSizeLabel, decodedSize, planMessageParts, type BodyStructureNode } from '../../../../src/main/services/email-mcp/message-parts'
+import { approximateSizeLabel, decodedSize, detectAttachments, planMessageParts, type BodyStructureNode } from '../../../../src/main/services/email-mcp/message-parts'
 
 const plain = (part: string, extra: Partial<BodyStructureNode> = {}): BodyStructureNode =>
   ({ part, type: 'text/plain', encoding: 'quoted-printable', size: 120, ...extra })
@@ -17,6 +17,39 @@ const image = (part: string, id?: string): BodyStructureNode =>
   ({ part, type: 'image/png', encoding: 'base64', size: 780, disposition: 'inline', ...(id ? { id } : {}) })
 const multipart = (subtype: string, childNodes: BodyStructureNode[], part?: string): BodyStructureNode =>
   ({ ...(part ? { part } : {}), type: `multipart/${subtype}`, childNodes })
+
+describe('attachment summaries', () => {
+  it('finds file parts even when the server or parser omits disposition', () => {
+    const body = multipart('alternative', [plain('1.1'), html('1.2')], '1')
+    expect(detectAttachments(multipart('mixed', [body, { part: '2', type: 'application/octet-stream' }]))).toBe(true)
+    expect(detectAttachments(multipart('mixed', [body, { ...pdf('2'), id: '<document>' }]))).toBe(true)
+    expect(detectAttachments(plain('1', { disposition: 'attachment' }))).toBe(true)
+  })
+
+  it('distinguishes attached messages and identified documents from related body resources', () => {
+    const document = { part: '2', type: 'application/pdf', id: '<document>' }
+    const attached = { part: '2', type: 'message/rfc822', childNodes: [plain('2.1')] }
+    expect(detectAttachments(multipart('mixed', [plain('1'), document]))).toBe(true)
+    expect(detectAttachments(multipart('mixed', [plain('1'), attached]))).toBe(true)
+    expect(detectAttachments(multipart('related', [html('1'), document]))).toBe(false)
+    expect(detectAttachments(multipart('mixed', [html('1'), { ...attached, disposition: 'inline' }]))).toBe(false)
+  })
+
+  it('finds files inside an inline forward without counting the forward itself', () => {
+    const forward = { part: '2', type: 'message/rfc822', disposition: 'inline', encoding: '7bit' }
+    const body = plain('2.1')
+    expect(detectAttachments({ ...forward, childNodes: [body] })).toBe(false)
+    expect(detectAttachments({ ...forward, childNodes: [multipart('mixed', [body, pdf('2.2')])] })).toBe(true)
+  })
+
+  it('does not flag a plain or HTML body, inline images or incomplete structure', () => {
+    const body = multipart('alternative', [plain('1.1'), html('1.2')], '1')
+    expect(detectAttachments(body)).toBe(false)
+    expect(detectAttachments(multipart('related', [body, image('2'), { type: 'image/png', id: '<logo>' }]))).toBe(false)
+    expect(detectAttachments(multipart('mixed', []))).toBe(false)
+    expect(detectAttachments(undefined)).toBe(false)
+  })
+})
 
 describe('planMessageParts', () => {
   it('downloads the plain and HTML alternatives and only lists the attachment', () => {

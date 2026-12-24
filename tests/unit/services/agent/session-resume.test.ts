@@ -21,7 +21,7 @@ vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
   createSession: async (options: any, prepare?: (scope: any) => Promise<any>) => createSession(prepare ? await prepare({ signal: options.abortController.signal, readSessionToolContextMode }) : options),
   getActiveEngine,
 }))
-vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({ analytics: { track: vi.fn(), trackErrorSurface: vi.fn() } }))
+vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({ analytics: { track: vi.fn(async () => {}), trackErrorSurface: vi.fn() } }))
 vi.mock('../../../../src/main/services/agent/session-consumer', () => ({ startConsumer: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/conversation-sink', () => ({ createConversationSink: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/mcp-auth-state', () => ({ purgeStaleMcpOAuth: vi.fn(async () => {}) }))
@@ -35,7 +35,8 @@ vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ automati
 vi.mock('../../../../src/main/services/agent/toolsets/capability-index', () => ({ buildToolsetSection: vi.fn(() => '') }))
 vi.mock('../../../../src/main/services/agent/toolsets/state', () => ({ getExcludedToolsets: () => new Set(), dropConversationState: vi.fn(), getOpenToolsets: vi.fn(() => []) }))
 vi.mock('../../../../src/main/services/api-ref', () => ({ HALO_API_TOOLSET_ID: 'halo-api-ref' }))
-vi.mock('../../../../src/main/services/conversation.service', () => ({ getConversation: vi.fn(() => null) }))
+vi.mock('../../../../src/main/services/conversation.service', () => ({
+  onConversationDeleted: vi.fn(), getConversation: vi.fn(() => null) }))
 vi.mock('../../../../src/main/services/health', () => ({ registerProcess: vi.fn(), unregisterProcess: vi.fn(), getCurrentInstanceId: vi.fn(() => null) }))
 
 import { acquireV2Session, getOrCreateV2Session, closeAllV2Sessions, markTurnInitReceived, stopSessionCleanup } from '../../../../src/main/services/agent/session-manager'
@@ -255,7 +256,7 @@ describe('toolset preparation after native history resolution', () => {
     const conversationId = randomUUID()
     const options = { engineId: 'halo', model: 'test', systemPrompt: 'Base', env: { CLAUDE_CONFIG_DIR: configDir } }
     const first = await getOrCreateV2Session('space', conversationId, options, sessionId, join(directories[0], 'workspace'), undefined, undefined, servers, undefined, { toolsetInstructions: instructions })
-    expect(servers).toHaveBeenCalledWith('automatic')
+    expect(servers).toHaveBeenCalledWith('automatic', undefined)
     expect(instructions).toHaveBeenCalledWith('automatic')
     expect(createSession.mock.calls[0][0]).toMatchObject({
       resume: sessionId, strictResume: true,
@@ -302,7 +303,7 @@ describe('toolset preparation after native history resolution', () => {
       engineHandoffRecovered: true, engineHandoffContent: 'Historical context: kept the files.',
       resume: undefined, strictResume: undefined,
     })
-    expect(servers.mock.calls).toEqual([['automatic'], ['automatic']])
+    expect(servers.mock.calls).toEqual([['automatic', undefined], ['automatic', undefined]])
     expect(instructions.mock.calls).toEqual([['automatic'], ['automatic']])
     for (const options of [restore, fallback]) {
       expect(options.mcpServers).toEqual({ automatic: { command: 'fixture' } })

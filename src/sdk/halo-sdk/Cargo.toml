@@ -35,6 +35,8 @@ unicode-normalization = "0.1"
 unsafe-libyaml = "0.2.11"
 regress = { version = "0.12.0", features = ["utf16"] }
 indexmap = "2"
+tree-sitter = "=0.25.10"
+tree-sitter-bash = "=0.25.1"
 
 [profile.release]
 lto = "thin"

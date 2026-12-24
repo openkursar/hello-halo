@@ -9,7 +9,7 @@ import { useStoreUpdateFlow } from '../store/useStoreUpdateFlow'
 import { useChatStore } from '../../stores/chat.store'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useSkillActions } from '../../hooks/useSkillActions'
-import { navigateToConversation, openSkillInComposer } from '../../utils/conversation-navigation'
+import { openSkillInComposer } from '../../utils/conversation-navigation'
 import { skillDisplay, skillErrorMessage, skillSourceLabel, skillInstructions } from '../../utils/skill-presentation'
 import { MarkdownRenderer } from '../chat/MarkdownRenderer'
 import { CodeMirrorEditor } from '../canvas/viewers/CodeMirrorEditor'
@@ -126,13 +126,8 @@ export function SkillInfoCard({ appId, skillRef, group, showUse = true, stickyHe
       setError(t('This workspace uses a different version of this skill. Open its workspace version to continue.'))
       return
     }
-    if (newConversation) {
-      const created = await api.createConversation(spaceId)
-      if (!created.success || !created.data || typeof created.data !== 'object' || !('id' in created.data) || typeof created.data.id !== 'string') throw new Error(created.error)
-      if (!stillSelected()) return
-      await useChatStore.getState().loadConversations(spaceId)
-      if (!stillSelected()) return
-      navigateToConversation(spaceId, created.data.id)
+    if (newConversation && !await useChatStore.getState().createConversation(spaceId)) {
+      throw new Error('Could not create a conversation.')
     }
     if (!stillSelected()) return
     openSkillInComposer({ spaceId, name: copy.name, description: copy.description })
@@ -153,21 +148,21 @@ export function SkillInfoCard({ appId, skillRef, group, showUse = true, stickyHe
         {copy && <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           {detail?.spec.author && <span>{t('by')} {detail.spec.author}</span>}{detail?.spec.version && <span>v{detail.spec.version}</span>}
           {update && <button type="button" disabled={disabled || updateFlow.busy} onClick={updateFlow.start} className="rounded-full border border-halo-success/30 bg-halo-success/10 px-2 py-0.5 text-[11px] font-medium text-halo-success hover:bg-halo-success/20">{t('Update to v{{version}}', { version: update.latestVersion })}</button>}
-          <div className="relative">
+          {copy.claudePlugin ? <span className="break-all">{skillSourceLabel(copy, t)} · {t('Read-only')}</span> : <div className="relative">
             <button type="button" disabled={disabled || editing || copy.availability === 'missing'} onClick={() => setMenu(value => value === 'scope' ? null : 'scope')} aria-expanded={menu === 'scope'} aria-label={t('Change workspace')} title={t('Click to change space')} className="inline-flex items-center gap-1 rounded-full border border-border-soft bg-secondary/50 px-2 py-0.5 text-[11px] hover:text-foreground disabled:opacity-40">{copy.scope === 'global' && <Globe className="h-3 w-3" />}<span>{scopeName(copy.spaceId)}</span><ChevronDown className="h-3 w-3" /></button>
             {menu === 'scope' && <div className="absolute left-0 top-full z-30 mt-1 min-w-[180px] max-w-[260px] rounded-lg border border-border bg-popover py-1 shadow-lg">
               <button className={menuItem} onClick={() => { setMenu(null); void actions.move(null, t('Global (all spaces)')) }}><Globe className="h-3.5 w-3.5" />{t('Global (all spaces)')}{copy.spaceId === null && <Check className="ml-auto h-3.5 w-3.5" />}</button>
               {allSpaces.map(space => <button key={space.id} className={menuItem} onClick={() => { setMenu(null); void actions.move(space.id, space.name) }}><span className="truncate">{space.isTemp ? t('Halo') : space.name}</span>{copy.spaceId === space.id && <Check className="ml-auto h-3.5 w-3.5" />}</button>)}
             </div>}
-          </div>
+          </div>}
         </div>}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
         {copy && <>{showUse && copy.availability === 'available' && <button disabled={disabled} className={buttonClass} onClick={() => void act(() => useSkill())}>{t('Use')}</button>}
-          <button disabled={disabled || (!copy.enabled && ['missing', 'invalid'].includes(copy.availability))} onClick={() => void actions.toggle()} className={buttonClass}>{actions.busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : copy.enabled ? <PowerOff className="h-3.5 w-3.5" /> : <Power className="h-3.5 w-3.5" />}{copy.enabled ? t('Disable') : t('Enable')}</button>
-          <button disabled={disabled || copy.availability === 'missing'} aria-label={t('Share')} title={t('Share')} onClick={() => setSharing(true)} className={iconButton}><Share2 className="h-3.5 w-3.5" /></button>
+          {!copy.claudePlugin && <button disabled={disabled || (!copy.enabled && ['missing', 'invalid'].includes(copy.availability))} onClick={() => void actions.toggle()} className={buttonClass}>{actions.busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : copy.enabled ? <PowerOff className="h-3.5 w-3.5" /> : <Power className="h-3.5 w-3.5" />}{copy.enabled ? t('Disable') : t('Enable')}</button>}
+          {!copy.claudePlugin && <button disabled={disabled || copy.availability === 'missing'} aria-label={t('Share')} title={t('Share')} onClick={() => setSharing(true)} className={iconButton}><Share2 className="h-3.5 w-3.5" /></button>}
           <div className="relative"><button aria-label={t('More')} title={t('More')} aria-expanded={menu === 'more'} disabled={disabled} className={iconButton} onClick={() => setMenu(value => value === 'more' ? null : 'more')}><MoreHorizontal className="h-4 w-4" /></button>{menu === 'more' && <div className="absolute right-0 top-full z-30 mt-1 min-w-[180px] rounded-lg border border-border bg-popover py-1 shadow-lg">
-            <button className={menuItem} disabled={copy.availability === 'missing'} onClick={() => { setMenu(null); setCopying(true) }}>{t('Save custom copy')}</button>
+            {!copy.claudePlugin && <button className={menuItem} disabled={copy.availability === 'missing'} onClick={() => { setMenu(null); setCopying(true) }}>{t('Save custom copy')}</button>}
             {showUse && copy.availability === 'available' && <button className={menuItem} onClick={() => { setMenu(null); void act(() => useSkill(true)) }}>{t('Use in a new conversation')}</button>}
             <button className={menuItem} onClick={() => { setMenu(null); refresh() }}><RefreshCw className="h-3.5 w-3.5" />{t('Refresh')}</button>
           </div>}</div></>}
@@ -180,24 +175,24 @@ export function SkillInfoCard({ appId, skillRef, group, showUse = true, stickyHe
       {copy.availability === 'invalid' && <p role="status" className="text-sm text-halo-error">{t('This skill has invalid instructions. Edit the file to correct its format, then try again.')}</p>}
       {copy.availability === 'conflict' && <p className="text-sm text-halo-error">{t('Two skills have the same name in this workspace. Rename or disable one to use the other.')}</p>}
       {copy.availability === 'overridden' && <p className="text-xs text-muted-foreground">{t('This workspace uses its own version. This global version remains available in other workspaces.')}</p>}
-      <div className="space-y-2"><h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground"><Terminal className="h-3.5 w-3.5" />{t('How to use')}</h3><div className="rounded-lg bg-secondary p-3 font-mono text-xs text-foreground">/{copy.name}</div><p className="text-xs text-muted-foreground">{t('Invoke this skill by typing the command above in any conversation.')}</p></div>
+      <div className="space-y-2"><h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground"><Terminal className="h-3.5 w-3.5" />{t('How to use')}</h3><div className="rounded-lg bg-secondary p-3 font-mono text-xs text-foreground">/{copy.name}</div><p className="text-xs text-muted-foreground">{copy.claudePlugin ? t('Use this command in a new Halo SDK conversation. Claude Code hooks, shell substitutions and plugin files are not available in Halo.') : t('Invoke this skill by typing the command above in any conversation.')}</p></div>
       {display.description && <div className="space-y-2"><h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('Description')}</h3><p className="text-sm leading-relaxed text-foreground">{display.description}</p></div>}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{t('Skill Instructions')}</h3><div className="flex items-center gap-2">
-          {isElectron() && <button title={t('Open skill folder')} aria-label={t('Open skill folder')} disabled={disabled} className={iconButton} onClick={() => void actions.openFolder()}><FolderOpen className="h-3.5 w-3.5" /></button>}
-          {editing ? <><button disabled={disabled} className="text-xs text-primary" onClick={() => setCopying(true)}>{t('Save custom copy')}</button><button disabled={disabled} className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => { setEditing(false); setDraft('') }}><X className="h-3 w-3" />{t('Cancel')}</button><button disabled={disabled} className="inline-flex items-center gap-1 text-xs text-primary" onClick={() => void act(async () => {
+          {isElectron() && !copy.claudePlugin && <button title={t('Open skill folder')} aria-label={t('Open skill folder')} disabled={disabled} className={iconButton} onClick={() => void actions.openFolder()}><FolderOpen className="h-3.5 w-3.5" /></button>}
+          {!copy.claudePlugin && (editing ? <><button disabled={disabled} className="text-xs text-primary" onClick={() => setCopying(true)}>{t('Save custom copy')}</button><button disabled={disabled} className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" onClick={() => { setEditing(false); setDraft('') }}><X className="h-3 w-3" />{t('Cancel')}</button><button disabled={disabled} className="inline-flex items-center gap-1 text-xs text-primary" onClick={() => void act(async () => {
             if (!await showConfirm({ title: t('Save shared resource changes?'), message: t('The changes will be saved to this skill. Supporting files will be kept.'), confirmLabel: t('Save'), cancelLabel: t('Cancel') })) return
             const result = await api.skillsSave({ ref, content: draft, revision: editRevision })
             if (!result.success || !result.data) throw new Error(result.error)
             if (!mounted.current || activeIdentity.current !== identity) return
             setDetail(result.data); setEditing(false); setDraft(''); onChanged?.()
-          })}>{busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}{t('Save')}</button></> : <button disabled={disabled || !copy.editable} className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-40" onClick={() => { setDraft(detail.content); setEditRevision(detail.revision); setEditing(true) }}><Pencil className="h-3 w-3" />{t('Edit')}</button>}
+          })}>{busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}{t('Save')}</button></> : <button disabled={disabled || !copy.editable} className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-40" onClick={() => { setDraft(detail.content); setEditRevision(detail.revision); setEditing(true) }}><Pencil className="h-3 w-3" />{t('Edit')}</button>)}
         </div></div>
         {editing ? <div className="h-[28rem] overflow-hidden rounded-lg border border-border sm:h-[36rem]"><CodeMirrorEditor key={copy.id} content={draft} language="markdown" readOnly={false} onChange={setDraft} className="h-full" /></div> : <div className="overflow-x-auto rounded-lg border border-border-soft bg-secondary/40 p-4 text-sm"><MarkdownRenderer content={skillInstructions(detail.content)} mode="static" /></div>}
       </div>
       {currentGroup && currentGroup.copies.length > 1 && <details open={versionsOpen} onToggle={event => setVersionsOpen(event.currentTarget.open)} className="text-xs text-muted-foreground"><summary className="cursor-pointer">{t('Other versions')}</summary><div className="mt-2 space-y-1">{currentGroup.copies.map(item => <button key={item.id} disabled={disabled || editing || item.id === copy.id} onClick={() => { setDetail(null); setSelectedId(item.id) }} className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left hover:bg-secondary disabled:opacity-60"><span>{scopeName(item.spaceId)} · {skillSourceLabel(item, t)}</span>{item.id === copy.id && <Check className="h-3 w-3" />}{!item.enabled && <span>{t('Disabled')}</span>}</button>)}</div></details>}
       {detail.files.length > 1 && <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">{t('Supporting files')} ({detail.files.length})</summary><ul className="mt-2 space-y-1">{detail.files.map(file => <li key={file.path} className="break-all font-mono">{file.path}</li>)}</ul></details>}
-      <div className="border-t border-border-soft pt-3"><button disabled={disabled} className="inline-flex items-center gap-1.5 rounded-lg border border-halo-error/30 px-3 py-1.5 text-sm text-halo-error transition-colors hover:bg-halo-error/5 disabled:opacity-40" onClick={() => void actions.remove()}><Trash2 className="h-4 w-4" />{t('Delete')}</button></div>
+      {!copy.claudePlugin && <div className="border-t border-border-soft pt-3"><button disabled={disabled} className="inline-flex items-center gap-1.5 rounded-lg border border-halo-error/30 px-3 py-1.5 text-sm text-halo-error transition-colors hover:bg-halo-error/5 disabled:opacity-40" onClick={() => void actions.remove()}><Trash2 className="h-4 w-4" />{t('Delete')}</button></div>}
       {copying && <SkillCopyDialog skillRef={ref} name={copy.name} content={editing ? draft : undefined} spaceId={copy.spaceId} onClose={() => setCopying(false)} onSaved={refresh} />}
       {sharing && <ShareCurrentAppDialog appId={copy.appId ?? ''} specOverride={detail.spec} skillRef={ref} onClose={() => setSharing(false)} />}
     </>}

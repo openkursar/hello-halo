@@ -45,6 +45,7 @@ import { ProviderCatalogDropdown } from '../ai-config/ProviderCatalogDropdown'
 import { endpointIdentity } from '../../utils/endpoint-identity'
 import { ApiKeyField } from './ApiKeyField'
 import { ModelDropdown } from './ModelDropdown'
+import { accountForm } from './AccountForm'
 import { ResultNotice } from './ResultNotice'
 import { modelsToSave, orderModels, pickModel, refusesSaving, seedModels } from './model-list'
 import { defaultAccountName } from './preset-entry'
@@ -553,7 +554,7 @@ export function ProviderSelector({
 
     return (
       <div className="space-y-4">
-        <div className={variant === 'inline' ? 'space-y-4' : 'space-y-4 p-4 bg-secondary/30 rounded-lg border border-border'}>
+        <div className={variant === 'inline' ? accountForm.fields : 'space-y-4 p-4 bg-secondary/30 rounded-lg border border-border'}>
           {variant === 'panel' && (
             <div className="flex items-center justify-between">
               <h3 className="font-medium text-foreground">
@@ -571,7 +572,7 @@ export function ProviderSelector({
 
           {/* Display Name */}
           <div>
-            <label className="block text-sm font-medium text-muted-foreground mb-1">
+            <label className={accountForm.label}>
               {t('Display Name')}
             </label>
             <input
@@ -579,8 +580,7 @@ export function ProviderSelector({
               value={sourceName}
               onChange={(e) => setSourceName(e.target.value)}
               placeholder={headerName}
-              className="w-full px-3 py-2 bg-input border border-border rounded-lg
-                       text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+              className={accountForm.input}
             />
           </div>
 
@@ -613,7 +613,7 @@ export function ProviderSelector({
 
           {/* API URL (read-only — fixed by the preset entry) */}
           <div>
-            <label className="block text-sm font-medium text-muted-foreground mb-1">
+            <label className={accountForm.label}>
               {t('API URL')}
             </label>
             <input
@@ -623,7 +623,7 @@ export function ProviderSelector({
               className="w-full px-3 py-2 bg-secondary/50 border border-border rounded-lg
                        text-muted-foreground cursor-not-allowed"
             />
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className={accountForm.hint}>
               {t('Gateway URL is fixed by the preset configuration')}
             </p>
           </div>
@@ -703,18 +703,18 @@ export function ProviderSelector({
           {renderValidationResult()}
 
           {/* Actions */}
-          <div className={variant === 'inline' ? 'flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:items-center sm:justify-end' : 'flex flex-col sm:flex-row gap-3 pt-2'}>
+          <div className={variant === 'inline' ? accountForm.actions : 'flex flex-col sm:flex-row gap-3 pt-2'}>
             <button
               onClick={onCancel}
               disabled={variant === 'inline' && isValidating}
-              className={variant === 'inline' ? 'min-h-11 sm:min-h-9 rounded-lg bg-secondary px-4 text-sm text-foreground hover:bg-surface-hover disabled:opacity-50' : 'flex-1 px-4 py-2 bg-secondary text-muted-foreground hover:bg-secondary/80 hover:text-foreground rounded-lg transition-colors'}
+              className={variant === 'inline' ? accountForm.cancel : 'flex-1 px-4 py-2 bg-secondary text-muted-foreground hover:bg-secondary/80 hover:text-foreground rounded-lg transition-colors'}
             >
               {t('Cancel')}
             </button>
             <button
               onClick={requestSave}
               disabled={isValidating || saveQueued || savingRefused || !enteredKey}
-              className={variant === 'inline' ? 'flex min-h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-50 sm:min-h-9' : 'flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors'}
+              className={variant === 'inline' ? accountForm.save : 'flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors'}
             >
               {(isValidating || saveQueued) && <Loader2 size={16} className="animate-spin" />}
               {isPresetAdd ? t('Add') : t('Update')}
@@ -729,7 +729,7 @@ export function ProviderSelector({
     <div className="space-y-4">
       {/* Provider Dropdown Selector */}
       <div>
-        <label className="block text-sm font-medium text-muted-foreground mb-1.5">
+        <label className={accountForm.label}>
           {t('Provider')}
         </label>
         <ProviderCatalogDropdown value={selectedProvider} onChange={handleSelectProvider} />
@@ -737,7 +737,7 @@ export function ProviderSelector({
 
       {/* Selected Provider Config */}
       {currentProvider && (
-        <div className={variant === 'inline' ? 'space-y-4' : 'space-y-4 p-4 bg-secondary/30 rounded-lg border border-border'}>
+        <div className={variant === 'inline' ? accountForm.fields : 'space-y-4 p-4 bg-secondary/30 rounded-lg border border-border'}>
           <div className="flex items-center justify-between">
             <h3 className="font-medium text-foreground">
               {t('Configure')} {t(currentProvider.name)}
@@ -757,7 +757,7 @@ export function ProviderSelector({
 
           {/* Source Name */}
           <div>
-            <label className="block text-sm font-medium text-muted-foreground mb-1">
+            <label className={accountForm.label}>
               {t('Display Name')}
             </label>
             <input
@@ -765,8 +765,7 @@ export function ProviderSelector({
               value={sourceName}
               onChange={(e) => setSourceName(e.target.value)}
               placeholder={t(currentProvider.name)}
-              className="w-full px-3 py-2 bg-input border border-border rounded-lg
-                       text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+              className={accountForm.input}
             />
           </div>
 
@@ -786,7 +785,7 @@ export function ProviderSelector({
           {/* API URL — shown for every API-key provider so users can see the
               endpoint and point it at a custom proxy / coding gateway. */}
           <div>
-            <label className="block text-sm font-medium text-muted-foreground mb-1">
+            <label className={accountForm.label}>
               {t('API URL')}
             </label>
             <input
@@ -799,10 +798,9 @@ export function ProviderSelector({
                 if (e.key === 'Enter') modelList.commit()
               }}
               placeholder={currentProvider?.apiUrl || 'https://api.example.com/v1'}
-              className="w-full px-3 py-2 bg-input border border-border rounded-lg
-                       text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+              className={accountForm.input}
             />
-            <p className="mt-1 text-xs text-muted-foreground">
+            <p className={accountForm.hint}>
               {t('Default official URL, modify for custom proxy')}
             </p>
           </div>
@@ -856,11 +854,11 @@ export function ProviderSelector({
                 ) : (
                   <p className="text-sm text-muted-foreground">{t('No models loaded')}</p>
                 )}
-                <p className="mt-1 text-xs text-muted-foreground">
+                <p className={accountForm.hint}>
                   {t('Fetch the model list from this endpoint or use a custom model ID.')}
                 </p>
                 {!enteredKey && (
-                  <p className="mt-1 text-xs text-muted-foreground">{t('Enter an API Key first.')}</p>
+                  <p className={accountForm.hint}>{t('Enter an API Key first.')}</p>
                 )}
                 <button
                   onClick={handleFetchModels}
@@ -906,7 +904,7 @@ export function ProviderSelector({
           {renderValidationResult()}
 
           {/* Actions */}
-          <div className={variant === 'inline' ? 'flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:items-center sm:justify-end' : 'flex gap-3 pt-2'}>
+          <div className={variant === 'inline' ? accountForm.actions : 'flex gap-3 pt-2'}>
             {variant === 'inline' && (
               <button
                 type="button"
@@ -920,14 +918,14 @@ export function ProviderSelector({
             <button
               onClick={onCancel}
               disabled={variant === 'inline' && isValidating}
-              className={variant === 'inline' ? 'min-h-11 sm:min-h-9 rounded-lg bg-secondary px-4 text-sm text-foreground hover:bg-surface-hover disabled:opacity-50' : 'flex-1 px-4 py-2 bg-secondary text-muted-foreground hover:bg-secondary/80 hover:text-foreground rounded-lg transition-colors'}
+              className={variant === 'inline' ? accountForm.cancel : 'flex-1 px-4 py-2 bg-secondary text-muted-foreground hover:bg-secondary/80 hover:text-foreground rounded-lg transition-colors'}
             >
               {t('Cancel')}
             </button>
             <button
               onClick={requestSave}
               disabled={isValidating || saveQueued || savingRefused || !enteredKey}
-              className={variant === 'inline' ? 'flex min-h-11 items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary-hover disabled:opacity-50 sm:min-h-9' : 'flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors'}
+              className={variant === 'inline' ? accountForm.save : 'flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors'}
             >
               {(isValidating || saveQueued) && <Loader2 size={16} className="animate-spin" />}
               {editingSource ? t('Update') : t('Save')}

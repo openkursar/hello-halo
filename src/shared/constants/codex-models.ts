@@ -18,7 +18,7 @@ export const CODEX_ADAPTER_ID = 'openai-codex'
  * the local router — so the two versions have no reason to move together.
  * Bump this when a CLI release changes the catalog or the wire shape.
  */
-export const CODEX_CLI_VERSION = '0.169.1'
+export const CODEX_CLI_VERSION = '0.177.3'
 
 /** A catalog entry shipped with Halo, as the source and the picker read it. */
 export interface CodexSubscriptionModel {
@@ -44,18 +44,16 @@ export interface CodexSubscriptionModel {
  * are not offered here.
  */
 export const CODEX_SUBSCRIPTION_MODELS: readonly CodexSubscriptionModel[] = [
-  { slug: 'gpt-6.1-sol', name: 'GPT-6.1-Sol', priority: 1 },
-  { slug: 'gpt-6-astra', name: 'GPT-6-Astra', priority: 2 },
-  { slug: 'gpt-6-sol', name: 'GPT-6-Sol', priority: 3 },
-  { slug: 'gpt-6-luna', name: 'GPT-6-Luna', priority: 4 },
-  { slug: 'gpt-5.6-sol', name: 'GPT-5.6-Sol', priority: 5 },
-  { slug: 'gpt-5.6-terra', name: 'GPT-5.6-Terra', priority: 8 },
-  { slug: 'gpt-5.6-luna', name: 'GPT-5.6-Luna', priority: 9 },
-  { slug: 'gpt-5.5', name: 'GPT-5.5', priority: 13 }
+  { slug: 'gpt-6.3-astra', name: 'GPT-6.3-Astra', priority: 1 },
+  { slug: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', priority: 2 },
+  { slug: 'gpt-6.2-astra', name: 'GPT-6.2-Astra', priority: 3 },
+  { slug: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', priority: 5 },
+  { slug: 'gpt-6.1-sol', name: 'GPT-6.1-Sol', priority: 6 },
+  { slug: 'gpt-6-astra', name: 'GPT-6-Astra', priority: 7 },
+  { slug: 'gpt-6-sol', name: 'GPT-6-Sol', priority: 8 },
+  { slug: 'gpt-6-luna', name: 'GPT-6-Luna', priority: 9 },
+  { slug: 'gpt-5.6-luna', name: 'GPT-5.6-Luna', priority: 12 }
 ]
 
-/**
- * Offline default model — an entry of {@link CODEX_SUBSCRIPTION_MODELS}.
- * Halo's own pick; the emulated CLI's picker default is `gpt-6-astra`.
- */
-export const CODEX_DEFAULT_MODEL = 'gpt-6-sol'
+/** Default for new ChatGPT accounts, matching the Codex catalog's top entry. */
+export const CODEX_DEFAULT_MODEL = 'gpt-6.3-astra'

@@ -249,6 +249,28 @@ share the data folder from opening it, which a few entries written on leaving
 do not justify. Read on first use (entries of the wrong shape are skipped and
 logged), written through on every change.
 
+### Roster reporting
+
+`teams.roster_revision` (v29) supports the team-usage reports. The revision is
+persisted and advances only when the locally hosted authority actually reports a
+roster-affecting change, so a restart never resets it and a joined replica never
+edits it. `roster-reporting.ts` owns paging (50 members per event, an empty
+roster is one page), the summary counts product channels may receive, and the
+dissolve report emitted only after `deleteTeam` succeeded. There is no old-team
+baseline: an existing team enters the report on its first roster change. The
+roster page idempotency key includes the authority term; see
+`services/analytics/DESIGN.md`. The service receives reporting as injected
+callbacks (`reportRoster`, `captureDissolvedRoster`); bootstrap supplies the
+implementation, so the persistence/service layer carries no analytics
+dependency.
+
+Only a formal team's name may leave through telemetry. Run and communication
+events read it through `reportingTeamName`, which returns undefined for an
+ephemeral collaboration: its counts remain, but the delegation-derived display
+name never leaves the process. Per-message communication is kept for the
+authorised collector; product channels already receive the existing
+`message.sent` / `message.received` events for the same human-facing chats.
+
 ### Schema notes / deviations from 技术 §8.2
 
 - `is_system_coordinator` (v16) identifies the dedicated coordinator created

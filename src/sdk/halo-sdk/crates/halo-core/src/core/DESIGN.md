@@ -17,10 +17,9 @@ Implementation filenames below refer to Rust modules.
 
 ## Preset instructions
 
-`Options.ultraEffort` defaults to false. It adds a fullest-effort instruction to
-`How you work` and replaces the failure-response guidance; identity and all other
-guidance remain the same. The normal mode has no separate effort instruction and
-answers a failed attempt without repetitive retries or scope expansion.
+`Options.ultraEffort` defaults to false. It adds two instructions to `How you work`:
+fullest effort and recovery from failed attempts. Both modes share the same
+identity, request scope, verification and communication guidance.
 UltraEffort encourages fullest effort, varied approaches and useful parallel
 collaboration with at most four active agents including the source agent. This is
 prompt guidance, not a new runtime concurrency limit.
@@ -54,9 +53,36 @@ hooks, permission decisions and schema validation to a copy of model arguments.
 `tool_scheduler.rs` prepares the queue head, checks concurrency against the
 effective input, then starts eligible work. Safe calls overlap up to the per-turn
 limit. An unsafe call waits for earlier work and blocks later work. No scheduler
-state is shared across sessions. Arbitrary tool hooks require conservative
-serialization; an ordinary host permission callback does not disable parallel
+state is shared across sessions. When tool hooks are configured, only explicitly
+read-only, noninteractive, concurrency-safe calls with no matching tool hooks
+can overlap. An ordinary host permission callback does not disable parallel
 safe execution.
+
+The session inbox publishes whether accepted live input remains unread. Its
+signal belongs to the session, not the shell checkpoint. The scheduler checks
+before preparation and execution checks again after asynchronous preparation
+and progress delivery. Superseded calls retain paired non-execution results;
+dispatched work settles normally. A host answer already authorized for the
+built-in AskUserQuestion is an outcome to retain, not a new action to defer.
+Only the native TaskOutput wait also observes
+that signal, returning the current task snapshot without stopping the process.
+The existing input drain owns consumption, ordering, hooks and withdrawal.
+
+Background launch feedback names only the built-in controls available to the
+session. A custom tool with the same name is not a task control. Optional hints
+must fit alongside the receipt. File hints are omitted when path restrictions
+would require a filesystem lookup. Standalone calls and completion notices do
+not assume a particular session tool set.
+
+The built-in shell evaluates conditional rules against the effective command
+rather than the model's tool name alone. A bounded syntax analysis identifies
+command spans and literal file targets without running the shell. Rule matches
+and file-target permissions are separate: a matching command rule does not
+remove a file restriction. Explicit denials take precedence over automatic or
+host approval, and a host rewrite is checked again. Shell commands that need
+filesystem checks use the current shell directory; validation and invocation
+are serialized with other built-in shell commands. This permission layer is
+not an OS sandbox for the admitted process or its children.
 
 `loop_runtime.rs` drains model frames, tool progress and tool-owned messages
 through one backpressured channel. Tool execution must not wait for the provider
@@ -68,6 +94,21 @@ before asynchronous dispatch. Write and Edit retain the caller's read record
 at admission, so an earlier operation cannot grant a queued call a newer read.
 Independent paths can overlap; model-loop scheduling remains a separate boundary.
 
+Read and directory traversal use bounded blocking work with a five-second queue
+limit and a 120-second inactivity limit, not a deadline for an advancing scan.
+Search can use at most ten of the sixteen slots. Cancellation releases the caller;
+a blocked system call retains its slot until it actually returns. A late result
+cannot update the session's read state. This does not cover synchronous admission
+or writes. External content search has a separate 120-second execution deadline
+and bounded process cleanup. An incomplete search is not a negative result.
+Grep skips the requested prefix while streaming, then fits consecutive output
+rows and paging feedback into one UTF-16 budget. A preview of an oversized row
+is not a complete match; a skip offset moves past it. Separate searches do not
+share a snapshot or guarantee the same order across files. A host filter may
+shorten a page. Larger replacements still follow the ordinary result cap. For
+an intact or reduced page, each host context addition is capped separately;
+neither hook context nor a repeat reminder cuts rows out of the page.
+
 Whole-file Write does not require a prior or complete Read. Reading is a task
 choice, not write authorization. Existing read records still detect changed files;
 permission checks, canonical-path coordination and pre-write snapshot checks remain
@@ -76,7 +117,7 @@ waited, even without a read record; a later independently admitted Write remains
 allowed. Edit retains its read-before-edit requirement. Read assembles a token-bounded
 line range before recording delivery completeness, including external read maps;
 a truncated or partial view never records a complete delivery. Large text files
-are scanned only up to the delivered range. Read text, loaded skill instructions,
+are scanned only up to the delivered range. Read text, Grep pages, loaded skill instructions,
 and foreground Bash or WebFetch results that already apply their own output
 budget carry a private delivery kind, so the ordinary tool-result budget does not
 truncate them a second time. Oversized foreground Bash and WebFetch text is saved
@@ -96,11 +137,14 @@ or invocation count does not create an additional termination path. Normal
 completion still runs Stop hooks and checks incoming input and user goal changes.
 
 `turn_end.rs` holds the last checked state in `LoopContext` and counts quiet
-requests for todo reminders. Check memory lasts for that execution context; it
-is not persisted in the transcript. Unchanged state is not checked again in the
-same turn or a later plain question. A later turn that calls a tool other than
-Goal or TodoWrite can check it again. A changed unfinished state is eligible
-independently. Todo reminders apply with or without a Goal.
+requests for todo reminders. This memory is not persisted in the transcript.
+Only a valid, uncancelled work response to a request carrying the check acknowledges
+it. A rejected argument schema, a summary or a reply after compaction removed
+the notice cannot acknowledge it. An executed tool need not have succeeded.
+Unchanged state is not checked twice within a turn or on a plain follow-up. A later
+turn using a tool other than Goal or TodoWrite can retry an unanswered check or
+recheck an active goal, but does not reopen an acknowledged unchanged checklist.
+Changed unfinished state and quiet-interval reminders remain independent.
 
 ## Failure and cancellation
 
@@ -169,9 +213,14 @@ sibling tasks to settle. Closing the public iterator follows the same cleanup
 path. Operations that ignore cancellation may still finish externally; core
 observes their rejected promises but does not invent an exactly-once guarantee.
 
-Completed results are retained before output hooks. A failing or interrupted
-output hook cannot erase a completed write. Compaction runs after tools settle
-and their result message has been recorded, never across an active exchange.
+Completed effects are retained before output hooks. A failing or interrupted
+output hook cannot erase a completed write. Native Grep pages with output hooks
+are eligible for history only after the hooks complete. With read exclusions and
+a matching output hook, a failed search must not expose raw matches or path
+diagnostics through the failure channel. An interrupted or failed filter must not
+fall back to the unfiltered page.
+Compaction runs after tools settle and their result message has been recorded,
+never across an active exchange.
 
 Public result events contain one tool result each, in admission order. Model
 history and the owner's durable result callback retain the complete batch once.
@@ -284,8 +333,17 @@ reduces its output reservation without reducing the effective thinking budget,
 then shortens both ordered handovers if necessary. Each shortening must make
 progress; every request shares the same 16-call budget. Truncation repair cannot
 raise a reservation that overflow recovery already reduced. At most 16 summary
-requests run per compaction, excluding bounded transport retries. A single
-indivisible exchange or fixed context that cannot fit reports a capacity error.
+requests run per compaction, excluding bounded transport retries.
+
+For automatic compaction, a complete handover that saves no space or leaves the
+request too large gets a local rebuild instead of another model call. It keeps
+current input and corrections, plus the previous text exchange if it fits. If
+work cannot proceed and no handover fits, `compact/recovery.rs` keeps recent
+conversation within budget, without tool payloads or reasoning. A reminder
+identifies missing information and directs the model to verify past effects.
+The same attachment reconciliation, size checks and durable checkpoint apply.
+Refusal, budget, authentication, cancellation and storage errors are not reasons
+to drop evidence. Manual and standalone compaction do not use this fallback.
 
 History installation follows net-size reduction and the owner's asynchronous
 `onCompact` checkpoint. Invalid or ineffective summaries cannot replace history.
@@ -298,10 +356,15 @@ writing, so live state and restoration agree. Failed proactive summarization may
 continue with intact history below estimated capacity. Without substantial new
 work, another proactive summary is deferred, not treated as a task failure.
 Reaching input capacity permits one further reduction; an actual provider overflow
-permits one distinct recovery even immediately after a proactive summary. Repeated
-rejection stops safely rather than looping or invoking `apiCompact`.
+permits one distinct recovery even immediately after a proactive summary. A second
+rejection permits only a strictly smaller local checkpoint with current input and
+required state. If that cannot fit or is rejected, work stops without looping.
 Goal, todos, active skill references, tool ownership and arrivals survive replacement.
-Recovery reads the original transcript rather than repeating recorded side effects.
+Recovery refers to the original transcript rather than repeating recorded side effects.
+Callback-owned loops only name an archive supplied by their host. Turn-local notices
+and blocking hook feedback are not checkpoint data: until a work request succeeds,
+the loop reserves their input cost and reattaches them after each replacement.
+Summary calls and rejected work requests do not count as delivery.
 
 Compaction context travels with one compacted history. Two sources supply it,
 both read when compaction starts: local collaboration state, and the
@@ -355,7 +418,12 @@ availability changes. Owners refresh their filtered tool pool only at the next
 model boundary; children filter that pool independently. Held MCP tools reject
 changed or removed definitions before execution and after reconnection. Ordinary
 discoveries never rebuild the catalog, change provider declarations or reconnect
-a service.
+a service. MCP tools can be excluded by configured server key and original tool
+name (`disabledMcpTools`). A host restoring old normalized names can use
+`disabledMcpToolAliases` under the same configured keys, without affecting
+other connections. Children inherit both exclusions. Name-based denials
+still recognize old aliases if a reconnect changes which tools are offered.
+Model names are bounded independently of the original names used for MCP calls.
 
 Compaction reconciles one self-contained snapshot before candidate size and
 net-progress checks. Full definitions already carried by retained, verified

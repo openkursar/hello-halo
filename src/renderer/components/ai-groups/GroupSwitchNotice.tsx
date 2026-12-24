@@ -27,7 +27,7 @@ function Switching({ groupId }: { groupId: string }) {
   const notice = describeSwitchNotice(route, t, live)
   // Always mounted for a conversation on a group: a region added together with its text is not announced.
   return (
-    <div role="status" aria-live="polite" className="mx-3 sm:mx-4">
+    <div role="status" aria-live="polite">
       {notice && (
         <p className="mb-1 break-words text-xs leading-relaxed text-muted-foreground">
           {notice}

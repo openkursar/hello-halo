@@ -251,6 +251,8 @@ export interface FederationManagerDeps {
    * offices. Absent → no UI signal.
    */
   onRosterChanged?: (officeId: string) => void
+  /** A join actually added members to an office this node hosts. */
+  onMembershipChanged?: (officeId: string, appIds: readonly string[]) => void
   /**
    * Joiner role: the host removed a member from this office. Bootstrap maps
    * this to a UI signal so the renderer drops the row immediately. The shadow
@@ -1807,6 +1809,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       onRosterChanged: deps.onRosterChanged
         ? () => deps.onRosterChanged!(officeId)
         : undefined,
+      onMembershipChanged: deps.onMembershipChanged,
       // HOST office: stream-frames from a joiner → replay so the authority's
       // renderer/WS see the remote member, then re-broadcast to the office's
       // other clients (the sender already has them locally; viewer dedup guards
@@ -2952,6 +2955,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
         onRosterChanged: deps.onRosterChanged
           ? () => deps.onRosterChanged!(officeId)
           : undefined,
+        onMembershipChanged: deps.onMembershipChanged,
         // M2: route authority/replication/artifact/history frames + presence +
         // grant extras. Governance egress (member-removed / office-dissolved) is a
         // JOINER-side consumer concern (not authority logic), so intercept those

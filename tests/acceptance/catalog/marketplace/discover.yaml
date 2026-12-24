@@ -12,7 +12,12 @@ references:
   - src/main/store/DESIGN.md
   - src/renderer/components/store/StoreView.tsx
   - tests/e2e/specs/acceptance-marketplace.spec.ts
+  - tests/e2e/specs/acceptance-cli-tools-preparation.spec.ts
+  - tests/e2e/specs/acceptance-native-cli.spec.ts
 promises:
+  native-cli:
+    en: A partner command installs only when I ask, for this computer and with its skill. Halo checks integrity and applies the same publisher signature policy as for JavaScript tools. The installed tool follows store upgrades and rollbacks without asking me to choose a version. I can turn it off or remove it entirely.
+    zh: 第三方命令行工具只在我主动安装时获取本机对应的程序和配套技能。Halo 校验完整性，签名检查沿用 JavaScript 工具的策略。安装后工具随市场自动升级或回退，不需要我选择版本；我可以停用或删除整个工具。
   query:
     en: Search and category filters return matching resources, pagination preserves that selection, and category counts summarize the selected resource type.
     zh: 搜索和分类筛选返回匹配资源，翻页保留筛选条件，分类数量汇总所选资源类型。
@@ -25,7 +30,40 @@ promises:
   mcp:
     en: MCP catalog entries disclose the current manual-add path instead of offering an unsupported store installation.
     zh: MCP 目录条目说明当前的手工添加路径，不提供尚未支持的商店安装。
+  cli-preparation:
+    en: During setup I can browse the store, see what is already installed and ask to install another tool once. Leaving and reopening its detail cannot submit a duplicate request. Installed tools have no manual update or version controls.
+    zh: 准备期间我能浏览商店、查看已安装工具，并发起另一个工具的安装；离开后再打开详情不会重复提交。已安装工具不提供手动更新或选版入口。
 scenarios:
+  - id: marketplace.discover.native-cli
+    title:
+      en: Install, upgrade, roll back and remove a native partner command together with its skill
+      zh: 按需安装原生工具，验证升级、回退及移除时技能同步变化
+    verifies: [native-cli]
+    platforms: [darwin, linux, win32]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    variants:
+      signature: ['on', 'off']
+    steps:
+      - Browse and refresh before installing. Install from the detail, then refresh after the store approves and withdraws an upgrade.
+      - Disable, enable and remove the whole tool in the capability library. Refresh the catalog again.
+    expected:
+      - No download precedes installation. Only the host package downloads. The current installation, launcher and guide follow both catalog changes without a version choice.
+      - Disabling removes the launcher and skill, enabling restores them, and removal persists through refresh.
+    notes: A loopback registry serves signed bundles with publisher checks enabled and unsigned bundles without a trust file. Both versions use the same compiler with distinct guides. The test runs the launcher directly, not through a model.
+  - id: marketplace.discover.cli-preparing
+    title:
+      en: See an installed tool without update controls and submit one initial installation during setup
+      zh: 准备期间查看不带更新入口的已安装工具，只提交一次新工具安装
+    verifies: [cli-preparation]
+    platforms: [darwin, linux, win32]
+    profiles: [regression]
+    evidence: ui
+    mode: scripted
+    automation: automated
+    notes: The isolated Electron UI receives controlled catalog answers that list only tools new to the device as preparing and a completion event. The test counts installation requests, not disk writes.
   - id: marketplace.discover.filter
     title:
       en: Search and filter a multi-source catalog

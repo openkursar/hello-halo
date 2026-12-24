@@ -71,6 +71,76 @@ fn assign(target: &mut Value, update: &Value) {
 }
 
 impl Execution {
+    fn shell_denial(&self, input: &Value) -> Option<&'static str> {
+        use super::bash_permissions::Denial;
+        let command = input["command"].as_str()?;
+        let rules = self.options["disallowedTools"]
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(trim_js);
+        match super::bash_permissions::check_denials(command, rules) {
+            Denial::Match => Some("matched"),
+            Denial::Unknown => Some("unverified"),
+            Denial::NoMatch => None,
+        }
+    }
+
+    async fn respects_shell_path_denials(&self, input: &Value) -> bool {
+        let has_path_denial = self.options["disallowedTools"].as_array().is_some_and(|rules| {
+            rules.iter().filter_map(Value::as_str).map(trim_js)
+                .any(|rule| rule.starts_with("Read(") || rule.starts_with("Edit("))
+        });
+        if !has_path_denial {
+            return true;
+        }
+        let Some(command) = input["command"].as_str() else { return true };
+        let Some(paths) = super::bash_permissions::static_targets(command) else { return false };
+        self.tools.permits_shell_paths(&self.options, paths, false).await
+    }
+
+    fn reject_shell_call(&self, prepared: &mut Prepared, reason: &'static str) {
+        tracing::warn!(session_id=%self.session_id, reason, "Shell call refused by scoped permissions");
+        self.denials.lock().unwrap().push(json!({
+            "tool_name":"Bash", "tool_use_id":prepared.call["id"], "tool_input":prepared.call["input"]
+        }));
+        prepared.rejected = Some(denied(
+            &prepared.call,
+            self.harness.text(TextId::PermissionsDenied).into(),
+        ));
+    }
+
+    fn defer_before_dispatch(&self, prepared: &Prepared) -> Option<Value> {
+        if !self.tools.has_live_input() {
+            return None;
+        }
+        // An authorized host answer is already an outcome; the built-in only renders it.
+        if prepared.definition.as_ref().is_some_and(|tool| {
+            self.tools.is_answered_question(tool, &prepared.call["input"])
+        }) {
+            return None;
+        }
+        Some(self.deferred_result(&prepared.call))
+    }
+    fn deferred_result(&self, call: &Value) -> Value {
+        tracing::warn!(session_id=%self.session_id, tool_use_id=%call["id"], "Tool not dispatched because live input is pending");
+        let mut result = denied(call, self.truncate(self.harness.text(TextId::ToolsMcpStaleNotExecuted)));
+        result["deferredForInput"] = json!(true);
+        self.completed.lock().unwrap().insert(
+            call["id"].as_str().unwrap_or("").into(), result.clone(),
+        );
+        result
+    }
+
+    pub(super) fn is_unhooked_read(&self, call: &Value) -> bool {
+        call["name"].as_str().is_some_and(|name| {
+            !name.is_empty()
+                && self.tools.permission_level(name) == "readonly"
+                && !self.tools.requires_user_interaction(name)
+                && !hooks::has_tool_hooks(&self.options, Some(name))
+        })
+    }
+
     pub async fn concurrency_safe(&self, call: &Value) -> bool {
         if call["name"] == "ToolSearch"
             && self
@@ -104,6 +174,11 @@ impl Execution {
             note: None,
             definition: None,
         };
+        check(&self.cancellation)?;
+        if self.tools.has_live_input() {
+            prepared.rejected = Some(self.deferred_result(&prepared.call));
+            return Ok(prepared);
+        }
         let outcome = self.prepare_inner(&mut prepared, unreadable).await;
         if let Err(error) = outcome {
             if self.cancellation.is_cancelled() || error.is_abort() {
@@ -124,7 +199,6 @@ impl Execution {
         Ok(prepared)
     }
     async fn prepare_inner(&self, prepared: &mut Prepared, unreadable: Option<&str>) -> Result<()> {
-        check(&self.cancellation)?;
         let name = prepared.call["name"].as_str().unwrap_or("").to_owned();
         let tool_id = prepared.call["id"].as_str().unwrap_or("").to_owned();
         if let Some(unreadable) = unreadable {
@@ -203,15 +277,43 @@ impl Execution {
             .filter_map(Value::as_str)
             .map(trim_js)
             .collect();
-        let skip = !self.tools.requires_user_interaction(&name)
+        let builtin_shell = name == "Bash" && self.tools.uses_builtin_shell();
+        if builtin_shell {
+            if let Some(reason) = self.shell_denial(&prepared.call["input"]) {
+                self.reject_shell_call(prepared, reason);
+                return Ok(());
+            }
+        }
+        if builtin_shell && !self.respects_shell_path_denials(&prepared.call["input"]).await {
+            self.reject_shell_call(prepared, "path-denial");
+            return Ok(());
+        }
+        check(&self.cancellation)?;
+        let mut skip = !self.tools.requires_user_interaction(&name)
             && (self.options["permissionMode"] == "bypassPermissions"
                 || rules.iter().any(|rule| *rule == name));
+        if !skip && builtin_shell && rules.iter().any(|rule| rule.starts_with("Bash(")) {
+            let mut paths = Vec::new();
+            let matched = prepared.call["input"]["command"].as_str().is_some_and(|command| {
+                super::bash_permissions::allows_with_context(command, rules.iter().copied(), |kind, path| {
+                    paths.push((kind, path.to_owned()));
+                    true
+                })
+            });
+            if matched {
+                skip = self.tools.permits_shell_paths(&self.options, paths, true).await;
+                check(&self.cancellation)?;
+            }
+        }
         let can_use_tool = self.options.get("canUseTool").is_some_and(truthy);
         if !skip
             && !can_use_tool
-            && rules
-                .iter()
-                .any(|rule| rule.starts_with(&format!("{name}(")))
+            && {
+                let has_condition = |name: &str| rules.iter().any(|rule| rule.strip_prefix(name).is_some_and(|rest| rest.starts_with('(')));
+                has_condition(&name) || (!rules.is_empty() && prepared.definition.as_ref().is_some_and(|tool| {
+                    tool.matches_mcp_name_rules(rules.iter().filter_map(|rule| rule.split_once('(').map(|(name, _)| name)))
+                }))
+            }
         {
             tracing::warn!(tool=%name,session_id=%self.session_id,"Conditional tool permission requires a host checker");
             prepared.rejected = Some(denied(
@@ -223,6 +325,10 @@ impl Execution {
             return Ok(());
         }
         if !skip && can_use_tool {
+            if self.tools.has_live_input() {
+                prepared.rejected = Some(self.deferred_result(&prepared.call));
+                return Ok(());
+            }
             let decision = self.bridge.call("permissions.call", json!({"callbackId":self.options["canUseTool"]["__haloSdkNativeCallback"],"name":name,"input":prepared.call["input"],"toolUseId":tool_id,"sessionId":self.session_id}), &self.cancellation).await;
             let decision = decision.and_then(|reply| {
                 if let Some(input) = reply.get("input") {
@@ -276,6 +382,17 @@ impl Execution {
             }
         }
         let effective = crate::js::data::stringify(&prepared.call["input"]);
+        if builtin_shell && effective != after_hooks {
+            if let Some(reason) = self.shell_denial(&prepared.call["input"]) {
+                self.reject_shell_call(prepared, reason);
+                return Ok(());
+            }
+            if !self.respects_shell_path_denials(&prepared.call["input"]).await {
+                self.reject_shell_call(prepared, "path-denial");
+                return Ok(());
+            }
+            check(&self.cancellation)?;
+        }
         if effective != original {
             let source = match (after_hooks != original, effective != after_hooks) {
                 (true, true) => self.harness.text(TextId::PermissionsSourceHookAndCallback),
@@ -304,17 +421,19 @@ impl Execution {
             tool_input::validate_with_harness(&name, schema, &prepared.call["input"], &self.harness)
         };
         if let Some(problem) = problem {
-            prepared.rejected = Some(denied(
+            let mut result = denied(
                 &prepared.call,
                 prepared
                     .note
                     .as_ref()
                     .map(|note| format!("{note}\n\n{problem}"))
                     .unwrap_or(problem),
-            ));
+            );
+            result["invalidArguments"] = json!(true);
             if deferred {
-                prepared.rejected.as_mut().unwrap()["formatRecovery"] = json!(true);
+                result["formatRecovery"] = json!(true);
             }
+            prepared.rejected = Some(result);
         }
         Ok(())
     }
@@ -327,6 +446,13 @@ impl Execution {
     }
     pub async fn run(&self, prepared: Prepared) -> Result<Value> {
         check(&self.cancellation)?;
+        if let Some(result) = &prepared.rejected {
+            if result["deferredForInput"] == true {
+                return Ok(result.clone());
+            }
+        } else if let Some(result) = self.defer_before_dispatch(&prepared) {
+            return Ok(result);
+        }
         let started = Instant::now();
         self.progress(&prepared.call, None).await?;
         let result = self.run_inner(&prepared).await;
@@ -407,6 +533,9 @@ impl Execution {
         if let Some(result) = &prepared.rejected {
             return Ok(result.clone());
         }
+        if let Some(result) = self.defer_before_dispatch(prepared) {
+            return Ok(result);
+        }
         let call = &prepared.call;
         let name = call["name"].as_str().unwrap_or("");
         let tool_id = call["id"].as_str().unwrap_or("");
@@ -478,10 +607,13 @@ impl Execution {
         if !budgeted(&result) {
             result["content"] = json!(self.truncate(result["content"].as_str().unwrap_or("")));
         }
-        self.completed
-            .lock()
-            .unwrap()
-            .insert(tool_id.into(), result.clone());
+        // Cancellation recovers completed effects from this map. A search page is not
+        // deliverable until its output hooks have had a chance to remove closed paths.
+        let grep_page = result["__haloSdkNativeOutput"] == "grep_page";
+        let filtered_search = grep_page && hooks::has_output_hook(&self.options, name);
+        if !filtered_search {
+            self.completed.lock().unwrap().insert(tool_id.into(), result.clone());
+        }
         let post = hooks::post_tool_with_harness(
             &self.options,
             name,
@@ -495,8 +627,17 @@ impl Execution {
             &self.harness,
         )
         .await;
+        if filtered_search && post.hook_failed {
+            check(&self.cancellation)?;
+            tracing::warn!(session_id=%self.session_id, tool_use_id=tool_id, "Search page withheld after output hook failure");
+            return Ok(denied(call, self.harness.text(TextId::ToolsGrepWithheld).into()));
+        }
         if let Some(output) = post.output {
-            if result["__haloSdkNativeOutput"].as_str() != Some("skill_instructions") {
+            // A filter may remove rows and replace the footer. Never exempt a larger replacement.
+            let reduced_page = grep_page && output.as_str().is_some_and(|text| {
+                utf16_len(text) <= utf16_len(result["content"].as_str().unwrap_or(""))
+            });
+            if !reduced_page && result["__haloSdkNativeOutput"].as_str() != Some("skill_instructions") {
                 result
                     .as_object_mut()
                     .unwrap()
@@ -521,7 +662,10 @@ impl Execution {
         }
         let mut prefix = String::new();
         let mut suffix = String::new();
+        // Bound host context separately so adding it cannot cut a hole in a paged result.
+        let page_context = grep_page && budgeted(&result);
         if let Some(context) = post.context.filter(|context| !context.is_empty()) {
+            let context = if page_context { self.truncate(&context) } else { context };
             suffix = format!("\n\n{context}");
             result["content"] = json!(format!(
                 "{}{suffix}",
@@ -535,7 +679,11 @@ impl Execution {
             .as_ref()
             .filter(|context| !context.is_empty())
         {
-            prefix = format!("{context}\n\n");
+            prefix = if page_context {
+                format!("{}\n\n", self.truncate(context))
+            } else {
+                format!("{context}\n\n")
+            };
             result["content"] = json!(format!(
                 "{prefix}{}",
                 result["content"].as_str().unwrap_or("")
@@ -591,7 +739,7 @@ pub(super) mod tests {
         options["permissionMode"] = options.get("permissionMode").cloned().unwrap_or(json!("bypassPermissions"));
         options["tools"] = json!([]);
         options["customTools"] = json!([
-            {"name":"Safe","description":"safe","inputSchema":{"type":"object","properties":{"value":{"type":"string"}}},"isConcurrencySafe":{"__haloSdkNativeCallback":"safe"}},
+            {"name":"Safe","description":"safe","permissionLevel":"readonly","inputSchema":{"type":"object","properties":{"value":{"type":"string"}}},"isConcurrencySafe":{"__haloSdkNativeCallback":"safe"}},
             {"name":"Exclusive","description":"exclusive","inputSchema":{"type":"object"}}
         ]);
         let (sender, receiver) = mpsc::unbounded_channel();

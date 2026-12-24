@@ -22,6 +22,13 @@ const m = vi.hoisted(() => ({
   handoffHistory: [] as Array<Record<string, any>>,
 }))
 
+vi.mock('../../../../src/main/services/office-runtime/runtime', () => ({
+  applyOfficeRuntimeEnv: vi.fn(),
+  ensureOfficeRuntimeShim: () => null,
+  getOfficeModulesDir: () => null,
+  getOfficeFontsDir: () => null,
+}))
+
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
   createSession: async (options: any, prepare?: (scope: any) => Promise<any>) => m.createSession(prepare ? await prepare({ signal: options.abortController.signal, readSessionToolContextMode: async () => 'full' }) : options),
   query: vi.fn(),
@@ -38,13 +45,14 @@ vi.mock('../../../../src/main/services/agent/stored-session', async (importOrigi
 }))
 vi.mock('../../../../src/main/openai-compat-router', async () => ({
   ...await import('../../../../src/main/openai-compat-router/utils/config'),
+  ROUTER_MAX_REQUEST_BYTES: 50 * 1024 * 1024,
   ensureOpenAICompatRouter: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:1', port: 1 })),
 }))
 // Source authentication is external; the real helpers still capture pins, epochs and routing descriptors.
 vi.mock('../../../../src/main/services/ai-sources', async () => {
   const { getConfig } = await import('../../../../src/main/foundation/config.service')
   const getSource = (id: string) => getConfig().aiSources?.sources.find(source => source.id === id) ?? null
-  return { ...await import('../../../../src/main/services/ai-sources/subagent-models'), getGroup: () => null, getAISourceManager: () => ({
+  return { ...await import('../../../../src/main/services/ai-sources/subagent-models'), getImageSource: () => undefined, getGroup: () => null, getAISourceManager: () => ({
     ensureInitialized: async () => {},
     getCurrentSourceConfig: () => getSource(getConfig().aiSources!.currentId!),
     getSourceConfig: getSource,
@@ -61,6 +69,7 @@ vi.mock('../../../../src/main/services/ai-sources', async () => {
   }) }
 })
 vi.mock('../../../../src/main/services/conversation.service', () => ({
+  onConversationDeleted: vi.fn(),
   getConversation: (_space: string, id: string) => m.conversations.get(id) ?? null,
   getConversationEngineState: (_space: string, id: string) => {
     const conversation = m.conversations.get(id)
@@ -178,7 +187,8 @@ vi.mock('../../../../src/main/apps/runtime/session-store', () => ({
 }))
 vi.mock('../../../../src/main/apps/runtime/team', () => ({ getActiveTeamRuntime: () => null }))
 vi.mock('../../../../src/main/apps/runtime/team/team-tools', () => ({ createTeamMcpServer: vi.fn(), createCoordinationMcpServer: vi.fn() }))
-vi.mock('../../../../src/main/apps/team', () => ({ getTeamStore: () => null, getTeamService: () => null }))
+vi.mock('../../../../src/main/apps/team', () => ({
+  reportingTeamName: () => undefined, getTeamStore: () => null, getTeamService: () => null }))
 vi.mock('../../../../src/main/apps/runtime/im-session-registry', () => ({ getImSessionRegistry: () => null }))
 vi.mock('../../../../src/main/apps/runtime/im-channels', () => ({ getActiveImChannelManager: () => null }))
 vi.mock('../../../../src/main/apps/runtime/im-channels/file-send-mcp', () => ({ createFileSendMcpServer: vi.fn() }))

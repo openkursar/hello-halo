@@ -13,10 +13,13 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { execSync } from 'node:child_process'
+import { execFileSync, execSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import nodePty from './lib/node-pty-prebuild.cjs'
+import linuxElf from './lib/linux-elf.cjs'
+import { installLinuxArm64Canvas } from './lib/pdf-canvas-prebuild.mjs'
+import { prepareGitBashRuntime } from './lib/git-bash-runtime.mjs'
 import { BETTER_SQLITE3_TARGETS, getBetterSqlite3PrebuildPath, validateBetterSqlite3Prebuild } from './lib/better-sqlite3-prebuilds.mjs'
 import {
   CLOUDFLARED_ASSETS,
@@ -47,26 +50,16 @@ const log = {
   error: (msg) => console.log(`${colors.red}[ERROR]${colors.reset} ${msg}`)
 }
 
-// Portable Git self-extracting archive, bundled into the Windows build so
-// Git Bash setup works on offline/intranet machines (git-bash/installer.ts
-// extracts it locally instead of downloading). Globbed by filename pattern at
-// runtime, so bumping the version here is enough.
-const PORTABLE_GIT_VERSION = '2.47.1'
-const PORTABLE_GIT_FILENAME = `PortableGit-${PORTABLE_GIT_VERSION}-64-bit.7z.exe`
-const PORTABLE_GIT_DEST = `resources/git-bash/${PORTABLE_GIT_FILENAME}`
-const PORTABLE_GIT_URLS = [
-  `https://registry.npmmirror.com/-/binary/git-for-windows/v${PORTABLE_GIT_VERSION}.windows.1/${PORTABLE_GIT_FILENAME}`,
-  `https://mirrors.huaweicloud.com/git-for-windows/v${PORTABLE_GIT_VERSION}.windows.1/${PORTABLE_GIT_FILENAME}`,
-  `https://github.com/git-for-windows/git/releases/download/v${PORTABLE_GIT_VERSION}.windows.1/${PORTABLE_GIT_FILENAME}`
-]
-
 // @parcel/watcher packages per platform
 const WATCHER_PACKAGES = {
   'mac-arm64': '@parcel/watcher-darwin-arm64',
   'mac-x64': '@parcel/watcher-darwin-x64',
   'win': '@parcel/watcher-win32-x64',
-  'linux': '@parcel/watcher-linux-x64-glibc'
+  'linux': '@parcel/watcher-linux-x64-glibc',
+  'linux-arm64': '@parcel/watcher-linux-arm64-glibc'
 }
+
+const LINUX_ARCHES = { linux: 'x64', 'linux-arm64': 'arm64' }
 
 // node-pty ships prebuilds for mac and win inside the npm package, but none for
 // Linux — node-pty expects `npm install` to run node-gyp on the target host,
@@ -74,19 +67,17 @@ const WATCHER_PACKAGES = {
 // ^7), so one build works across Electron/Node ABI versions and only needs
 // rebuilding when node-pty itself changes.
 //
-// To rebuild for a new node-pty version:
+// To rebuild x64 for a new node-pty version:
 //   docker run --rm --platform linux/amd64 -v "$PWD:/w" -w /w node:20-bookworm sh -c \
 //     'npm i -g node-gyp && cd node_modules/node-pty && node-gyp rebuild && \
 //      cp build/Release/pty.node /w/resources/prebuilds/node-pty/linux-x64/pty.node'
 // Build on Debian bookworm (glibc 2.36) or older — the resulting binary must not
 // require a newer glibc than the server image provides.
 //
-// spawn-helper is deliberately absent: node-pty only uses it on darwin.
+// The arm64 prebuild is compiled against glibc 2.28. spawn-helper is darwin-only.
 //
 // resources/prebuilds/ is a build input, not shipped content — package.json
 // `files` excludes it so the Linux binary does not ride along in mac/win builds.
-const NODE_PTY_VENDORED = 'resources/prebuilds/node-pty/linux-x64/pty.node'
-const NODE_PTY_DEST = 'node_modules/node-pty/prebuilds/linux-x64/pty.node'
 
 /**
  * Detect current platform
@@ -100,7 +91,7 @@ function detectPlatform() {
   } else if (platform === 'win32') {
     return 'win'
   } else if (platform === 'linux') {
-    return 'linux'
+    return Object.keys(LINUX_ARCHES).find(key => LINUX_ARCHES[key] === arch) ?? null
   }
   return null
 }
@@ -109,15 +100,16 @@ function detectPlatform() {
  * Validate binary format by reading file header magic bytes.
  * Returns the detected platform kind or null if unrecognized.
  */
-function detectBinaryPlatform(filePath) {
+function detectBinaryPlatform(filePath, elfTypes = [2, 3]) {
   const fd = fs.openSync(filePath, 'r')
   try {
-    const header = Buffer.alloc(16)
-    fs.readSync(fd, header, 0, 16, 0)
+    const header = Buffer.alloc(64)
+    const length = fs.readSync(fd, header, 0, header.length, 0)
+    if (length < header.length) return null
 
-    // ELF (Linux): 0x7F 'E' 'L' 'F'
-    if (header[0] === 0x7F && header[1] === 0x45 && header[2] === 0x4C && header[3] === 0x46) {
-      return 'linux'
+    const arch = linuxElf.linuxElfArch(header)
+    if (arch && elfTypes.includes(header.readUInt16LE(16))) {
+      return arch === 'arm64' ? 'linux-arm64' : 'linux'
     }
 
     // PE / Windows: 'M' 'Z'
@@ -185,6 +177,8 @@ function checkCloudflared(platform) {
   const result = validateCloudflaredBinary(filePath, platform)
   if (result.valid && readStamp(filePath) !== CLOUDFLARED_VERSION) {
     Object.assign(result, { valid: false, reason: `not the pinned release ${CLOUDFLARED_VERSION}` })
+  } else if (result.valid && LINUX_ARCHES[platform] && assetHash(filePath) !== CLOUDFLARED_ASSETS[platform].sha256) {
+    Object.assign(result, { valid: false, reason: `SHA-256 mismatch for pinned release ${CLOUDFLARED_VERSION}` })
   }
   if (!result.valid) {
     log.warn(`cloudflared for ${platform}: ${result.reason}, will re-download`)
@@ -202,6 +196,10 @@ function checkWatcher(platform) {
   }
 
   try {
+    if (LINUX_ARCHES[platform]) {
+      const binary = path.join(dirPath, 'watcher.node')
+      return { exists: true, valid: fs.existsSync(binary) && detectBinaryPlatform(binary, [3]) === platform }
+    }
     const files = fs.readdirSync(dirPath, { recursive: true }).map(String)
     const hasNodeFile = files.some(f => f.endsWith('.node'))
     return { exists: true, valid: hasNodeFile }
@@ -276,8 +274,12 @@ function readStamp(binaryPath) {
   }
 }
 
+function assetHash(file) {
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+}
+
 function verifyAssetHash(platform, file) {
-  const actual = createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+  const actual = assetHash(file)
   if (actual !== CLOUDFLARED_ASSETS[platform].sha256) {
     fs.unlinkSync(file)
     throw new Error(`cloudflared ${CLOUDFLARED_VERSION} for ${platform}: SHA-256 mismatch (got ${actual})`)
@@ -309,13 +311,12 @@ function getWatcherVersion() {
  * Download a file with curl and verify download completeness.
  */
 function curlDownload(url, dest) {
-  const cmd = (extra = '') => `curl -fsSL ${extra} -o "${dest}" "${url}"`
-
+  const fetch = (...extra) => execFileSync('curl', ['-fsSL', ...extra, '-o', dest, '--', url], { stdio: 'pipe' })
   try {
-    execSync(cmd(), { stdio: 'pipe' })
+    fetch()
   } catch {
     log.warn('Download failed, retrying without proxy...')
-    execSync(cmd("--noproxy '*'"), { stdio: 'pipe' })
+    fetch('--noproxy', '*')
   }
 
   if (!fs.existsSync(dest) || fs.statSync(dest).size === 0) {
@@ -356,10 +357,8 @@ function installWatcher(platform) {
     execSync(`tar -xzf "${tmpTgz}" -C "${destDir}" --strip-components=1`, { stdio: 'pipe' })
     fs.unlinkSync(tmpTgz)
 
-    // Verify .node file exists
-    const files = fs.readdirSync(destDir, { recursive: true }).map(String)
-    if (!files.some(f => f.endsWith('.node'))) {
-      throw new Error(`No .node binary found in downloaded ${pkg}`)
+    if (!checkWatcher(platform).valid) {
+      throw new Error(`Missing or invalid ${platform} binary in downloaded ${pkg}`)
     }
 
     log.success(`Installed ${pkg}@${version}`)
@@ -371,55 +370,12 @@ function installWatcher(platform) {
   }
 }
 
-/**
- * Check if the bundled Portable Git archive exists and looks valid.
- * The .7z.exe is a self-extracting PE, so it must start with the MZ magic.
- */
-function checkPortableGit() {
-  const filePath = path.join(PROJECT_ROOT, PORTABLE_GIT_DEST)
-  if (!fs.existsSync(filePath)) {
-    return { exists: false }
-  }
-  const stats = fs.statSync(filePath)
-  const valid = stats.size > 40 * 1024 * 1024 && detectBinaryPlatform(filePath) === 'win'
-  if (!valid) {
-    log.warn(`Portable Git archive invalid (${(stats.size / 1024 / 1024).toFixed(1)} MB), will re-download`)
-  }
-  return { exists: true, valid }
-}
-
-/**
- * Download the Portable Git self-extracting archive (mirrors first, GitHub fallback).
- */
-function downloadPortableGit() {
-  const outputPath = path.join(PROJECT_ROOT, PORTABLE_GIT_DEST)
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true })
-
-  let lastError = null
-  for (const url of PORTABLE_GIT_URLS) {
-    log.info(`Downloading Portable Git ${PORTABLE_GIT_VERSION}: ${url}`)
-    try {
-      curlDownload(url, outputPath)
-      const stats = fs.statSync(outputPath)
-      if (stats.size <= 40 * 1024 * 1024 || detectBinaryPlatform(outputPath) !== 'win') {
-        fs.unlinkSync(outputPath)
-        throw new Error(`invalid archive (${(stats.size / 1024 / 1024).toFixed(1)} MB)`)
-      }
-      log.success(`Downloaded Portable Git (${(stats.size / 1024 / 1024).toFixed(1)} MB)`)
-      return
-    } catch (err) {
-      lastError = err
-      log.warn(`Source failed: ${err.message}`)
-    }
-  }
-  throw new Error(`All Portable Git download sources failed: ${lastError?.message}`)
-}
-
 function checkRipgrep(platform) {
   const binaryPath = path.join(PROJECT_ROOT, 'node_modules', ripgrep.ripgrepBinaryPath(ripgrep.PREPARE_PLATFORM_KEYS[platform]))
   if (!fs.existsSync(binaryPath)) return { exists: false }
   const stats = fs.statSync(binaryPath)
-  return { exists: true, valid: stats.size > 1024 * 1024, size: stats.size }
+  const valid = stats.size > 1024 * 1024 && (!LINUX_ARCHES[platform] || detectBinaryPlatform(binaryPath) === platform)
+  return { exists: true, valid, size: stats.size }
 }
 
 /**
@@ -466,26 +422,23 @@ function installRipgrep(platform) {
  * header records unpacked entries at pack time, so a file added later is
  * invisible to Electron's fs shim even if it sits in app.asar.unpacked.
  */
-function installNodePtyLinux() {
-  const src = path.join(PROJECT_ROOT, NODE_PTY_VENDORED)
-  const dest = path.join(PROJECT_ROOT, NODE_PTY_DEST)
+function installNodePtyLinux(arch) {
+  const prebuild = `linux-${arch}/pty.node`
+  const src = path.join(PROJECT_ROOT, 'resources/prebuilds/node-pty', prebuild)
+  const dest = path.join(PROJECT_ROOT, 'node_modules/node-pty/prebuilds', prebuild)
 
-  if (!fs.existsSync(src)) {
-    log.error(`Missing vendored node-pty binary: ${NODE_PTY_VENDORED}`)
-    throw new Error('Missing vendored node-pty linux-x64 binary')
-  }
-
-  nodePty.verifyLinuxPty(src, PROJECT_ROOT)
+  if (!fs.existsSync(src)) throw new Error(`Missing vendored node-pty binary: ${src}`)
+  nodePty.verifyLinuxPty(src, PROJECT_ROOT, arch)
 
   fs.mkdirSync(path.dirname(dest), { recursive: true })
   fs.copyFileSync(src, dest)
-  log.success(`Installed node-pty linux-x64 prebuild (${(fs.statSync(dest).size / 1024).toFixed(0)} KB)`)
+  log.success(`Installed node-pty linux-${arch} prebuild (${(fs.statSync(dest).size / 1024).toFixed(0)} KB)`)
 }
 
 /**
  * Prepare all binaries for a platform
  */
-function preparePlatform(platform) {
+async function preparePlatform(platform) {
   console.log(`\n=== Preparing binaries for ${platform} ===\n`)
 
   // Check and download cloudflared
@@ -519,19 +472,17 @@ function preparePlatform(platform) {
     log.success(`ripgrep already exists for ${platform}`)
   }
 
-  // Portable Git: bundled into the Windows build for offline Git Bash setup
+  if (platform === 'linux-arm64') {
+    log.success(`Installed verified ${installLinuxArm64Canvas(PROJECT_ROOT)} for PDF rendering`)
+  }
+
   if (platform === 'win') {
-    const gitStatus = checkPortableGit()
-    if (!gitStatus.exists || !gitStatus.valid) {
-      downloadPortableGit()
-    } else {
-      log.success('Portable Git archive already exists')
-    }
+    await prepareGitBashRuntime(path.join(PROJECT_ROOT, 'resources/git-bash'), curlDownload, log)
   }
 
   // node-pty: mac/win prebuilds ship with the npm package; Linux is vendored.
-  if (platform === 'linux') {
-    installNodePtyLinux()
+  if (LINUX_ARCHES[platform]) {
+    installNodePtyLinux(LINUX_ARCHES[platform])
   }
 
   // cloudflared was checked above against its own, newer floor.
@@ -578,12 +529,14 @@ function parseArgs() {
  */
 async function main() {
   const { platform: targetPlatform } = parseArgs()
-  const validPlatforms = ['mac-arm64', 'mac-x64', 'win', 'linux', 'all']
+  const supportedPlatforms = Object.keys(CLOUDFLARED_ASSETS)
+  const validPlatforms = [...supportedPlatforms, 'all']
 
   let platforms = []
 
   if (targetPlatform === 'all') {
-    platforms = ['mac-arm64', 'mac-x64', 'win', 'linux']
+    // ARM64 Linux is opt-in, not part of the existing release matrix.
+    platforms = supportedPlatforms.filter(platform => platform !== 'linux-arm64')
   } else if (targetPlatform) {
     if (!validPlatforms.includes(targetPlatform)) {
       log.error(`Invalid platform: ${targetPlatform}`)
@@ -603,7 +556,7 @@ async function main() {
   }
 
   for (const platform of platforms) {
-    preparePlatform(platform)
+    await preparePlatform(platform)
   }
 
   console.log('\n' + colors.green + '✅ All binaries prepared successfully!' + colors.reset)

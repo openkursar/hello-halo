@@ -10,6 +10,7 @@ import {
   skillRemovalPath,
   skillRevision,
   writeSkillContent,
+  writeMarkedSkillPackage,
   writeSkillPackage
 } from '../../../../src/main/services/skills/files'
 
@@ -610,6 +611,15 @@ describe('writeSkillPackage', () => {
     const files = Object.fromEntries(Array.from({ length: 2000 }, (_, index) => [`item-${index}`, '']))
     expect(() => writeSkillPackage(target, { 'SKILL.md': 'Main', ...files })).toThrow('2000 entries')
     expect(fs.existsSync(dirname(target))).toBe(false)
+  })
+
+  it('includes the final UTF-8 mark in the byte limit and leaves the destination retryable', () => {
+    const target = join(root, 'destination', 'SKILL.md')
+    const files = { 'SKILL.md': 'Main', 'resource.txt': 'x'.repeat(32 * 1024 * 1024 - 5) }
+    expect(() => writeMarkedSkillPackage(target, { files, assets: {} }, () => 'é')).toThrow('32 MiB')
+    expect(fs.existsSync(dirname(target))).toBe(false)
+    writeMarkedSkillPackage(target, { files: { 'SKILL.md': 'Retry' }, assets: {} }, () => 'é')
+    expect(readSkillPackage(target).files).toEqual({ 'SKILL.md': 'Retry' })
   })
 
   it('decodes large bounded base64 resources without a recursive pattern match', () => {

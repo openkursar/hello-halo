@@ -42,6 +42,11 @@ export const gitApi = {
     return httpRequest('POST', '/api/git/open-repository', { spaceId, repoRoot })
   },
 
+  gitRemoveRepository: async (spaceId: string, repoRoot: string): Promise<ApiResponse<void>> => {
+    if (isElectron()) return window.halo.gitRemoveRepository(spaceId, repoRoot)
+    return httpRequest('POST', '/api/git/remove-repository', { spaceId, repoRoot })
+  },
+
   gitGetStatus: async (spaceId: string, repoRoot: string, remember?: boolean): Promise<ApiResponse<GitWorkingTreeStatus>> => {
     if (isElectron()) return window.halo.gitGetStatus(spaceId, repoRoot, remember)
     return httpRequest('POST', '/api/git/status', { spaceId, repoRoot, remember })

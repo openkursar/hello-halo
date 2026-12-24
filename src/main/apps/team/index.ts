@@ -10,6 +10,7 @@ import { TeamStore } from './store'
 import { MIGRATION_NAMESPACE, migrations } from './migrations'
 import { createTeamService, proposeMembersViaSdk } from './service'
 import { reconcileCoordinatorIdentity } from './coordinator-identity'
+import { reportableTeamName } from './reporting-name'
 import type { TeamService, TeamServiceDeps } from './service'
 import type { AppManagerService } from '../manager'
 import type { TeamRuntime } from '../runtime/team'
@@ -64,6 +65,21 @@ export function getTeamStore(): TeamStore | null {
 
 export function getTeamService(): TeamService | null {
   return serviceInstance
+}
+
+/**
+ * Name safe to attach to team usage events: formal teams only. A temporary
+ * collaboration's display name is derived from its delegation text, so it must
+ * not leave the process through telemetry. Reporting failures stay out of the
+ * business path.
+ */
+export function reportingTeamName(teamId: string): string | undefined {
+  try {
+    return reportableTeamName(storeInstance?.getTeamById(teamId))
+  } catch (error) {
+    console.warn('[Team] Could not read a team name for usage reporting:', error)
+    return undefined
+  }
 }
 
 /**
@@ -125,6 +141,8 @@ interface InitTeamServiceDeps {
   openArtifact?: TeamServiceDeps['openArtifact']
   proposeMembersFromGoal?: TeamServiceDeps['proposeMembersFromGoal']
   getTriggerSync?: TeamServiceDeps['getTriggerSync']
+  reportRoster?: TeamServiceDeps['reportRoster']
+  captureDissolvedRoster?: TeamServiceDeps['captureDissolvedRoster']
   // Federation egress hooks: roster/membership/lifecycle mutations are projected
   // to office peers by the injected federation layer (the service itself imports
   // no federation). Optional — absent in a non-federated build.
@@ -157,6 +175,8 @@ export function initTeamService(deps: InitTeamServiceDeps): TeamService {
     openArtifact: deps.openArtifact,
     proposeMembersFromGoal: deps.proposeMembersFromGoal ?? proposeMembersViaSdk,
     getTriggerSync: deps.getTriggerSync,
+    reportRoster: deps.reportRoster,
+    captureDissolvedRoster: deps.captureDissolvedRoster,
     onRosterMutated: deps.onRosterMutated,
     onParticipantCreated: deps.onParticipantCreated,
     onMemberProfileChanged: deps.onMemberProfileChanged,

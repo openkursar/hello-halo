@@ -131,7 +131,7 @@ with its own buttons — there is no single combined "add skill/MCP" entry point
   servers in one paste are installed under their own names (`src/renderer/utils/mcpConfigCompat.ts`).
   **Install from Marketplace** opens the Store (`McpCardWall.tsx:161-164`).
 - Importing from a standalone Claude Code CLI is not on this page: **Settings › Advanced ›
-  Claude CLI Integration** (设置 › 高级 › Claude CLI 集成) has **Migrate Skills from Claude CLI**
+  Claude Code compatibility** (设置 › 高级 › Claude Code 兼容性) has **Migrate Skills from Claude CLI**
   (从 Claude CLI 迁移技能, reads `~/.claude/skills/`) and **Migrate MCP Servers from Claude CLI**
   (从 Claude CLI 迁移 MCP 服务器, reads `~/.claude.json`) (`CLIConfigSection.tsx:345,464`; see
   `getting-started/index.md` §6).

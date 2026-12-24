@@ -46,6 +46,20 @@ vi.mock('../../../../src/main/services/health', () => ({
   getCurrentInstanceId: vi.fn(() => null),
 }))
 
+const { imageSource, generateImage } = vi.hoisted(() => ({ imageSource: { id: 'image' }, generateImage: vi.fn() }))
+vi.mock('../../../../src/main/services/ai-sources', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../../src/main/services/ai-sources')>(),
+  getImageSource: () => imageSource,
+  resolveImageSource: async () => imageSource,
+}))
+vi.mock('../../../../src/main/services/image-generation/providers', () => ({ generateImage, ImageProviderError: class extends Error {} }))
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { SdkMcpServerConfig } from '../../../../src/main/services/agent/mcp/types'
+import { imageTools } from '../../../../src/main/services/agent/toolsets/image'
+import { sendIntoLiveTurn } from '../../../../src/main/services/agent/live-turn'
+import type { SessionState } from '../../../../src/main/services/agent/types'
 import {
   getOrCreateV2Session,
   acquireV2Session,
@@ -176,6 +190,84 @@ describe('session engine isolation', () => {
     sink.onConsumerStopped({ finalContent: 'partial' })
     expect(completed).toHaveBeenCalledWith({ finalContent: 'done', engineId: 'codex' })
     expect(stopped).toHaveBeenCalledWith({ finalContent: 'partial', engineId: 'codex' })
+  })
+
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAG0lEQVR4AWNk+P//PwMSYGJAA0wMaICJAQ0AAMORAwWlE1GRAAAAAElFTkSuQmCC'
+  const photo = (id: string) => [{ id, type: 'image' as const, mediaType: 'image/png' as const, data }]
+  const state = (): SessionState => ({ spaceId: 'space', conversationId: 'images', abortController: new AbortController(), thoughts: [] })
+
+  async function imageChat(servers = imageTools('/tmp')) {
+    let active: SessionState | null = null
+    const accept = vi.fn(() => true)
+    createSession.mockResolvedValueOnce({ ...fakeSession(), send: vi.fn(), sendIntoLiveTurn: accept })
+    startConsumer.mockReturnValueOnce({ isRunning: true, stop: vi.fn(), getActiveSessionState: () => active, getTeamLifecycleThoughts: () => [] })
+    const options = { engineId: 'halo', model: 'm', mcpServers: servers }
+    await getOrCreateV2Session('space', 'images', options, undefined, undefined, {} as never)
+    return {
+      accept,
+      async send(id: string) {
+        const lease = await acquireV2Session('space', 'images', options)
+        await lease.send('Edit the attachment', undefined, photo(id))
+      },
+      init() {
+        active = state()
+        markTurnInitReceived('images', active)
+        return active
+      },
+      finish() { active = null },
+    }
+  }
+
+  it('invalidates only accepted image additions and restores indexes on a fresh turn', async () => {
+    const chat = await imageChat()
+    await chat.send('A')
+    const turn = chat.init()
+    const live = { onWithdrawn: vi.fn() }
+    chat.accept.mockReturnValueOnce(false)
+    expect(sendIntoLiveTurn('images', 'not accepted', photo('B'), live)).toBe(false)
+    expect(sendIntoLiveTurn('images', 'more text', undefined, live)).toBe(true)
+    expect(turn.images).toEqual(photo('A'))
+    expect(sendIntoLiveTurn('images', 'edit this one', photo('B'), live)).toBe(true)
+    expect(turn.images).toBeUndefined()
+    chat.finish()
+    await chat.send('C')
+    expect(chat.init().images).toEqual(photo('C'))
+  })
+
+  it('blocks an ambiguous attachment before the provider but keeps workspace edits available', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'image-turn-'))
+    try {
+      const servers = imageTools(root)
+      const chat = await imageChat(servers)
+      const { instance } = servers['image-gen'] as SdkMcpServerConfig
+      const edit = (reference: string) => instance.callTool('image_generate', { prompt: 'edit', references: [reference] })
+      const bytes = Buffer.from(data, 'base64')
+      generateImage.mockResolvedValue(bytes)
+      await writeFile(join(root, 'photo.png'), bytes)
+      await chat.send('A')
+      chat.init()
+      expect(sendIntoLiveTurn('images', 'edit this one', photo('B'), { onWithdrawn: vi.fn() })).toBe(true)
+      expect(await edit('attachment:1')).toMatchObject({ isError: true })
+      expect(generateImage).not.toHaveBeenCalled()
+      expect(await edit('photo.png')).not.toHaveProperty('isError')
+      expect(generateImage).toHaveBeenCalledOnce()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not guess which pending dispatch an image index refers to', async () => {
+    const chat = await imageChat()
+    await chat.send('A')
+    await chat.send('B')
+    expect(chat.init().images).toBeUndefined()
+    expect(chat.init().images).toBeUndefined()
+  })
+
+  it('does not retain attachments for a different server with the same name', async () => {
+    const chat = await imageChat({ 'image-gen': { type: 'sdk', name: 'image-gen' } })
+    await chat.send('A')
+    expect(chat.init().images).toBeUndefined()
   })
 
   it('hands history to the engine once without changing later user messages', async () => {

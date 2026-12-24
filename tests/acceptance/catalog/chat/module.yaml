@@ -10,6 +10,7 @@ paths:
   - src/renderer/components/chat/**
   - src/renderer/lib/markdown-images.ts
   - src/main/services/agent/**
+  - src/main/services/image-generation/**
   - src/main/ipc/agent.ts
   - src/main/http/routes/agent.routes.ts
   - src/main/http/self-api/**

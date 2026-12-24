@@ -34,6 +34,7 @@ import { TokenUsageIndicator } from './TokenUsageIndicator'
 import { truncateText, getToolFriendlyFormat } from './thought-utils'
 import type { Message, Thought, ThoughtsSummary } from '../../types'
 import { TurnErrorBubble } from './TurnErrorBubble'
+import { agentErrorText } from './agent-error-text'
 import { TeamTurnNotice } from './TeamTurnNotice'
 import { readTeamTurnTimeoutMs } from '../../../shared/reply-ending'
 import { ReplyEndingNote } from './ReplyEndingNote'
@@ -421,7 +422,7 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
             <line x1="12" y1="8" x2="12" y2="12" />
             <line x1="12" y1="16" x2="12.01" y2="16" />
           </svg>
-          <span className="text-xs leading-snug">{message.error}</span>
+          <span className="text-xs leading-snug">{agentErrorText(message.error, t)}</span>
         </div>
       )}
 

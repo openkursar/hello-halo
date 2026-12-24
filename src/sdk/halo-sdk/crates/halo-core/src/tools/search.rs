@@ -1,7 +1,10 @@
+mod grep_page;
 mod ripgrep_pattern;
 
+use self::grep_page::GrepPage;
 use super::{failure, file, success, ToolContext};
-use crate::harness::TextId;
+use crate::filesystem::bounded::{self, Lane, Progress, Stall};
+use crate::harness::{ResolvedHarness, TextId};
 use serde_json::Value;
 use std::{borrow::Cow, path::Path, process::Stdio};
 use tokio::{
@@ -78,10 +81,10 @@ fn diagnostic_line(line: &[u8]) -> String {
 
 /// An explicit search root resolves as a file tool path does, so the search
 /// covers the location the host approved; without one, the working directory.
-fn search_root(ctx: &ToolContext, input: &Value) -> std::path::PathBuf {
-    match input["path"].as_str().filter(|path| !path.is_empty()) {
-        Some(path) => file::resolve_tool_path(&ctx.cwd, path),
-        None => file::resolve(&ctx.cwd, "."),
+fn search_root(cwd: &str, path: Option<&str>) -> std::path::PathBuf {
+    match path.filter(|path| !path.is_empty()) {
+        Some(path) => file::resolve_tool_path(cwd, path),
+        None => file::resolve(cwd, "."),
     }
 }
 
@@ -90,20 +93,124 @@ pub async fn glob(input: &Value, ctx: &ToolContext, denials: &[std::path::PathBu
     let Some(pattern) = input["pattern"].as_str().filter(|s| !s.is_empty()) else {
         return failure(harness.text(TextId::ToolsSearchMissingPattern));
     };
-    let base = search_root(ctx, input);
-    if !base.exists() {
-        return failure(harness.render(
-            TextId::ToolsGlobDirectoryMissing,
-            &[("path", &base.to_string_lossy())],
-        ));
+    let cwd = ctx.cwd.clone();
+    let path = input["path"].as_str().map(str::to_owned);
+    let worker_harness = ctx.harness.clone();
+    let pattern = pattern.to_owned();
+    let denials = denials.to_vec();
+    let matches = std::sync::Arc::new(std::sync::Mutex::new(GlobMatches::default()));
+    let snapshot = matches.clone();
+    let idle = bounded::IDLE;
+    #[cfg(test)]
+    let pause = bounded::pause::take(path.as_deref().map(Path::new));
+    #[cfg(test)]
+    let idle = if pause.is_some() { std::time::Duration::from_millis(300) } else { idle };
+    match bounded::run_with_idle(&ctx.cancellation, Lane::Search, idle, move |progress| {
+        let base = search_root(&cwd, path.as_deref());
+        #[cfg(test)]
+        if let Some(pause) = pause {
+            pause();
+        }
+        if !progress.advance() {
+            return failure(worker_harness.text(TextId::ToolsGlobAborted));
+        }
+        walk(&base, &pattern, &denials, &worker_harness, progress, &snapshot)
+    }).await {
+        Ok(result) => result,
+        Err(reason @ Stall::Timeout(_)) => {
+            let mut partial = matches.lock().unwrap_or_else(|e| e.into_inner());
+            let message = reason.text(harness);
+            if partial.entries.is_empty() {
+                failure(message)
+            } else {
+                failure(format!("{message}\n{}", partial.list(harness)))
+            }
+        }
+        Err(reason) => failure(reason.text(harness)),
     }
-    if !base.is_dir() {
+}
+
+#[derive(Default)]
+struct GlobMatches {
+    entries: Vec<(std::path::PathBuf, f64)>,
+    total: usize,
+}
+
+impl GlobMatches {
+    fn keep_newest(&mut self) {
+        self.entries.sort_by(|a, b| b.1.total_cmp(&a.1));
+        self.entries.truncate(250);
+    }
+
+    fn add(&mut self, path: std::path::PathBuf, modified: f64) {
+        self.entries.push((path, modified));
+        self.total += 1;
+        if self.entries.len() == 500 {
+            self.keep_newest();
+        }
+    }
+
+    fn list(&mut self, harness: &ResolvedHarness) -> String {
+        self.keep_newest();
+        let mut output = self.entries.iter().map(|(p, _)| format!("{}\n", p.display())).collect::<String>();
+        if self.total > 250 {
+            output.push_str(&harness.render(TextId::ToolsGlobTruncated, &[
+                ("omitted", &(self.total - 250).to_string()),
+                ("total", &self.total.to_string()),
+            ]));
+        }
+        output
+    }
+}
+
+fn queued_directory(path: &Path, expected: Option<&Path>) -> bool {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !metadata.is_dir() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    // A parent of the queued directory may also have been redirected.
+    expected.is_none_or(|root| std::fs::canonicalize(path).is_ok_and(|actual| actual == root))
+}
+
+fn walk(
+    base: &Path,
+    pattern: &str,
+    denials: &[std::path::PathBuf],
+    harness: &ResolvedHarness,
+    progress: &Progress,
+    matches: &std::sync::Mutex<GlobMatches>,
+) -> Value {
+    let metadata = match std::fs::metadata(base) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return failure(harness.render(TextId::ToolsGlobDirectoryMissing, &[("path", &base.to_string_lossy())]));
+        }
+        Err(error) => {
+            tracing::warn!(kind=?error.kind(), "Glob root could not be inspected");
+            return failure(harness.render(TextId::ToolsGlobFailed, &[("error", &error.to_string())]));
+        }
+    };
+    if !progress.advance() {
+        return failure(harness.text(TextId::ToolsGlobAborted));
+    }
+    if !metadata.is_dir() {
         return failure(harness.render(
             TextId::ToolsGlobNotDirectory,
             &[("path", &base.to_string_lossy())],
         ));
     }
-    if file::denied(&base, denials) {
+    let real_base = if denials.is_empty() { base.to_owned() } else { file::real_path(base) };
+    if file::denied_real(&real_base, denials) {
         return failure(harness.render(
             TextId::ToolsSearchDenied,
             &[("path", &base.to_string_lossy())],
@@ -132,44 +239,57 @@ pub async fn glob(input: &Value, ctx: &ToolContext, denials: &[std::path::PathBu
         ".cargo",
         ".gradle",
     ];
-    let real_base = if denials.is_empty() {
-        base.clone()
-    } else {
-        file::real_path(&base)
-    };
-    let mut pending = vec![(base.clone(), real_base, true, 0)];
-    let mut entries = Vec::new();
+    let mut pending = vec![(base.to_owned(), real_base, true, 0)];
     let mut unreadable = SearchErrors::default();
+    let mut uninspected = 0usize;
     while let Some((path, real_path, directory, depth)) = pending.pop() {
-        if ctx.cancellation.is_cancelled() {
+        if !progress.advance() {
             return failure(harness.text(TextId::ToolsGlobAborted));
         }
         if file::denied_real(&real_path, denials) {
             continue;
         }
         if directory {
-            let mut reader = match tokio::fs::read_dir(&path).await {
+            if depth > 0 {
+                #[cfg(test)]
+                if let Some(pause) = bounded::pause::take(Some(&path)) {
+                    pause();
+                }
+                let expected = (!denials.is_empty()).then_some(real_path.as_path());
+                if !queued_directory(&path, expected) {
+                    uninspected += 1;
+                    continue;
+                }
+                if !progress.advance() {
+                    return failure(harness.text(TextId::ToolsGlobAborted));
+                }
+            }
+            let reader = match std::fs::read_dir(&path) {
                 Ok(reader) => reader,
                 Err(_) if depth > 0 => {
                     unreadable.record(|| diagnostic_line(path.to_string_lossy().as_bytes()));
                     continue;
                 }
                 Err(error) => {
+                    tracing::warn!(kind=?error.kind(), "Glob root could not be opened");
                     return failure(
                         harness.render(TextId::ToolsGlobFailed, &[("error", &error.to_string())]),
                     )
                 }
             };
             let mut children = Vec::new();
-            loop {
-                match reader.next_entry().await {
-                    Ok(Some(entry)) => children.push(entry),
-                    Ok(None) => break,
+            for entry in reader {
+                if !progress.advance() {
+                    return failure(harness.text(TextId::ToolsGlobAborted));
+                }
+                match entry {
+                    Ok(entry) => children.push(entry),
                     Err(_) if depth > 0 => {
                         unreadable.record(|| diagnostic_line(path.to_string_lossy().as_bytes()));
                         break;
                     }
                     Err(error) => {
+                        tracing::warn!(kind=?error.kind(), "Glob root enumeration failed");
                         return failure(
                             harness
                                 .render(TextId::ToolsGlobFailed, &[("error", &error.to_string())]),
@@ -180,10 +300,13 @@ pub async fn glob(input: &Value, ctx: &ToolContext, denials: &[std::path::PathBu
             children.sort_by_key(|entry| entry.file_name());
             for entry in children.into_iter().rev() {
                 let name = entry.file_name();
-                let kind = match entry.file_type().await {
+                if !progress.advance() {
+                    return failure(harness.text(TextId::ToolsGlobAborted));
+                }
+                let kind = match entry.file_type() {
                     Ok(kind) => kind,
-                    Err(error) => {
-                        tracing::warn!(error=%error,"Glob entry could not be inspected");
+                    Err(_) => {
+                        uninspected += 1;
                         continue;
                     }
                 };
@@ -196,14 +319,17 @@ pub async fn glob(input: &Value, ctx: &ToolContext, denials: &[std::path::PathBu
                     pending.push((entry.path(), real_path.join(&name), false, depth + 1));
                 }
             }
-        } else if matcher.matches(&path.strip_prefix(&base).unwrap_or(&path).to_string_lossy()) {
-            match tokio::fs::metadata(&path).await {
-                Ok(metadata) => entries.push((path, file::modified(&metadata))),
-                Err(error) => tracing::warn!(error=%error,"Glob file metadata could not be read"),
+        } else if matcher.matches(&path.strip_prefix(base).unwrap_or(&path).to_string_lossy()) {
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {
+                    matches.lock().unwrap().add(path, file::modified(&metadata));
+                }
+                _ => uninspected += 1,
             }
         }
     }
-    if entries.is_empty() && unreadable.total == 0 {
+    let mut matches = std::mem::take(&mut *matches.lock().unwrap());
+    if matches.total == 0 && unreadable.total == 0 && uninspected == 0 {
         return success(
             harness.render(
                 TextId::ToolsGlobNoFiles,
@@ -212,24 +338,15 @@ pub async fn glob(input: &Value, ctx: &ToolContext, denials: &[std::path::PathBu
             None,
         );
     }
-    entries.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let mut output = entries
-        .iter()
-        .take(250)
-        .map(|(p, _)| format!("{}\n", p.display()))
-        .collect::<String>();
-    if entries.len() > 250 {
-        output.push_str(&harness.render(
-            TextId::ToolsGlobTruncated,
-            &[
-                ("omitted", &(entries.len() - 250).to_string()),
-                ("total", &entries.len().to_string()),
-            ],
-        ));
+    let mut output = matches.list(harness);
+    if uninspected > 0 {
+        tracing::warn!(entries = uninspected, "Glob could not inspect all entries");
+        output.push_str(&harness.render(TextId::ToolsGlobUninspected, &[("count", &uninspected.to_string())]));
+        output.push('\n');
     }
     if unreadable.total > 0 {
         tracing::warn!(directories = unreadable.total, "Glob could not read all directories");
-        if entries.is_empty() {
+        if matches.total == 0 && uninspected == 0 {
             output.push_str(harness.text(TextId::ToolsGlobNoReadableMatches));
             output.push('\n');
         }
@@ -267,44 +384,42 @@ fn grep_file_matches(glob: &str, relative: &Path) -> Result<bool, globset::Error
 }
 
 pub async fn grep(
+    name: &str,
     input: &Value,
     ctx: &ToolContext,
     denials: &[std::path::PathBuf],
     processes: std::sync::Arc<crate::processes::OwnedProcesses>,
-    base_environment: &Value,
+    options: &Value,
 ) -> Value {
     let harness = &ctx.harness;
     let Some(pattern) = input["pattern"].as_str().filter(|s| !s.is_empty()) else {
         return failure(harness.text(TextId::ToolsSearchMissingPattern));
     };
-    let path = search_root(ctx, input);
-    if file::denied(&path, denials) {
-        return failure(harness.render(
-            TextId::ToolsSearchDenied,
-            &[("path", &path.to_string_lossy())],
-        ));
+    let offset = input["offset"].as_f64().unwrap_or(0.0);
+    let limit = input["head_limit"].as_f64().unwrap_or(250.0);
+    if [offset, limit].iter().any(|value| *value < 0.0 || value.fract() != 0.0) {
+        tracing::warn!(tool_use_id=%ctx.tool_use_id, "Content search refused an invalid result window");
+        return failure(harness.text(TextId::ToolsGrepInvalidWindow));
     }
-    let kind = input["type"].as_str().filter(|value| !value.is_empty() && !path.is_file());
-    let glob = input["glob"].as_str().filter(|value| !value.is_empty());
-    let glob = glob.map(|glob| grep_glob(glob, cfg!(windows)));
-    if let Some(glob) = &glob {
-        // rg bypasses file filters for an explicit file. Only precheck a known relative path.
-        // An explicit path is NFC; compare it with the working directory in that form too.
-        let relative = path
-            .strip_prefix(&ctx.cwd)
-            .or_else(|_| path.strip_prefix(file::resolve_tool_path(&ctx.cwd, ".")));
-        if let Some(relative) = relative.ok().filter(|_| path.is_file()) {
-            match grep_file_matches(glob, relative) {
-                Ok(false) => return success(harness.text(TextId::ToolsGrepFileExcluded), None),
-                Err(error) => return failure(harness.render(
-                    TextId::ToolsGrepFailed, &[("error", &error.to_string())],
-                )),
-                Ok(true) => {}
-            }
-        }
-    }
+    let cwd = ctx.cwd.clone();
+    let requested = input["path"].as_str().map(str::to_owned);
+    let glob = input["glob"].as_str().filter(|value| !value.is_empty())
+        .map(|glob| grep_glob(glob, cfg!(windows)).into_owned());
+    let restrictions = denials.to_vec();
+    let worker_harness = harness.clone();
+    let prepared = bounded::run(&ctx.cancellation, Lane::Search, move |progress| {
+        let path = search_root(&cwd, requested.as_deref());
+        SearchScope::prepare(path, &cwd, glob, &restrictions, &worker_harness, progress)
+    }).await;
+    let scope = match prepared {
+        Ok(Ok(scope)) => scope,
+        Ok(Err(result)) => return result,
+        Err(reason) => return grep_stall(reason, harness),
+    };
+    let kind = input["type"].as_str().filter(|value| !value.is_empty() && !scope.file);
+    let base_environment = crate::core::conventions::process_environment(options);
     let env =
-        crate::core::conventions::merged_environment(base_environment, &[&ctx.env], cfg!(windows));
+        crate::core::conventions::merged_environment(&base_environment, &[&ctx.env], cfg!(windows));
     let executable = env
         .get("AGENT_RIPGREP_PATH")
         .map(String::as_str)
@@ -316,28 +431,17 @@ pub async fn grep(
         let resolved = if let Some(path) = path {
             let timeout = std::time::Duration::from_secs(5);
             let deadline = std::time::Instant::now() + timeout;
-            let cancel = ctx.cancellation.clone();
-            let lookup = tokio::task::spawn_blocking(move || {
+            let lookup = bounded::run(&ctx.cancellation, Lane::Search, move |progress| {
                 super::windows_executable::resolve("rg", &path, Some(".EXE"), || {
-                    !cancel.is_cancelled() && std::time::Instant::now() < deadline
+                    progress.advance() && std::time::Instant::now() < deadline
                 })
             });
-            tokio::select! {
-                biased;
-                _ = ctx.cancellation.cancelled() => {
-                    tracing::warn!(reason = "aborted", "Content search executable lookup interrupted");
-                    return failure(harness.text(TextId::ToolsGrepAborted));
-                }
-                result = tokio::time::timeout(timeout, lookup) => match result {
-                    Ok(Ok(path)) => path,
-                    Ok(Err(error)) => {
-                        tracing::warn!(%error, "Content search executable lookup failed");
-                        return failure(harness.render(TextId::ToolsGrepFailed, &[("error", &error.to_string())]));
-                    }
-                    Err(_) => {
-                        tracing::warn!(reason = "deadline", "Content search executable lookup timed out");
-                        return failure(harness.text(TextId::ToolsGrepUnavailable));
-                    }
+            match tokio::time::timeout(timeout, lookup).await {
+                Ok(Ok(path)) => path,
+                Ok(Err(reason)) => return grep_stall(reason, harness),
+                Err(_) => {
+                    tracing::warn!(reason = "deadline", "Content search executable lookup timed out");
+                    return failure(harness.text(TextId::ToolsGrepUnavailable));
                 }
             }
         } else {
@@ -353,11 +457,16 @@ pub async fn grep(
     };
     #[cfg(not(windows))]
     let program = executable;
-    let scope = SearchScope::new(&path);
     let (program, expression) = tokio::select! {
         biased;
-        _ = ctx.cancellation.cancelled() => return failure(harness.text(TextId::ToolsGrepAborted)),
-        result = ripgrep_pattern::prepare(pattern, Path::new(&program), env.get("PATH").map(String::as_str), scope.directory()) => result,
+        _ = ctx.cancellation.cancelled() => {
+            tracing::warn!("Content search interrupted during pattern preparation");
+            return failure(harness.text(TextId::ToolsGrepAborted));
+        }
+        result = ripgrep_pattern::prepare(
+            pattern, Path::new(&program), env.get("PATH").map(String::as_str),
+            scope.directory(), &processes, &ctx.cancellation,
+        ) => result,
     };
     let mut cmd = Command::new(program.as_ref());
     cmd.arg("--no-config");
@@ -407,12 +516,11 @@ pub async fn grep(
         }
         cmd.args(["--type", kind]);
     }
-    if let Some(glob) = &glob {
-        cmd.arg("--glob").arg(glob.as_ref());
+    if let Some(glob) = &scope.glob {
+        cmd.arg("--glob").arg(glob);
     }
-    let root = file::real_path(&path);
-    for denied in denials.iter().filter(|_| root.is_dir()) {
-        if let Ok(relative) = denied.strip_prefix(&root) {
+    for denied in denials.iter().filter(|_| scope.inside) {
+        if let Ok(relative) = denied.strip_prefix(&scope.root) {
             if !relative.as_os_str().is_empty() {
                 let relative = relative.to_string_lossy();
                 let relative = if cfg!(windows) {
@@ -438,78 +546,39 @@ pub async fn grep(
         cmd.current_dir(directory);
     }
     cmd.env_clear().envs(&env).stdin(Stdio::null());
-    cmd.stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(0x08000000);
-    }
-    if ctx.cancellation.is_cancelled() {
-        return failure(harness.text(TextId::ToolsGrepAborted));
-    }
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error=%e,"Content search failed");
-            return if e.kind() == std::io::ErrorKind::NotFound && executable == "rg" {
+    let checked_root = (!denials.is_empty()).then(|| CheckedRoot {
+        path: scope.shown.clone(),
+        expected: scope.root.clone(),
+        directory: scope.inside,
+    });
+    let child = match spawn_ripgrep(cmd, &processes, &ctx.cancellation, checked_root).await {
+        Ok(Ok(child)) => child,
+        Err(reason) => return grep_stall(reason, harness),
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Content search failed to start");
+            return if error.kind() == std::io::ErrorKind::NotFound && executable == "rg" {
                 failure(harness.text(TextId::ToolsGrepUnavailable))
             } else {
-                failure(harness.render(TextId::ToolsGrepFailed, &[("error", &e.to_string())]))
+                failure(harness.render(TextId::ToolsGrepFailed, &[("error", &error.to_string())]))
             };
         }
     };
-    let mut stdout = child.stdout.take().unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let owned_process = processes.track(child, false);
-    let capture = async {
-        let mut bytes = Vec::new();
-        let mut next_size_check = 100_000;
-        let mut early = false;
-        let mut buffer = vec![0u8; 65536];
-        loop {
-            let count = stdout.read(&mut buffer).await?;
-            if count == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&buffer[..count]);
-            if bytes.len() > next_size_check {
-                let units = String::from_utf8_lossy(&bytes).encode_utf16().count();
-                if units > 100_000 {
-                    early = true;
-                    owned_process.terminate(false).await;
-                    break;
-                }
-                next_size_check = bytes.len() + (100_000 - units);
-            }
-        }
-        drop(stdout);
-        Ok::<_, std::io::Error>((bytes, early, owned_process.wait().await))
+    let GrepOutput { page, status, errors } = match child.capture(ctx, GREP_TIMEOUT, offset as usize).await {
+        Ok(output) => output,
+        Err(result) => return result,
     };
-    // Either pipe can close before the child exits, or stay open after it exits.
-    let ((bytes, early, status), errors) = tokio::select! {
-        biased;
-        _ = ctx.cancellation.cancelled() => {
-            // Reaping can block on the operating system; keep it off the async executor.
-            if let Err(error) = tokio::task::spawn_blocking(move || owned_process.abort_now()).await {
-                tracing::warn!(%error, "Content search cleanup task did not finish");
-            }
-            tracing::warn!(reason = "aborted", "Content search failed");
-            return failure(harness.text(TextId::ToolsGrepAborted));
-        }
-        result = async { tokio::try_join!(capture, async { Ok(SearchErrors::stderr(stderr).await) }) } => match result {
-            Ok(output) => output,
-            Err(error) => {
-                tracing::warn!(error=%error, "Content search stdout could not be read");
-                return failure(harness.render(TextId::ToolsGrepFailed, &[("error", &error.to_string())]));
-            }
-        },
-    };
+    let early = page.more;
     let exit_code = status.as_ref().ok().and_then(|status| status.code());
-    let partial = exit_code == Some(2) && !bytes.is_empty();
+    let partial = exit_code == Some(2) && page.has_output();
+    let failed = !early && !matches!(exit_code, Some(0 | 1));
+    // A failed search bypasses the host's success-only result filter. Even stderr can name files.
+    if (partial || failed) && !denials.is_empty() && crate::core::hooks::has_output_hook(options, name) {
+        tracing::warn!(?exit_code, "Failed content search withheld because its output filter cannot run");
+        return failure(harness.text(TextId::ToolsGrepWithheld));
+    }
     if partial {
         tracing::warn!(exit_code = 2, "Content search returned partial results");
-    } else if !early && !matches!(exit_code, Some(0 | 1)) {
+    } else if failed {
         let code = exit_code
             .map(|code| code.to_string())
             .unwrap_or_else(|| "null".into());
@@ -530,7 +599,7 @@ pub async fn grep(
         ));
     }
     if !early && exit_code == Some(1) {
-        let shown = path.to_string_lossy();
+        let shown = scope.shown.to_string_lossy();
         let filters = [("glob", &input["glob"]), ("type", &input["type"])]
             .iter()
             .filter_map(|(name, value)| value.as_str().filter(|value| !value.is_empty()).map(|value| format!("{name} \"{value}\"")))
@@ -548,91 +617,248 @@ pub async fn grep(
             None,
         );
     }
-    if bytes.is_empty() {
-        return success(harness.text(TextId::ToolsGrepEmptyOutput), None);
-    }
-    let output = scope.display(&String::from_utf8_lossy(&bytes));
-    let lines: Vec<_> = output.lines().collect();
-    let offset = input["offset"].as_f64().unwrap_or(0.0);
-    let limit = input["head_limit"].as_f64().unwrap_or(250.0);
-    let shown: Vec<_> = lines
-        .iter()
-        .skip(if offset > 0.0 { offset as usize } else { 0 })
-        .take(if limit > 0.0 {
-            limit as usize
-        } else {
-            usize::MAX
+    let cap = crate::core::truncate::DEFAULT_MAX_RESULT_SIZE_CHARS;
+    let budget = options["toolResultBudget"].as_u64().map_or(cap, |n| (n as usize).min(cap));
+    let warning = partial.then(|| harness.render(
+        TextId::ToolsGrepPartial, &[("error", &errors.grep_summary(harness))],
+    ));
+    let text = page.render(&scope, limit as usize, budget, warning, harness);
+    let mut result = if partial { failure(text) } else { success(text, None) };
+    result["__haloSdkNativeOutput"] = serde_json::json!("grep_page");
+    result
+}
+
+const GREP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const CLEANUP_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn grep_stall(reason: Stall, harness: &ResolvedHarness) -> Value {
+    failure(match reason {
+        Stall::Cancelled => harness.text(TextId::ToolsGrepAborted).to_owned(),
+        _ => reason.text(harness),
+    })
+}
+
+struct Ripgrep {
+    process: SearchProcess,
+    stdin: Option<tokio::process::ChildStdin>,
+    stdout: tokio::process::ChildStdout,
+    stderr: tokio::process::ChildStderr,
+}
+
+struct CheckedRoot {
+    path: std::path::PathBuf,
+    expected: std::path::PathBuf,
+    directory: bool,
+}
+
+async fn spawn_ripgrep(
+    mut cmd: Command,
+    processes: &std::sync::Arc<crate::processes::OwnedProcesses>,
+    cancel: &tokio_util::sync::CancellationToken,
+    checked_root: Option<CheckedRoot>,
+) -> Result<std::io::Result<Ripgrep>, Stall> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    let runtime = tokio::runtime::Handle::current();
+    let processes = processes.clone();
+    bounded::run(cancel, Lane::Search, move |progress| {
+        // Probe and queue delays can invalidate the root used for exclusion globs.
+        if let Some(root) = checked_root {
+            if file::real_path(&root.path) != root.expected || root.path.is_dir() != root.directory {
+                return Err(std::io::ErrorKind::PermissionDenied.into());
+            }
+        }
+        // The blocking pool has no I/O driver. Register the pipes with the caller's runtime.
+        let _entered = runtime.enter();
+        if !progress.advance() {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let mut child = cmd.spawn()?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let owned = processes.track(child, cfg!(unix));
+        if !progress.advance() {
+            owned.abort_now();
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        Ok(Ripgrep {
+            process: SearchProcess { owned: Some(owned), runtime: runtime.clone() },
+            stdin,
+            stdout,
+            stderr,
         })
-        .copied()
-        .collect();
-    let mut result = if matches!(shown.as_slice(), [""]) {
-        harness.text(TextId::ToolsGrepEmptyLine).to_owned()
-    } else {
-        shown.join("\n")
-    };
-    if offset > 0.0 || shown.len() < lines.len() || early {
-        let first = crate::js::to_string(&serde_json::json!(offset + 1.0));
-        let last = crate::js::to_string(&serde_json::json!(offset + shown.len() as f64));
-        result.push_str(&harness.render(
-            TextId::ToolsGrepPagination,
-            &[
-                ("first", &first),
-                ("last", &last),
-                (
-                    "lower_bound",
-                    if early {
-                        harness.text(TextId::ToolsGrepLowerBound)
-                    } else {
-                        ""
-                    },
-                ),
-                ("total", &lines.len().to_string()),
-            ],
-        ));
+    }).await
+}
+
+// The tool scheduler can drop the entire execution future before its cancellation
+// branch runs. OwnedProcess drops synchronously, including Windows tree cleanup.
+struct SearchProcess {
+    owned: Option<crate::processes::OwnedProcess>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl SearchProcess {
+    async fn read_output(&self, mut stdout: tokio::process::ChildStdout, offset: usize) -> std::io::Result<GrepPage> {
+        // Keep the pipe open until the stop signal has been sent, as closing it can end the writer.
+        let page = GrepPage::read(&mut stdout, offset).await?;
+        if page.more {
+            self.owned.as_ref().unwrap().terminate(false).await;
+        }
+        Ok(page)
     }
-    if partial {
-        let note = harness.render(TextId::ToolsGrepPartial, &[
-            ("error", &errors.grep_summary(harness)),
-        ]);
-        result = format!("{note}\n\n{result}");
+
+    async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        let result = self.owned.as_ref().unwrap().wait().await;
+        self.owned.take();
+        result
     }
-    let result = crate::core::truncate::truncate_content_with_harness(
-        &result, 50000, harness.text(TextId::ToolsGrepRecovery), harness,
-    );
-    if partial { failure(result) } else { success(result, None) }
+
+    fn cleanup(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let process = self.owned.take()?;
+        // Session shutdown can reap a finished wrapper before the cleanup thread runs.
+        #[cfg(unix)]
+        process.signal_group_before_reap();
+        Some(self.runtime.spawn_blocking(move || process.abort_now()))
+    }
+
+    async fn stop(&mut self) {
+        if let Some(task) = self.cleanup() {
+            match tokio::time::timeout(CLEANUP_GRACE, task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "Content search cleanup task failed"),
+                Err(_) => tracing::warn!("Content search cleanup is still pending after its deadline"),
+            }
+        }
+    }
+}
+
+impl Drop for SearchProcess {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+struct GrepOutput {
+    page: GrepPage,
+    status: std::io::Result<std::process::ExitStatus>,
+    errors: SearchErrors,
+}
+
+impl Ripgrep {
+    async fn capture(self, ctx: &ToolContext, timeout: std::time::Duration, offset: usize) -> Result<GrepOutput, Value> {
+        let Self { mut process, stdout, stderr, .. } = self;
+        let capture = async {
+            // A wrapper can exit with a descendant still holding either pipe. Keep
+            // the process group registered until both pipes have been drained.
+            let (page, errors) = tokio::try_join!(
+                process.read_output(stdout, offset),
+                async { Ok(SearchErrors::stderr(stderr).await) },
+            )?;
+            let status = process.wait().await;
+            Ok::<_, std::io::Error>(GrepOutput { page, status, errors })
+        };
+        let result = tokio::select! {
+            biased;
+            _ = ctx.cancellation.cancelled() => {
+                tracing::warn!(reason = "aborted", "Content search interrupted");
+                failure(ctx.harness.text(TextId::ToolsGrepAborted))
+            }
+            _ = tokio::time::sleep(timeout) => {
+                tracing::warn!(?timeout, "Content search reached its deadline");
+                failure(ctx.harness.render(TextId::ToolsGrepTimeout, &[
+                    ("seconds", &timeout.as_secs_f64().to_string()),
+                ]))
+            }
+            result = capture => match result {
+                Ok(output) => return Ok(output),
+                Err(error) => {
+                    tracing::warn!(%error, "Content search stdout could not be read");
+                    failure(ctx.harness.render(TextId::ToolsGrepFailed, &[("error", &error.to_string())]))
+                }
+            },
+        };
+        process.stop().await;
+        Err(result)
+    }
 }
 
 /// A directory search runs inside the directory, so a glob is read relative to it; rg then prints
 /// paths relative to it, and they are shown under the path the caller gave. Any other path is searched as given.
-struct SearchScope<'a> {
-    shown: &'a std::path::Path,
+struct SearchScope {
+    shown: std::path::PathBuf,
+    root: std::path::PathBuf,
     inside: bool,
+    file: bool,
+    glob: Option<String>,
 }
-impl<'a> SearchScope<'a> {
-    fn new(shown: &'a std::path::Path) -> Self {
-        Self { shown, inside: shown.is_dir() }
+impl SearchScope {
+    fn new(shown: std::path::PathBuf, root: std::path::PathBuf, glob: Option<String>) -> Self {
+        let metadata = std::fs::metadata(&shown).ok();
+        Self {
+            inside: metadata.as_ref().is_some_and(|m| m.is_dir()),
+            file: metadata.as_ref().is_some_and(|m| m.is_file()),
+            shown,
+            root,
+            glob,
+        }
+    }
+
+    fn prepare(
+        path: std::path::PathBuf,
+        cwd: &str,
+        glob: Option<String>,
+        denials: &[std::path::PathBuf],
+        harness: &ResolvedHarness,
+        progress: &Progress,
+    ) -> Result<Self, Value> {
+        let root = if denials.is_empty() { path.clone() } else { file::real_path(&path) };
+        if !progress.advance() {
+            return Err(failure(harness.text(TextId::ToolsGrepAborted)));
+        }
+        if file::denied_real(&root, denials) {
+            return Err(failure(harness.render(
+                TextId::ToolsSearchDenied,
+                &[("path", &path.to_string_lossy())],
+            )));
+        }
+        let scope = Self::new(path, root, glob);
+        if !progress.advance() {
+            return Err(failure(harness.text(TextId::ToolsGrepAborted)));
+        }
+        // rg bypasses globs for an explicit file. Only precheck a known relative path,
+        // comparing the working directory in the same NFC form as explicit paths.
+        if let Some(glob) = scope.glob.as_deref().filter(|_| scope.file) {
+            let relative = scope.shown.strip_prefix(cwd)
+                .or_else(|_| scope.shown.strip_prefix(file::resolve_tool_path(cwd, ".")));
+            if let Ok(relative) = relative {
+                match grep_file_matches(glob, relative) {
+                    Ok(false) => return Err(success(harness.text(TextId::ToolsGrepFileExcluded), None)),
+                    Err(error) => return Err(failure(harness.render(
+                        TextId::ToolsGrepFailed, &[("error", &error.to_string())],
+                    ))),
+                    Ok(true) => {}
+                }
+            }
+        }
+        Ok(scope)
     }
     fn argument(&self) -> &std::ffi::OsStr {
         if self.inside { std::ffi::OsStr::new(".") } else { self.shown.as_os_str() }
     }
     fn directory(&self) -> Option<&std::path::Path> {
-        self.inside.then_some(self.shown)
+        self.inside.then_some(self.shown.as_path())
     }
-    fn display(&self, output: &str) -> String {
-        if !self.inside {
-            return output.to_owned();
-        }
+    fn display<'a>(&self, line: &'a str) -> Cow<'a, str> {
         let separator = std::path::MAIN_SEPARATOR;
-        let shown = self.shown.to_string_lossy();
-        let shown = shown.trim_end_matches(separator);
-        let prefix = format!(".{separator}");
-        output
-            .split_inclusive('\n')
-            .map(|line| match line.strip_prefix(&prefix) {
-                Some(rest) => format!("{shown}{separator}{rest}"),
-                None => line.to_owned(),
-            })
-            .collect()
+        if let Some(rest) = line.strip_prefix('.').filter(|rest| self.inside && rest.starts_with(separator)) {
+            let shown = self.shown.to_string_lossy();
+            return format!("{}{rest}", shown.trim_end_matches(separator)).into();
+        }
+        line.into()
     }
 }
 
@@ -658,10 +884,45 @@ fn status_signal(status: &std::process::ExitStatus) -> Option<&'static str> {
 }
 
 #[cfg(test)]
+mod grep_lifecycle_tests;
+#[cfg(test)]
 mod root_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn glob_rechecks_queued_directories_without_rejecting_an_explicit_link_root() {
+        use std::{fs, os::unix::fs::symlink, sync::Mutex};
+        let root = std::env::temp_dir().join(format!("glob-links-{}", uuid::Uuid::new_v4()));
+        let work = root.join("work");
+        let outside = root.join("outside");
+        let shown = root.join("alias");
+        fs::create_dir_all(work.join("queued")).unwrap();
+        fs::create_dir_all(work.join("kept")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(work.join("kept/visible.txt"), "visible").unwrap();
+        fs::write(outside.join("secret.txt"), "private").unwrap();
+        symlink(&work, &shown).unwrap();
+        let denied = fs::canonicalize(&outside).unwrap();
+        let queued = shown.join("queued");
+        bounded::pause::install(queued.clone(), move || {
+            fs::remove_dir(&queued).unwrap();
+            symlink(&outside, &queued).unwrap();
+        });
+        let harness = crate::harness::baseline();
+        let result = walk(
+            &shown, "**/*.txt", &[denied], &harness,
+            &Progress::new(tokio_util::sync::CancellationToken::new()),
+            &Mutex::new(GlobMatches::default()),
+        );
+        fs::remove_dir_all(&root).unwrap();
+        let output = result["content"].as_str().unwrap();
+        assert!(output.contains(&shown.join("kept/visible.txt").display().to_string()));
+        assert!(!output.contains("secret.txt"));
+        assert!(output.contains(&harness.render(TextId::ToolsGlobUninspected, &[("count", "1")])));
+    }
 
     #[tokio::test]
     async fn stderr_preview_drains_long_lines_and_counts_an_unterminated_tail() {
@@ -724,20 +985,21 @@ mod tests {
     #[test]
     fn a_directory_search_starts_in_the_directory_and_restores_the_shown_path() {
         let root = std::env::temp_dir();
-        let scope = SearchScope::new(&root);
+        let scope = SearchScope::new(root.clone(), root.clone(), None);
         assert_eq!(scope.argument(), ".");
         assert_eq!(scope.directory(), Some(root.as_path()));
         let sep = std::path::MAIN_SEPARATOR;
         let shown = root.to_string_lossy();
         let shown = shown.trim_end_matches(sep);
         let rg = format!(".{sep}src{sep}a.ts:3:needle\n.{sep}b.ts\n--\n.{sep}b.ts-4-context\nplain text\n");
-        assert_eq!(scope.display(&rg), format!("{shown}{sep}src{sep}a.ts:3:needle\n{shown}{sep}b.ts\n--\n{shown}{sep}b.ts-4-context\nplain text\n"));
+        let output: String = rg.split_inclusive('\n').map(|line| scope.display(line)).collect();
+        assert_eq!(output, format!("{shown}{sep}src{sep}a.ts:3:needle\n{shown}{sep}b.ts\n--\n{shown}{sep}b.ts-4-context\nplain text\n"));
     }
 
     #[test]
     fn a_file_or_missing_path_is_searched_as_given() {
         for path in [std::env::current_exe().unwrap(), std::env::temp_dir().join("halo-grep-missing-path-for-test/nowhere")] {
-            let scope = SearchScope::new(&path);
+            let scope = SearchScope::new(path.clone(), path.clone(), None);
             assert!(scope.directory().is_none());
             assert_eq!(scope.argument(), path.as_os_str());
             assert_eq!(scope.display("2:./not-a-path-prefix\n"), "2:./not-a-path-prefix\n");

@@ -60,6 +60,14 @@ describe('computeSessionInputsFingerprint', () => {
       .toBe(computeSessionInputsFingerprint({ ...withDiscovery('halo', 'Invoices', 'eager'), toolCallingMode }))
   })
 
+  it('distinguishes a built-in from a same-name installation without relying on tool discovery', () => {
+    const fingerprint = (server: object) => computeSessionInputsFingerprint({ mcpServers: { 'image-gen': server } })
+    const installed = (id: string) => markInstalledMcpContext({}, { id, spec: { type: 'mcp' } } as InstalledApp)
+    expect(fingerprint(installed('one'))).toBe(fingerprint(installed('one')))
+    expect(fingerprint(installed('one'))).not.toBe(fingerprint(installed('two')))
+    expect(fingerprint(installed('one'))).not.toBe(fingerprint({ type: 'sdk' }))
+  })
+
   it('is stable for identical inputs', () => {
     const opts = { systemPrompt: 'You are Ada.', mcpServers: { 'web-search': {}, 'halo-docs': {} } }
     expect(computeSessionInputsFingerprint(opts)).toBe(computeSessionInputsFingerprint({ ...opts }))

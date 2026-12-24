@@ -87,10 +87,14 @@ fn system_tokens(text: &str) -> f64 {
     }
 }
 
+pub(super) fn estimate_input_message(message: &Value) -> f64 {
+    (estimate_message_tokens(std::slice::from_ref(message)) * 1.2).ceil()
+}
+
 pub fn estimate_local_request(request: &Value) -> f64 {
     let messages: f64 = array(&request["messages"])
         .iter()
-        .map(|message| (estimate_message_tokens(std::slice::from_ref(message)) * 1.2).ceil())
+        .map(estimate_input_message)
         .sum();
     let system = if let Some(text) = request["systemPrompt"].as_str() {
         system_tokens(text)

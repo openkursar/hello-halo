@@ -15,6 +15,7 @@
 
 import { proxyFetch } from '../../proxy-fetch'
 import { BaseProvider, BaseProviderOptions } from './base'
+import { projectProductEvent } from '../product-projection'
 import type { AnalyticsEvent, UserContext } from '../types'
 
 /**
@@ -48,6 +49,11 @@ interface GA4Event {
  */
 export class GAProvider extends BaseProvider {
   readonly name = 'GA4'
+  readonly purposes = ['product'] as const
+
+  project(event: AnalyticsEvent): AnalyticsEvent | null {
+    return projectProductEvent(event)
+  }
 
   private measurementId: string
   private apiSecret: string

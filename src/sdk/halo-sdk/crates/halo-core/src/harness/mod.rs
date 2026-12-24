@@ -217,16 +217,29 @@ fn parse_overrides(value: Option<&Value>) -> Result<Overrides> {
     }
     Ok(result)
 }
+fn with_model_defaults(
+    common: Arc<Overrides>,
+    mut models: HashMap<String, ModelOverrides>,
+) -> Arc<Harness> {
+    for &(model, id, text) in MODEL_DEFAULTS {
+        if common.contains_key(&id) {
+            continue;
+        }
+        let selected = models.entry(model.to_owned()).or_insert_with(|| ModelOverrides {
+            templates: Arc::new(HashMap::new()),
+            scope: format!("model:{model}"),
+            resolved: OnceLock::new(),
+        });
+        Arc::make_mut(&mut selected.templates)
+            .entry(id)
+            .or_insert_with(|| Arc::new(Template::compile(Cow::Borrowed(text), &[])));
+    }
+    Arc::new(Harness { common, models, resolved: OnceLock::new() })
+}
 fn default_harness() -> Arc<Harness> {
     static VALUE: OnceLock<Arc<Harness>> = OnceLock::new();
     VALUE
-        .get_or_init(|| {
-            Arc::new(Harness {
-                common: Arc::new(HashMap::new()),
-                models: HashMap::new(),
-                resolved: OnceLock::new(),
-            })
-        })
+        .get_or_init(|| with_model_defaults(Arc::new(HashMap::new()), HashMap::new()))
         .clone()
 }
 pub fn catalog() -> Value {
@@ -285,11 +298,7 @@ impl Harness {
         if common.is_empty() && models.values().all(|values| values.templates.is_empty()) {
             return Ok(default_harness());
         }
-        Ok(Arc::new(Self {
-            common,
-            models,
-            resolved: OnceLock::new(),
-        }))
+        Ok(with_model_defaults(common, models))
     }
     pub fn for_model(self: &Arc<Self>, model: &str) -> Arc<ResolvedHarness> {
         let selected = self
@@ -535,6 +544,35 @@ mod tests {
             "\"Selected: {reason}\\n\\ud800\""
         );
     }
+    #[test]
+    fn exact_model_defaults_fill_only_unconfigured_wording() {
+        let model = "deepseek-v4.1-flash";
+        let bash = TextId::ToolsBashDescription;
+        let defaults = Harness::from_config(&Value::Null).unwrap();
+        let selected = defaults.for_model(model);
+        assert!(selected.text(bash).contains("Grep for text (including context)"));
+        assert_eq!(defaults.for_model("deepseek-v4.1-flash-fast").text(bash), baseline().text(bash));
+        assert!(Arc::ptr_eq(&selected, &defaults.for_model(model)));
+
+        let partial = Harness::from_config(&json!({
+            "templates": {"tools.read.description": "Read files"},
+            "models": {model: {"tools.glob.description": "Find paths"}}
+        })).unwrap();
+        assert_eq!(partial.for_model(model).text(bash), selected.text(bash));
+        assert_eq!(partial.for_model(model).text(TextId::ToolsGlobDescription), "Find paths");
+        assert_eq!(partial.for_model(model).text(TextId::ToolsReadDescription), "Read files");
+        assert_eq!(partial.for_model("other").text(bash), baseline().text(bash));
+
+        let common = Harness::from_config(&json!({
+            "templates": {"tools.bash.description": "Host wording"}
+        })).unwrap();
+        assert_eq!(common.for_model(model).text(bash), "Host wording");
+        let specific = Harness::from_config(&json!({
+            "models": {model: {"tools.bash.description": "Model wording"}}
+        })).unwrap();
+        assert_eq!(specific.for_model(model).text(bash), "Model wording");
+    }
+
     #[test]
     fn overrides_are_model_scoped_and_invalid_configuration_is_rejected_before_execution() {
         let config=Harness::from_config(&json!({"templates":{"permissions.denied_reason":"Denied: {reason}"},"models":{"fixture":{"permissions.denied_reason":"Refused: {reason}"}}})).unwrap();
