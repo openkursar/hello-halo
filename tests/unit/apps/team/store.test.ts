@@ -248,6 +248,24 @@ describe('TeamStore', () => {
         }), 'event')
       const ids = (s: NativeTaskScope, limit = 20) => store.listNativeTaskEpochs(SPACE_A, ['mine-app'], limit, undefined, undefined, s).map(row => row.id)
 
+      it('excludes 10,000 past failures but keeps old unresolved work and a new decision', () => {
+        const db = dbManager.getAppDatabase()
+        db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+          INSERT INTO team_epochs (id, team_id, started_at, ended_at, end_reason, lifecycle, chat_key, task_status, task_created_by)
+          SELECT 'old-' || i, 'team-1', 1, 2, 'completed', 'conversation', 'native:' || i, 'completed', 'me' FROM n;
+          INSERT INTO team_activity (id, team_id, epoch_id, kind, actor_app_id, subject, status, created_at)
+          SELECT 'failure-' || id, team_id, id, 'reply', 'mine-app', 'error', 'error', 1 FROM team_epochs;`)
+        task('open', 'me', 1)
+        task('answered', 'me', 1)
+        const failure = { teamId: 'team-1', kind: 'reply' as const, actorAppId: 'mine-app', targetAppId: 'lead', subject: '',
+          status: 'undelivered' as const, createdAt: 1, body: null, refId: null, correlationId: 'same' }
+        for (const epochId of ['open', 'answered']) store.insertActivity({ ...failure, epochId, id: epochId })
+        store.insertActivity({ ...failure, epochId: 'answered', id: 'ack', status: 'ok', createdAt: 2 })
+        store.insertActivity({ ...failure, epochId: 'open', id: 'legacy', status: 'ok', createdAt: 2, body: 'not sent' })
+        expect(ids(scope({ attentionSince: NOW }))).toEqual(['open'])
+        expect(ids(scope({ attentionSince: NOW, attentionEpochIds: ['old-500'] }))).toEqual(['open', 'old-500'])
+      })
+
       it('recovers only late arrivals after reopening an upgraded database, even after snapshot replay', () => {
         const dir = mkdtempSync(join(tmpdir(), 'team-arrivals-'))
         const file = join(dir, 'halo.db')
@@ -276,7 +294,7 @@ describe('TeamStore', () => {
 
           manager = createDatabaseManager(file)
           const reopened = manager.getAppDatabase()
-          expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, v30)).toThrow(/schema v32.*up to v30/)
+          expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, v30)).toThrow(/schema v33.*up to v30/)
           manager.runMigrations(reopened, MIGRATION_NAMESPACE, migrations)
           const restored = new TeamStore(reopened)
           expect(query(restored, 300, [])).toEqual([])
@@ -379,7 +397,7 @@ describe('TeamStore', () => {
         store.addMember(makeMember({ teamId: 'joined', appId: 'here-app', memberName: 'here', origin: 'remote', ownerNodeId: 'SELF' }))
         store.addMember(makeMember({ teamId: 'joined', appId: 'away-app', memberName: 'away', origin: 'remote', ownerNodeId: 'SELF' }))
         task('replied', 'someone', NOW, 'joined')
-        store.insertActivity({ id: 'r1', teamId: 'joined', epochId: 'replied', kind: 'reply', actorAppId: 'away-app', targetAppId: 'their-app', subject: 's', body: 'b', refId: null, correlationId: null, status: 'ok', createdAt: NOW })
+        store.insertActivity({ id: 'r1', teamId: 'joined', epochId: 'replied', kind: 'reply', actorAppId: 'away-app', targetAppId: 'their-app', subject: 's', body: null, refId: null, correlationId: 'message', status: 'ok', createdAt: NOW })
         const listed = (involvedAppIds: string[]) => store.listNativeTaskEpochs(SPACE_B, ['here-app'], 20, undefined, undefined, scope({ involvedAppIds })).map(row => row.id)
         expect(listed(['here-app'])).toEqual([])
         expect(listed(['here-app', 'away-app'])).toEqual(['replied'])
@@ -392,7 +410,7 @@ describe('TeamStore', () => {
       store.insertTeam(makeTeam())
       for (const id of ['e1', 'e2']) store.insertEpoch(makeEpoch({ id, chatKey: `native:${id}`, lifecycle: 'conversation', startedAt: 1 }), 'event')
       const act = (id: string, epochId: string, actorAppId: string, targetAppId: string | null, createdAt: number) =>
-        store.insertActivity({ id, teamId: 'team-1', epochId, kind: 'reply', actorAppId, targetAppId, subject: 's', body: 'b', refId: null, correlationId: null, status: 'ok', createdAt })
+        store.insertActivity({ id, teamId: 'team-1', epochId, kind: 'reply', actorAppId, targetAppId, subject: 's', body: null, refId: null, correlationId: 'message', status: 'ok', createdAt })
       act('x1', 'e1', 'a', 'other', 10)
       act('x2', 'e1', 'other', 'b', 30)
       act('x3', 'e1', 'a', 'other', 20)
@@ -428,6 +446,50 @@ describe('TeamStore', () => {
         'team_epochs',
       ]) {
         expect(names).toContain(t)
+      }
+    })
+
+    it.each([29, 30, 31, 32])('upgrades a v%i copy, preserves old rows and refuses an older reader', version => {
+      const dir = mkdtempSync(join(tmpdir(), 'team-upgrade-'))
+      const file = join(dir, 'halo.db')
+      const previous = migrations.filter(migration => migration.version <= version)
+      let manager = createDatabaseManager(file)
+      try {
+        const db = manager.getAppDatabase()
+        manager.runMigrations(db, MIGRATION_NAMESPACE, previous)
+        const legacy = new TeamStore(db)
+        legacy.insertTeam(makeTeam())
+        legacy.insertEpoch(makeEpoch({ lifecycle: 'conversation', chatKey: 'native:task' }))
+        db.exec(`INSERT INTO team_activity (id, team_id, epoch_id, kind, actor_app_id, status, created_at) VALUES
+          ('failure', 'team-1', 'epoch-1', 'reply', 'app-1', 'error', 10),
+          ('unsent', 'team-1', 'epoch-1', 'turn_end', 'app-1', 'ok', 20)`)
+        if (version === 32) {
+          db.exec(`CREATE TABLE team_member_last_success (app_id TEXT PRIMARY KEY);
+            INSERT INTO team_member_last_success VALUES ('app-1');
+            CREATE VIEW team_turn_failures AS SELECT id FROM team_activity;
+            CREATE TRIGGER team_late_failure AFTER INSERT ON team_activity BEGIN SELECT 1; END;
+            CREATE TRIGGER team_confirm_recovery AFTER INSERT ON team_activity BEGIN SELECT 1; END;
+            INSERT INTO team_activity (id, team_id, epoch_id, kind, actor_app_id, status, created_at, ref_id)
+              VALUES ('turn-recovered:failure', 'team-1', 'epoch-1', 'turn_recovered', 'app-1', 'ok', 30, 'failure')`)
+        }
+        manager.runMigrations(db, MIGRATION_NAMESPACE, migrations)
+        manager.closeAll()
+        manager = createDatabaseManager(file)
+        const reopened = manager.getAppDatabase()
+        manager.runMigrations(reopened, MIGRATION_NAMESPACE, migrations)
+        expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, previous)).toThrow(/schema v33/)
+        expect(reopened.pragma('foreign_key_check')).toEqual([])
+        expect(reopened.prepare('SELECT COUNT(*) FROM team_activity').pluck().get()).toBe(version === 32 ? 3 : 2)
+        expect(reopened.prepare(`SELECT name FROM sqlite_master WHERE name IN
+          ('team_turn_failures', 'team_late_failure', 'team_confirm_recovery')`).all()).toEqual([])
+        if (version === 32) expect(reopened.prepare('SELECT app_id FROM team_member_last_success').pluck().get()).toBe('app-1')
+        const restored = new TeamStore(reopened)
+        expect(restored.listRecentActivityByEpoch('team-1', 'epoch-1', 1).map(row => row.id)).toEqual(['failure'])
+        expect(restored.countActivityByEpoch('team-1', 'epoch-1')).toBe(1)
+        expect(restored.listActivityOfFailedEpochs('team-1', ['epoch-1']).map(row => row.id)).toEqual(['failure'])
+      } finally {
+        manager.closeAll()
+        rmSync(dir, { recursive: true, force: true })
       }
     })
 
@@ -869,6 +931,20 @@ describe('TeamStore', () => {
       expect(store.getEpochById('epoch-1')!.workItem!.status).toBe('open')
     })
 
+    it('seals a manual end even when the task clock is ahead and an open snapshot arrives late', () => {
+      store.insertTeam(makeTeam())
+      store.insertEpoch(makeEpoch({ startedAt: 100 }))
+      store.updateWorkItem('epoch-1', { createdBy: 'owner' })
+      const open = store.getEpochById('epoch-1')!
+      const at = open.workItem!.updatedAt - 1
+      store.endEpoch(open.id, at, 'ended', null)
+      const sealed = store.getEpochById(open.id)!
+      expect(sealed).toMatchObject({ endedAt: at, endReason: 'ended', workItem: { status: 'completed', endedBy: null } })
+      expect(sealed.workItem!.updatedAt).toBeGreaterThan(open.workItem!.updatedAt)
+      store.upsertEpoch(open)
+      expect(store.getEpochById(open.id)).toEqual(sealed)
+    })
+
     it('does not let an older or legacy replica erase task metadata', () => {
       store.insertTeam(makeTeam())
       store.insertEpoch(makeEpoch())
@@ -906,32 +982,6 @@ describe('TeamStore', () => {
       expect(store.getEpochById('replica')!.firstHumanTurnAt).toBe(7000)
     })
 
-    it('does not grant end rights or accept a task end through a member rename', () => {
-      store.insertTeam(makeTeam())
-      store.insertEpoch(makeEpoch())
-      const open = store.getEpochById('epoch-1')!
-      const workItem = { ...open.workItem!, createdBy: 'peer', updatedAt: Date.now() }
-      expect(store.applyMemberEpoch({ ...open, workItem }, false).workItem?.createdBy).toBeNull()
-      expect(() => store.applyMemberEpoch({ ...open, endReason: 'ended', endedAt: 500, workItem }, false)).toThrow('host')
-      expect(store.getEpochById(open.id)?.endedAt).toBeNull()
-    })
-
-    it.each([-1000, 1000])('replicates a late rename without reopening manually ended work (clock offset %i)', offset => {
-      store.insertTeam(makeTeam())
-      store.insertEpoch(makeEpoch())
-      const open = store.getEpochById('epoch-1')!
-      store.updateWorkItem(open.id, { status: 'completed', endedBy: 'owner' })
-      store.endEpoch(open.id, 300, 'ended', 'Stopped here')
-      const updatedAt = store.getEpochById(open.id)!.workItem!.updatedAt + offset
-      const renamed = { ...open, title: 'New title', workItem: { ...open.workItem!, title: 'New title', updatedAt } }
-      const canonical = store.applyMemberEpoch(renamed, false)
-      expect(canonical).toMatchObject({ endedAt: 300, endReason: 'ended', summary: 'Stopped here',
-        workItem: { title: 'New title', status: 'completed', endedBy: 'owner' } })
-      expect(canonical.workItem!.updatedAt).toBeGreaterThanOrEqual(updatedAt)
-      const resumed = { ...renamed, workItem: { ...renamed.workItem, updatedAt: canonical.workItem!.updatedAt + 1 } }
-      expect(store.applyMemberEpoch(resumed, true)).toMatchObject({ endReason: null, workItem: { status: 'open', endedBy: null } })
-    })
-
     it('cannot revive cleared context with a delayed replica but accepts explicit completed-task resume', () => {
       store.insertTeam(makeTeam())
       store.insertEpoch(makeEpoch())
@@ -946,6 +996,16 @@ describe('TeamStore', () => {
       store.upsertEpoch({ ...completed, endedAt: null, endReason: null,
         workItem: { ...completed.workItem!, status: 'open', updatedAt: completed.workItem!.updatedAt + 1 } })
       expect(store.getEpochById('resume')).toMatchObject({ endedAt: null, workItem: { status: 'open' } })
+    })
+
+    it('keeps a replicated epoch id scoped to its original team', () => {
+      store.insertTeam(makeTeam())
+      store.insertTeam(makeTeam({ id: 'team-2', name: 'Another team' }))
+      store.insertEpoch(makeEpoch({ title: 'Original' }))
+      const original = store.getEpochById('epoch-1')!
+      store.upsertEpoch(makeEpoch({ teamId: 'team-2', title: 'Other', endedAt: 200, endReason: 'cleared' }))
+      expect(store.getEpochById('epoch-1')).toEqual(original)
+      expect(store.listEpochsByTeam('team-2')).toEqual([])
     })
 
     it('ignores foreign task metadata without aborting replica application', () => {

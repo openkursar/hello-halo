@@ -118,6 +118,21 @@ describe('digital-human message admission', () => {
     delivery.dispose()
   })
 
+  it('never labels a combined reply as the result of a reminder alone', async () => {
+    env.busy = true
+    env.identity = 'colleague'
+    const run = vi.fn(async (_request: AppChatRequest) => {})
+    const delivery = createAppChatDelivery(run)
+    const question = delivery.send(request('question'))
+    const reminder = delivery.send(request('notice', { recorded: { content: 'notice', provenance: { source: 'reminder', metadata: { inputMode: 'turn' } } } }))
+    await vi.advanceTimersByTimeAsync(0)
+    await idle()
+    await Promise.all([question, reminder])
+    expect(run).toHaveBeenCalledOnce()
+    expect(run.mock.calls[0][0].recordedMessages?.at(-1)?.provenance).toEqual({ source: 'reminder' })
+    delivery.dispose()
+  })
+
   it('limits reconnect lookups to recent outcomes in the exact conversation', () => {
     const receipts = createChatInputReceipts()
     const key = { conversationId: KEY, correlationId: '0' }

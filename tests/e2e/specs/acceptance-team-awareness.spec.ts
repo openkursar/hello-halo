@@ -31,7 +31,7 @@ test('in its own chat a digital human reads its team live, is refused an unnamed
   const question = `Tell the tester in the 555241 work that requirement 555241 is done. ${token}`
   const relay = `Coordinator relaying for the owner: requirement 555241 is done (${token}).`
   const testerReply = `Noted, I will verify 555241 now (${token}).`
-  const finalAnswer = `I sent the update to the tester in Requirement 555241 (${token}).`
+  const finalAnswer = `I told the tester in Requirement 555241; it was delivered and the tester will verify it (${token}).`
   const base = `/api/teams/${team.id}`
   const askerRequests: ModelRequest[] = []
   const testerRequests: ModelRequest[] = []
@@ -52,7 +52,7 @@ test('in its own chat a digital human reads its team live, is refused an unnamed
     if (results.has('relay-named')) return { text: finalAnswer }
     if (results.has('unnamed')) {
       return { tools: [modelTool(request, 'Bash', {
-        command: selfApi('POST', `${base}/members/${testerId}/team-send`, { message: relay, epochId: intended.epochId }),
+        command: selfApi('POST', `${base}/members/${testerId}/send`, { message: relay, epochId: intended.epochId }),
         description: 'Relay the result into the conversation it belongs to', timeout: 120000,
       }, 'relay-named')] }
     }
@@ -60,7 +60,7 @@ test('in its own chat a digital human reads its team live, is refused an unnamed
       return { tools: [modelTool(request, 'Bash', {
         command: [
           selfApi('GET', `${base}/chat-messages?appId=${testerId}`),
-          selfApi('POST', `${base}/members/${testerId}/team-send`, { message: relay }),
+          selfApi('POST', `${base}/members/${testerId}/send`, { message: relay }),
           selfApi('POST', `${base}/members/${testerId}/stop`, {}),
         ].join('; echo; '),
         description: 'Try the member calls without naming a conversation',
@@ -104,24 +104,13 @@ test('in its own chat a digital human reads its team live, is refused an unnamed
   }
   const refused = result('unnamed')
   expect(refused?.error).toBe(false)
-  const responses = refused!.text.trim().split(/\r?\n/).map(line => JSON.parse(line))
-  expect(responses).toHaveLength(3)
-  for (const [index, response] of responses.entries()) {
-    expect(response.success).toBe(false)
-    expect.soft(response, ['Read', 'Team send', 'Stop'][index]).toMatchObject({
-      code: 'halo.team.conversation_required',
-      candidates: expect.arrayContaining([expect.objectContaining(intended), expect.objectContaining(unrelated)]),
-    })
-  }
+  expect(refused!.text.match(/halo\.team\.conversation_required/g)).toHaveLength(3)
+  expect(refused!.text).toContain(intended.label)
+  expect(refused!.text).toContain(unrelated.label)
   const relayed = result('relay-named')
   expect(relayed?.error).toBe(false)
-  const receipt = JSON.parse(relayed!.text)
-  expect(receipt).toMatchObject({ success: true, data: { messageId: expect.any(String) } })
-  expect(receipt.data.delivery).not.toBe('undelivered')
-  const target = { appId: testerId, spaceId: space.id, teamId: team.id, epochId: intended.epochId }
-  await expect.poll(async () => (await memberTranscript(window, target)).some(message =>
-    message.role === 'assistant' && message.content.includes(testerReply)
-  ), { timeout: 30000, message: 'The tester actually answers in the named conversation' }).toBe(true)
+  expect(relayed!.text).toContain('"ok":true')
+  expect(relayed!.text).toContain(testerReply)
 
   expect(testerRequests).toHaveLength(1)
   expect(testerRequests[0].lastUserText).toContain(relay)
@@ -136,16 +125,57 @@ test('in its own chat a digital human reads its team live, is refused an unnamed
   expect(testerPrompt).toContain('read_halo_doc')
   expect(testerPrompt).not.toContain('Settings > Remote Access')
 
-  const inIntended = await memberTranscript(window, target)
-  expect(inIntended.filter(message => message.content.includes(relay))).toEqual([
-    { role: 'system', content: expect.stringContaining('[Team message from lead]') },
-  ])
+  const inIntended = await memberTranscript(window, { appId: testerId, spaceId: space.id, teamId: team.id, epochId: intended.epochId })
+  expect(inIntended.filter(message => message.role === 'user' && message.content.includes(relay))).toHaveLength(1)
   expect(inIntended.some(message => message.role === 'assistant' && message.content.includes(testerReply))).toBe(true)
   expect(await memberTranscript(window, { appId: testerId, spaceId: space.id, teamId: team.id, epochId: unrelated.epochId })).toEqual([])
   expect(unexpected, 'Every model request belongs to the asker or the tester').toEqual([])
   await info.attach('team-awareness-observations', {
     body: JSON.stringify({ team: team.id, intended, unrelated, refused: refused!.text, relayed: relayed!.text }, null, 2), contentType: 'application/json',
   })
+})
+
+test('an owner assistant outside the team gets a reply from the named task without joining', acceptance('teams.awareness.own-chat-relay'), async ({ model, window }) => {
+  const token = randomUUID().slice(0, 8)
+  const space = await seedManagedSpace(window, `Owner relay ${token}`)
+  const assistant = await installTeammate(window, space.id, `Assistant ${token}`, `Owner assistant ${token}`)
+  const lead = await installTeammate(window, space.id, `Manager ${token}`, 'Coordinate work.')
+  const tester = await installTeammate(window, space.id, `Tester ${token}`, `Verification specialist ${token}`)
+  const { team, intended, unrelated } = await createAwareTeam(window, {
+    spaceId: space.id, name: `Delivery ${token}`, askerAppId: lead, askerRole: 'Manager', teammateAppId: tester,
+    teammateRole: 'Tester', intendedLabel: 'Release verification', unrelatedLabel: 'Later triage',
+  })
+  const relay = `Verify the release ${token}`
+  const reply = `Verification accepted ${token}`
+  const address = { appId: tester, spaceId: space.id, teamId: team.id }
+  const calls: ModelRequest[] = []
+  model.respond((request): ModelReply => {
+    if (systemOf(request).includes(`Verification specialist ${token}`)) return { text: reply }
+    if (!systemOf(request).includes(`Owner assistant ${token}`)) return { text: 'Unexpected recipient' }
+    calls.push(request)
+    const receipt = request.toolResults.find(result => result.id === 'owner-relay')
+    if (receipt) return { text: !receipt.error && receipt.text.includes(reply) ? reply : 'No confirmation' }
+    return { tools: [modelTool(request, 'Bash', {
+      command: selfApi('POST', `/api/teams/${team.id}/members/${tester}/send`, { message: relay, epochId: intended.epochId }),
+      description: 'Contact the tester in the selected task', timeout: 120000,
+    }, 'owner-relay')] }
+  })
+  const input = { appId: assistant, spaceId: space.id, message: `Ask the tester in ${intended.label} to verify the release.` }
+  const sent = await window.evaluate(input => (window as unknown as { halo: HaloAPI }).halo.appChatSend(input), input)
+  expect(sent.success).toBe(true)
+  const conversationId = (sent.data as { conversationId: string }).conversationId
+  await expect.poll(async () => {
+    const result = await window.evaluate(input => (window as unknown as { halo: HaloAPI }).halo.appChatTranscript(input), { appId: assistant, spaceId: space.id, conversationId })
+    return result.data?.messages.some(message => message.role === 'assistant' && message.content.includes(reply))
+  }, { timeout: 120000 }).toBe(true)
+  expect(hasOperateHalo(calls[0])).toBe(true)
+  const history = await memberTranscript(window, { ...address, epochId: intended.epochId })
+  expect(history.filter(message => message.role === 'user' && message.content.includes(relay))).toHaveLength(1)
+  expect(history.some(message => message.role === 'assistant' && message.content.includes(reply))).toBe(true)
+  expect(await memberTranscript(window, { ...address, epochId: unrelated.epochId })).toEqual([])
+  const detail = await window.evaluate(id => (window as unknown as { halo: HaloAPI }).halo.teamGetDetail(id), team.id)
+  expect(detail.success).toBe(true)
+  expect((detail.data as { members: { appId: string }[] }).members.map(member => member.appId).sort()).toEqual([lead, tester].sort())
 })
 
 test('a digital human lists Operate Halo as always on, with no switch to turn it off', acceptance('teams.awareness.always-on'), async ({ model, window }) => {

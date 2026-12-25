@@ -8,7 +8,6 @@ export function crewStateText(state: CrewState, partners: readonly string[], t: 
   if (state === 'waiting') return t('Waiting for a decision')
   if (state === 'failed') return t('Ran into a problem')
   if (state === 'offline') return t('Offline')
-  if (state === 'done') return t('Did their part')
   if (state === 'idle') return t('On standby')
   return partners.length ? t('Talking with {{names}}', { names: partners.join(', ') }) : t('Working')
 }

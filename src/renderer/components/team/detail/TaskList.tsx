@@ -17,8 +17,8 @@ const PREVIEW = 10
 /** Each "more" click mounts at most this many rows, so a long history never lands in one frame. */
 const STEP = 20
 
-type Fold = 'yours' | 'moving' | 'others' | 'stopped' | 'done' | 'chats'
-const OPEN_BY_DEFAULT: Record<Fold, boolean> = { yours: true, moving: true, others: true, stopped: true, done: true, chats: false }
+type Fold = 'yours' | 'moving' | 'others' | 'failed' | 'idle' | 'done' | 'chats'
+const OPEN_BY_DEFAULT: Record<Fold, boolean> = { yours: true, moving: true, others: true, failed: true, idle: true, done: true, chats: false }
 /** Sections the user folded, kept per team for this session. */
 const folds = new Map<string, Record<Fold, boolean>>()
 
@@ -63,7 +63,8 @@ export function TaskList({ wide, compact = false, detail, tasks, filters, onFilt
     const yours: TeamConversation[] = []
     const moving: TeamConversation[] = []
     const others: TeamConversation[] = []
-    const stopped: TeamConversation[] = []
+    const failed: TeamConversation[] = []
+    const idle: TeamConversation[] = []
     const done: TeamConversation[] = []
     const chats: TeamConversation[] = []
     // The folded Q&A heading shows its most pressing live state; rows arrive by priority, so the first one wins.
@@ -78,15 +79,14 @@ export function TaskList({ wide, compact = false, detail, tasks, filters, onFilt
         chats.push(task)
         if (!chatState && isMoving(key)) chatState = key
       } else if (key === 'waiting_user' || asksUser(detail, task)) yours.push(task)
-      // A failure and work that stopped partway both wait for someone to pick them up, so they share a group.
-      else if (key === 'error' || key === 'stalled') stopped.push(task)
+      else if (key === 'error') failed.push(task)
+      else if (key === 'idle') idle.push(task)
       else if (key === 'waiting_member') others.push(task)
       else if (key === 'done') done.push(task)
-      // Running, or (rarely) team work in which nothing has happened yet.
       else moving.push(task)
     }
     done.sort((a, b) => (b.finishedAt ?? b.lastActivityAt) - (a.finishedAt ?? a.lastActivityAt))
-    return { sorted, yours, moving, others, stopped, done, chats, chatState }
+    return { sorted, yours, moving, others, failed, idle, done, chats, chatState }
   }, [detail, filtered, states])
   const searching = query !== ''
   const filtering = searching || filters.source !== 'all'
@@ -143,8 +143,7 @@ export function TaskList({ wide, compact = false, detail, tasks, filters, onFilt
         <GroupToggle title={t('Awaiting your confirmation')} count={groups.yours.length} open={open.yours} onToggle={() => toggle('yours')} />
         {open.yours && rows(groups.yours)}
       </section>}
-      {/* Work that failed or stopped partway needs someone to pick it up, so it comes before what is moving. */}
-      {groups.stopped.length > 0 && <SteppedGroup teamId={detail.team.id} title={t('Errored or stopped')} items={groups.stopped} open={open.stopped} onToggle={() => toggle('stopped')} rows={rows}
+      {groups.failed.length > 0 && <SteppedGroup teamId={detail.team.id} title={t('Errored')} items={groups.failed} open={open.failed} onToggle={() => toggle('failed')} rows={rows}
         moreLabel={count => t('View {{count}} more', { count })} />}
       {groups.moving.length > 0 && <section>
         <GroupToggle title={t('In progress')} count={groups.moving.length} open={open.moving} onToggle={() => toggle('moving')} />
@@ -154,6 +153,8 @@ export function TaskList({ wide, compact = false, detail, tasks, filters, onFilt
         <GroupToggle title={t('Waiting on others')} count={groups.others.length} open={open.others} onToggle={() => toggle('others')} />
         {open.others && rows(groups.others)}
       </section>}
+      {groups.idle.length > 0 && <SteppedGroup teamId={detail.team.id} title={t('Idle')} items={groups.idle} open={open.idle} onToggle={() => toggle('idle')} rows={rows}
+        moreLabel={count => t('View {{count}} more', { count })} />}
       {/* A whole column of finished work stays quieter than the live groups above it. */}
       {groups.done.length > 0 && <SteppedGroup teamId={detail.team.id} title={t('Completed')} items={groups.done} open={open.done} onToggle={() => toggle('done')} rows={rows}
         moreLabel={count => t('View {{count}} earlier', { count })} className="[&_[data-done]]:opacity-[.55]" />}

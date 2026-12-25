@@ -228,8 +228,6 @@ export interface TeamRuntime {
    * announce AFTER the ledger write, never before.
    */
   noteMemberStatusChanged(teamId: string, appId?: string): void
-  /** Recheck local handoffs after remote exchanges land; a snapshot has no epoch list. */
-  reconcileHeldAnswers(teamId: string, epochIds?: ReadonlySet<string>): void
   /**
    * A member's team-channel turn began on this machine. Opens the window its
    * acts are counted in, so the turn-end report can tell "filed nothing" apart
@@ -286,7 +284,7 @@ export interface TeamRuntime {
   /** Return the newly saved title, if the person's message named this native conversation. */
   maybeAutoNameConversation(teamId: string, epochId: string, fromHuman: boolean, message: string): string | undefined
   /** A turn is entering this epoch: stamp its activity, and wake it if hibernated. */
-  noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean, options?: { ambient?: boolean; outsider?: boolean }): boolean
+  noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean, options?: { ambient?: boolean }): boolean
   /** Record an accepted addition without waking or reopening the task. */
   noteLiveHumanInput(teamId: string, epochId: string): void
   /** Release a deleting scope's local resources without changing its business history; caller closes descendants first. */
@@ -526,21 +524,9 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     reservationTtlMs: (deps.turnTimeoutMs ?? TEAM_DEFAULT_TURN_TIMEOUT_MS) * 2,
   })
 
-  function rememberFailedTurn({ teamId, epochId, appId, correlationId, fate }: NoteTurnEndedInput) {
-    if (!correlationId || (fate.kind !== 'timeout' && fate.kind !== 'error') || (fate.kind === 'error' && fate.receiptWaitMs)) return
-    try {
-      const member = store.getMember(teamId, appId, epochId)
-      if (member && !isRemoteMember(member)) store.recordLocalTurnFailure(teamId, epochId, appId, correlationId)
-    } catch (error) {
-      console.warn(`[TeamRecovery] Could not link local failure team=${teamId} epoch=${epochId} member=${appId}`, error)
-    }
-  }
-
   const turnReport = createTurnReport({ store, bus,
     requestAllowed: requestId => getTeamService()?.participants.requestAllowed(requestId) ?? true,
     onPendingSettled: (teamId, epochId) => orchestration?.notePendingWorkChanged(teamId, epochId),
-    recordReply: input => { board?.postActivity(input) },
-    hasPendingDecision: (appId, teamId, epochId) => deps.hasPendingEscalation?.(appId, teamId, epochId) ?? false,
   })
 
   orchestration = createOrchestration({
@@ -567,10 +553,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     getMemberDescription: deps.getMemberDescription,
     teamFolders,
     renderDigest: (teamId, epochId, viewerAppId) => digest.render({ teamId, epochId, viewerAppId }),
-    noteTurnEnded: (input) => {
-      rememberFailedTurn(input)
-      turnReport.noteTurnEnded(input)
-    },
+    noteTurnEnded: (input) => turnReport.noteTurnEnded(input),
     // A 'stopped' epoch (pause) is reopenable — noteEpochTurn wakes it back up
     // on the next message — so its periodic checks must survive the seal.
     // Every other end reason (completed/ended/timeout/error) ends the run: a person's
@@ -628,7 +611,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
   const blackboard: Blackboard = {
     ...routedBlackboard,
     postActivity: (input) => {
-      if (input.kind !== 'turn_recovered') turnReport.noteAct(input)
+      turnReport.noteAct(input)
       return routedBlackboard.postActivity(input)
     },
   }
@@ -704,7 +687,6 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     getObservableStatus: (teamId) => orchestration!.getObservableStatus(teamId),
     getMemberBusy: (appId, teamId) => orchestration!.getMemberBusy(appId, teamId),
     noteMemberStatusChanged: (teamId, appId) => orchestration!.noteMemberStatusChanged(teamId, appId),
-    reconcileHeldAnswers: turnReport.reconcileHeldAnswers,
     noteMemberTurnStarted: (params) => { orchestration!.noteMemberTurnStarted(params); turnReport.noteTurnStarted(params) },
     stopMemberTurn: ({ appId, teamId, epochId, controller, expectedRequestId }) => session.stopTeamSession(appId, teamId, epochId, controller, expectedRequestId),
     holdSessionAfterStop: (sessionKey) => bus.holdSession(sessionKey).map(({ envelope, trigger }) => ({
@@ -715,7 +697,6 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
       },
     })),
     noteMemberTurnEnded: (params, options) => {
-      rememberFailedTurn(params)
       orchestration!.noteMemberTurnEnded(params)
       if (options?.report !== false) turnReport.noteTurnEnded(params)
       taskEndNotice?.noteTurnEnded(params)

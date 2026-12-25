@@ -22,11 +22,10 @@ import type { TaskStatus, BlackboardTask, BlackboardFinding, TeamActivity as Pro
 export type { TaskStatus, BlackboardTask, BlackboardFinding, TeamActivityKind, TeamActivityStatus } from '@hello-halo/agent-sdk/collaboration'
 export interface TeamActivity extends ProtocolActivity { teamTurnTimeoutMs?: number }
 
-/** A closing note settles a delegation for the human timeline, not a message to another agent. */
-export const TURN_CLOSING_REF = 'turn-closing'
-export function isTurnClosingActivity(activity: TeamActivity): boolean {
-  // Older nodes stored the text without a marker. Delivery receipts have no body.
-  return activity.kind === 'reply' && activity.status === 'ok' && (activity.refId === TURN_CLOSING_REF || activity.body != null)
+/** Older peers may still send execution markers or unsent turn text as board activity. */
+export function isLegacyActivity(row: TeamActivity): boolean {
+  return ['turn_end', 'turn_recovered'].includes(row.kind)
+    || (row.kind === 'reply' && row.status === 'ok' && (row.body != null || row.refId === 'turn-closing'))
 }
 
 import type { CapabilityPolicy } from './capability-policy'
@@ -343,11 +342,6 @@ export interface TeamArchiveInput {
   expectedEnd?: number
 }
 
-/** Work a person ended before it was finished, and nobody has picked up since. */
-export function isEndedByHand(epoch: Pick<TeamEpoch, 'endReason' | 'workItem'>): boolean {
-  return epoch.endReason === 'ended' && epoch.workItem?.status === 'completed'
-}
-
 // ── Periodic checks (member-level recurring wake, scoped to one epoch) ──
 
 /**
@@ -489,15 +483,17 @@ export interface TeamConversation {
   waitingMemberAppIds?: string[]
   /** The newest failure still holding up unfinished work, read from the task's whole record. */
   failure?: TeamMemberFailure
-  /** Failures followed by a successful execution in the same member session. */
-  resolvedTurnIds?: string[]
-  /** Connectivity returned, but the failed work has not been retried. */
-  recoveredFailureIds?: string[]
   /**
    * A member still serving this unfinished task whose live status reads failed:
    * its failure is not on the record yet, so lists would otherwise read it as running.
    */
   stuckMemberAppId?: string
+}
+
+export interface TeamModelCheckInput {
+  teamId: string
+  epochId: string
+  activityIds: string[]
 }
 
 /** A member stopped in one task: a message that never reached it, or its own failed turn. */
@@ -1130,7 +1126,6 @@ export interface TeamUpdatedEvent {
   team?: Team
   /** Absent → treat everything as changed (every emitter predating the hint). */
   changed?: TeamUpdatedChange[]
-  modelCheckEpochId?: string
   /**
    * The office's status as a viewer observes it, which `team.status` is not:
    * that field is the persisted RUN status and knows nothing about a member

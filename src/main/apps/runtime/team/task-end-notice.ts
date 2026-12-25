@@ -1,23 +1,17 @@
 /**
- * Tells the person when a team task they care about stops: the team finished
- * its round of work, or the work failed.
- *
- * What "stopped" means here is the runtime's own definition of a task with
- * nothing left to do — no member turn running or queued, no turn-end notice on
- * its way to the lead, no message waiting in a mailbox (`isWorking`) — held for
- * a moment so the gap between one turn ending and the next one starting does
- * not read as the end. A team conversation is never sealed as "done" by itself
- * (only a person ends one), so a stored end state cannot be what this watches.
+ * Announces a reply or an execution failure, never task completion. Waiting for
+ * queued turns, lead notices and mailboxes to drain coalesces successive turns;
+ * silence alone is not an event to announce.
  *
  * Only the machine hosting the team watches: it runs the lead and sees every
  * turn of the task begin and end. A joined machine sees its own members' turns
- * only, and would call a task finished whenever they went quiet.
+ * only, and cannot tell whether a later reply is on its way.
  *
  * Nothing is said about work this process did not watch happen (a restart, a
  * replicated row), about a task a person ended or paused by hand, or while a
  * member waits on a person's decision — that question was already announced.
  *
- * A finished round is announced only when a person or a run set it going: a
+ * A reply is announced only when a person or a run set the round going: a
  * person's message, a person's answer to a decision, or a run's start. A round
  * that a periodic check or another internal wake began, and the lead merely
  * closed, is background upkeep and stays quiet. Failures from either origin
@@ -38,13 +32,13 @@ export const TASK_NOTICE_REPEAT_WINDOW_MS = 30_000
 /** Bounded excerpt: a notification is one glance, not the answer. */
 export const TASK_NOTICE_TEXT_MAX = 140
 
-export type TaskEndNoticeKind = 'completed' | 'failed'
+export type TaskEndNoticeKind = 'reply' | 'failed'
 
 /** What the application layer supplies: who the person is, their setting, and the delivery. */
 export interface TaskEndNoticeSink {
   /** This machine's person, as task records name their creator. */
   viewerIdentity(): string | null
-  /** Task completion and failure share the person's notification preference. */
+  /** Replies and failures share the person's notification preference. */
   completionEnabled(): boolean
   notify(title: string, body: string, target: { appId: string; teamId: string; epochId: string }, kind: TaskEndNoticeKind): void | false
 }
@@ -87,7 +81,7 @@ interface Watch {
   since: number
   /** The last turn of the member the person talks to in this task, in this round. */
   front?: { fate: MemberTurnFate; reply?: string }
-  /** A person or a run set this round going; only such a round is announced as finished. */
+  /** Replies to background upkeep are not announced. */
   prompted: boolean
   timer?: ReturnType<typeof setTimeout>
 }
@@ -194,7 +188,7 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
 
   /** A failure that happened in this round and nothing has answered since, as the task list reads it. */
   function newFailure(teamId: string, epochId: string, since: number): { appId: string; reason: string } | null {
-    const rows = store.listActivityOfFailedEpochs(teamId, [epochId]).filter(row => !row.turnRecovered)
+    const rows = store.listActivityOfFailedEpochs(teamId, [epochId])
     if (!rows.length) return null
     const failure = openMemberFailures(rows, new Set()).values().next().value
     if (!failure) return null
@@ -244,9 +238,8 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
     // A person stopped the member they talk to; the round ends with them, not with the team.
     if (!front || front.fate.kind !== 'ended' || !frontAppId) return
     // Upkeep a check or another internal wake began, closed by the lead: not news.
-    if (!current.prompted) return
-    const name = nameOf(teamId, epochId, frontAppId)
-    deliver('completed', team, epoch, frontAppId, says(name, firstLine(front.reply) || firstLine(epoch.summary)) || name)
+    if (!current.prompted || !front.reply) return
+    deliver('reply', team, epoch, frontAppId, says(nameOf(teamId, epochId, frontAppId), front.reply))
   }
 
   function noteWorkChanged(teamId: string, epochId: string): void {
@@ -282,7 +275,7 @@ export function createTaskEndNotice(deps: TaskEndNoticeDeps): TaskEndNotice {
       const current = watches.get(turn.epochId) ?? startWatch(turn.teamId, turn.epochId)
       if (isPrompt(turn.triggerKind)) current.prompted = true
       if (turn.appId === frontOf(scope.team, scope.epoch)) {
-        current.front = { fate: turn.fate, ...(turn.finalReply ? { reply: turn.finalReply } : {}) }
+        current.front = { fate: turn.fate, reply: firstLine(turn.finalReply) }
       }
     } catch (error) {
       console.error(`${LOG_TAG} turn end failed: team=${turn.teamId} epoch=${turn.epochId}`, error)

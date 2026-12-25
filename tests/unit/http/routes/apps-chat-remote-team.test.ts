@@ -196,17 +196,13 @@ describe('team sessions over the remote HTTP path', () => {
     expect(sendAppChatMessage).not.toHaveBeenCalled()
   })
 
-  it('refuses a digital human on team sends but keeps its ordinary chats available', async () => {
+  it('preserves the selected team conversation for an authorized assistant', async () => {
     await withServer(async base => {
       const path = `/api/apps/${LEAD_APP}/chat/send`
-      const body = { spaceId: 'space-a', message: 'More work', humanInput: true, selfApiAppId: null }
-      const blocked = await post(base, path, { ...body, conversationId: ` ${TEAM_KEY} ` })
-      expect(blocked.status).toBe(403)
-      expect(await blocked.json()).toMatchObject({ success: false, code: 'halo.team.use_team_send' })
-      expect(sendAppChatMessage).not.toHaveBeenCalled()
-      const ordinary = await post(base, path, body)
-      expect((await ordinary.json()).success).toBe(true)
-      expect(sendAppChatMessage).toHaveBeenCalledTimes(1)
+      const body = { spaceId: 'space-a', message: 'More work', conversationId: TEAM_KEY }
+      const result = await post(base, path, body)
+      expect(await result.json()).toMatchObject({ success: true, data: { conversationId: TEAM_KEY } })
+      expect(sendAppChatMessage).toHaveBeenCalledWith(expect.objectContaining({ appId: LEAD_APP, conversationId: TEAM_KEY }))
     }, 'another-app')
   })
 

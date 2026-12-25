@@ -42,8 +42,6 @@ export interface CliToolView {
   delisted: boolean
   /** Holds a version shipped with Halo: the tool can be disabled, not removed. */
   hasPreset: boolean
-  /** Only for an older installation using a personal import over a built-in tool. */
-  presetRestore?: { version: string; snapshot: string; imports: number }
   /** The administrator delivers it to every device and keeps it updated; it can be disabled, not removed. */
   adminManaged: boolean
   /** Commands the current version exposes. */

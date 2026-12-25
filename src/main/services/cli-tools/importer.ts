@@ -387,19 +387,6 @@ async function verifyInstalledJs(ctx: CliToolContext, record: CliToolVersionReco
   }
 }
 
-export async function verifyInstalledPreset(ctx: CliToolContext, id: string, version: string, record: CliToolVersionRecord): Promise<void> {
-  if (!existsSync(ctx.runtimePath)) throw new CliToolError('RUNTIME_MISSING', 'Tool runtime not found')
-  await verifyInstalledJs(ctx, record)
-  const manifest = parseCliManifest(await fsp.readFile(ctx.path(record.dir, 'manifest.json'), 'utf8'))
-  assertManifestSupported(manifest, { platform: ctx.platform, arch: ctx.arch, nodeVersion: ctx.runtimeNodeVersion })
-  if (manifest.id !== id || manifest.version !== version || manifest.integrity !== record.integrity ||
-      manifest.commands.length !== record.commands.length || manifest.commands.some(({ name, entry }, i) =>
-        name !== record.commands[i].name || entry !== record.commands[i].entry)) {
-    throw new CliToolError('DIGEST_MISMATCH', 'Built-in manifest differs from the installed copy')
-  }
-  if (record.skill && !(await hasSkillCopy(ctx, record.skill))) throw new CliToolError('DIGEST_MISMATCH', 'Stored skill is damaged')
-}
-
 /** Reuse only the verified local target; never activate an unrelated or damaged copy. */
 export async function activateDeliveryLocked(
   ctx: CliToolContext, id: string, version: string, expected: CliToolRecord, assertListed: () => void,

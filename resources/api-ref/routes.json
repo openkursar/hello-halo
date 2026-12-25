@@ -1073,11 +1073,6 @@
   },
   {
     "method": "POST",
-    "path": "/api/teams/:teamId/members/:appId/team-send",
-    "group": "team"
-  },
-  {
-    "method": "POST",
     "path": "/api/teams/:teamId/members/:appId/send",
     "group": "team"
   },
@@ -1686,10 +1681,6 @@
   {
     "method": "POST",
     "path": "/api/cli-tools/set-disabled"
-  },
-  {
-    "method": "POST",
-    "path": "/api/cli-tools/restore-preset"
   },
   {
     "method": "POST",

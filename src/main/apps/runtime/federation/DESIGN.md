@@ -123,10 +123,7 @@ learned the hard way:
   periodic check (`check_delete`) is explicitly allowed to anyone, so the row
   names people the stopping machine need not own. These are admitted per-node —
   the sender must still own a member allowed to make coordination writes, so a
-  read-only participant gains nothing. A member rename carries an entire epoch,
-  not permission to reopen work ended by hand. The authority merges the title
-  into the sealed row and replicates that result. Only a write from the hosting
-  node can resume it, including when an election moved authority elsewhere.
+  read-only participant gains nothing.
 
 **The office record (`post_activity`)**
 
@@ -143,13 +140,6 @@ because an epoch can consist entirely of messages); applying it only adds rows,
 so a standby keeps the older record it already holds. The receipt for each member's
 latest execution failure travels outside the recent-row limit so a reconnecting
 standby can retire an older failure it still holds.
-
-Protocol 4 peers that predate closing notes call every successful `reply` an
-answer. `authority/activity-wire.ts` sends a closing note as `turn_end`, with
-no subject or recipient, for member writes, replication and catch-up. Those
-peers ignore it in digests and can relay its body and asker (`refId`) through
-an ordinary activity snapshot. Updated receivers restore the local timeline
-row before applying it. Deliberate messages and failure receipts are unchanged.
 
 **Who receives what**
 

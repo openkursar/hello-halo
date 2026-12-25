@@ -12,7 +12,7 @@ import i18n from '../../i18n'
  */
 export async function injectTeamSessionMessage<T = boolean>(
   input: Parameters<typeof api.appChatInject>[0],
-  sendAfterTurn: () => Promise<boolean | { unconfirmed: boolean }>,
+  sendAfterTurn: () => Promise<boolean | { unconfirmed: boolean } | T>,
   waitBehindTurn?: (servesOther: 'colleague' | 'guest' | undefined) => Promise<T>,
   isCurrent: () => boolean = () => true,
 ): Promise<boolean | { unconfirmed: boolean } | T> {

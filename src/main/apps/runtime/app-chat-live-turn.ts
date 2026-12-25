@@ -343,7 +343,7 @@ function prepareLiveInput(conversationId: string, text: string, images?: ImageAt
 
 /** A teammate's or another conversation's message read mid-turn is shown inside the reply it arrived in. */
 function readMidTurn(provenance: TranscriptProvenance | undefined): TranscriptProvenance | undefined {
-  return provenance?.source === 'team-message' || provenance?.source === 'cross-conversation'
+  return provenance?.source === 'team-message' || provenance?.source === 'cross-conversation' || provenance?.source === 'reminder'
     ? { ...provenance, metadata: { ...provenance.metadata, inputMode: 'live' } }
     : provenance
 }

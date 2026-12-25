@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { Clock } from 'lucide-react'
 import { api } from '../../api'
 import { getServerUrl, isElectron, onServerUrlChange, onWsAuthenticated } from '../../api/transport'
@@ -33,6 +33,12 @@ export function stillWaiting(waiting: readonly WaitingMessage[], messages: reado
   })
 }
 
+/** An ordinary send can meet another caller's turn before the renderer hears it start. */
+export function waitingPanelItems(waiting: WaitingMessage[], messages: readonly Message[], servesOther?: TurnServesOther) {
+  if (servesOther || !waiting.length) return waiting
+  return waiting.filter(item => !item.optimisticId || item.failed || !messages.some(message => message.id === item.optimisticId))
+}
+
 export function useWaitingAfterTurn({ appId, conversationId, messages, isGenerating, turnStartedAt, enabled }: {
   turnStartedAt?: number
   appId: string
@@ -42,25 +48,25 @@ export function useWaitingAfterTurn({ appId, conversationId, messages, isGenerat
   enabled: boolean
 }) {
   const subscribe = useCallback((notify: () => void) => queue.subscribe(conversationId, notify), [conversationId])
-  const waiting = useSyncExternalStore(subscribe, () => queue.get(conversationId))
-  const [servesOther, setServesOther] = useState<TurnServesOther | undefined>()
+  const snapshot = () => queue.get(conversationId)
+  const waiting = useSyncExternalStore(subscribe, snapshot, snapshot)
+  const [turn, setTurn] = useState<{ conversationId: string; startedAt?: number; caller: TurnServesOther }>()
+  const servesOther = enabled && isGenerating && turn?.conversationId === conversationId && turn.startedAt === turnStartedAt ? turn.caller : undefined
+  const pending = useMemo(() => waiting.length ? stillWaiting(waiting, messages) : waiting, [waiting, messages])
 
   useEffect(() => {
-    if (!waiting.length || queue.get(conversationId) !== waiting) return
-    const next = stillWaiting(waiting, messages)
-    if (next.length !== waiting.length) queue.update(conversationId, next)
-  }, [conversationId, messages, waiting])
+    if (pending.length !== waiting.length && queue.get(conversationId) === waiting) queue.update(conversationId, pending)
+  }, [conversationId, pending, waiting])
 
   useEffect(() => {
-    if (!enabled || !isGenerating) {
-      setServesOther(undefined)
-      return
-    }
+    setTurn(undefined)
+    if (!enabled || !isGenerating) return
     let cancelled = false
-    setServesOther(undefined)
     void api.appChatStatus(appId, conversationId).then(response => {
       if (!response.success) throw new Error(response.error || 'No turn status')
-      if (!cancelled && response.data?.isGenerating && response.data.servesOther) setServesOther(response.data.servesOther)
+      if (!cancelled && response.data?.isGenerating && response.data.servesOther) {
+        setTurn({ conversationId, startedAt: turnStartedAt, caller: response.data.servesOther })
+      }
     }).catch(() => console.warn('[TeamChat] Could not determine whose turn is running', { appId, conversationId }))
     return () => { cancelled = true }
   }, [appId, conversationId, enabled, isGenerating, turnStartedAt])
@@ -75,11 +81,13 @@ export function useWaitingAfterTurn({ appId, conversationId, messages, isGenerat
     return queue.applyWithdrawal(conversationId, item, response.data)
   }, [appId, conversationId])
 
-  return { waiting, servesOther: servesOther ?? waiting.find(item => !item.failed)?.servesOther, send: queue.send, remove, withdraw }
+  const visible = useMemo(() => waitingPanelItems(pending, messages, servesOther), [pending, messages, servesOther])
+  return { waiting: visible, servesOther: servesOther ?? pending.find(item => !item.failed)?.servesOther, send: queue.send, remove, withdraw }
 }
 
-export function WaitingAfterTurnPanel({ waiting, onWithdraw, onRestore }: {
+export function WaitingAfterTurnPanel({ waiting, servesOther, onWithdraw, onRestore }: {
   waiting: readonly WaitingMessage[]
+  servesOther?: TurnServesOther
   onWithdraw: (item: WaitingMessage) => Promise<boolean>
   onRestore: (item: WaitingMessage) => boolean
 }) {
@@ -106,7 +114,7 @@ export function WaitingAfterTurnPanel({ waiting, onWithdraw, onRestore }: {
     <div className="mt-2 rounded-lg border border-border-soft bg-card px-3.5 py-2">
       {queued.length > 0 && <div className="mb-1 flex select-none items-center gap-1.5 text-xs text-subtle-foreground">
         <Clock className="h-3 w-3" />
-        <span>{t('After this turn')}</span>
+        <span>{servesOther || queued.some(item => !item.optimisticId) ? t('After this turn') : t('Waiting')}</span>
       </div>}
       <div className="space-y-0.5">
         {waiting.map(item => (
@@ -133,9 +141,9 @@ export function WaitingAfterTurnPanel({ waiting, onWithdraw, onRestore }: {
           ? t('Could not confirm whether your message was unsent. Try again.')
           : late && queued.some(item => item.key === late)
           ? t('Already being handled — it can no longer be withdrawn')
-          : queued.some(item => item.servesOther === 'guest')
+          : servesOther === 'guest'
             ? t('It is working on a guest’s request; this won’t be added to it')
-            : t('It is working on a colleague’s request; this won’t be added to it')}
+            : servesOther === 'colleague' ? t('It is working on a colleague’s request; this won’t be added to it') : null}
       </p>}
     </div>
   )

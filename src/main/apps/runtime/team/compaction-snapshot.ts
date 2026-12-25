@@ -1,4 +1,4 @@
-import { isTurnClosingActivity, teamMemberAddress, type BlackboardSnapshot } from '../../../../shared/apps/team-types'
+import { teamMemberAddress, type BlackboardSnapshot } from '../../../../shared/apps/team-types'
 
 /**
  * Plain-language collaboration state carried into a compacted conversation.
@@ -106,8 +106,7 @@ function scopeLines({ board, callerAppId }: CollaborationScopeView, limit: numbe
     return [`${nameOf(finding.authorAppId)}: ${detail}`]
   })
   const older = board.findings.length - findings.length
-  const activity = newest(board.activities, 'createdAt').slice(0, 3).map(item => isTurnClosingActivity(item)
-    ? `${nameOf(item.actorAppId)} (turn ended)` :
+  const activity = newest(board.activities, 'createdAt').slice(0, 3).map(item =>
     `${nameOf(item.actorAppId)}${item.targetAppId ? ` → ${nameOf(item.targetAppId)}` : ''} (${words(item.kind)}): ${clean(item.subject, 120)}`)
 
   const history: Section[] = []

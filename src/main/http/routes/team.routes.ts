@@ -456,41 +456,6 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
     }
   })
 
-  // A digital human outside a team conversation can address existing work explicitly.
-  // Never accept a sender ID from the body or infer one from the recipient.
-  app.post('/api/teams/:teamId/members/:appId/team-send', async (req: Request, res: Response) => {
-    const senderAppId = options.assistant && !getOfficeCredential(req) ? res.locals.selfApiAppId as string | undefined : undefined
-    if (!senderAppId) {
-      console.warn('[Team] Peer send refused: no digital-human caller', req.params)
-      res.status(403).json({ success: false, error: 'This route requires a digital-human session credential.' })
-      return
-    }
-    const parsed = z.object({ epochId: z.string().trim().optional(), message: z.string().trim().min(1) }).strict().safeParse(req.body)
-    if (!parsed.success) {
-      console.warn('[Team] Peer send refused: invalid request', { ...req.params, senderAppId })
-      res.status(400).json({ success: false, error: 'Provide only epochId and message. If the conversation is unclear, ask the user which one to use.' })
-      return
-    }
-    const service = getServiceOrFail(res)
-    if (!service) return
-    try {
-      const { teamId, appId } = req.params
-      const { epochId, message } = parsed.data
-      if (!epochId) {
-        const candidates = service.memberSendCandidates(teamId, senderAppId, appId)
-        console.warn('[Team] Peer send refused: missing conversation', { teamId, senderAppId, appId, choices: candidates.length })
-        res.status(400).json({ success: false, code: 'halo.team.conversation_required', candidates,
-          error: 'Name the conversation with "epochId". If more than one could be meant, ask the user using the labels.' })
-        return
-      }
-      const result = await service.sendAsTeamMember({ teamId, appId, senderAppId, epochId, message })
-      res.json({ success: result.delivery !== 'undelivered', data: result })
-    } catch (error) {
-      console.warn('[Team] Peer send failed', { ...req.params, senderAppId, epochId: parsed.data.epochId }, error)
-      res.json({ success: false, error: (error as Error).message })
-    }
-  })
-
   // POST /api/teams/:teamId/members/:appId/send — dispatch a message to one
   // member for ONE run. The only write an office-member credential may reach
   // (the rest of the allowlist is read-only). Two scope gates apply to a
@@ -498,15 +463,6 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
   // is unrestricted): the caller must not be read-only (canCoordinationWrite),
   // and a lead-only target is reachable only by the office lead (canContact).
   app.post('/api/teams/:teamId/members/:appId/send', async (req: Request, res: Response) => {
-    if (options.assistant && res.locals.selfApiAppId) {
-      console.warn('[Team] Direct chat refused: digital-human caller', { ...req.params, senderAppId: res.locals.selfApiAppId })
-      res.status(403).json({
-        success: false,
-        code: 'halo.team.use_team_send',
-        error: 'This route is for human direct chat. In a team conversation use team_send; otherwise use POST /api/teams/:teamId/members/:appId/team-send with the selected epochId. Do not fall back to direct chat.',
-      })
-      return
-    }
     try {
       const teamId = req.params.teamId
       const targetAppId = req.params.appId
@@ -800,7 +756,7 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
         res.status(400).json({ success: false, error: 'Invalid end time' })
         return
       }
-      await service.archiveConversation(req.params.teamId, req.params.epochId, undefined, expectedEnd)
+      await service.archiveConversation(req.params.teamId, req.params.epochId, expectedEnd)
       res.json({ success: true })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
@@ -842,8 +798,8 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
     const service = getServiceOrFail(res)
     if (!service) return
     try {
-      await service.checkTaskModels(req.params.teamId, req.params.epochId)
-      res.json({ success: true })
+      const data = await service.checkTaskModels(req.params.teamId, req.params.epochId, req.body?.activityIds)
+      res.json({ success: true, data })
     } catch {
       console.warn('[TeamRoutes] Task model check unavailable')
       res.json({ success: false, error: 'Model check unavailable' })

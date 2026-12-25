@@ -25,18 +25,18 @@ interface WorkbenchFixtureOptions {
   provenanceMessages?: boolean
   collaborationJourney?: boolean
   remoteDecision?: boolean | 'with-check'
-  recoveredTurn?: boolean | 'model' | 'reply'
+  failedTurn?: boolean | 'model' | 'reply'
   /** Several tasks stopped because own members' models are gone, beside a question and an unrelated stop. */
   stoppedModels?: { members: string[] }
   /** A dozen tasks stopped partway with nobody on them, one started by a teammate, beside one that teammate ended; ending one is recorded. */
-  endable?: boolean | 'joined'
+  endable?: boolean | 'joined' | 'lost-receipt'
   legacyRecovery?: { ownedHere: boolean; ownerName: string | null; repairFailed?: boolean; repairDeferred?: boolean }
 }
 
 /** Deterministic IPC boundary fixture; all rendering and interaction use the built app. */
 export async function openTeamWorkbench(app: ElectronApplication, page: Page, options: WorkbenchFixtureOptions = {}) {
   await waitForHomePage(page)
-  await app.evaluate(({ ipcMain, BrowserWindow }, { ownCount: count = 2, remoteLead, withDecision: decision, historyFailure, readonlyKind, allowCreate, sendFailure, timestampAnomalies, provenanceMessages, collaborationJourney, remoteDecision, recoveredTurn, legacyRecovery, temporaryParticipants, goalFreeCreation, stoppedModels, endable }) => {
+  await app.evaluate(({ ipcMain, BrowserWindow }, { ownCount: count = 2, remoteLead, withDecision: decision, historyFailure, readonlyKind, allowCreate, sendFailure, timestampAnomalies, provenanceMessages, collaborationJourney, remoteDecision, failedTurn, legacyRecovery, temporaryParticipants, goalFreeCreation, stoppedModels, endable }) => {
     const now = Date.now() - 60_000
     const roster = [
       { appId: 'lead', memberName: 'Lead', sameMachine: count > 0 && !remoteLead, isLead: true },
@@ -63,7 +63,12 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
       const weekAgo = now - 7 * 86_400_000
       Object.assign(tasks[0], { checkCount: 1, startedAt: weekAgo, lastActivityAt: weekAgo })
     }
-    if (readonlyKind) Object.assign(tasks[0], { kind: readonlyKind, readonly: readonlyKind === 'im', memberAppId: 'lead' })
+    if (readonlyKind === 'im') Object.assign(tasks[0], { kind: 'im', readonly: true, memberAppId: 'lead' })
+    if (readonlyKind === 'run') {
+      const yesterday = now - 86_400_000
+      for (const task of tasks) Object.assign(task, { kind: 'run', triggerType: 'schedule', memberAppId: 'lead' })
+      Object.assign(tasks[0], { startedAt: yesterday, lastActivityAt: yesterday + 30000, completed: true, finishedAt: yesterday + 30000, subtasks: { done: 2, open: 0 } })
+    }
     if (stoppedModels) {
       const stop = (label: string, appId: string, reason: string, index: number) => ({ ...tasks[1], epochId: `stopped-${index}`, workItemId: `stopped-${index}`, label, lastActivityAt: now - index * 60_000,
         failure: { appId, activityId: `failed-${index}`, reason } })
@@ -86,7 +91,7 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
       { id: 'unrelated', epochId: 'epoch-0', actorAppId: 'remote', targetAppId: 'research', subject: 'Unrelated coordination record', body: 'This must stay out of the Lead conversation.', kind: 'message', status: 'sent', createdAt: now + 11000 },
       { id: 'other-task', epochId: 'epoch-1', actorAppId: 'remote', targetAppId: 'lead', subject: 'Release notes coordination', body: 'Only visible in the second task.', kind: 'message', status: 'sent', createdAt: now + 12000 },
       ...(remoteDecision ? [{ id: 'decision-request:remote-1', epochId: 'epoch-0', actorAppId: 'remote', targetAppId: null, subject: 'Approve the evidence?', body: 'Should Taylor approve the collected evidence before publication?', kind: 'decision', status: 'escalation', createdAt: now + 13000, refId: 'remote-1' }] : []),
-    ].map(activity => ({ ...activity, teamId: team.id, refId: 'refId' in activity ? activity.refId : null }))
+    ].map(activity => ({ ...activity, body: activity.body as string | null, teamId: team.id, refId: 'refId' in activity ? activity.refId : null }))
     if (decision === 'other-tasks') activities.splice(0, activities.length)
     // Keep both the initial handoff and the final response on the first activity page.
     if (collaborationJourney) activities.splice(1, 99)
@@ -109,6 +114,10 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
       { id: 'work-open', teamId: team.id, epochId: 'epoch-0', title: 'Compare product capabilities', status: 'in_progress', assigneeAppId: 'research', note: 'Reviewing source evidence', createdAt: now, updatedAt: now },
       { id: 'work-done', teamId: team.id, epochId: 'epoch-0', title: 'Collect product documentation', status: 'done', assigneeAppId: 'remote', note: '', createdAt: now, updatedAt: now },
     ]
+    if (readonlyKind === 'run') {
+      Object.assign(work[0], { status: 'done', note: 'Research report published' })
+      for (const activity of activities) if (activity.epochId === 'epoch-0') activity.createdAt -= 86_400_000
+    }
     if (endable === true) {
       const finished = { ...tasks[1], epochId: 'final', workItemId: 'final', label: 'Publish pricing', completed: true, finishedAt: now, subtasks: { done: 1, open: 0 } }
       tasks.push(finished)
@@ -117,13 +126,13 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
       }
       work.push({ ...work[1], id: 'publish', epochId: 'final', title: 'Publish pricing sheet' })
     }
-    if (recoveredTurn === 'reply') {
+    if (failedTurn === 'reply') {
       Object.assign(work[0], { status: 'done', updatedAt: now + 11000 })
       activities.push({ ...activities[0], id: 'lead-failed', actorAppId: 'lead', targetAppId: 'research', kind: 'reply', status: 'error', subject: 'Unknown error', createdAt: now + 14000 })
-      Object.assign(tasks[0], { subtasks: { done: 2, open: 0 }, resolvedTurnIds: ['lead-failed'], lastActivityAt: now + 16000 })
-    } else if (recoveredTurn) {
+      Object.assign(tasks[0], { subtasks: { done: 2, open: 0 }, failure: { appId: 'lead', activityId: 'lead-failed', reason: 'Unknown error' }, lastActivityAt: now + 16000 })
+    } else if (failedTurn) {
       activities.push({ ...activities[0], id: 'quota', kind: 'reply', status: 'error', subject: '429 rate limit', body: '429 rate limit', createdAt: now + 14000 })
-      if (recoveredTurn === 'model') {
+      if (failedTurn === 'model') {
         Object.assign(tasks[0], { failure: { appId: 'research', activityId: 'quota', reason: '429 rate limit' } })
         if (temporaryParticipants) {
           const quota = activities[activities.length - 1]
@@ -132,10 +141,9 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
         }
       } else {
         const report = { ...activities[0], id: 'lost-report', kind: 'message', status: 'undelivered', correlationId: 'report', createdAt: now + 14100 }
-        activities.push(report, { ...report, id: 'received', actorAppId: 'lead', targetAppId: 'research', kind: 'reply', status: 'ok', createdAt: now + 16000 })
-        activities.push({ ...activities[0], id: 'finished', kind: 'reply', status: 'ok', refId: 'turn-closing', createdAt: now + 17000 })
+        activities.push(report, { ...report, id: 'received', body: null, actorAppId: 'lead', targetAppId: 'research', kind: 'reply', status: 'ok', createdAt: now + 16000 })
         Object.assign(work[0], { createdByAppId: 'lead', status: 'done', updatedAt: now + 15000 })
-        Object.assign(tasks[0], { subtasks: { done: 2, open: 0 }, lastActivityAt: now + 15000 })
+        Object.assign(tasks[0], { subtasks: { done: 2, open: 0 }, failure: { appId: 'research', activityId: 'quota', reason: '429 rate limit' }, lastActivityAt: now + 15000 })
       }
     }
     const findings = [{ id: 'finding-1', teamId: team.id, epochId: 'epoch-0', appId: 'research', ref: 'research-notes.md', content: 'Evidence and source links', createdAt: now }]
@@ -172,20 +180,14 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
     }
     bind('team:list', () => ({ success: true, data: [{ ...team, memberCount: roster.length, hasWaitingUser: false, updatedAt: now, localMembers: roster.filter(member => member.sameMachine), roster }] }))
     bind('team:get-detail', () => ({ success: true, data: detail }))
-    if (recoveredTurn === 'model') bind('team:check-models', ({ epochId }) => {
+    const modelChecks: string[][] = (globalThis as any).modelChecks = []
+    if (failedTurn === 'model') bind('team:check-models', ({ epochId, activityIds }) => {
       if (epochId !== 'epoch-0') throw new Error('Unexpected model check')
+      modelChecks.push([...activityIds].sort())
       return new Promise(resolve => {
-        ;(globalThis as any).completeModelCheck = (success: boolean | 'partial') => {
-          if (success) {
-            const remaining = success === 'partial' ? 'remote' : temporaryParticipants ? 'temporary-remote' : null
-            const failure = remaining && { appId: remaining, activityId: remaining === 'remote' ? 'remote-quota' : 'temporary-quota', reason: '429 rate limit' }
-            const recoveredFailureIds = temporaryParticipants && success === true ? ['quota', 'remote-quota'] : ['quota']
-            Object.assign(tasks[0], { failure: failure ?? undefined, recoveredFailureIds })
-            for (const window of BrowserWindow.getAllWindows()) window.webContents.send('team:updated', { teamId: team.id, changed: ['conversations'], modelCheckEpochId: epochId })
-            if (success === 'partial') return
-          }
+        ;(globalThis as any).completeModelCheck = (success: boolean) => {
           delete (globalThis as any).completeModelCheck
-          resolve({ success })
+          resolve({ success: true, data: success })
         }
       })
     })
@@ -209,6 +211,10 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
       if (temporaryParticipants && epochId === 'epoch-0' && (appId === 'temporary' || appId === 'temporary-remote')) return { success: true, data: [
         { id: `${appId}-request`, role: 'user', content: 'Inspect this task only.', timestamp: new Date(now).toISOString(), metadata: { teamTriggerKind: 'human_message' } },
         { id: `${appId}-answer`, role: 'assistant', content: `${appId} evidence for Product research.`, timestamp: new Date(now + 100).toISOString(), metadata: { teamTriggerKind: 'human_message' } },
+      ] }
+      if (readonlyKind === 'run' && appId === 'lead') return { success: true, data: [
+        { id: `report-${epochId}`, role: 'assistant', content: epochId === 'epoch-0' ? 'Yesterday’s research report.' : 'Today’s release report.',
+          timestamp: new Date(epochId === 'epoch-0' ? now - 86_400_000 : now).toISOString(), metadata: { teamTriggerKind: 'run_start' } },
       ] }
       if (historyFailure && epochId === 'epoch-0' && appId === 'lead') { historyFailure = false; return { success: false, error: 'Fixture history unavailable' } }
       if (collaborationJourney && appId === 'research' && epochId === 'epoch-0') return { success: true, data: [
@@ -268,7 +274,7 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
       if (expectedEnd !== undefined) return { success: expectedEnd === Reflect.get(task, 'finishedAt') }
       Object.assign(task, { completed: true, finishedAt: Date.now(), endedManually: true, endedByMe: true })
       notifyTasks()
-      if (endable === 'joined') return new Promise(resolve => {
+      if (endable === 'lost-receipt') return new Promise(resolve => {
         ;(globalThis as any).loseEndReceipt = () => resolve({ success: false, error: 'Task end failed: timeout' })
       })
       return { success: true }
@@ -280,7 +286,9 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
       notifyTasks()
       return { success: true }
     })
-    bind('app:chat-send', async ({ conversationId, appId, message, teamContext }) => {
+    bind('app:chat-send', async ({ conversationId, appId, message }) => {
+      const teamContext = tasks.find(task => conversationId === `app-chat:${appId}:team:${team.id}:${task.epochId}`)
+      if (!teamContext) throw new Error('Unknown fixture team session')
       if (allowCreate) submission.sent.push({ appId, epochId: teamContext.epochId, message })
       if (collaborationJourney && appId === 'research' && teamContext.epochId === 'epoch-0' && message === 'Explain your findings to me.') {
         researchEngaged = true

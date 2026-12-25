@@ -92,7 +92,7 @@ export const acceptanceCases = declareClusterCases('federation', import.meta.url
   { nativeId: 'L2', caseId: 'offices.cluster.remote-lead', title: 'A remote member can become lead consistently' },
   { nativeId: 'M1', caseId: 'offices.cluster.task-creation', title: 'A task created by a joined node is replicated office-wide' },
   { nativeId: 'M2', caseId: 'offices.cluster.task-rename', title: 'A task rename converges across nodes', requires: ['M1'] },
-  { nativeId: 'M3', caseId: 'offices.cluster.task-end', title: 'Only the host and starter can end shared work' },
+  { nativeId: 'M3', caseId: 'offices.cluster.task-end', title: 'Shared archives preserve the actor and leave other tasks open' },
 ])
 
 function parseArgs(argv) {
@@ -1114,17 +1114,32 @@ async function categoryM(host, joiners) {
     const { officeId } = await buildOffice(host, [starter, peer], 'End')
     const path = `/api/teams/${officeId}/conversations`
     const nodes = [host, starter, peer]
-    const open = await api(starter, 'POST', path, { title: 'Shared draft' })
-    const id = open.json?.data?.epochId
-    const read = async node => (await api(node, 'GET', path)).json?.data?.find(item => item.epochId === id)
-    const shared = id && await pollUntil(async () => (await Promise.all(nodes.map(read))).every(item => item && !item.completed), { timeoutMs: 15000 })
-    if (!shared) return reporter.fail('M3', 'joined task did not replicate')
-    const denied = await api(peer, 'DELETE', `${path}/${id}`)
-    if (denied.json?.success !== false || (await read(host))?.completed !== false) return reporter.fail('M3', 'peer refusal not established')
-    const result = await api(starter, 'DELETE', `${path}/${id}`)
-    const synced = result.json?.success && await pollUntil(async () => (await Promise.all(nodes.map(read))).every((item, index) =>
-      item?.endedManually && item.completed && !!item.endedByMe === (index === 1)), { timeoutMs: 15000 })
-    reporter[synced ? 'pass' : 'fail']('M3', synced ? 'peer refused; starter credited across three nodes' : `end did not converge: ${result.status} ${result.json?.error ?? ''}`)
+    const actors = [starter, peer, host]
+    const ids = []
+    for (let i = 0; i <= actors.length; i++) {
+      const open = await api(starter, 'POST', path, { title: `Shared draft ${i}` })
+      const id = open.json?.data?.epochId
+      if (!id || ids.includes(id)) return reporter.fail('M3', 'could not create distinct tasks')
+      ids.push(id)
+    }
+    const ends = []
+    const converged = count => pollUntil(async () => {
+      const lists = await Promise.all(nodes.map(async node => (await api(node, 'GET', path)).json?.data))
+      return ids.every((id, i) => {
+        const rows = lists.map(list => list?.find(item => item.epochId === id))
+        if (i >= count) return rows.every(row => row && !row.completed && !row.finishedAt)
+        const at = ends[i] ?? rows[0]?.finishedAt
+        if (!at || !rows.every((row, j) => row?.endedManually && row.completed && row.finishedAt === at && !!row.endedByMe === (nodes[j] === actors[i]))) return false
+        ends[i] = at
+        return true
+      })
+    }, { timeoutMs: 15000 })
+    if (!await converged(0)) return reporter.fail('M3', 'joined tasks did not replicate')
+    for (const [i, actor] of actors.entries()) {
+      const result = await api(actor, 'DELETE', `${path}/${ids[i]}`)
+      if (!result.json?.success || !await converged(i + 1)) return reporter.fail('M3', `archive ${i} did not converge: ${result.json?.error ?? result.status}`)
+    }
+    reporter.pass('M3', 'three actors credited across three nodes; unrelated task stayed open')
   }
   if (!['M1', 'M2'].some(want)) return
   if (joiners.length < 1) { reporter.skip('M1', 'need >=1 joiner'); return }

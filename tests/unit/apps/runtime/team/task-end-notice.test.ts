@@ -75,7 +75,7 @@ describe('team task end notifications', () => {
     return runtime.ensureConversationEpoch(teamId, `native:${Math.random()}`, 'Plan the launch', createdBy).id
   }
 
-  function turn(epochId: string, fate: MemberTurnFate = { kind: 'ended' }, finalReply?: string, appId = 'lead', teamId = 'team', triggerKind?: TeamTriggerContext['kind']) {
+  function turn(epochId: string, fate: MemberTurnFate = { kind: 'ended' }, finalReply = 'Answer', appId = 'lead', teamId = 'team', triggerKind?: TeamTriggerContext['kind']) {
     runtime.noteMemberTurnStarted({ appId, teamId, epochId })
     runtime.noteMemberTurnEnded({ appId, teamId, epochId, fate, ...(finalReply ? { finalReply } : {}), ...(triggerKind ? { triggerKind } : {}) })
   }
@@ -99,7 +99,7 @@ describe('team task end notifications', () => {
     settle()
     expect(notify).toHaveBeenCalledTimes(1)
     expect(notify).toHaveBeenCalledWith('Launch · Plan the launch', 'Lead: The plan is ready',
-      { appId: 'lead', teamId: 'team', epochId }, 'completed')
+      { appId: 'lead', teamId: 'team', epochId }, 'reply')
   })
 
   it('keeps notices on re-registration but cancels pending and late notices on shutdown', () => {
@@ -215,20 +215,15 @@ describe('team task end notifications', () => {
       { appId: 'first', teamId: 'team', epochId }, 'failed')
   })
 
-  it.each([false, true])('retires a recovered member error without hiding an independent delivery failure (lost=%s)', lost => {
-    const epochId = task()
-    runtime.noteMemberTurnStarted({ appId: 'lead', teamId: 'team', epochId })
-    const failure = { id: 'failed-turn', teamId: 'team', epochId, kind: 'reply' as const, actorAppId: 'first', targetAppId: 'lead',
-      subject: '429 quota', body: null, refId: null, correlationId: 'attempt', status: 'error' as const, createdAt: Date.now() }
-    if (lost) store.insertActivity({ ...failure, id: 'lost', status: 'undelivered', subject: 'Not delivered', correlationId: 'unrelated' })
-    store.insertActivity(failure)
-    vi.advanceTimersByTime(10)
-    store.saveTurnSuccess('team', epochId, 'first', 'SELF', Date.now())
-    runtime.noteMemberTurnEnded({ appId: 'lead', teamId: 'team', epochId, fate: { kind: 'ended' }, finalReply: 'Ready.' })
+  it.each(['', '   '])('announces only the task with an actual reply when another goes quiet (%j)', blank => {
+    const quiet = task()
+    const answered = task()
+    turn(quiet, { kind: 'ended' }, blank)
+    turn(answered, { kind: 'ended' }, 'I cannot do that.')
     settle()
     expect(notify).toHaveBeenCalledTimes(1)
-    expect(notify.mock.calls[0][3]).toBe(lost ? 'failed' : 'completed')
-    expect(notify.mock.calls[0][1]).not.toContain('429 quota')
+    expect(notify).toHaveBeenCalledWith('Launch · Plan the launch', 'Lead: I cannot do that.',
+      { appId: 'lead', teamId: 'team', epochId: answered }, 'reply')
   })
 
   it('announces a task sealed on an error', async () => {

@@ -1,34 +1,37 @@
-import { useState } from 'react'
 import { create } from 'zustand'
 import type { TeamConversation } from '../../../../shared/apps/team-types'
 import { api } from '../../../api'
 
-// Switching between docked and narrow layouts remounts the panel during a check.
-const usePendingChecks = create<ReadonlySet<string>>(() => new Set<string>())
+interface Checks {
+  pending: ReadonlySet<string>
+  last?: { key: string; status: 'checked' | 'unavailable' }
+}
 
-export function useTaskModelCheck({ teamId, epochId }: TeamConversation) {
-  const key = JSON.stringify([teamId, epochId])
-  const checking = usePendingChecks(pending => pending.has(key))
-  const [status, setStatus] = useState<'idle' | 'checked' | 'unavailable'>('idle')
+// Layout switches remount the button. Keep only the last result, scoped to the failures it tested.
+const useChecks = create<Checks>(() => ({ pending: new Set<string>() }))
+
+export function useTaskModelCheck({ teamId, epochId }: TeamConversation, activityIds: string[]) {
+  const key = JSON.stringify([teamId, epochId, activityIds])
+  const status = useChecks(state => state.pending.has(key) ? 'checking' : state.last?.key === key ? state.last.status : 'idle')
 
   async function check() {
-    if (usePendingChecks.getState().has(key)) return
-    usePendingChecks.setState(pending => new Set(pending).add(key), true)
+    if (useChecks.getState().pending.has(key)) return
+    useChecks.setState(state => ({ pending: new Set(state.pending).add(key) }))
+    let connected = false
     try {
-      const result = await api.teamCheckModels(teamId, epochId)
+      const result = await api.teamCheckModels(teamId, epochId, activityIds)
       if (!result.success) console.warn('[TeamModel] Check unavailable', epochId)
-      setStatus(result.success ? 'checked' : 'unavailable')
+      connected = result.success && result.data === true
     } catch {
       console.warn('[TeamModel] Check request failed', epochId)
-      setStatus('unavailable')
     } finally {
-      usePendingChecks.setState(pending => {
-        const next = new Set(pending)
-        next.delete(key)
-        return next
-      }, true)
+      useChecks.setState(state => {
+        const pending = new Set(state.pending)
+        pending.delete(key)
+        return { pending, last: { key, status: connected ? 'checked' : 'unavailable' } }
+      })
     }
   }
 
-  return { status: checking ? 'checking' : status, check }
+  return { status, check }
 }

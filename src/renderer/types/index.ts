@@ -435,12 +435,11 @@ export interface ConversationMeta {
 // Pulse Types (Task Status & Quick Navigation)
 // ============================================
 
-// Derived task status for a conversation. `stalled` (stopped partway) and `waiting-others`
-// (a teammate's person owes a decision) are told only for team tasks.
-export type TaskStatus = 'generating' | 'waiting' | 'completed-unseen' | 'error' | 'stalled' | 'waiting-others' | 'idle';
+// Only team tasks can be waiting on another member's owner for a decision.
+export type TaskStatus = 'generating' | 'waiting' | 'completed-unseen' | 'error' | 'waiting-others' | 'idle';
 
 /** What a regular or digital-human conversation can be in. */
-export type ConversationTaskStatus = Exclude<TaskStatus, 'stalled' | 'waiting-others'>;
+export type ConversationTaskStatus = Exclude<TaskStatus, 'waiting-others'>;
 
 // Item in the Pulse panel
 export interface PulseItem {

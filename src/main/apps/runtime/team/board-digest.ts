@@ -23,7 +23,7 @@
  * that reach the member nowhere else.
  */
 
-import { isTurnClosingActivity, type TeamActivity } from '../../../../shared/apps/team-types'
+import type { TeamActivity } from '../../../../shared/apps/team-types'
 import type { TeamStore } from '../../team'
 
 const LOG_TAG = '[BoardDigest]'
@@ -127,7 +127,7 @@ export function createBoardDigest(deps: BoardDigestDeps): BoardDigest {
     names: Map<string, string>
   ): string[] {
     const fresh = acts.filter(
-      (a) => a.createdAt > since && a.actorAppId !== viewerAppId && !isTurnClosingActivity(a) && !deliveredToViewer(a, viewerAppId)
+      (a) => a.createdAt > since && a.actorAppId !== viewerAppId && !deliveredToViewer(a, viewerAppId)
     )
     const chatter = fresh.filter((a) => isSideChatter(a, viewerAppId))
     const direct = fresh.filter((a) => !isSideChatter(a, viewerAppId))

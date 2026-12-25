@@ -70,6 +70,7 @@ export async function trackChatInput(
     await submit({
       ...request,
       onInputRecorded: () => settle('recorded'),
+      onInputRejected: () => settle('failed'),
       onMessageAccepted: () => settle('recorded'),
       onWithdrawn: () => settle('withdrawn'),
     })
@@ -384,13 +385,16 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
         recordedMessages: requests.flatMap(item => item.inputRecorded ? [] : item.recordedMessages ?? [{
           content: item.recorded?.content ?? item.message,
           images: item.images,
-          provenance: item.recorded?.provenance,
+          // A batched reply also answers the other inputs, even if the reminder came last.
+          provenance: item.recorded?.provenance?.source === 'reminder'
+            ? { source: 'reminder' as const } : item.recorded?.provenance,
           references: item.references,
           teamOrigin: item.teamContext && { kind: item.teamContext.kind, correlationId: item.teamContext.correlationId, author: item.teamInputAuthor },
         }]),
         inputRecorded: undefined,
         recordedInputIds: requests.flatMap(item => item.recordedInputIds ?? []),
         onInputRecorded: recordedCallbacks ? correlationId => recordedCallbacks.get(correlationId)?.(correlationId) : undefined,
+        onInputRejected: () => notify(item => item.onInputRejected?.()),
         onMessageAccepted: () => notify(item => item.onMessageAccepted?.()),
         onProgress: event => notify(item => item.onProgress?.(event)),
         onWorkProgress: requests.find(item => item.onWorkProgress)?.onWorkProgress,

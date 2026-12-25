@@ -213,8 +213,7 @@ export function createLocationAwareBlackboard(deps: LocationAwareBlackboardDeps)
       attempts: attempt,
       timer,
       rollback,
-      notifyDiscarded: deps.onWriteDiscarded && write.payload.kind !== 'turn_recovered'
-        ? () => deps.onWriteDiscarded!(teamId) : undefined,
+      notifyDiscarded: deps.onWriteDiscarded ? () => deps.onWriteDiscarded!(teamId) : undefined,
       resend: () => {
         const nextHost = hostOf(teamId)
         if (nextHost) emitShadowWrite(teamId, nextHost, write, rollback, attempt + 1)
@@ -371,9 +370,7 @@ export function createLocationAwareBlackboard(deps: LocationAwareBlackboardDeps)
       status: input.status ?? null,
       createdAt: Date.now(),
     }
-    // Only the authority's echo confirms recovery. The local success already covers the alert.
-    const recovery = activity.kind === 'turn_recovered'
-    if (!recovery) store.insertActivity(activity) // optimistic local apply
+    store.insertActivity(activity) // optimistic local apply
     emitShadowWrite(
       input.teamId,
       host,
@@ -383,7 +380,7 @@ export function createLocationAwareBlackboard(deps: LocationAwareBlackboardDeps)
         payload: activity as unknown as Record<string, unknown>,
         fid: randomUUID(),
       },
-      () => { if (!recovery) store.deleteActivity(activity.id) }
+      () => store.deleteActivity(activity.id)
     )
     return { activityId: activity.id }
   }

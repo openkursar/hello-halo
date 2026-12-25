@@ -277,6 +277,11 @@ export class SchedulerStore {
       conditions.push('kind = @kind')
       params.kind = filter.kind
     }
+    if (filter?.names) {
+      if (!filter.names.length) return []
+      conditions.push('name IN (SELECT value FROM json_each(@names))')
+      params.names = JSON.stringify(filter.names)
+    }
     if (filter?.status) {
       conditions.push('status = @status')
       params.status = filter.status
@@ -301,6 +306,17 @@ export class SchedulerStore {
     }
 
     return jobs
+  }
+
+  countScheduledJobs(kind: string, names: readonly string[], field: string) {
+    if (!names.length) return []
+    return this.db.prepare(`
+      SELECT name, json_extract(metadata_json, @path) AS value, count(*) AS count
+      FROM scheduler_jobs
+      WHERE kind = @kind AND name IN (SELECT value FROM json_each(@names))
+        AND enabled = 1 AND next_run_at_ms > 0 AND json_type(metadata_json, @path) = 'text'
+      GROUP BY name, value
+    `).all({ kind, names: JSON.stringify(names), path: `$.${field}` }) as Array<{ name: string; value: string; count: number }>
   }
 
   /**

@@ -3,7 +3,6 @@ import type { TeamConversation, TeamDetail } from '../../../../shared/apps/team-
 import { useTranslation } from '../../../i18n'
 import { useTeamArtifacts, type OpenOutput } from '../TeamArtifacts'
 import { useTaskReports } from './useTaskReports'
-import { conversationSubtasks } from './delegations'
 import { reportGaps, taskParticipants } from './model'
 import type { TaskBoardState } from './useTaskBoard'
 
@@ -18,7 +17,7 @@ export function useTaskActivity(detail: TeamDetail, task: TeamConversation, boar
   const { board } = boardState
   const [reload, setReload] = useState(0)
   const reports = useTaskReports(detail.team.id, task.epochId, readReports ? detail.roster : NO_MEMBERS, reload)
-  const tasks = useMemo(() => conversationSubtasks(detail, task.epochId, board?.tasks, boardState.activities), [board?.tasks, boardState.activities, detail, task.epochId])
+  const tasks = useMemo(() => board?.tasks ?? detail.tasks.filter(row => row.epochId === task.epochId), [board?.tasks, detail.tasks, task.epochId])
   const findings = useMemo(() => board?.findings ?? detail.findings.filter(row => row.epochId === task.epochId), [board?.findings, detail.findings, task.epochId])
   const activities = useMemo(() => {
     const byId = new Map(tasks.map(row => [row.id, row]))

@@ -148,6 +148,13 @@ describe('injectIntoAppChat', () => {
     expect(writeTrigger).toHaveBeenCalledWith('also this', undefined, undefined, { source: 'injection' }, undefined)
   })
 
+  it('records a reminder joining a question as live, not as the cause of its answer', () => {
+    liveTurn(CONVO, vi.fn())
+    const recorded = { content: 'notice', provenance: { source: 'reminder' as const, metadata: { inputMode: 'turn' as const } } }
+    expect(injectIntoAppChatBatch(CONVO, [{ text: 'notice', recorded }], () => {})).toBe(true)
+    expect(writeTrigger).toHaveBeenCalledWith('notice', undefined, undefined, { source: 'reminder', metadata: { inputMode: 'live' } }, undefined)
+  })
+
   it('records the message only after the engine has taken it', () => {
     // The record is of what HAPPENED, and until the send returns nothing has.
     // Written first, a send that then threw left a transcript line for a

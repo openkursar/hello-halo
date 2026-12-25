@@ -133,7 +133,7 @@ export function deliverReminder(reminder: ConversationReminder, dueAt: number): 
     const { request, beforeSend } = current(sanitizeRuntimeTags(renderReminderTurn(reminder, dueAt, Date.now(), missed)))
     return {
       ...request,
-      recorded: { content: request.message, provenance: { source: 'reminder' } },
+      recorded: { content: request.message, provenance: { source: 'reminder', metadata: { inputMode: 'turn' } } },
       coalescingKey: `reminder:${reminder.id}`,
       refreshBeforeDelivery: refresh,
       onMessageAccepted: () => { settle(); beforeSend?.() },

@@ -68,10 +68,15 @@ describe('setting a reminder', () => {
     for (const conversationId of [MAIN, GROUP, GROUP, other]) {
       reminders.set({ appId: conversationId === other ? 'app-2' : APP, conversationId, message: 'Private', when: { afterMinutes: 60 } })
     }
-    const query = vi.spyOn(scheduler, 'listJobs')
+    reminders.set({ appId: 'offscreen', conversationId: 'hidden', message: 'Not requested', when: { afterMinutes: 60 } })
+    const query = vi.spyOn(scheduler, 'countScheduledJobs')
+    const bodies = vi.spyOn(scheduler, 'listJobs')
     expect(reminders.counts(['app-2', APP, 'none'])).toEqual([{ [other]: 1 }, { [MAIN]: 1, [GROUP]: 2 }, {}])
     expect(query).toHaveBeenCalledTimes(1)
-    expect(query).toHaveBeenCalledWith({ kind: REMINDER_JOB_KIND })
+    expect(query.mock.results[0].value).toHaveLength(3)
+    expect(bodies).not.toHaveBeenCalled()
+    expect(reminders.listForApp(APP)).toHaveLength(3)
+    expect(bodies.mock.results[0].value).toHaveLength(3)
   })
 
   it('keeps it on the scheduler, due when asked, and lists it for its conversation only', () => {

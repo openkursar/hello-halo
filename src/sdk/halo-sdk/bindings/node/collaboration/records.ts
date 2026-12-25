@@ -44,7 +44,6 @@ export type TeamActivityKind =
   | 'check_set'
   | 'check_stop'
   | 'run_end'
-  | 'turn_recovered'
   | 'decision'
 
 /**

@@ -109,8 +109,8 @@ export function isBuiltInTool(tool: Pick<CliToolView, 'hasPreset' | 'adminManage
 
 /** Where a tool came from, in the words the skill and MCP cards use. */
 export function toolSourceLabel(t: Translate, tool: CliToolView): string {
+  if (isBuiltInTool(tool)) return t('Built-in')
   const version = tool.versions.find(v => v.current) ?? tool.versions[0]
-  if (isBuiltInTool(tool) && version?.source !== 'user-import') return t('Built-in')
   return version ? sourceLabel(t, version.source) : t('Built-in')
 }
 

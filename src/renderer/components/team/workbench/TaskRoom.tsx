@@ -234,6 +234,13 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
       readonlyAction={returnToMain ? <button type="button" onClick={returnToMain} className="inline-flex min-h-8 items-center gap-1 rounded-md px-1.5 text-xs text-primary hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><ArrowLeft size={13} aria-hidden="true" />{t('Back to main chat')}</button>
         : viewOnly ? viewOnly.action : talkTo && <button type="button" onClick={() => onSelectMember(talkTo)} className="inline-flex min-h-8 items-center gap-1 rounded-md px-1.5 text-xs text-primary hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">{t('Talk to {{name}}', { name: talkTo.memberName })}<ArrowRight size={13} aria-hidden="true" /></button>}
       draftKey={`${detail.team.id}:${task?.workItemId ?? epochId ?? 'draft'}:${appId}`}
+      createdDraft={epochId ? undefined : id => {
+        const state = useTeamStore.getState()
+        const rows = state.views[detail.team.id]?.conversations ?? (state.currentTeamId === detail.team.id ? state.conversations : [])
+        const workId = rows.find(row => row.epochId === id)?.workItemId ?? id
+        const key = `${detail.team.id}:${workId}:${appId}`
+        return { key, referenceKey: homepageConversation ? buildTeamSessionKey(appId, detail.team.id, id) : key }
+      }}
       ensureEpochId={epochId ? undefined : ensureEpoch} toolbarSlot={homepageConversation ? undefined : picker} composerAdjacentSlot={homepageConversation ? picker : undefined}
       topSlot={viewOnly?.header} senderName={homepageConversation ? member.memberName : undefined}
       remoteInputs={remoteInputs}

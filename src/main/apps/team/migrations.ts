@@ -620,55 +620,22 @@ export const migrations: Migration[] = [
   },
   {
     version: 32,
-    description: 'Retain member success independently of replicated failure receipts',
+    description: 'Reserve the version used by preview builds for member receipts',
+    up() {}
+  },
+  {
+    version: 33,
+    description: 'Retire preview receipt triggers and index unfinished task candidates',
     up(db) {
+      // Leave existing records intact. Fresh databases never create the preview tables.
       db.exec(`
-        CREATE TABLE team_member_last_success (
-          team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-          epoch_id TEXT NOT NULL REFERENCES team_epochs(id) ON DELETE CASCADE,
-          app_id TEXT NOT NULL,
-          owner_node_id TEXT NOT NULL,
-          last_success_at INTEGER NOT NULL,
-          last_success_turn_id TEXT,
-          revision INTEGER NOT NULL DEFAULT 1,
-          pending_failure_id TEXT,
-          PRIMARY KEY (team_id, epoch_id, app_id)
-        ) WITHOUT ROWID;
-        CREATE INDEX idx_team_pending_recovery ON team_member_last_success(team_id, epoch_id, app_id)
-          WHERE pending_failure_id IS NOT NULL;
-        CREATE TABLE team_turn_failure_origin (
-          epoch_id TEXT NOT NULL REFERENCES team_epochs(id) ON DELETE CASCADE,
-          app_id TEXT NOT NULL,
-          correlation_id TEXT NOT NULL,
-          failed_at INTEGER NOT NULL,
-          PRIMARY KEY (epoch_id, app_id, correlation_id)
-        ) WITHOUT ROWID;
-        CREATE VIEW team_turn_failures AS
-          SELECT a.rowid AS rid, a.id, a.team_id, a.epoch_id, a.actor_app_id, a.created_at,
-            CASE WHEN o.failed_at IS NOT NULL THEN o.failed_at
-              WHEN NOT EXISTS (SELECT 1 FROM teams WHERE id = a.team_id AND host_node_id IS NOT NULL)
-                AND NOT EXISTS (SELECT 1 FROM team_members WHERE team_id = a.team_id AND app_id IN (a.actor_app_id, a.target_app_id) AND owner_node_id <> 'SELF')
-              THEN a.created_at END AS owner_failed_at
-          FROM team_activity a
-          LEFT JOIN team_turn_failure_origin o ON o.epoch_id = a.epoch_id AND o.app_id = a.actor_app_id AND o.correlation_id = a.correlation_id
-          WHERE a.kind = 'reply' AND a.status IN ('undelivered', 'error', 'timeout') AND a.status <> 'undelivered';
-        CREATE TRIGGER team_late_failure AFTER INSERT ON team_activity
-        WHEN NEW.kind = 'reply' AND NEW.status IN ('error', 'timeout') AND NEW.created_at > 0
-        BEGIN
-          UPDATE team_member_last_success SET pending_failure_id = NEW.id
-          WHERE team_id = NEW.team_id AND epoch_id = NEW.epoch_id AND app_id = NEW.actor_app_id
-            AND owner_node_id = 'SELF' AND last_success_at > (SELECT owner_failed_at FROM team_turn_failures
-              WHERE team_id = NEW.team_id AND epoch_id = NEW.epoch_id AND rid = NEW.rowid)
-            AND NOT EXISTS (SELECT 1 FROM team_activity WHERE id = pending_failure_id AND created_at > NEW.created_at)
-            AND NOT EXISTS (SELECT 1 FROM team_activity WHERE id = 'turn-recovered:' || NEW.id);
-        END;
-        CREATE TRIGGER team_confirm_recovery AFTER INSERT ON team_activity
-        WHEN NEW.kind = 'turn_recovered' AND NEW.status = 'ok' AND NEW.id = 'turn-recovered:' || NEW.ref_id
-        BEGIN
-          UPDATE team_member_last_success SET pending_failure_id = NULL
-          WHERE team_id = NEW.team_id AND epoch_id = NEW.epoch_id AND app_id = NEW.actor_app_id
-            AND pending_failure_id = NEW.ref_id;
-        END;
+        DROP TRIGGER IF EXISTS team_late_failure;
+        DROP TRIGGER IF EXISTS team_confirm_recovery;
+        DROP VIEW IF EXISTS team_turn_failures;
+        DROP INDEX IF EXISTS idx_team_pending_recovery;
+        CREATE INDEX idx_epochs_unfinished ON team_epochs(team_id, id)
+          WHERE task_status IS NOT 'completed' AND end_reason IS NOT 'completed'
+            AND end_reason IS NOT 'ended' AND end_reason IS NOT 'cleared';
       `)
     }
   }

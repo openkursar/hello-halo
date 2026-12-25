@@ -60,6 +60,8 @@ import type { ChatState } from '../../../../src/renderer/stores/chat/internal'
 import { selectActiveConversation, selectActiveConversationId } from '../../../../src/renderer/stores/chat/active'
 import { conversationKind, digitalHumanAppId } from '../../../../src/renderer/stores/chat/backend'
 import { messageRowKey } from '../../../../src/renderer/utils/message-row-key'
+import { withoutLiveInputs } from '../../../../src/renderer/utils/live-inputs'
+import { nextTranscriptRows } from '../../../../src/renderer/components/chat/transcript/transcript-rows'
 import type { Conversation, Message } from '../../../../src/renderer/types'
 import type { TranscriptPage } from '../../../../src/shared/types/transcript'
 
@@ -412,6 +414,23 @@ describe('a digital-human turn', () => {
     expect(first.generating).toBe(true)
     expect(first.last?.content).toBe('build it')
     expect(apiMock.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it.each([2, 3, 4])('keeps a %i MiB remote addition visible when it leaves the queue before any answer', async mib => {
+    const store = await opened()
+    await store.getState().sendMessage('question')
+    const attached = [{ ...images[0], data: 'A'.repeat(4 * Math.ceil(mib * 1024 * 1024 / 3)) }]
+    await store.getState().injectMessage(DH, 'extra', undefined, attached)
+    expect(store.getState().sessions.get(DH)!.queuedMessages).toHaveLength(1)
+    const addition = m('pending-live-image', 'user', 'extra', { source: 'injection', images: attached })
+    store.getState().handleAgentInputArrived({ spaceId: SPACE, conversationId: DH, messages: [addition], live: true })
+    const state = store.getState()
+    const { queuedMessages, liveInputs = [] } = state.sessions.get(DH)!
+    expect(queuedMessages).toHaveLength(0)
+    const rows = nextTranscriptRows(null, withoutLiveInputs(state.conversationCache.get(DH)!.messages, liveInputs), true)
+    const visible = [...rows.messages, ...liveInputs.map(input => input.message)].filter(item => item.id === addition.id)
+    expect(visible).toHaveLength(1)
+    expect(visible[0].images).toBe(attached)
   })
 
   it('marks what a Stop voided — an addition shown live and a send still held — without moving either', async () => {

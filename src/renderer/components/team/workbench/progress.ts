@@ -1,7 +1,7 @@
 import { openMemberFailures, type FailureCause } from '../../../../shared/apps/team-failures'
 import type { BlackboardTask, RosterMember, TaskStatus, TeamActivity } from '../../../../shared/apps/team-types'
 
-export type MemberProgressState = 'waiting' | 'failed' | 'working' | 'done' | 'idle'
+export type MemberProgressState = 'waiting' | 'failed' | 'working' | 'idle'
 
 export interface MemberProgress {
   appId: string
@@ -26,13 +26,12 @@ export interface TaskProgress {
   /** Board tasks by status, in the order the bar draws them. */
   counts: Record<TaskStatus, number>
   total: number
-  /** Ended as done, or every subtask settled with nobody still at work or waiting. */
+  /** The conversation itself was explicitly closed. */
   finished: boolean
   endedManually?: boolean
 }
 
 export interface TaskProgressInput {
-  joined?: boolean
   epochId: string
   roster: readonly RosterMember[]
   leadAppId: string | null
@@ -46,23 +45,18 @@ export interface TaskProgressInput {
   /** Closed, or ended as done. */
   completed: boolean
   endedManually?: boolean
-  resolvedTurnIds?: readonly string[]
-  recoveredFailureIds?: readonly string[]
 }
 
 export type ProgressSummary =
   | { kind: 'waiting' | 'failed' | 'decision' | 'working'; count: number }
   | { kind: 'done' | 'ended' | 'idle' }
 
-const RANK: Record<MemberProgressState, number> = { waiting: 0, failed: 0, working: 1, done: 2, idle: 2 }
+const RANK: Record<MemberProgressState, number> = { waiting: 0, failed: 0, working: 1, idle: 2 }
 
 /** Who on the team is doing what in one conversation, as the conversation bar tells it. */
 export function taskProgress(input: TaskProgressInput): TaskProgress {
   const busy = new Set(input.roster.filter(member => member.busy?.some(row => row.epochId === input.epochId)).map(member => member.appId))
-  const retired = input.resolvedTurnIds || input.recoveredFailureIds
-    ? new Set([...(input.resolvedTurnIds ?? []), ...(input.recoveredFailureIds ?? [])]) : undefined
-  const clocks = input.joined ? 'joined' : new Set(input.roster.filter(member => member.sameMachine === false).map(member => member.appId))
-  const failures = input.completed ? undefined : openMemberFailures(input.activities, busy, retired, clocks)
+  const failures = input.completed ? undefined : openMemberFailures(input.activities, busy)
   const waiting = new Set(input.waitingAppIds)
   const members = input.roster
     .filter(member => input.participants.has(member.appId) || member.appId === input.leadAppId)
@@ -76,18 +70,15 @@ export function taskProgress(input: TaskProgressInput): TaskProgress {
       if (busy.has(member.appId)) return { appId: member.appId, state: 'working', taskTitle: assigned.find(row => row.status === 'in_progress')?.title }
       const open = assigned.find(row => row.status === 'pending' || row.status === 'in_progress' || row.status === 'blocked')
       if (open) return { appId: member.appId, state: 'idle', taskTitle: open.title }
-      if (assigned.length || input.completed) return { appId: member.appId, state: 'done', taskTitle: assigned[0]?.title }
       return { appId: member.appId, state: 'idle' }
     })
   const counts: Record<TaskStatus, number> = { done: 0, in_progress: 0, blocked: 0, pending: 0, rejected: 0 }
   for (const row of input.tasks) counts[row.status]++
-  const settled = !input.recoveredFailureIds?.length && counts.done > 0 && counts.done + counts.rejected === input.tasks.length
-    && members.every(row => row.state === 'done' || row.state === 'idle')
   return {
     members: members.map((row, index) => ({ row, index })).sort((a, b) => RANK[a.row.state] - RANK[b.row.state] || a.index - b.index).map(({ row }) => row),
     counts,
     total: input.tasks.length,
-    finished: !input.decisions.length && (input.completed || settled),
+    finished: input.completed && !input.decisions.length && !waiting.size,
     endedManually: input.endedManually,
   }
 }

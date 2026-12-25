@@ -442,7 +442,6 @@ export interface SerializedHistoryMessage {
   /** Display attribution recorded by the transcript owner for a human input. */
   teamInputAuthor?: import('../../../../shared/types/transcript').TeamInputAuthor
   teamTurnTimeoutMs?: number
-  teamTurnSucceededAt?: number
   teamTurnNotice?: import('../../../../shared/apps/team-turn-timeout').SerializedTeamTimeoutNotice
 }
 
@@ -546,25 +545,6 @@ export type ModelCheckFrame = {
   fid: Fid
 } & ({ kind: 'model-check' } | { kind: 'model-result'; reFid: Fid; ok: boolean })
 
-interface TaskEndFrame {
-  officeId: string
-  fromNode: NodeId
-  epochId: string
-  fid: Fid
-}
-
-// Older hosts must never interpret a check as a fresh end request.
-export type TaskEndRequest = TaskEndFrame & (
-  | { kind: 'task-end-request' }
-  | { kind: 'task-end-check'; expectedEnd: number }
-)
-
-export interface TaskEndResponse extends TaskEndFrame {
-  kind: 'task-end-response'
-  reFid: Fid
-  ok: boolean
-}
-
 /** The union of all M2-added frames (folded into FederationMessage in ./types). */
 export type M2Frame =
   | AuthorityClaimFrame
@@ -585,8 +565,6 @@ export type M2Frame =
   | StopTurnRequestFrame
   | StopTurnResponseFrame
   | ModelCheckFrame
-  | TaskEndRequest
-  | TaskEndResponse
   | StreamSubscribeFrame
 
 /** Frame kinds the M2 dispatch layer owns (everything outside the M1 set). */
@@ -610,9 +588,6 @@ export const M2_FRAME_KINDS: ReadonlySet<string> = new Set<M2Frame['kind']>([
   'stop-turn-response',
   'model-check',
   'model-result',
-  'task-end-request',
-  'task-end-check',
-  'task-end-response',
   'stream-subscribe',
   'stream-unsubscribe',
 ])

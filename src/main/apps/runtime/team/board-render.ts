@@ -1,7 +1,7 @@
 /** Model-facing board: compact tables preserve content and usable addresses. */
 
 import { describeSchedule } from './checks'
-import { isTurnClosingActivity, TEAM_LEAD_ADDRESS, teamMemberAddress } from '../../../../shared/apps/team-types'
+import { TEAM_LEAD_ADDRESS, teamMemberAddress } from '../../../../shared/apps/team-types'
 import type {
   BlackboardFinding,
   BlackboardSnapshot,
@@ -199,9 +199,7 @@ export function renderActivityTable(
 ): string {
   return table(
     ['when', 'actor', 'act', 'target', 'subject', 'status'],
-    activities.map((a) => isTurnClosingActivity(a) ? [
-      formatWhen(a.createdAt), nameOf(a.actorAppId), 'turn ended', '', '', '',
-    ] : [
+    activities.map((a) => [
       formatWhen(a.createdAt),
       nameOf(a.actorAppId),
       a.kind,

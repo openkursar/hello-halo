@@ -22,21 +22,19 @@ const ORDER: SubtaskGroupId[] = ['waiting', 'failed', 'working', 'pending', 'don
 /**
  * The board's tasks grouped by what they need: an in-progress task takes its
  * assignee's state (a decision for me, a failure); a blocked task cannot go on.
- * `inOrder` keeps every group in the order the work was handed out, for work that
- * passed from one member to the next.
  */
-export function subtaskBoard(tasks: readonly BlackboardTask[], members: readonly MemberProgress[], inOrder = false): SubtaskBoard {
+export function subtaskBoard(tasks: readonly BlackboardTask[], members: readonly MemberProgress[]): SubtaskBoard {
   const stateOf = new Map(members.map(member => [member.appId, member]))
   const buckets: Record<SubtaskGroupId, BlackboardTask[]> = { waiting: [], failed: [], working: [], pending: [], done: [] }
   for (const task of tasks) buckets[groupOf(task, task.assigneeAppId ? stateOf.get(task.assigneeAppId) : undefined)].push(task)
-  const newest = inOrder ? (a: BlackboardTask, b: BlackboardTask) => a.createdAt - b.createdAt : (a: BlackboardTask, b: BlackboardTask) => b.updatedAt - a.updatedAt
+  const newest = (a: BlackboardTask, b: BlackboardTask) => b.updatedAt - a.updatedAt
   buckets.waiting.sort(newest)
   buckets.failed.sort(newest)
   buckets.working.sort(newest)
   buckets.done.sort(newest)
   buckets.pending.sort((a, b) => a.createdAt - b.createdAt)
   const cells: SubtaskCell[] = [
-    ...(inOrder ? buckets.done : [...buckets.done].reverse()).map(task => (task.status === 'rejected' ? 'rejected' : 'done') as SubtaskCell),
+    ...[...buckets.done].reverse().map(task => (task.status === 'rejected' ? 'rejected' : 'done') as SubtaskCell),
     ...(['waiting', 'failed', 'working', 'pending'] as const).flatMap(id => buckets[id].map(() => id)),
   ]
   return { groups: ORDER.filter(id => buckets[id].length).map(id => ({ id, tasks: buckets[id] })), cells }

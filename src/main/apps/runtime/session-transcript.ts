@@ -256,7 +256,6 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
   const marksWithoutRecord = options.seed ? new Map<string, number>() : null
   /** The latest reply of the native turn being read; a `reply_ending` line marks it. */
   let turnReply: TranscriptMessage | undefined
-  let replyIndex = -1
 
   const streamBlocks = new Map<number, {
     type: 'text' | 'thinking' | 'tool_use'
@@ -307,7 +306,6 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
     touch(record)
     messages.push(record)
     turnReply = record
-    replyIndex = messages.length - 1
     if (content) lastFlushedAnswer = content
     releaseLive(record.id)
 
@@ -422,7 +420,6 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
         if (timeoutMs) reply = { ...reply, error: TEAM_TURN_TIMEOUT_ERROR, metadata: { ...reply.metadata, teamTurnTimeoutMs: timeoutMs } }
         else if (ending) reply = { ...reply, metadata: { ...reply.metadata, ending } }
         if (reply !== before) {
-          if (reply.metadata?.teamTurnSucceededAt) delete reply.metadata.teamTurnSucceededAt
           // The words it replaced joined its steps as a new one.
           for (const thought of reply.thoughts ?? []) if (!before.thoughts?.includes(thought)) touch(thought)
           touch(reply)
@@ -806,15 +803,6 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
       }
       noteTurnStart(index)
       flush()
-      if (teamMetadata && turnReply && !turnReply.error && replyIndex >= nativeTurnStart && !turnReply.metadata?.ending
-        && event.parent_tool_use_id == null && event.is_error !== true && (event.subtype === 'success' || (!event.subtype && event.is_error === false))
-        && !isStopAcknowledgement(event) && event._ts) {
-        const at = Date.parse(event._ts)
-        if (Number.isFinite(at)) {
-          turnReply.metadata = { ...turnReply.metadata, teamTurnSucceededAt: at }
-          touch(turnReply)
-        }
-      }
       closeNativeTurn()
       streamBlocks.clear()
       toolUseMap.clear()

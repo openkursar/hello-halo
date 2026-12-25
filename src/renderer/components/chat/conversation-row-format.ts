@@ -24,7 +24,6 @@ export function taskStatusLabel(status: TaskStatus, t: (s: string) => string): s
     case 'waiting': return t('Needs you')
     case 'completed-unseen': return t('Done')
     case 'error': return t('Failed')
-    case 'stalled': return t('Stopped partway')
     case 'waiting-others': return t('Waiting for someone')
     default: return undefined
   }
@@ -73,7 +72,7 @@ export function teamTaskElsewhere(task: NativeTeamTask, t: (s: string, opts?: Re
 
 /** The dot each unsettled team task state is drawn with, the same one its homepage row shows. */
 const TEAM_STATE_DOT: Partial<Record<TeamTaskStateKey, TaskStatus>> = {
-  error: 'error', waiting_user: 'waiting', stalled: 'stalled', waiting_member: 'waiting-others', running: 'generating',
+  error: 'error', waiting_user: 'waiting', waiting_member: 'waiting-others', running: 'generating',
 }
 
 /**

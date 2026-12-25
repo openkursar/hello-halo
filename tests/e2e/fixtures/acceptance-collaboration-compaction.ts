@@ -51,6 +51,15 @@ export function createCollaborationCompactionScript(trigger: 'manual' | 'auto') 
     }
     return fail(`Missing ${name}`)
   }
+  function recoveryCallId(request: ModelRequest, action: string) {
+    const base = `recover-${recovery}-${action}`
+    // Live input can prevent dispatch even when the provider sees no error flag.
+    const notExecuted = (id: string) => request.toolResults.some(result => result.id === id && result.text === 'The stale call was not executed.')
+    if (!notExecuted(base)) return base
+    const replacement = `${base}-after-input`
+    if (notExecuted(replacement)) throw new Error(`Recovery call was not dispatched twice: ${action}`)
+    return replacement
+  }
   function reply(request: ModelRequest): ModelReply {
     try {
       if (request.lastUserText.startsWith('Prepare a compact handover for another assistant continuing the same task.') || request.lastUserText.includes('<conversation_to_summarize')) {
@@ -88,14 +97,21 @@ export function createCollaborationCompactionScript(trigger: 'manual' | 'auto') 
         if (members.length !== 2) return fail('Recovery reminder omitted a collaborator')
         if (!reminder.lines.some(line => line.startsWith('Unfinished tasks (')) || !reminder.lines.some(line => line.startsWith('Recent findings') && line.includes(compactionFinding))) return fail('Recovery reminder omitted task or finding references')
         for (const [index, name] of members.entries()) {
-          const readId = `recover-${recovery}-read-${index}`
+          const readId = recoveryCallId(request, `read-${index}`)
           const read = request.toolResults.find(result => result.id === readId)
           if (!read) return call(request, 'team_read_member', { member: name }, readId)
           if (read.error) return fail(`Original member read refused: ${read.text}`)
-          const sendId = `recover-${recovery}-send-${index}`
+          const sendId = recoveryCallId(request, `send-${index}`)
           const send = request.toolResults.find(result => result.id === sendId)
           if (!send) return call(request, 'team_send', { to: name, message: 'COMPACTION_FOLLOWUP: Report the reference in your original private assignment.' }, sendId)
           if (send.error) return fail(`Original member send refused: ${send.text}`)
+          // The first member's reply and turn-end notice can each interrupt the next read.
+          if (index === 0) {
+            const receipt = request.text.lastIndexOf(send.text)
+            if (receipt < 0 || !request.text.slice(receipt + send.text.length).includes('[System] Collaboration turn-end report.')) {
+              return { text: 'Waiting for the first member turn to end.' }
+            }
+          }
         }
         return { text: references.every((ref, index) => request.text.includes(`COMPACTION_REPORT_${index}: ${ref}`)) ? compactionDone : 'Waiting for both original collaborators to report.' }
       }
@@ -117,7 +133,9 @@ export function createCollaborationCompactionScript(trigger: 'manual' | 'auto') 
       const finding = request.toolResults.find(result => result.id === 'compact-finding')
       if (!finding) return call(request, 'team_post_finding', { content: 'Both retained collaborators own independent evidence.', ref: compactionFinding }, 'compact-finding')
       if (finding.error) return fail(finding.text)
-      return { text: compactionReady }
+      // A member session can still appear idle before its first turn starts.
+      const ready = references.every((_, index) => request.text.includes(`COMPACTION_MEMBER_READY_${index}`))
+      return { text: ready ? compactionReady : 'Waiting for both collaborators to confirm their assignments.' }
     } catch (error) { return fail(String(error)) }
   }
   return { reply, errors, created, recovered, sourceRequests, memberRequests,

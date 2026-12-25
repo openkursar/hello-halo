@@ -17,7 +17,7 @@ vi.mock('../../../src/renderer/components/chat/CollapsedThoughtProcess', () => (
   CollapsedThoughtProcess: () => createElement('div', { 'data-process': 'inline' }, 'Thought process'),
   LazyCollapsedThoughtProcess: () => createElement('div', { 'data-process': 'lazy' }, 'Thought process'),
 }))
-vi.mock('../../../src/renderer/components/apps/ConversationReminders', () => ({ ReminderRunLine: () => 'Compact reminder' }))
+vi.mock('../../../src/renderer/components/chat/StandingWork', () => ({ StandingRunLine: () => 'Compact reminder' }))
 vi.mock('../../../src/renderer/components/chat/ArrivalCard', () => ({ TrailingArrivals: () => null }))
 vi.mock('../../../src/renderer/components/chat/transcript', () => ({ mergeArrivalThoughts: () => [], toArrivalThought: () => null }))
 vi.mock('../../../src/renderer/components/chat/cross-conversation', () => ({

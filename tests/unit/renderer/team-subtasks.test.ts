@@ -49,13 +49,13 @@ describe('subtask board', () => {
     expect(board.groups.find(group => group.id === 'pending')?.tasks.map(task => task.id)).toEqual(['first', 'next'])
   })
 
-  it('keeps work passed from member to member in the order it was handed out', () => {
+  it('lists the latest explicit completion first without changing progress cell order', () => {
     const board = subtaskBoard([
       row('research', 'done', { createdAt: 1, updatedAt: 3 }),
       row('write', 'done', { createdAt: 2, updatedAt: 5 }),
       row('review', 'in_progress', { createdAt: 4, updatedAt: 4 }),
-    ], [], true)
-    expect(board.groups.map(group => [group.id, group.tasks.map(task => task.id)])).toEqual([['working', ['review']], ['done', ['research', 'write']]])
+    ], [])
+    expect(board.groups.map(group => [group.id, group.tasks.map(task => task.id)])).toEqual([['working', ['review']], ['done', ['write', 'research']]])
     expect(board.cells).toEqual(['done', 'done', 'working'])
   })
 

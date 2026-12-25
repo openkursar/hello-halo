@@ -1,4 +1,4 @@
-import { Fragment, memo, type ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { CheckCircle2, ChevronDown, ChevronRight, MinusCircle } from 'lucide-react'
 import { TaskCheckPreview } from '../EpochChecksChip'
 import type { TFunction } from 'i18next'
@@ -17,7 +17,6 @@ const STATE_DOT: Partial<Record<TaskStateKey, string>> = {
   running: 'bg-primary',
   waiting_user: 'bg-halo-warning',
   waiting_member: 'border-[1.5px] border-halo-warning',
-  stalled: 'bg-halo-warning',
   error: 'bg-halo-error',
   idle: 'bg-border',
 }
@@ -26,16 +25,9 @@ export function stateLabel(key: TaskStateKey, t: TFunction): string {
   if (key === 'waiting_user') return t('Waiting for you')
   if (key === 'waiting_member') return t('Waiting for someone')
   if (key === 'error') return t('Errored')
-  if (key === 'stalled') return t('Stopped partway')
   if (key === 'done') return t('Completed')
   if (key === 'idle') return t('Idle')
   return t('In progress')
-}
-
-/** Why stopped work stopped: the steps left and that nobody carries them on. */
-export function stalledText(task: Pick<TeamConversation, 'subtasks'>, t: TFunction): string {
-  const open = task.subtasks?.open ?? 0
-  return open ? t('{{count}} subtasks left, no one is carrying them on', { count: open }) : t('No one is carrying it on')
 }
 
 export function factText(key: TaskStateKey, fact: TaskFact, roster: readonly RosterMember[], t: TFunction): string {
@@ -62,7 +54,6 @@ export function factText(key: TaskStateKey, fact: TaskFact, roster: readonly Ros
   // A summary or question is the member's own Markdown; a one-line row shows what it reads as, not its marks.
   if (fact.kind === 'summary') return plainLine(fact.text)
   if (fact.kind === 'ended') return endedText(fact.by, fact.byMe, t)
-  if (fact.kind === 'stalled') return t('No one is carrying it on')
   return stateLabel(key, t)
 }
 
@@ -173,7 +164,7 @@ export const TaskRow = memo(function TaskRow({ detail, task, selected = false, o
   // finished rows had a second line and others none, and those summaries read as delivery notes, not results.
   const fact = (state.fact.kind === 'none' && (state.key === 'done' || state.key === 'idle'))
     || (state.fact.kind === 'summary' && (state.key === 'done' || state.fact.text === title))
-    ? '' : state.fact.kind === 'stalled' ? stalledText(task, t) : factText(state.key, state.fact, detail.roster, t)
+    ? '' : factText(state.key, state.fact, detail.roster, t)
   // A run someone started by hand says nothing its row needs.
   const origin = task.kind === 'run' && (task.triggerType ?? 'manual') === 'manual' ? null : taskOrigin(detail, task, t)
   const checks = task.checkCount ? (detail.checks ?? []).filter(check => check.epochId === task.epochId) : []
@@ -185,10 +176,6 @@ export const TaskRow = memo(function TaskRow({ detail, task, selected = false, o
   const rowState = task.checkCount && state.key === 'done' ? 'idle' : state.key
   const scheduled = rowState === 'idle' && checks.length ? [t('Periodic check'), describeRhythm(checks[0].schedule, t, i18n.language), t('Runs so far: {{n}}', { n: checks.reduce((sum, check) => sum + check.runCount, 0) })].join(' · ') : ''
   const line = [origin, scheduled, fact].filter(Boolean).join(' · ')
-  // A row's words stay grey whatever its state: its dot and group already say a failure or a question
-  // for the person, so a long group does not read as a wall of red or orange.
-  const tone = state.fact.kind === 'stalled' ? 'text-muted-foreground' : ''
-  const parts = [origin, scheduled, fact && <span className={tone}>{fact}</span>].filter(Boolean)
   return <button onClick={() => onOpen(task.epochId)} aria-current={selected ? 'true' : undefined} title={[title, line, formatFullTime(displayAt, i18n.language)].filter(Boolean).join(' · ')}
     className={`task-row relative -mx-3 flex w-[calc(100%+24px)] items-start gap-3 rounded-[10px] px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${selected ? 'bg-secondary' : 'hover:bg-secondary/60'}`}>
     <span className="flex h-[22px] shrink-0 items-center">
@@ -201,7 +188,7 @@ export const TaskRow = memo(function TaskRow({ detail, task, selected = false, o
       </span>
       <span className="task-row-line block min-w-0 truncate text-xs text-subtle-foreground">
         {(!fact || state.fact.kind === 'summary') && <span className="sr-only">{stateLabel(rowState, t)} · </span>}
-        {parts.map((part, index) => <Fragment key={index}>{index > 0 && ' · '}{part}</Fragment>)}
+        {line}
       </span>
     </span>
     {/* A column of its own, level with the title: the line under it stops short instead of running beneath the time. */}

@@ -36,7 +36,7 @@ export interface SelfApiInfo {
 }
 
 // The listener is a process-wide singleton — one loopback port for the whole
-// app — while the token is per space and caller (token-store.ts). Caching `url` alone
+// app — while the token is per space (token-store.ts). Caching `url` alone
 // rather than the full `{url, token}` pair is what lets the two have different
 // lifetimes.
 let listenerUrl: string | null = null
@@ -125,7 +125,7 @@ async function start(): Promise<string> {
  * Starts the listener on first call, in-process idempotent thereafter — every
  * agent session past the first reuses the same one. Call before assembling
  * SDK env for a session; never at app boot, so a user who never chats never
- * pays for it. With a spaceId, returns a reused regular token for that caller;
+ * pays for it. With a spaceId, returns that space's reused regular token;
  * without one, starts or reuses the listener without issuing any credential.
  *
  * On listener-start failure, `starting` is cleared so the next call retries
@@ -134,8 +134,8 @@ async function start(): Promise<string> {
  * the self-API for every future session.
  */
 export function ensureSelfApiServer(): Promise<{ url: string }>
-export function ensureSelfApiServer(spaceId: string, appId?: string): Promise<SelfApiInfo>
-export async function ensureSelfApiServer(spaceId?: string, appId?: string): Promise<{ url: string } | SelfApiInfo> {
+export function ensureSelfApiServer(spaceId: string): Promise<SelfApiInfo>
+export async function ensureSelfApiServer(spaceId?: string): Promise<{ url: string } | SelfApiInfo> {
   if (!listenerUrl) {
     if (!starting) {
       starting = start().catch((error) => {
@@ -147,5 +147,5 @@ export async function ensureSelfApiServer(spaceId?: string, appId?: string): Pro
   }
   return spaceId === undefined
     ? { url: listenerUrl }
-    : { url: listenerUrl, token: appId ? issueSelfApiToken(spaceId, appId) : issueSelfApiToken(spaceId) }
+    : { url: listenerUrl, token: issueSelfApiToken(spaceId) }
 }

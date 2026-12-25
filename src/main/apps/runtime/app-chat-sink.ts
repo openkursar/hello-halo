@@ -66,7 +66,6 @@ export type PrepareAppChatInput = (text: string, images?: ImageAttachment[]) => 
 export interface AppChatRoundHooks {
   /** An inbound chat still needs to close its stream when the model finishes without text. */
   replyOnEmpty?: boolean
-  onTeamTurnSucceeded?: (startedAt: number) => void
   readTeamTurnTimeoutMs?: () => number | undefined
   onProgress?(event: ProgressEvent): void
   onWorkProgress?(event: WorkProgressEvent): void
@@ -188,7 +187,6 @@ class AppChatSink implements TurnSink {
    * and an unclaimed turn is proof of liveness just the same.
    */
   private turnRunning = false
-  private teamTurnStartedAt = 0
 
   constructor(
     private readonly appId: string,
@@ -416,7 +414,6 @@ class AppChatSink implements TurnSink {
     if (this.disposed) return
     this.turn = newTurnState()
     this.current = this.queue.shift() ?? null
-    this.teamTurnStartedAt = this.current?.hooks.onTeamTurnSucceeded ? Date.now() : 0
     this.turnRunning = true
     // The engine is producing again; whatever is still queued is waiting on
     // this turn rather than on a session that will never answer.
@@ -530,13 +527,6 @@ class AppChatSink implements TurnSink {
 
     const round = this.takeCurrentRound()
     if (round) round.askedUser = this.turn.askedUser
-    if (round && this.teamTurnStartedAt && !ending && !timeoutMs && !replyEnding && !reported.wasAborted && !this.turn.askedUser) {
-      try {
-        round.hooks.onTeamTurnSucceeded?.(this.teamTurnStartedAt)
-      } catch (error) {
-        console.warn(`[AppChat] Could not refresh recovered turn: conversation=${this.conversationId}`, error)
-      }
-    }
     const observers = hasPendingSessionInput(this.conversationId) ? [] : this.takeLiveRounds()
     console.log(
       `[AppChat][${this.appId}] Turn complete (${round ? 'solicited' : 'autonomous'}): ` +

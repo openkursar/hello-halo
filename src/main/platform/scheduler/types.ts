@@ -219,6 +219,7 @@ export type JobDueHandler = (job: SchedulerJob) => Promise<RunOutcome>
 
 export interface JobFilter {
   kind?: string
+  names?: readonly string[]
   /** Filter by job status. */
   status?: JobStatus
   /** Filter by metadata key-value match (shallow equality). */
@@ -261,6 +262,9 @@ export interface SchedulerService {
 
   /** List jobs, optionally filtered. */
   listJobs(filter?: JobFilter): SchedulerJob[]
+
+  /** Count scheduled jobs by name and a string metadata field, without loading job bodies. */
+  countScheduledJobs(kind: string, names: readonly string[], field: string): Array<{ name: string; value: string; count: number }>
 
   // -- Execution --
 

@@ -5,75 +5,76 @@
  * independent modules with independent state makes that a structural
  * property instead of a rule someone could accidentally violate.
  *
- * Tokens are reused per space and optional digital-human caller. A route may
- * require that caller identity and apply its own membership and permission checks.
+ * An entry's spaceId is only what keeps issuance to one token per space; it
+ * carries no authority and nothing reads it back. What bounds a session is
+ * which routes `scope.json` exposes — do not build an isolation guarantee on
+ * top of this field.
  *
  * Never persisted — there is nothing to pair with and nothing to survive a
  * restart for.
  */
 
-import { createHash, randomBytes, timingSafeEqual } from 'crypto'
-
-interface SelfApiCaller {
-  appId?: string
-}
+import { randomBytes, timingSafeEqual } from 'crypto'
 
 interface TokenEntry {
-  expected: Buffer
-  caller: SelfApiCaller
+  token: string
+  spaceId: string
 }
 
-const tokensBySpace = new Map<string, Map<string | undefined, string>>()
-const entriesByDigest = new Map<string, TokenEntry>()
-const missingToken = Buffer.alloc(64)
+const tokens: TokenEntry[] = []
 
-function tokenDigest(token: Buffer): string {
-  return createHash('sha256').update(token).digest('hex')
-}
-
-/** Reuse credentials across warm-ups and turns, never across distinct callers. */
-export function issueSelfApiToken(spaceId: string, appId?: string): string {
-  let tokens = tokensBySpace.get(spaceId)
-  if (!tokens) {
-    tokens = new Map()
-    tokensBySpace.set(spaceId, tokens)
-  }
-  const existing = tokens.get(appId)
-  if (existing) return existing
+/**
+ * One token per space, reused for the life of the process.
+ *
+ * Reuse rather than a fresh token per call because a token carries nothing but
+ * its spaceId: two sessions in the same space resolve to identical authority,
+ * so minting a second one adds no distinction — only another permanently valid
+ * credential and another entry on the auth path's linear scan. Callers hit this
+ * on every message and every session warm-up, so per-call issuance grew the
+ * store with conversation volume.
+ *
+ * Reuse is also what makes the store bounded without eviction: a warm session
+ * holds its token inside an already-spawned process env, and handing it back
+ * the same value keeps it valid, which naive expiry would not.
+ */
+export function issueSelfApiToken(spaceId: string): string {
+  const existing = tokens.find((entry) => entry.spaceId === spaceId)
+  if (existing) return existing.token
 
   const token = randomBytes(32).toString('hex')
-  const expected = Buffer.from(token)
-  tokens.set(appId, token)
-  entriesByDigest.set(tokenDigest(expected), { expected, caller: { appId } })
+  tokens.push({ token, spaceId })
   return token
-}
-
-/** A digital human can have moved spaces since it first acquired a credential. */
-export function revokeAppTokens(appId: string): void {
-  for (const [spaceId, tokens] of tokensBySpace) {
-    const token = tokens.get(appId)
-    if (!token) continue
-    entriesByDigest.delete(tokenDigest(Buffer.from(token)))
-    tokens.delete(appId)
-    if (!tokens.size) tokensBySpace.delete(spaceId)
-  }
 }
 
 /** Test-only: drop every issued token so isolation tests don't leak state across cases. */
 export function resetSelfApiTokens(): void {
-  tokensBySpace.clear()
-  entriesByDigest.clear()
+  tokens.length = 0
 }
 
-/** Index by digest, never a raw secret prefix. Compare fixed-size bytes even on misses. */
-export function resolveSelfApiCaller(candidate: string): Readonly<SelfApiCaller> | null {
-  if (typeof candidate !== 'string' || candidate.length !== missingToken.length) return null
-  const provided = Buffer.from(candidate)
-  if (provided.length !== missingToken.length) return null
-  const entry = entriesByDigest.get(tokenDigest(provided))
-  return timingSafeEqual(entry?.expected ?? missingToken, provided) && entry ? entry.caller : null
-}
-
+/**
+ * Constant-time lookup: a plain `Map.get(candidate)` would resolve in time
+ * proportional to how much of a guess matches a real token's hash bucket,
+ * which is exactly the timing side-channel `timingSafeEqual` exists to
+ * close. Comparing against every issued token keeps each comparison
+ * constant-time.
+ *
+ * The scan is linear, which is only acceptable because issuance is bounded to
+ * one entry per space (see `issueSelfApiToken`). It was once one per call —
+ * i.e. per message — which made this grow with conversation volume.
+ */
 export function resolveSelfApiToken(candidate: string): boolean {
-  return resolveSelfApiCaller(candidate) !== null
+  if (typeof candidate !== 'string') return false
+  const provided = Buffer.from(candidate, 'utf8')
+
+  for (const entry of tokens) {
+    const expected = Buffer.from(entry.token, 'utf8')
+    if (expected.length !== provided.length) {
+      const padded = Buffer.alloc(expected.length)
+      provided.copy(padded, 0, 0, Math.min(provided.length, padded.length))
+      timingSafeEqual(expected, padded)
+      continue
+    }
+    if (timingSafeEqual(expected, provided)) return true
+  }
+  return false
 }

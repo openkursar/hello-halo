@@ -118,8 +118,8 @@ started. The brief card above already tells what went wrong or waits, so such a 
 is only its colored node and a word beside its member (the reason on hover); a waiting
 one carries no Answer of its own, as "Needs attention" above is where it is answered. Each step opens with a row level with its node, its
 member with an avatar (turning to that member, as below) and, at the right, when
-it started and how long it took (running: so far); the title follows, since delegated
-titles are long message openings; then one line of what it did: a running step's latest
+it started and how long it took (running: so far); the task title follows,
+then one line of what it did: a running step's latest
 progress, or a finished step's closing note (its first line that is not the title). A
 folded step does not show its result file: Outputs below already lists it with who made
 it, and the unfolded step carries it.
@@ -138,8 +138,7 @@ Hierarchy comes from type and space; the team scene is the panel's only grey sur
 and the brief its only bordered card (`BriefCard`), one faint-bordered shell in every
 state, never a side bar. Running, its small heading says the kind of news (progress;
 needs attention in amber or red with a matching dot, the card then faintly tinted and
-bordered in that color; a decision card wears the same tint, `toneSurface`; progress and results stay untinted). Work stopped partway heads
-"Stopped partway" in amber, untinted, as nothing went wrong. Work held only on someone else's answer (a
+bordered in that color; a decision card wears the same tint, `toneSurface`; progress and results stay untinted). Idle work alone calls for no intervention. Work held only on someone else's answer (a
 member waiting for its own owner) is amber in heading and dot but untinted, as nothing
 is the user's: one such hold heads the card "Waiting for X to confirm · Waited N",
 its line says who asked with the question under it in up to two lines, and, with no
@@ -172,10 +171,9 @@ last trailing off with "…", as an outline always stands for more than it lists
 then "+N"), and a footer past a hairline with the lead's avatar and "X's summary"
 (leading to the lead's work) and, when the glance leaves anything out, Full text,
 opening the rendered Markdown in place. With only leftovers the card holds just them; with neither there is none. The task panel keeps its order (team scene, timeline, outputs),
-its timeline folded until asked for. The conclusion is the summary the lead closed the work with;
-work read as finished off a settled board was never closed, so its lead's last reply in
-it stands in (`finalReplyText`, read from the transcripts activity already loads, no
-extra read), unless it is too short to be more than an acknowledgement. The leftover
+its timeline folded until asked for. Only explicitly completed work has a conclusion:
+the closing summary or, if missing, the lead's last substantive reply from the
+already loaded transcript. A task ended by hand has no conclusion. The leftover
 lines are read off the board, so they carry no avatar. The outputs section is absent while nothing is listed: files a
 command wrote are never listed, so the page cannot claim there are none.
 Panels go one level deep. The collaboration record (`detail/CollaborationRecord`) is one
@@ -221,15 +219,9 @@ headings already say who is in what state and how many stand by, so counts besid
 name only repeated them. Only a resting stage adds why its faces stand there ("No one
 is working on it right now · N took part").
 Beside it (below when narrow), parted by space rather than a rule, the members not on the task stand in their own colours (only offline faces are greyed, so
-standing by never reads as offline), a green check on those who did their part. Those whose owner's computer is offline are not free for work, so
-they leave the standby group for an "Offline · N" group of greyed faces under it (beside it
-when narrow); the pile keeps the
-stage's height, so names stay only while each group fits one row, and faces cap at two rows
-free and one offline before "+N". Once the task is finished the scene shows no live state (a failure or wait along the way stays in the steps): the stage keeps
-those who did the work (the lead first, each with a green check) and the pile holds
-only those who took no part. Unfinished work nobody is on keeps the scene too, never an empty stage: the stage holds the lead and those who took part, standing in a line, a check only on those whose part is done and "On standby" under the rest; work a person ended unfinished shows them the same way with no checks, as no one earned one. Only open subtasks show it stopped partway: its brief then says where it stopped (the open step, or how many are left) with a way back into the conversation, and its row says no one is carrying it on. Team work with no open subtask makes no such claim, since nothing tells whether it is finished; it reads "Idle" with its latest summary. End task appears beside Open conversation for unfinished team work that is not running, waiting on others included, on the host or the machine that started the task, never on a plain Q&A chat (nothing to stop) or an IM chat (its next message would start a fresh session rather than pick the task up). Ending work with at least one board subtask, all of them done, files it as finished, not as ended by hand, even when it had stopped or failed before; anything else, work with no board subtask included, is ended by hand. Ending asks first with a red confirm, naming who started the task when that was someone else; ending work that waits on others withdraws the confirmations still waiting on someone, on their machines too, and the confirm says so. Only its owner's new message picks work they ended by hand up again; a colleague's message is refused with "This task was ended by its owner", and a node that only joined the team cannot pick it up either. Finished work is picked up by anyone's message. If the end is visible before the team host confirms processing it, “Check again” checks only that host’s confirmation, not whether every remote member has stopped. Ended work files under Completed in gray as "Ended by me" or "Ended by <name>" ("Ended manually" when who ended it cannot be told), with no success summary. On the stage a done badge is a check, never a bare green dot, which
-would read as "online" there, a little larger than the other dots so the check stays legible;
-the check is the stage's alone, and switchers, rails and lists keep the plain dot. The stage and that pile keep one height, so members joining
+standing by never reads as offline). Offline members appear separately. When no one is working, the stage keeps the lead and participants visible. Participation, replies and posted assignment statuses never certify a member's result. An idle task stays idle regardless of how many assignments are open or marked done. Only actual failures and pending decisions call for attention.
+
+End task appears beside Open conversation for non-running team work on the host, including work waiting on others, never for a plain Q&A chat or an IM chat. The confirmation identifies a different starter and explains withdrawal of pending decisions. Manual closure is not a successful result. A human follow-up can resume the conversation. Check again verifies the host’s confirmation, not whether every remote member has stopped. Manually ended work names the actor when available and has no success summary. The stage and that pile keep one height, so members joining
 or leaving slide into place instead of resizing the card; reduced motion drops the
 slide. Under them, only while someone is working, the one exchange still inside the talk window (failed deliveries left out, Markdown marks dropped), opening the collaboration record at itself; otherwise just the record's link. A run is titled by
 its summary, else as work toward the team goal, never by the team's name again. Under
@@ -375,35 +367,20 @@ reports in the conversation link to it. The progress canvas of a temporary team
 carries the same tag and the action to keep the team (then to open the saved one).
 Its members, like the bar's, are read from the task board, and a collaborator shows
 its given name rather than the id-suffixed handle it is addressed by
-(`memberDisplayName`). A temporary team's lead
-may hand work out by message alone; while its board is empty, each member the lead
-wrote to is one subtask (`delegatedTasks`), done once the member has answered the
-lead's latest message and is not at work. A board finding counts as an answer, as does
-the closing text of a member that wrote back to nobody (filed by the runtime as its
-`reply`), and a
-member that has answered before may leave a closing word unanswered: a successful
-turn files nothing, so once that message arrived, the member is idle and no failure
-followed, it is settled. Until then it is titled by the lead's first
-message; once done, by the opening line of the member's report. Such subtasks keep
-the order the work was handed out, since it usually passed from one member to the
-next. This reading
-feeds the bar and the canvas alike, and the main process applies the same shared
-reading (`shared/apps/team-delegations.ts`) to the task list's subtask counts, so the
-list, the bar and the canvas settle to completed together; a board task, once there
-is one, replaces it. Failures are read the same way (`shared/apps/team-failures.ts`):
+(`memberDisplayName`). The list, bar and canvas count only posted board tasks.
+Messages and findings remain in the record; without board tasks there is no
+subtask timeline or progress fraction. Decisions remain visible independently.
+Only an explicit `done` counts toward progress. Neither a quiet team nor a fully
+completed board closes the conversation.
+Failures are read the same way (`shared/apps/team-failures.ts`):
 a lost message needs a later successful reply on the same exchange from its
 recipient to its sender. Resolve exchanges independently before displaying the newest
-outstanding problem per member. A failed turn needs a later successful execution by that
-member in the task. Working temporarily hides an alert; a send, finding or board
-completion does not prove recovery. Ended work keeps failures in history only.
-The main process reads each unfinished task's whole record and hands
-the list its newest open failure (`TeamConversation.failure`), so a stopped task the
-panel calls stuck is never a quiet grey row in the list. Only the explicit Test
-connection action in the shared progress brief checks affected standing members' models.
-It stays disabled until the whole task's check finishes, even as individual warnings clear.
-Temporary collaborators keep their warnings but cannot trigger a probe.
-Opening a conversation or its details never runs a probe. A checked model leaves the task stopped but without the
-red alert; the person can continue it. A later failure has its own activity id.
+outstanding problem per member. Working temporarily hides an alert; a send,
+finding or board completion does not change the execution result. Ended work
+keeps failures in history only. The list receives the newest open failure
+(`TeamConversation.failure`). Only the explicit Test connection action checks
+standing members' models. It stays disabled during the request and reports
+connectivity separately, without restarting work or removing the error.
 The Teams workbench retains its original composer selector and member rail.
 Member details remain an explicit action in team management.
 The client remembers the last task per team and member choice per task. An

@@ -33,9 +33,6 @@ promises:
   manage:
     en: Under Command-line tools I see each tool the way I see a skill or an MCP server — what it is, whether it runs and one switch — with its commands and guide one click away. A tool that came with Halo is marked built in and keeps itself current without a version to pick, and its skill is not listed again among my skills.
     zh: 在「命令行工具」里，每个工具像技能、MCP 一样呈现——是什么、能不能用、一个开关——命令和使用指南点一下就能看到。随 Halo 自带的工具标为内置，自己保持最新，不需要挑版本；它的技能不会在我的技能里再出现一次。
-  restore-preset:
-    en: If an earlier Halo used my import instead of a built-in copy, I can confirm removal of all my imports of that tool and restore the verified built-in version without changing whether it is enabled.
-    zh: 如果旧版 Halo 使用了我导入的副本而非内置版本，我可以确认移除该工具的所有个人导入，恢复经校验的内置版并保留启停设置。
   delivery-notices:
     en: The library explains the shared signing policy for store tools. I can see when a local import would replace my imported copy. If an update fails, I can tell which copy I still have and why the update failed.
     zh: 能力库说明商店工具共用的签名策略。本地导入前我能看到是否会替换自己导入的副本。更新失败时，我能看出原有副本仍在，也能知道失败原因。
@@ -43,19 +40,6 @@ promises:
     en: While bundled tools are being prepared I can browse installed tools and read their guides. Only tools that are new to this device show waiting or installing; an installed tool stays usable, and a change I make meanwhile applies once preparation is done, without leaving its detail or submitting the same change twice.
     zh: 随包工具准备期间，我仍能浏览已安装工具并阅读指南；只有这台机器上还没有的工具会显示等待或安装中；已安装工具保持可用，我此时做的变更会在准备结束后生效，不需离开详情页，也不会重复提交。
 scenarios:
-  - id: capabilities.command-line-tools.restore-preset
-    title: Restore a built-in command after using a personal import in an earlier release
-    verifies: [restore-preset]
-    platforms: [darwin, linux, win32]
-    profiles: [regression]
-    evidence: app-e2e
-    mode: scripted
-    automation: automated
-    steps:
-      - Open a disabled tool with both an active personal import and a built-in version. Inspect and cancel the confirmation, then confirm and restart.
-    expected:
-      - The dialog identifies the affected tool, personal copies and built-in version. Cancel keeps the import. Confirmation restores the built-in copy without enabling the tool or removing the original package. Restart retains the choice.
-    notes: The isolated fixture seeds an earlier mixed installation while the app is closed. The UI, validation, mutation and restart use real application services.
   - id: capabilities.command-line-tools.browse-preparing
     title:
       en: Read and change an installed tool while bundled tools prepare

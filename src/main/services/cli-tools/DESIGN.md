@@ -612,7 +612,6 @@ for 10 minutes. `preview` and `register` take that id.
   tool itself, are refused the same way (`ADMIN_MANAGED`): the next catalog
   read would install them again. Disabling still works; a disabled delivered
   tool keeps receiving updates.
-- `restorePreset` is only for an older installation currently using a personal import alongside a preset. The library confirms removal of all imported copies; no version or path can be supplied. Under the store lock the installation must still match the confirmed snapshot and must not be revoked or delisted. The newest non-withdrawn installed preset must pass runtime, manifest, support, payload and bundled skill checks before one state change selects it and removes only the imports. The disabled flag and other sources are preserved. No startup migration runs.
 - **Deferred deletion.** The record is removed first, which also removes the
   launchers. A store directory this process gave launchers to, or one that
   cannot be deleted now, is written to `state.pendingCleanup` instead of being

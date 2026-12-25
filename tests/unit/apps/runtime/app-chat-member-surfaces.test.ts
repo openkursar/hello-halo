@@ -107,7 +107,8 @@ const { buildPromptContext, getDelegatedPolicy } = vi.hoisted(() => ({
 const teamRuntimeReady = vi.hoisted(() => ({ current: true }))
 const teamAuthority = vi.hoisted(() => ({ ready: true,
   current: null as ReturnType<typeof import('./fixtures/participant-service').createScopedParticipantService> | null,
-  // The real participant service, for turns whose admission depends on how a stop left the conversation.
+  store: null as TeamStore | null,
+  orchestration: null as ReturnType<typeof createOrchestration> | null,
   real: null as import('../../../../src/main/apps/team/participant-service').ParticipantService | null,
 }))
 const participantFixture = vi.hoisted(() => ({ current: null as import('../../../../src/main/apps/runtime/team/participant-execution').ResolvedParticipant | null }))
@@ -118,7 +119,7 @@ vi.mock('../../../../src/main/apps/team', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../../src/main/apps/team')>()
   const { createScopedParticipantService } = await import('./fixtures/participant-service')
   teamAuthority.current = createScopedParticipantService()
-  return { ...actual, getTeamStore: () => participantFixture.current ? { getTeamById: () => ({ ephemeral: true }) } : null,
+  return { ...actual, getTeamStore: () => teamAuthority.store ?? (participantFixture.current ? { getTeamById: () => ({ ephemeral: true }) } : null),
     getTeamService: () => teamAuthority.ready
       ? { participants: teamAuthority.real ?? teamAuthority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null } : null }
 })
@@ -129,7 +130,7 @@ vi.mock('../../../../src/main/apps/runtime/team', async (importOriginal) => ({
     buildPromptContext,
     getDelegatedPolicy,
     getTeamName: () => 'Test Team',
-    noteEpochTurn: () => true,
+    noteEpochTurn: teamAuthority.orchestration?.noteEpochTurn ?? (() => true),
     noteMemberStatusChanged: () => {},
     noteMemberTurnStarted: () => {},
     noteMemberTurnEnded: () => {},
@@ -265,7 +266,7 @@ const sessionRegistry = vi.hoisted(() => ({
 }))
 const { loadChatSessionId, loadChatEngineState } = vi.hoisted(() => {
   const loadChatSessionId = vi.fn<[], string | undefined>()
-  return { loadChatSessionId, loadChatEngineState: vi.fn<[], ChatEngineState>(() => ({ sessionId: loadChatSessionId() })) }
+  return { loadChatSessionId, loadChatEngineState: vi.fn<[string, string, string], ChatEngineState>(() => ({ sessionId: loadChatSessionId() })) }
 })
 vi.mock('../../../../src/main/apps/runtime/im-session-registry', () => ({
   getImSessionRegistry: () => sessionRegistry.current,
@@ -353,7 +354,6 @@ vi.mock('../../../../src/main/apps/runtime/execution-environment', async (import
   validateExecutionEnvironment: vi.fn(),
   resolveExecutionEnvironment: () => environment,
   legacySessionEnvironmentKey: (appId: string, runId: string) => `legacy:${appId}:${runId}`,
-  appChatRunId: (conversationId: string, appId: string) => `run-${conversationId}-${appId}`,
 }))
 vi.mock('../../../../src/main/apps/runtime/index', () => ({
   getAppMemoryService: () => ({
@@ -389,7 +389,7 @@ vi.mock('../../../../src/main/services/memory-consolidation', () => ({
 // Imports (after all mocks)
 // ============================================
 
-import { sendAppChatMessage, deleteNativeChatSession, onNativeChatDeleted } from '../../../../src/main/apps/runtime/app-chat'
+import { sendAppChatMessage, remoteChatInputStatus, deleteNativeChatSession, onNativeChatDeleted } from '../../../../src/main/apps/runtime/app-chat'
 import { hasChatBrowserContext, destroyAllChatBrowserContexts } from '../../../../src/main/apps/runtime/app-chat-browser'
 import { createScopedBrowserContext } from '../../../../src/main/services/ai-browser'
 import { acquireV2Session, updateConsumerDisplayModel } from '../../../../src/main/services/agent/session-manager'
@@ -416,6 +416,9 @@ import { TeamStore } from '../../../../src/main/apps/team/store'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../src/main/apps/team/migrations'
 import { createParticipantService } from '../../../../src/main/apps/team/participant-service'
 import { createWorkMembership } from '../../../../src/main/apps/runtime/team/membership'
+import { createOrchestration } from '../../../../src/main/apps/runtime/team/orchestration'
+import { resolveAppChatSendTarget } from '../../../../src/main/controllers/app-chat-target.controller'
+import { appChatRunId } from '../../../../src/main/apps/runtime/execution-environment'
 import type { TeamTriggerContext } from '../../../../src/shared/apps/team-types'
 
 beforeEach(() => {
@@ -545,6 +548,29 @@ describe('source authority at dispatch', () => {
       expect(sink.writeUserMessage).toHaveBeenCalledWith('Original collaborator report.', undefined, undefined,
         expect.objectContaining({ source: 'team-message' }), undefined)
     }
+  })
+
+  it.each(['submission', 'dispatch'])('returns a failed receipt if collaboration becomes unavailable at %s', async stage => {
+    keptMemberContext()
+    sink.writeUserMessage.mockClear()
+    const turn = memberTurn()
+    const correlationId = `refused-${stage}`
+    const acquire = vi.mocked(acquireV2Session).getMockImplementation()!
+    if (stage === 'submission') teamAuthority.ready = false
+    else vi.mocked(acquireV2Session).mockImplementationOnce(async (...args) => {
+      const lease = await acquire(...args)
+      teamAuthority.ready = false
+      return lease
+    })
+    try {
+      const sent = sendAppChatMessage({ ...turn, teamContext: { ...turn.teamContext!, kind: 'human_message', fromAppId: null, correlationId },
+        humanInput: true, trackInput: true, clientChannel: 'remote_web' })
+      if (stage === 'submission') await expect(sent).rejects.toThrow(/collaboration/i)
+      else await sent
+      expect(remoteChatInputStatus({ conversationId: CONVERSATION, correlationId })).toBe('failed')
+      expect(sink.writeUserMessage).not.toHaveBeenCalled()
+      expect(send).not.toHaveBeenCalled()
+    } finally { teamAuthority.ready = true }
   })
 
   it('refuses a team delivery while collaboration admission is unavailable', async () => {
@@ -1438,6 +1464,65 @@ describe('a person asking about team work is told which standing teams it serves
       clearImPermissionContext(conversationId)
     }
   })
+})
+
+it('resumes the selected older scheduled report without another run start or replaying its assignment', async () => {
+  keptMemberContext()
+  const database = createDatabaseManager(':memory:')
+  try {
+    database.runMigrations(database.getAppDatabase(), MIGRATION_NAMESPACE, migrations)
+    const store = new TeamStore(database.getAppDatabase())
+    teamAuthority.store = store
+    store.insertTeam({ id: TEAM_ID, name: 'Reports', owningSpaceId: app.spaceId, goal: 'Deliver the daily report', leadAppId: app.id,
+      memberSourcing: 'manual', collabMode: 'free', escalationRouting: 'user', status: 'idle', currentEpochId: null, createdAt: 1, updatedAt: 1 })
+    store.addMember({ teamId: TEAM_ID, appId: app.id, memberName: 'Lead', role: 'Lead', isLead: true, aiProvisioned: false, addedAt: 1 })
+    const bus = createMessageBus({ store: createWorkMembership(store), hooks: { isBusy: () => false, wakeTarget: async () => {} } })
+    const dispatch = vi.fn(async () => ({ finalMessage: null }))
+    const orch = createOrchestration({ store, bus, session: {
+      sendAppChatMessage: dispatch, getMemberSpaceId: () => app.spaceId, isSessionActive: () => false,
+      injectIntoSession: () => false, closeTeamSession: async () => {}, stopTeamSession: async () => false,
+    } })
+    teamAuthority.orchestration = orch
+    teamAuthority.real = createParticipantService({ store, getRuntime: () => ({ bus, stopMemberTurn: vi.fn(async () => false), discardReports: vi.fn() }) })
+    const sessions = new Map<string, string>()
+    const completedTurn = vi.spyOn(bus, 'completeTurn')
+    async function report(day: string) {
+      const { id } = await orch.startEpoch(TEAM_ID, { type: 'schedule', triggerId: 'daily' })
+      const key = buildTeamSessionKey(app.id, TEAM_ID, id)
+      await vi.waitFor(() => expect(completedTurn).toHaveBeenCalledWith(expect.objectContaining({
+        sessionKey: key, trigger: expect.objectContaining({ kind: 'run_start' }),
+      })))
+      sessions.set(appChatRunId(key, app.id), `${day}-session`)
+      store.insertTask({ id: day, teamId: TEAM_ID, epochId: id, title: 'Send report', assigneeAppId: app.id,
+        status: 'done', resultRef: `${day}.md`, note: null, parentId: null, createdByAppId: app.id, createdAt: 1, updatedAt: 2 })
+      await orch.sealEpoch(TEAM_ID, 'completed', `${day} report delivered`)
+      return { id, key }
+    }
+    const yesterday = await report('yesterday')
+    const today = await report('today')
+    const latest = store.getEpochById(today.id)
+    const completed = store.listTasksByEpoch(TEAM_ID, yesterday.id)
+    loadChatEngineState.mockImplementation((_path, _appId, runId) => ({ sessionId: sessions.get(runId) }))
+    vi.mocked(acquireV2Session).mockClear()
+    const target = resolveAppChatSendTarget(app.id, yesterday.key)
+    if (!target.ok) throw new Error(target.error)
+    const message = 'Why did the total change?'
+    await sendAppChatMessage({ appId: app.id, spaceId: app.spaceId, message, conversationId: target.conversationId, teamContext: target.teamContext })
+
+    expect(vi.mocked(acquireV2Session).mock.calls.map(call => [call[1], call[3]])).toEqual([[yesterday.key, 'yesterday-session']])
+    expect(send.mock.calls.map(([text]) => text)).toEqual([message])
+    expect(dispatch).toHaveBeenCalledTimes(2)
+    expect(store.listEpochsByTeam(TEAM_ID)).toHaveLength(2)
+    expect(store.getEpochById(yesterday.id)).toMatchObject({ endedAt: null, firstHumanTurnAt: expect.any(Number) })
+    expect(store.getEpochById(today.id)).toEqual(latest)
+    expect(store.listTasksByEpoch(TEAM_ID, yesterday.id)).toEqual(completed)
+    await orch.sealEpoch(TEAM_ID, 'completed')
+  } finally {
+    teamAuthority.real = null
+    teamAuthority.store = null
+    teamAuthority.orchestration = null
+    database.closeAll()
+  }
 })
 
 describe('a lead that a person stopped', () => {

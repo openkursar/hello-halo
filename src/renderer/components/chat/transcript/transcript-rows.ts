@@ -175,10 +175,11 @@ function buildRows(source: readonly Message[], isGenerating: boolean): Transcrip
   const attached = attachedArrivals(source)
   for (let i = 0; i < source.length; i++) {
     const message = source[i]
-    if (message.source === 'injection' || attached.has(message) || isAttachedOpener(source, i, isGenerating) || isTeamSystemNotice(message)) continue
+    if (attached.has(message) || isAttachedOpener(source, i, isGenerating) || isTeamSystemNotice(message)) continue
     let hasInjections = false
     if (message.role === 'assistant') {
       const inputs = inputsFor(source, i)
+      for (const injection of inputs.injections) attached.add(injection)
       hasInjections = inputs.injections.length > 0
       const opened = isOwnReply(message) ? openersFor(source, i) : []
       if (inputs.injections.length) injections.set(message.id, inputs.injections)
@@ -266,10 +267,11 @@ export function nextTranscriptRows(prev: TranscriptRows | null, source: readonly
   const attached = attachedArrivals(source, from)
   for (let i = from; i < source.length; i++) {
     const message = source[i]
-    if (message.source === 'injection' || attached.has(message) || isAttachedOpener(source, i, isGenerating) || isTeamSystemNotice(message)) continue
+    if (attached.has(message) || isAttachedOpener(source, i, isGenerating) || isTeamSystemNotice(message)) continue
     let hasInjections = false
     if (message.role === 'assistant') {
       const inputs = inputsFor(source, i)
+      for (const injection of inputs.injections) attached.add(injection)
       hasInjections = inputs.injections.length > 0
       const opened = isOwnReply(message) ? openersFor(source, i) : []
       if (inputs.injections.length || inputs.arrivals.length || opened.length) {

@@ -18,8 +18,6 @@ export const TASK_STATUS_COLOR_CLASS: Record<Exclude<TaskStatus, 'idle'>, string
   'waiting': 'pulse-dot-waiting',
   'completed-unseen': 'pulse-dot-completed',
   'error': 'pulse-dot-error',
-  // Rings: held-up team work, quieter than a filled dot that asks something of the person.
-  'stalled': 'pulse-dot-stalled',
   'waiting-others': 'pulse-dot-waiting-others',
 }
 

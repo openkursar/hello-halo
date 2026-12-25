@@ -21,7 +21,6 @@ export {
   reconfirmExternalProgram,
   registerExternalProgram,
   removeCliTool,
-  restoreCliToolPreset,
   setCliToolCurrent,
   setCliToolDisabled,
   initCliTools,

@@ -9,7 +9,7 @@ import type { PostTaskInput, UpdateTaskInput, PostFindingInput, PostActivityInpu
 export type { PostTaskInput, UpdateTaskInput, PostFindingInput, PostActivityInput, PublishedRefClaim, PublishedRefConflict, BlackboardWriteRecord } from '@hello-halo/agent-sdk/collaboration'
 import { broadcastToAll } from '../../../http/websocket'
 import { sendToRenderer } from '../../../foundation/window.service'
-import { TEAM_EVENTS, isRemoteMember, isTurnClosingActivity, TURN_CLOSING_REF } from '../../../../shared/apps/team-types'
+import { TEAM_EVENTS, isRemoteMember } from '../../../../shared/apps/team-types'
 import { findConflictingPublisher } from '../../team/artifact-refs'
 import type { TeamStore } from '../../team'
 import { listWorkMembers } from '../../team'
@@ -110,7 +110,6 @@ export function createBlackboard(deps: BlackboardDeps): Blackboard {
     onWrite: deps.onWrite,
     onChange: (payload) => {
       const activity = payload.kind === 'activity' ? payload.activity : undefined
-      if (activity?.kind === 'turn_recovered') return
       const timeout = activity?.kind === 'reply' && activity.status === 'timeout' && activity.correlationId
         ? deps.getLastTurnTimeout?.(activity.teamId, activity.epochId, activity.actorAppId) : undefined
       const change = timeout && timeout.correlationId === activity?.correlationId
@@ -173,9 +172,7 @@ export function createBlackboard(deps: BlackboardDeps): Blackboard {
     // into a re-read of the whole conversation.
     const activities = store
       .listRecentActivityByEpoch(teamId, epochId, SNAPSHOT_ACTIVITY_LIMIT)
-      .map((a) => isTurnClosingActivity(a)
-        ? { ...a, body: null, subject: '', targetAppId: null, refId: TURN_CLOSING_REF }
-        : { ...a, body: null })
+      .map((a) => ({ ...a, body: null }))
 
     if (filter?.mine) tasks = tasks.filter((t) => t.assigneeAppId === callerAppId)
     if (filter?.status) tasks = tasks.filter((t) => t.status === filter.status)
@@ -206,18 +203,14 @@ export function createBlackboard(deps: BlackboardDeps): Blackboard {
   }
 
   function resolveTaskId(teamId: string, epochId: string, id: string): string {
-    const epoch = store.getEpochById(epochId)
-    if (!epoch || epoch.teamId !== teamId || epoch.endedAt !== null || epoch.workItem?.status === 'completed') {
-      throw new Error('This collaboration is closed or unavailable. Do not retry the update here.')
-    }
     const task = store.getTaskById(id)
     if (task?.teamId === teamId && task.epochId === epochId) return task.id
     if (!task && /^[0-9a-f]{8}$/i.test(id)) {
       const matches = store.findTaskIdsByPrefix(teamId, epochId, id.toLowerCase())
       if (matches.length === 1) return matches[0]
-      if (matches.length > 1) throw new Error('Multiple tasks match. Use team_read_board and retry with the full task ID.')
+      if (matches.length > 1) throw new Error('Multiple tasks match this short ID on this board. team_read_board lists full task IDs.')
     }
-    throw new Error('Task not found on this board. Check team_read_board and use the full ID only if the assignment is listed here. A finding does not update task status.')
+    throw new Error('Task not found on this board.')
   }
 
   return { postTask, resolveTaskId, updateTask, postFinding, postActivity, readBoard, findPublishedRefConflict }

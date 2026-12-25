@@ -9,22 +9,21 @@ const failure = { appId: 'a', activityId: 'x' }
 const t = (key: string, opts?: Record<string, unknown>) => (opts && 'count' in opts ? `${key}:${opts.count}` : key)
 
 describe('a team task\'s state in the list', () => {
-  it('leaves recovered work stopped, not failed or silently completed', () => {
-    const recovered = { recoveredFailureIds: ['old'] }
-    expect(teamTaskStatus(task(recovered), 150, 0)).toBe('stalled')
-    expect(teamTaskHoverCard(task(recovered), t).status).toBe('stalled')
-    expect(teamTaskHoverCard(task(recovered), t).outcome).toBeUndefined()
-    expect(teamTaskStatus(task({ ...recovered, failure }), 150, 0)).toBe('error')
-    expect(teamTaskStatus(task({ ...recovered, waitingForMe: true }), 150, 0)).toBe('waiting')
+  it('does not announce idle work as completed', () => {
+    for (const patch of [{}, { summary: 'Last update' }, { kind: 'run' }, { subtasks: { done: 1, open: 0 } }]) {
+      expect(teamTaskStatus(task(patch), undefined, 0)).toBe('idle')
+      expect(teamTaskHoverCard(task(patch), t).outcome).toBeUndefined()
+      expect(teamTaskStatus(task({ ...patch, waitingForMe: true }), undefined, 0)).toBe('waiting')
+    }
   })
   it('asks first, then shows work under way', () => {
     expect(teamTaskStatus(task({ waitingForMe: true, active: true }), undefined, 0)).toBe('waiting')
     expect(teamTaskStatus(task({ active: true, failure }), undefined, 0)).toBe('generating')
   })
-  it('keeps a failure, stopped work and a wait on a teammate lit until they settle, seen or not', () => {
+  it('flags a failure or a decision but not idle work with open assignments', () => {
     expect(teamTaskStatus(task({ failure }), 150, 0)).toBe('error')
     expect(teamTaskStatus(task({ active: true, stuckMemberAppId: 'a' }), 150, 0)).toBe('error')
-    expect(teamTaskStatus(task({ subtasks: { done: 1, open: 2 } }), 150, 0)).toBe('stalled')
+    expect(teamTaskStatus(task({ subtasks: { done: 1, open: 2 } }), 150, 0)).toBe('idle')
     expect(teamTaskStatus(task({ waitingMemberAppIds: ['a'] }), 150, 0)).toBe('waiting-others')
   })
   it('keeps the first unread finish across restart and does not resurrect older reads', async () => {
@@ -74,7 +73,7 @@ describe('a team task\'s state in the list', () => {
     } finally { vi.unstubAllGlobals(); vi.resetModules() }
   })
   it('tells finished work until the person looks at it', () => {
-    expect(teamTaskStatus(task(), 50, 0)).toBe('completed-unseen')
+    expect(teamTaskStatus(task({ completed: true }), 50, 0)).toBe('completed-unseen')
     expect(teamTaskStatus(task({ finishedAt: 200, lastActivityAt: 40 }), 50, 0)).toBe('completed-unseen')
   })
   it('stays quiet once looked at, for work that ended before it first ran, and for what the person ended', () => {
@@ -87,7 +86,7 @@ describe('a team task\'s state in the list', () => {
 
 describe('the homepage and the team task list file a task alike', () => {
   const detail = { team: { id: 't', name: 'Crew' }, roster: [], activities: [] } as unknown as TeamDetail
-  const DOT: Record<string, string> = { error: 'error', waiting_user: 'waiting', stalled: 'stalled', waiting_member: 'waiting-others', running: 'generating' }
+  const DOT: Record<string, string> = { error: 'error', waiting_user: 'waiting', waiting_member: 'waiting-others', running: 'generating' }
   const cases: Record<string, object> = {
     asking: { waitingForMe: true },
     running: { active: true },
@@ -95,7 +94,7 @@ describe('the homepage and the team task list file a task alike', () => {
     'waiting on a teammate': { waitingMemberAppIds: ['a'] },
     'lead answered': {},
     'board all done': { subtasks: { done: 3, open: 0 } },
-    'stopped partway': { subtasks: { done: 1, open: 2 } },
+    'idle with open assignments': { subtasks: { done: 1, open: 2 } },
     'failed, already seen': { failure },
     'ended by me': { completed: true, finishedAt: 120, endedManually: true, endedByMe: true },
     'nothing yet': { lastActivityAt: 1 },
@@ -119,12 +118,12 @@ describe('the homepage and the team task list file a task alike', () => {
 
 describe('a team task\'s hover card', () => {
   it('says finished work is done after its dot has gone out', () => {
-    expect(teamTaskHoverCard(task(), t, 'idle')).toMatchObject({ outcome: { ended: false, label: 'Completed' }, status: undefined })
+    expect(teamTaskHoverCard(task({ completed: true }), t, 'idle')).toMatchObject({ outcome: { ended: false, label: 'Completed' }, status: undefined })
     expect(teamTaskHoverCard(task({ completed: true, finishedAt: 120, endedManually: true, endedByMe: true }), t, 'idle').outcome).toEqual({ ended: true, label: 'Ended by me' })
   })
-  it('keeps stalled, waiting and failed tasks distinct', () => {
-    const stalled = teamTaskHoverCard(task({ subtasks: { done: 1, open: 3 } }), t, 'stalled')
-    expect(stalled.status).toBe('stalled')
+  it('keeps idle work distinct from a pending decision or a failure', () => {
+    const idle = teamTaskHoverCard(task({ subtasks: { done: 1, open: 3 } }), t, 'idle')
+    expect(idle.status).toBeUndefined()
     expect(teamTaskHoverCard(task({ waitingMemberAppIds: ['a'] }), t).status).toBe('waiting-others')
     expect(teamTaskHoverCard(task({ failure }), t).status).toBe('error')
   })

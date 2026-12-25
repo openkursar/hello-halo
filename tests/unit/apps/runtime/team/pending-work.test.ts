@@ -98,21 +98,17 @@ describe('scoped pending collaboration work', () => {
     return { runtime, active, addScope }
   }
 
-  it('links a remote sender’s delayed failure to the actual local turn, even with reporting disabled', async () => {
+  it('reports a member’s turn to the lead without filing unsent text as a reply', async () => {
     const { runtime, addScope } = buildRuntime()
-    const { epochId } = addScope('remote')
-    database.getAppDatabase().prepare("UPDATE teams SET host_node_id = 'host' WHERE id = 'team'").run()
-    const target = { teamId: 'team', epochId, appId: 'first', correlationId: 'request' }
-    runtime.noteMemberTurnStarted(target)
-    runtime.noteMemberTurnEnded({ ...target, triggerKind: 'message', fate: { kind: 'error', message: 'failed' } }, { report: false })
-    const later = Date.now() + 100
-    store.saveTurnSuccess('team', epochId, 'first', 'SELF', later)
-    const failure = { teamId: 'team', epochId, actorAppId: 'first', targetAppId: 'lead', kind: 'reply' as const,
-      status: 'error' as const, subject: '', refId: null, correlationId: 'request', body: null, createdAt: later + 3600000, id: 'old' }
-    store.insertActivity(failure)
-    expect(store.pendingTurnRecoveries('team')).toEqual([{ epochId, appId: 'first', failureId: 'old' }])
-    expect(store.listActivityOfFailedEpochs('team', [epochId])[0].turnRecovered).toBe(true)
-    await new Promise<void>(resolve => setImmediate(resolve))
+    const { epochId } = addScope('draft')
+    const wake = vi.spyOn(runtime.bus, 'deliverRuntimeWake').mockResolvedValue('dispatched')
+    const turn = { appId: 'first', teamId: 'team', epochId }
+    runtime.blackboard.postActivity({ teamId: 'team', epochId, kind: 'message', actorAppId: 'lead', targetAppId: 'first', subject: 'Draft', correlationId: 'ask' })
+    runtime.noteMemberTurnStarted(turn)
+    runtime.noteMemberTurnEnded({ ...turn, triggerKind: 'message', requestFromAppId: 'lead', correlationId: 'ask', fate: { kind: 'ended' }, finalReply: 'Private draft' })
+    await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1))
+    expect(wake.mock.calls[0][0].envelope).toMatchObject({ toAppId: 'lead', body: expect.stringContaining('Private draft') })
+    expect(store.listActivityByEpoch('team', epochId).map(row => row.kind)).toEqual(['message'])
     runtime.dispose?.()
   })
 

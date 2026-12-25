@@ -15,15 +15,12 @@ let base: string
 const read = vi.fn()
 const remote = vi.fn()
 const send = vi.fn()
-const sendAsMember = vi.fn()
 const stop = vi.fn()
 const collaboration = vi.fn()
 vi.mock('../../../../src/main/apps/team', async () => ({
-  createScopeGate: (await import('../../../../src/main/apps/team/scope-gate')).createScopeGate,
+  createScopeGate: (await vi.importActual<typeof import('../../../../src/main/apps/team/scope-gate')>('../../../../src/main/apps/team/scope-gate')).createScopeGate,
   getTeamStore: () => store,
-  getTeamService: () => ({ getTeam: (id: string) => store.getTeamById(id), listConversations: () => [],
-    memberSendCandidates: () => [{ epochId: 'work', label: 'Review' }],
-    sendToMember: (input: unknown) => send(input), sendAsTeamMember: (input: unknown) => sendAsMember(input), stopMember: (input: unknown) => stop(input),
+  getTeamService: () => ({ listConversations: () => [], sendToMember: (input: unknown) => send(input), stopMember: (input: unknown) => stop(input),
     getCollabForConversation: (id: string) => collaboration(id) }),
   workMemberPrincipalId: (await vi.importActual<typeof import('../../../../src/main/apps/team/work-members')>('../../../../src/main/apps/team/work-members')).workMemberPrincipalId,
 }))
@@ -65,11 +62,7 @@ beforeEach(async () => {
   remote.mockResolvedValue({ messages: [{ seq: 1, role: 'assistant', content: 'Persisted remote work' }], stale: false })
   send.mockResolvedValue({ ok: true, finalMessage: 'Reply' })
   stop.mockResolvedValue({ ok: true, stopped: true })
-  sendAsMember.mockResolvedValue({ messageId: 'delivery-1', delivery: 'queued' })
-  const app = express(); app.use(express.json())
-  // Stand in for the self-API middleware, which stamps identity after bearer auth.
-  app.use((req, res, next) => { res.locals.selfApiAppId = req.get('x-test-authenticated-app'); next() })
-  registerTeamRoutes(app, { assistant: true })
+  const app = express(); app.use(express.json()); registerTeamRoutes(app)
   server = await new Promise<Server>(resolve => { const instance = app.listen(0, '127.0.0.1', () => resolve(instance)) })
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 })
@@ -79,34 +72,6 @@ const credential = (identity: string, office = 'team') => ({ 'x-office': office,
 const history = (appId: string, epochId = 'work', headers: Record<string, string> = {}) => fetch(`${base}/api/teams/team/chat-messages?appId=${appId}&epochId=${epochId}`, { headers })
 const action = (appId: string, verb: string, epochId = 'work', headers: Record<string, string> = {}) => fetch(`${base}/api/teams/team/members/${appId}/${verb}`, {
   method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ epochId, message: 'Continue this work.' }),
-})
-
-it('directs a digital human away from human chat and sends only with its authenticated identity', async () => {
-  const headers = { 'x-test-authenticated-app': 'local-parent' }
-  const direct = await action('remote-child', 'send', 'work', headers)
-  expect(direct.status).toBe(403)
-  expect((await direct.json()).code).toBe('halo.team.use_team_send')
-  expect(send).not.toHaveBeenCalled()
-
-  const result = await action('remote-child', 'team-send', 'work', headers)
-  expect((await result.json()).data).toEqual({ messageId: 'delivery-1', delivery: 'queued' })
-  expect(sendAsMember).toHaveBeenCalledTimes(1)
-  expect(sendAsMember).toHaveBeenCalledWith({ teamId: 'team', appId: 'remote-child', epochId: 'work', senderAppId: 'local-parent', message: 'Continue this work.' })
-})
-
-it('rejects human credentials, caller-supplied sender IDs and an omitted conversation at the peer entry', async () => {
-  expect((await action('remote-child', 'team-send')).status).toBe(403)
-  for (const body of [{ message: 'Missing epoch' }, { epochId: 'work', message: 'Spoofed sender', senderAppId: 'lead' }]) {
-    const response = await fetch(`${base}/api/teams/team/members/remote-child/team-send`, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-authenticated-app': 'local-parent' }, body: JSON.stringify(body),
-    })
-    expect(response.status).toBe(400)
-    const result = await response.json()
-    if (body.epochId) expect(result).not.toHaveProperty('candidates')
-    else expect(result).toMatchObject({ success: false, code: 'halo.team.conversation_required', candidates: [{ epochId: 'work', label: 'Review' }] })
-  }
-  expect(send).not.toHaveBeenCalled()
-  expect(sendAsMember).not.toHaveBeenCalled()
 })
 
 it('reads a real scoped local participant and routes a remote participant to its owner without standing membership', async () => {

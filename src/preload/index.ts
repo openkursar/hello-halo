@@ -681,7 +681,6 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   cliToolsOverview: CliToolsRpcClient['cliToolsOverview']
   cliToolsGuide: CliToolsRpcClient['cliToolsGuide']
   cliToolsSetDisabled: CliToolsRpcClient['cliToolsSetDisabled']
-  cliToolsRestorePreset: CliToolsRpcClient['cliToolsRestorePreset']
   cliToolsRemoveTool: CliToolsRpcClient['cliToolsRemoveTool']
   cliToolsPickPackage: CliToolsRpcClient['cliToolsPickPackage']
   cliToolsConfirmImport: CliToolsRpcClient['cliToolsConfirmImport']
@@ -795,8 +794,8 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   teamChatMessages: (input: { appId: string; spaceId: string; teamId: string; epochId: string; sinceSeq?: number }) => Promise<IpcResponse>
   /** Run history (epochs), newest first. */
   teamListEpochs: (teamId: string) => Promise<IpcResponse>
+  teamCheckModels: (input: import('../shared/apps/team-types').TeamModelCheckInput) => Promise<IpcResponse<boolean>>
   /** Tasks/findings/members snapshot for one past run. */
-  teamCheckModels: (input: { teamId: string; epochId: string }) => Promise<IpcResponse>
   teamEpochBoard: (input: { teamId: string; epochId: string }) => Promise<IpcResponse>
   teamEpochRoster: (input: { teamId: string; epochId: string }) => Promise<IpcResponse<EpochRoster | null>>
   /** Products produced during one specific run. */

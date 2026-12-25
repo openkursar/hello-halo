@@ -22,7 +22,6 @@
 
 import { performance } from 'perf_hooks'
 import { randomUUID } from 'crypto'
-import { createTaskEndRequests } from './task-end'
 import { createFederation, type Federation } from './index'
 import type { FederationLink } from './link'
 import { LanMeshLink, type WsSender } from './lan-mesh-provider'
@@ -38,7 +37,6 @@ import type { TeamStore, BlackboardTask, ModelCheck } from '../../team'
 import { createModelCheckLink } from './model-check'
 import { createOfficeAuthority, type OfficeAuthority, type OfficeAuthorityDeps } from './authority/office-authority'
 import { createScopeGate } from './authority/scope-gate'
-import { payloadForPeer } from './authority/activity-wire'
 import type { ReadMemberHistory } from './authority/history-fetch'
 import { STOP_ERR_CONDITIONS_UNSUPPORTED, STOP_ERR_OWNER_UNREACHABLE, type StopMemberTurn } from './authority/stop-turn'
 import type { OwnerStatus } from './authority/reconcile'
@@ -190,7 +188,6 @@ export interface FederationManagerDeps {
   /** Stable local node id; bootstrap passes () => getLocalIdentity().id. */
   getLocalNodeId: () => string
   serveModelCheck?: (item: ModelCheck, localOnly: boolean) => Promise<boolean>
-  endHostedTask?: (officeId: string, epochId: string, requester: NodeId, expectedEnd?: number) => Promise<void>
   /**
    * Build the signed device-key proof answering a host's auth challenge (the
    * joiner leg of the node-identity handshake). Injected by bootstrap from
@@ -326,7 +323,6 @@ export interface FederationManagerDeps {
    * Absent → this node serves no history.
    */
   readMemberHistory?: ReadMemberHistory
-  onMemberSuccess?: (session: { teamId: string; epochId: string; appId: string }, at: number, owner: NodeId) => void
   /**
    * Owner-side: abort an owned member's running turn. Injected by bootstrap from
    * app-chat (the federation layer never imports app-chat). Absent → this node
@@ -358,7 +354,6 @@ export interface FederationManagerDeps {
    * events. Absent → no signal.
    */
   onReplicaApplied?: (officeId: string, applied: ReplicaAppliedBatch) => void
-  onBoardCaughtUp?: (officeId: string) => void
   /**
    * A member's local transcript replica grew (session-feed apply or a
    * background tail refresh). Bootstrap maps this to a renderer event so an
@@ -489,7 +484,6 @@ export type WithdrawOutcome =
 
 export interface FederationManager {
   checkRemoteModel(item: ModelCheck, owner: string): Promise<boolean>
-  requestTaskEnd(officeId: string, epochId: string, host: NodeId, expectedEnd?: number): Promise<void>
   /** Create (or return) the host-role coordinator for an office this node authorities. */
   hostOffice(officeId: string): Federation
   /** Route an inbound host-side federation frame to the office's host coordinator. */
@@ -863,7 +857,6 @@ interface JoinedOffice {
 export function createFederationManager(deps: FederationManagerDeps): FederationManager {
   const hosted = new Map<string, HostedOffice>()
   const joined = new Map<string, JoinedOffice>()
-  const taskEnds = createTaskEndRequests()
   const modelChecks = createModelCheckLink({
     self: () => deps.getLocalNodeId(),
     authority: office => servedFederation(office) ? null : believedAuthorityNode(office),
@@ -877,14 +870,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       room.link.send(peer, frame)
     },
   })
-
-  async function requestTaskEnd(officeId: string, epochId: string, host: NodeId, expectedEnd?: number): Promise<void> {
-    const join = joined.get(officeId)
-    if (!join || join.refusal || !join.client.getHealth().connected || believedAuthorityNode(officeId) !== host || join.authority?.isPaused()) {
-      throw new Error('Task host unavailable')
-    }
-    await taskEnds.request(officeId, epochId, host, deps.getLocalNodeId(), frame => join.federation.link.send(host, frame), expectedEnd)
-  }
   // Remote member appId → spaceId, cached at join for later wake addressing.
   const remoteMemberSpaceIds = new Map<string, string>()
   const wakeScope = createScopeGate({ store: deps.teamStore })
@@ -1075,7 +1060,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       readMemberHistory: deps.readMemberHistory,
       stopMemberTurn: deps.stopMemberTurn,
       onReplicaApplied: deps.onReplicaApplied,
-      onBoardCaughtUp: deps.onBoardCaughtUp,
     })
   }
 
@@ -1582,10 +1566,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       broadcast: (frame) => link.broadcast(frame),
       readOwnedTranscript,
       isSessionActive: (sessionKey) => deps.isSessionActive?.(sessionKey) ?? false,
-      onApplied: ({ ownerNodeId, appId, epochId }, message) => {
-        if (message.teamTurnSucceededAt) observeSuccess({ officeId, ownerNodeId, appId, epochId }, message)
-        notifyMemberHistoryUpdated(officeId, appId, epochId)
-      },
+      onApplied: ({ appId, epochId }) => notifyMemberHistoryUpdated(officeId, appId, epochId),
       servesMirror,
       // Entries may come from the author itself, from the office authority (the
       // star's serving replica), or over a joined office's single upstream leg —
@@ -1867,22 +1848,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
           return
         }
         if (frame.kind === 'model-check' || frame.kind === 'model-result') return modelChecks.receive(officeId, from, frame)
-        if (frame.kind === 'task-end-request' || frame.kind === 'task-end-check') {
-          const { epochId, fid } = frame
-          const reply = (ok: boolean) => link.send(from, { kind: 'task-end-response', officeId, epochId, fromNode: deps.getLocalNodeId(), reFid: fid, fid: randomUUID(), ok })
-          if (!deps.endHostedTask || (frame.kind === 'task-end-check' && !Number.isSafeInteger(frame.expectedEnd)) ||
-              frame.officeId !== officeId || frame.fromNode !== from || typeof epochId !== 'string' || !epochId || typeof fid !== 'string' ||
-              !authority?.isAuthoritySelf() || authority.isPaused() || !authority.canWriteForNode(from)) {
-            console.warn(`${LOG_TAG} task end refused office=${officeId} from=${from} reason=invalid-request-or-scope`)
-            reply(false)
-            return
-          }
-          void deps.endHostedTask(officeId, epochId, from, frame.kind === 'task-end-check' ? frame.expectedEnd : undefined).then(() => reply(true), error => {
-            console.warn(`${LOG_TAG} task end failed office=${officeId} epoch=${epochId} from=${from}`, error)
-            reply(false)
-          })
-          return
-        }
         authority?.handle(from, frame)
       },
       // Feed planes: route inbound feed-sync frames to this office's session or
@@ -2050,7 +2015,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
     // Assert the frame's self-reported fromNode matches the session's
     // authenticated identity (see FederationManagerDeps.getSessionIdentity); a
     // mismatch is a spoof attempt — drop it here.
-    if ((sessionIdentity !== null || frame.kind === 'task-end-request' || frame.kind === 'task-end-check' || frame.kind === 'model-check' || frame.kind === 'model-result') && fromNode !== sessionIdentity) {
+    if ((sessionIdentity !== null || frame.kind === 'model-check' || frame.kind === 'model-result') && fromNode !== sessionIdentity) {
       console.warn(
         `${LOG_TAG} inbound fromNode spoof office=${ctx.officeId} claimed=${fromNode} session=${sessionIdentity}; dropping`
       )
@@ -2134,7 +2099,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
     // one, else the gateway-stamped envelope `from` (already proven, §9.2). This
     // keeps presence-update/stream-frames/turn-complete — which carry no payload
     // fromNode — correctly attributed across the relay instead of being dropped.
-    if ((frame.kind === 'task-end-request' || frame.kind === 'task-end-check' || frame.kind === 'model-check' || frame.kind === 'model-result') && (!from || from !== frame.fromNode)) {
+    if ((frame.kind === 'model-check' || frame.kind === 'model-result') && (!from || from !== frame.fromNode)) {
       console.warn(`${LOG_TAG} ${frame.kind} refused office=${officeId} reason=unverified-relay-sender`)
       return
     }
@@ -2767,7 +2732,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
           // host change but names no sender, so the first host's id would refuse
           // every successor frame. Read it as the shipped client does instead.
           const unstampedRelay = stampedFrom === undefined && client.isGatewaySession
-          if (unstampedRelay && (frame.kind === 'model-check' || frame.kind === 'model-result' || frame.kind === 'task-end-response')) {
+          if (unstampedRelay && (frame.kind === 'model-check' || frame.kind === 'model-result')) {
             console.warn(`${LOG_TAG} ${frame.kind} refused office=${officeId} reason=unverified-relay-sender`)
             return
           }
@@ -3045,10 +3010,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
             return
           }
           if (frame.kind === 'model-check' || frame.kind === 'model-result') return modelChecks.receive(officeId, from, frame)
-          if (frame.kind === 'task-end-response') {
-            taskEnds.receive(officeId, from, frame)
-            return
-          }
           handleJoinerM2Frame(officeId, authority, from, frame)
         },
         // Feed planes: route inbound feed-sync frames to this office's session
@@ -3144,7 +3105,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
   // persisted re-join record. Used by the re-join replace and full shutdown,
   // where the node still intends to stay in the office across the restart/replace.
   function teardownOffice(officeId: string): void {
-    taskEnds.close(officeId)
     modelChecks.close(officeId)
     receipts.close(officeId, REMOTE_WAIT_ABANDONED_REASON)
     const pendingRefresh = rosterRefreshTimers.get(officeId)
@@ -3649,7 +3609,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       fromNode: deps.getLocalNodeId(),
       term: host.authority?.getTerm() ?? 0,
       op,
-      payload: payloadForPeer(op, payload),
+      payload,
       ...(taskId !== undefined ? { taskId } : {}),
       fid: randomUUID(),
     })
@@ -3669,7 +3629,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       fromNode: deps.getLocalNodeId(),
       term: join.authority?.getTerm() ?? 0,
       op: write.op,
-      payload: payloadForPeer(write.op, write.payload),
+      payload: write.payload,
       ...(write.taskId !== undefined ? { taskId: write.taskId } : {}),
       fid: write.fid,
     }
@@ -3812,12 +3772,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
     })
   }
 
-  function observeSuccess(params: { officeId: string; ownerNodeId: NodeId; appId: string; epochId: string }, message?: SerializedHistoryMessage) {
-    if (message?.role !== 'assistant' || !message.teamTurnSucceededAt || message.ending || message.teamTurnTimeoutMs) return
-    const { officeId, epochId, appId, ownerNodeId } = params
-    deps.onMemberSuccess?.({ teamId: officeId, epochId, appId }, message.teamTurnSucceededAt, ownerNodeId)
-  }
-
   function fetchMemberHistory(params: {
     officeId: string
     ownerNodeId: NodeId
@@ -3860,7 +3814,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
     // tunnel) for data already on disk. stale only flags an unreachable owner —
     // the copy may then miss their latest rows and the UI says so.
     if (cacheIntact && cachedSpan.length > 0) {
-      observeSuccess(params, cachedSpan[cachedSpan.length - 1])
       const stale = ownerUnreachable || noHostRoute
       const lastReply = [...cachedSpan].reverse().find((m) => m.role === 'assistant')
       if (!stale) refreshHistoryTailInBackground(params, cacheKey, lastReply ? lastReply.seq - 1 : wantSince)
@@ -3885,7 +3838,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       })
       .then((tail): HistoryFetchResult => {
         writeHistoryCache(params.officeId, cacheKey, tail)
-        observeSuccess(params, tail[tail.length - 1])
         return { messages: tail, stale: false }
       })
   }
@@ -3951,7 +3903,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
             return true
           }
         }
-        observeSuccess(params, tail[tail.length - 1])
         const fresh = tail.filter(differs)
         const ownerMax = tail.reduce((max, m) => Math.max(max, m.seq), sinceSeq)
         const surplus = held.some((row) => row.seq > ownerMax)
@@ -4115,7 +4066,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
     routeAuthorityWrite,
     sendMemberWrite,
     checkRemoteModel: modelChecks.request,
-    requestTaskEnd,
     routeEpochWrite,
     routeOfficeStateWrite,
     getOfficeAuthority,
@@ -4176,9 +4126,6 @@ function resolveFromNode(frame: FederationMessage): NodeId | null {
     case 'stop-turn-response':
     case 'model-check':
     case 'model-result':
-    case 'task-end-request':
-    case 'task-end-check':
-    case 'task-end-response':
     case 'stream-subscribe':
     case 'stream-unsubscribe':
     case 'roster-request':

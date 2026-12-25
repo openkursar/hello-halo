@@ -31,8 +31,10 @@ function render({ tasks, outputs = [], status = 'ready', finished = true, task =
     reports: { reports: [], finals, unavailable: [], loading: false },
     artifacts: { status, list: outputs.map(row => row.entry), openEntry: vi.fn(), has: () => false, open: vi.fn() },
   } as unknown as TaskActivityData
+  const counts = { done: 0, in_progress: 0, blocked: 0, pending: 0, rejected: 0 }
+  for (const row of tasks) counts[row.status]++
   const overview: TaskOverview = {
-    progress: { members, counts: { done: 0, in_progress: 0, blocked: 0, pending: 0, rejected: 0 }, total: tasks.length, finished },
+    progress: { members, counts, total: tasks.length, finished },
     stateKey: stateKey ?? (finished ? 'done' : 'running'),
     lastActs: new Map(),
     outputs,
@@ -89,17 +91,22 @@ describe('team task overview', () => {
     expect(tally).toContain('Result')
     expect(tally).not.toContain('data-avatar')
   })
-  it('falls back to the lead\'s last reply when a settled board was never closed', () => {
+  it('uses the lead’s last reply only for explicitly closed work', () => {
     const roster = [{ appId: 'lead', memberName: 'Lin', isLead: true }]
     const finals = new Map([['lead', '## Done\n**All** shipped'], ['a', 'not the lead']])
-    const html = render({ tasks: [subtask('1', 'done')], roster, finals })
+    const task = { finishedAt: 5 }
+    const idle = render({ tasks: [], roster, finals, finished: false, stateKey: 'idle' })
+    expect(idle).not.toContain('Work process')
+    expect(idle).not.toContain('Lin’s summary')
+    expect(render({ tasks: [subtask('1', 'done')], roster, finals })).not.toContain('Lin’s summary')
+    const html = render({ task, tasks: [subtask('1', 'done')], roster, finals })
     expect(html).toContain('Lin’s summary')
     expect(html).toContain('>All shipped</p>')
     expect(html).not.toContain('not the lead')
-    const sections = render({ tasks: [subtask('1', 'done')], roster, finals: new Map([['lead', 'Shipped the pricing table.\n\n## Pricing\nx\n\n## Advice\ny']]) })
+    const sections = render({ task, tasks: [subtask('1', 'done')], roster, finals: new Map([['lead', 'Shipped the pricing table.\n\n## Pricing\nx\n\n## Advice\ny']]) })
     expect(sections).toContain('In this summary')
     expect(sections).toContain('<li class="truncate">Pricing</li><li class="truncate">Advice…</li>')
-    expect(render({ tasks: [subtask('1', 'done')], roster, finals: new Map([['lead', 'Got it, thanks']]) })).not.toContain('data-tone')
+    expect(render({ task, tasks: [subtask('1', 'done')], roster, finals: new Map([['lead', 'Got it, thanks']]) })).not.toContain('data-tone')
   })
   it('gives work a person ended no result, neither an old closing summary nor the lead\'s last reply', () => {
     const roster = [{ appId: 'lead', memberName: 'Lin', isLead: true }]

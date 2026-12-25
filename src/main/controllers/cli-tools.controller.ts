@@ -20,7 +20,6 @@ import {
   reconfirmExternalProgram,
   registerExternalProgram,
   removeCliTool,
-  restoreCliToolPreset,
   setCliToolDisabled,
 } from '../services/cli-tools'
 import type {
@@ -82,16 +81,6 @@ export async function guide(input: { id: string }): Promise<CliToolsResult<CliTo
 
 export const setDisabled = (input: { id: string; disabled: boolean }) =>
   withOverview(() => setCliToolDisabled(String(input.id), input.disabled === true))
-
-export const restorePreset = (input: { id: string; snapshot: string }) => withOverview(async () => {
-  const id = String(input?.id ?? '')
-  try {
-    await restoreCliToolPreset(id, input?.snapshot)
-  } catch (error) {
-    if (isCliToolError(error)) console.warn('[CliTools] Built-in restore refused', { id, code: error.code })
-    throw error
-  }
-})
 
 export const removeTool = (input: { id: string }) => withOverview(() => removeCliTool(String(input.id)))
 

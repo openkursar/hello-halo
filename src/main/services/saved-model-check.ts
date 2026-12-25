@@ -4,35 +4,29 @@ import { validateSavedModel } from './api-validator.service'
 
 type Selection = Parameters<typeof getApiCredentialsForSelection>[0]
 
-/** Coalesce concurrent task views without caching account secrets or sharing results across settings changes. */
+/** Share only in-flight probes. Never reuse an earlier connection result after a settings change. */
 export function createSavedModelCheck(selection: (appId: string) => Selection | false) {
-  const checks = new Map<string, { until: number; startedAt: number; result: Promise<boolean> }>()
+  const pending = new Map<string, Promise<boolean>>()
   const fingerprint = (c: ApiCredentials) => createHash('sha256').update(JSON.stringify([c.sourceId, c.credentialsGeneration, c.model, c.baseUrl, c.apiKey, c.customHeaders])).digest('hex')
   async function read(appId: string) {
     const current = selection(appId)
     return current === false ? null : getApiCredentialsForSelection(current)
   }
-  return async (appId: string, failedAt: number | null): Promise<boolean> => {
+  return async (appId: string): Promise<boolean> => {
     const credentials = await read(appId)
     if (!credentials || credentials.delegatedAuth) return false
     const key = fingerprint(credentials)
-    const now = Date.now()
-    let check = checks.get(key)
-    if (!check || check.until <= now) {
-      for (const [id, value] of checks) if (value.until <= now) checks.delete(id)
-      if (checks.size >= 16) {
-        console.warn('[TeamModel] Model check rate limit reached')
+    let check = pending.get(key)
+    if (!check) {
+      if (pending.size >= 16) {
+        console.warn('[TeamModel] Model check capacity reached')
         return false
       }
-      const entry = { startedAt: now, until: Infinity, result: validateSavedModel(credentials).finally(() => { entry.until = Date.now() + 30_000 }) }
-      checks.set(key, entry)
-      check = entry
-    } else if (failedAt === null || failedAt <= 0 || failedAt >= check.startedAt) {
-      console.warn(`[TeamModel] No probe confirmed after failure app=${appId}; waiting for cooldown`)
-      return false
+      check = validateSavedModel(credentials).finally(() => pending.delete(key))
+      pending.set(key, check)
     }
-    if (!await check.result || (failedAt !== null && failedAt > check.startedAt)) return false
+    if (!await check) return false
     const current = await read(appId)
-    return !!current && fingerprint(current) === key
+    return !!current && !current.delegatedAuth && fingerprint(current) === key
   }
 }

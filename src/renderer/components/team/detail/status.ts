@@ -13,7 +13,6 @@ export type TaskFact =
   | { kind: 'working'; memberName: string; label?: string }
   | { kind: 'summary'; text: string }
   | { kind: 'ended'; by?: string; byMe?: boolean }
-  | { kind: 'stalled' }
   | { kind: 'none' }
 
 export interface TaskState {
@@ -79,7 +78,6 @@ export function taskState(detail: TeamDetail, task: TeamConversation): TaskState
       return state('waiting_member', { kind: 'waiting', memberName: member?.memberName, owner: member?.sameMachine === false ? member.owner ?? undefined : undefined })
     }
     case 'running': return state('running', worker ? { kind: 'working', memberName: worker.memberName, label: busyOn(worker, task.epochId)?.label || undefined } : summary)
-    case 'stalled': return state('stalled', { kind: 'stalled' })
     default: return state('idle', summary)
   }
 }
@@ -99,12 +97,7 @@ export function needsUser(key: TaskStateKey): boolean {
 
 /** Open and not left idle: moving, or held up on a question or a failure. */
 export function isLive(key: TaskStateKey): boolean {
-  return key !== 'done' && key !== 'idle' && key !== 'stalled'
-}
-
-/** Quiet without being done: nothing has happened yet, or the work stopped partway. */
-export function isQuiet(key: TaskStateKey): boolean {
-  return key === 'idle' || key === 'stalled'
+  return key !== 'done' && key !== 'idle'
 }
 
 /** Moving: someone is on it, or it is held up on a member. */

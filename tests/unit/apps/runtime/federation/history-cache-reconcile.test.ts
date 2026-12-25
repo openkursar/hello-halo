@@ -68,8 +68,7 @@ async function harness() {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const onMemberHistoryUpdated = vi.fn()
   const federationStore = new FederationStore(db.getAppDatabase())
-  const onMemberSuccess = vi.fn()
-  const manager = createFederationManager({ teamStore: team, federationStore, onMemberSuccess,
+  const manager = createFederationManager({ teamStore: team, federationStore,
     feedStore, authorityStore: new AuthorityStore(db.getAppDatabase()), hostSend: () => false, hostListOfficeClients: () => [],
     onMemberHistoryUpdated, getLocalNodeId: () => SELF, getSessionIdentity: client => client, verifyCredential: () => null,
     runLocalTurn: vi.fn(async () => ({ finalMessage: 'done' })) })
@@ -84,27 +83,24 @@ async function harness() {
   const requests = () => outgoing.filter((f): f is Extract<FederationMessage, { kind: 'history-request' }> => f.kind === 'history-request')
   const answer = (fid: string, messages: SerializedHistoryMessage[]) => send({ kind: 'history-response', officeId: OFFICE,
     fromNode: HOST, reFid: fid, teamId: OFFICE, appId: MEMBER, epochId: EPOCH, messages, fid: `re-${fid}` } as FederationMessage)
-  return { seed, cached, fetch, requests, answer, onMemberHistoryUpdated, onMemberSuccess, federationStore }
+  return { seed, cached, fetch, requests, answer, onMemberHistoryUpdated, federationStore }
 }
 
 afterEach(async () => { for (const close of cleanup.splice(0)) await close() })
 
 describe('member history cache reconcile', () => {
-  it('recognizes only a confirmed final reply from an intact offline copy', async () => {
+  it('returns only intact history when the owner is offline', async () => {
     const h = await harness()
     h.federationStore.upsertNode({ officeId: OFFICE, nodeId: OWNER, identity: OWNER, displayName: null, joinedAt: 1, lastSeen: 2, status: 'offline', advertisedUrl: null })
-    const reply = { ...row(2, 'assistant', 'done'), teamTurnSucceededAt: 20 }
+    const reply = row(2, 'assistant', 'done')
     h.seed([reply])
     await expect(h.fetch()).rejects.toThrow('history-owner-unreachable')
     h.seed([row(1, 'user', 'q'), { ...reply, teamTurnTimeoutMs: 3000 }])
     expect((await h.fetch()).stale).toBe(true)
     h.seed([reply, row(3, 'user', 'next')])
     await h.fetch()
-    expect(h.onMemberSuccess).not.toHaveBeenCalled()
-    h.seed([{ ...reply, seq: 4, teamTurnSucceededAt: 40 }])
+    h.seed([{ ...reply, seq: 4 }])
     expect((await h.fetch()).stale).toBe(true)
-    expect(h.onMemberSuccess).toHaveBeenCalledTimes(1)
-    expect(h.onMemberSuccess).toHaveBeenCalledWith({ teamId: OFFICE, appId: MEMBER, epochId: EPOCH }, 40, OWNER)
     expect(h.requests()).toEqual([])
   })
 

@@ -126,14 +126,10 @@ export function CompletedMark() {
 /** A lead's last reply shorter than this is an acknowledgement, not a conclusion. */
 const FALLBACK_MIN_CHARS = 16
 
-/**
- * What a finished task ended with: the summary the lead closed it with, else, when it
- * was read off a settled board instead, the lead's last reply in it if that says more than an acknowledgement.
- * Work a person ended by hand has no result to show: its last reply was said midway.
- */
+/** A reply given before the work was stopped by hand is not a conclusion. */
 export function finishedSummary(task: TeamConversation, lead: RosterMember | undefined, finals: ReadonlyMap<string, string>): string | undefined {
-  if (task.endedManually) return undefined
-  const closing = task.completed || task.finishedAt !== undefined ? task.summary?.trim() : undefined
+  if (task.endedManually || (!task.completed && task.finishedAt === undefined)) return undefined
+  const closing = task.summary?.trim()
   if (closing) return closing
   const last = lead ? finals.get(lead.appId) : undefined
   return last && markdownPreview(last).length >= FALLBACK_MIN_CHARS ? last : undefined

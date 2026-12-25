@@ -3,7 +3,6 @@
 import { orderSemver } from '../../../shared/semver'
 import { EXTERNAL_VERSION, toolBlock, type CliToolState } from './state'
 import type { PackagePreview } from './importer'
-import { presetRestore } from './lifecycle'
 import type { CliToolSkillSummary } from './skills'
 import type {
   CliDeliveryFailureView,
@@ -66,7 +65,6 @@ export function buildToolViews(
       revoked: tool.revoked,
       delisted: tool.delisted === true,
       hasPreset: Object.values(tool.versions).some(v => v.source === 'preset'),
-      presetRestore: presetRestore(id, tool),
       adminManaged: tool.autoInstall === true,
       commands: current?.commands.map(c => c.name) ?? [],
       ...(skills[id] ? { skill: { ...skills[id] } } : {}),

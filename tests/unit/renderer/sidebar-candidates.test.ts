@@ -21,7 +21,7 @@ describe('sidebar snapshot', () => {
     const items = buildSidebarCandidates([], [{
       id: 'app-chat:one', appId: 'one', appSpaceId: 'here', digitalHumanName: 'Ada', isDefault: true,
       displayName: 'Ada', customName: 'New name', title: 'Old name', updatedAt: 42, messageCount: 1,
-      starred: true, uninstalled: true, status: 'uninstalled',
+      starred: true, uninstalled: true,
     }], {
       tasks: [task('1'), task('2'), task('3'), task('4'), task('5'), task('2'), {
         ...task('6'), elsewhere: [{ appId: 'b', appName: 'B', spaceId: 'away' }],

@@ -102,7 +102,7 @@ export function syncTeamReads(event?: StorageEvent): void {
  * A team task's dot in the homepage list. The state is the one the team's own
  * task list files it under (teamTaskStateKey); this only adds what the person
  * has seen. Anything still unsettled stays lit until it settles: a question, a
- * failure, work that stopped partway, a wait on a teammate, work in progress.
+ * failure, a wait on a teammate, work in progress.
  * A finished task is news only until it is opened, as a regular conversation
  * says "done" once its reply is in; one the person ended themselves is not news.
  */
@@ -110,7 +110,6 @@ export function teamTaskStatus(task: NativeTeamTask, seenAt: number | undefined,
   switch (teamTaskStateKey(task)) {
     case 'error': return 'error'
     case 'waiting_user': return 'waiting'
-    case 'stalled': return 'stalled'
     case 'waiting_member': return 'waiting-others'
     case 'running': return 'generating'
     case 'idle': return 'idle'

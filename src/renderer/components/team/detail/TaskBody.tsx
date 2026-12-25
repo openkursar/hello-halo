@@ -19,7 +19,7 @@ import { latestActs, newestOutputs, type TaskOutput } from '../workbench/task-re
 import { formatSpan, taskTime } from '../workbench/time'
 import type { TaskActivityData } from '../workbench/useTaskActivity'
 import { DecisionCard, type HeldDecisions } from './DecisionCard'
-import { isLive, isQuiet, isTeamWork, taskState, type TaskStateKey } from './status'
+import { isLive, isTeamWork, taskState, type TaskStateKey } from './status'
 import { endedText, MoreToggle, sourceLabel, taskOrigin, taskSource } from './task-ui'
 import { DECISION_ANCHOR, STEPS_HIDDEN_KEY, stepsHidden, TaskSteps } from './TaskSteps'
 import { TeamScene } from './TeamScene'
@@ -41,10 +41,10 @@ export interface TaskOverview {
 export function useTaskOverview(detail: TeamDetail, task: TeamConversation, data: TaskActivityData): TaskOverview {
   const listedKey = taskState(detail, task).key
   const progress = useMemo(() => taskProgress({
-    joined: detail.team.hostNodeId != null, epochId: task.epochId, roster: detail.roster, leadAppId: detail.team.leadAppId ?? null, activities: data.activities, tasks: data.tasks,
+    epochId: task.epochId, roster: detail.roster, leadAppId: detail.team.leadAppId ?? null, activities: data.activities, tasks: data.tasks,
     decisions: data.pending.map(row => ({ id: row.entryId, appId: row.appId, question: row.question })),
-    resolvedTurnIds: task.resolvedTurnIds, recoveredFailureIds: task.recoveredFailureIds, waitingAppIds: task.waitingMemberAppIds ?? [], participants: data.participants, completed: !!task.completed || task.finishedAt !== undefined || listedKey === 'done',
-  }), [listedKey, task.epochId, task.resolvedTurnIds, task.recoveredFailureIds, task.waitingMemberAppIds, task.completed, task.finishedAt, detail.roster, detail.team.hostNodeId, detail.team.leadAppId, data.activities, data.tasks, data.pending, data.participants])
+    waitingAppIds: task.waitingMemberAppIds ?? [], participants: data.participants, completed: !!task.completed || task.finishedAt !== undefined || listedKey === 'done',
+  }), [listedKey, task.epochId, task.waitingMemberAppIds, task.completed, task.finishedAt, detail.roster, detail.team.leadAppId, data.activities, data.tasks, data.pending, data.participants])
   const lastActs = useMemo(() => latestActs(data.activities), [data.activities])
   const outputs = useMemo(() => newestOutputs(data.artifacts.list, data.findings), [data.artifacts.list, data.findings])
   return { progress, stateKey: progress.finished ? 'done' : listedKey, lastActs, outputs }
@@ -102,10 +102,10 @@ export function TaskBody({ detail, task, taskSpaceId, data, overview, held, open
     {/* Who is on it and who is free stays in view on every task, IM ones included, worked on
         or not: a question to the lead alone still shows the lead and the rest free, which is
         how a person reads that no teamwork happened. */}
-    <TeamScene detail={detail} epochId={task.epochId} progress={progress} ended={!!task.endedManually} data={data} onOpenMember={onOpenMember} onOpenAll={onOpenAll} onOpenExchange={onOpenExchange} />
+    <TeamScene detail={detail} epochId={task.epochId} progress={progress} data={data} onOpenMember={onOpenMember} onOpenAll={onOpenAll} onOpenExchange={onOpenExchange} />
 
     {!plainChat && <div ref={stepsRef} className="mt-6">
-      <TaskSteps detail={detail} data={data} progress={progress} stateKey={stateKey} lastActs={lastActs} open={open} onToggle={key => setOpen(current => ({ ...current, [key]: key === STEPS_HIDDEN_KEY ? !stepsHidden(current, progress.finished) : !current[key] }))} onOpenMember={onOpenMember} />
+      <TaskSteps detail={detail} data={data} progress={progress} lastActs={lastActs} open={open} onToggle={key => setOpen(current => ({ ...current, [key]: key === STEPS_HIDDEN_KEY ? !stepsHidden(current, progress.finished) : !current[key] }))} onOpenMember={onOpenMember} />
     </div>}
 
     <Outputs data={data} outputs={outputs} />
@@ -153,7 +153,7 @@ function StatusLine({ detail, task, stateKey, data, onWaits }: { detail: TeamDet
   const span = taskSpan(task, finished, data)
   const waits = useWaitText(detail.roster, data.activities, finished && !ended ? span : null)
   const lastActive = t('Last active {{time}}', { time: formatTimeAgo(task.lastActivityAt, t) })
-  const time = isQuiet(stateKey) ? `${stateKey === 'stalled' ? t('Stopped partway') : t('Idle')} · ${lastActive}`
+  const time = stateKey === 'idle' ? `${t('Idle')} · ${lastActive}`
     : ended ? lastActive
     : stateKey !== 'running' && !finished ? lastActive
     : span === null ? null : finished ? t('Took {{time}}', { time: formatSpan(span, t) }) : t('Running for {{time}}', { time: formatSpan(span, t) })
@@ -168,12 +168,12 @@ function StatusLine({ detail, task, stateKey, data, onWaits }: { detail: TeamDet
   </div>
 }
 
-function ModelCheckButton({ task }: { task: TeamConversation }) {
+function ModelCheckButton({ task, activityIds }: { task: TeamConversation; activityIds: string[] }) {
   const { t } = useTranslation()
-  const { status, check } = useTaskModelCheck(task)
+  const { status, check } = useTaskModelCheck(task, activityIds)
   return <button type="button" className={`${ATTENTION_ACTION} -my-1 -mr-1.5 max-w-full px-1.5 py-1 hover:bg-secondary/60`} disabled={status === 'checking'} onClick={check}>
     {status === 'checking' ? t('Testing...') : status === 'unavailable' ? t('Check failed — tap to retry')
-      : status === 'checked' ? t('Check again') : t('Test connection')}
+      : status === 'checked' ? t('Connection succeeded at the last check') : t('Test connection')}
   </button>
 }
 
@@ -246,51 +246,23 @@ function Brief({ detail, task, data, progress, stateKey, onOpenMember, onContinu
   const heldTitle = !held.length ? null
     : !single?.owner ? t('Waiting for someone')
       : [t('Waiting for {{owner}} to confirm', { owner: single.owner }), single.question && t('Waited {{time}}', { time: formatSpan(Math.max(0, Date.now() - single.question.at), t) })].filter(Boolean).join(' · ')
-  const stalled = !rows.length && stateKey === 'stalled'
-  if (stalled) {
-    const byMember = new Map<string | null, { connected: boolean; steps: string[] }>()
-    if (task.recoveredFailureIds?.length) {
-      const recovered = new Set(task.recoveredFailureIds)
-      for (const activity of data.activities) {
-        if (recovered.has(activity.id) && activity.actorAppId) {
-          byMember.set(activity.actorAppId, { connected: true, steps: [] })
-        }
-      }
-    }
-    for (const step of data.tasks) {
-      if (step.status !== 'pending' && step.status !== 'in_progress') continue
-      const appId = step.assigneeAppId ?? null
-      const member = byMember.get(appId)
-      if (member) member.steps.push(step.title)
-      else byMember.set(appId, { connected: false, steps: [step.title] })
-    }
-    if (!byMember.size) byMember.set(null, { connected: !!task.recoveredFailureIds?.length, steps: [] })
-    for (const [appId, { connected, steps }] of byMember) {
-      const note = connected ? t('Connection succeeded at the last check')
-        : steps.length === 1 ? t('Stopped at “{{step}}”; no one has carried it on since.', { step: steps[0] })
-          : steps.length > 1 ? t('{{count}} subtasks left; no one has carried it on since.', { count: steps.length })
-            : t('Stopped partway; no one has carried it on since.')
-      rows.push({ key: `stalled:${appId}`, appId, name: appId || steps.length ? nameOf(appId) : detail.team.name,
-        kind: 'stalled', on: t('Needs you to continue'), note, action: resume })
-    }
-  }
-  const { tone, title } = activeBriefHead(errors > 0, decisions.length > 0, stalled ? t('Stopped partway') : heldTitle, t)
+  const { tone, title } = activeBriefHead(errors > 0, decisions.length > 0, heldTitle, t)
   // Work whose member failed or waits is told above; the footer names only work that is moving.
-  const working = isLive(stateKey) ? subtaskBoard(data.tasks, progress.members).groups.find(group => group.id === 'working')?.tasks ?? [] : []
+  const working = live ? subtaskBoard(data.tasks, progress.members).groups.find(group => group.id === 'working')?.tasks ?? [] : []
   const footer = working.length > 0 ? <WorkingFooter working={working} roster={roster} onOpenMember={onOpenMember} />
     : single && canOpen(single.appId) && <HeldFooter name={nameOf(single.appId)} onOpen={() => onOpenMember(single.appId)} />
   if (rows.length) {
     const checkable = task.completed || task.finishedAt !== undefined ? [] : failed.filter(row =>
       row.activityId && !parseSpaceCoordinatorAppId(row.appId) && canCheckModel({ ...row, activityId: row.activityId }) &&
       detail.members.some(member => member.appId === row.appId && !('isTemporary' in member && member.isTemporary)))
-    const check = checkable.length ? <ModelCheckButton key={task.epochId} task={task} /> : undefined
+    const check = checkable.length ? <ModelCheckButton activityIds={checkable.map(row => row.activityId!)} task={task} /> : undefined
     const singleCheck = checkable.length === 1 && rows.find(row => row.key === `failed:${checkable[0].appId}`)
     if (singleCheck) singleCheck.trailing = check
     return <AttentionCard title={title} rows={rows} headerAction={singleCheck ? undefined : check} footer={footer || undefined} className={card} onOpenMember={appId => canOpen(appId) && onOpenMember(appId)} />
   }
 
   return <BriefCard tone={tone} title={title} className={card} footer={footer}>
-    <p>{isQuiet(stateKey) ? t('Nothing is running right now.') : t('Going normally, nothing needs you.')}</p>
+    <p>{stateKey === 'idle' ? t('Nothing is running right now.') : t('Going normally, nothing needs you.')}</p>
   </BriefCard>
 }
 

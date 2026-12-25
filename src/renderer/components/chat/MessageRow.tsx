@@ -24,7 +24,7 @@ import { PushedMessageLabel, isPushedMessage } from './PushedMessageLabel'
 import { ContinuityNotice, isContinuityNotice } from './ContinuityNotice'
 import { ReplyEndingNote } from './ReplyEndingNote'
 import type { Message, Thought } from '../../types'
-import { ReminderRunLine } from '../apps/ConversationReminders'
+import { StandingRunLine } from './StandingWork'
 
 export const TeamInputViewer = createContext<string | undefined>(undefined)
 
@@ -137,6 +137,9 @@ export const MessageRow = memo(function MessageRow({
     : message.thoughts as Thought[], [hasInlineThoughts, message.thoughts, arrivals])
 
   if (message.source === 'environment-notice') return null
+  if (message.source === 'injection') {
+    return <div className={className}><InjectionAnnotation messages={[message]} /></div>
+  }
 
   // System-sourced rows are routed before the bubble branches below: MessageItem
   // only distinguishes user from assistant, so anything reaching it would be
@@ -176,7 +179,7 @@ export const MessageRow = memo(function MessageRow({
     && !injectionMessages?.length && !arrivals?.length && !openers?.length && !openersLine) {
     return (
       <div className={`pb-3 ${className}`}>
-        <ReminderRunLine message={message} />
+        <StandingRunLine message={message} label={t('Reminder')} />
       </div>
     )
   }

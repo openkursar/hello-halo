@@ -97,13 +97,14 @@ export interface TeamSessionChatProps {
   renderMessages?: (messages: Message[], liveThoughts: Thought[], endingShownBelow?: string) => React.ReactNode
   isBackgroundTurn?: (messages: Message[]) => boolean
   draftKey?: string
+  createdDraft?: (epochId: string) => { key: string; referenceKey: string }
 }
 
 type LoadState = 'loading' | 'loaded' | 'error' | 'empty'
 
 export function TeamSessionChat({
   appId, spaceId, teamId, epochId, isRemote, ownerName, reachability = 'online',
-  readonly = false, readonlyMessage, readonlyAction, placeholder, emptyTitle, emptyHint, emptyContent, emptyCentered = false, topSlot, aboveInput, composerAdjacentSlot, senderName, remoteInputs, ensureEpochId, toolbarSlot, renderMessages, renderAfterStreaming, isBackgroundTurn, draftKey,
+  readonly = false, readonlyMessage, readonlyAction, placeholder, emptyTitle, emptyHint, emptyContent, emptyCentered = false, topSlot, aboveInput, composerAdjacentSlot, senderName, remoteInputs, ensureEpochId, toolbarSlot, renderMessages, renderAfterStreaming, isBackgroundTurn, draftKey, createdDraft,
 }: TeamSessionChatProps) {
   const { t } = useTranslation()
   // Named outside the sentences it fills, so the string extractor finds it.
@@ -371,6 +372,15 @@ export function TeamSessionChat({
     if (event.conversationId === conversationId) setMessages(prior => withStoppedInputs(prior, event.messages))
   }), [conversationId])
 
+  const waitingAfter = useWaitingAfterTurn({ appId, conversationId, messages, isGenerating, turnStartedAt: session.turnStartedAt, enabled: !isRemote && !readonly && !!epochId })
+  useLayoutEffect(() => {
+    // Once the panel owns an input, a withdrawal must not uncover its old bubble.
+    const replaced = new Set(waitingAfter.waiting.flatMap(item => item.optimisticId ? [item.optimisticId] : []))
+    if (!replaced.size || !messagesRef.current.some(message => replaced.has(message.id))) return
+    ownTurnRef.current = false
+    setMessages(prior => prior.filter(message => !replaced.has(message.id)))
+  }, [waitingAfter.waiting])
+
   const markSendFailed = useCallback((messageId: string, reason: string) => {
     // The turn never started: release the latch, or the next turn started
     // elsewhere is mistaken for ours and its trigger goes unread.
@@ -382,7 +392,7 @@ export function TeamSessionChat({
     content: string,
     images?: ImageAttachment[],
     thinkingEnabled?: boolean,
-    options?: { references?: ContentReference[]; onUnconfirmed?: () => void }
+    options?: { references?: ContentReference[] }
   ) => {
     const references = options?.references?.length ? options.references : undefined
     // Attached files and folders are paths on this computer; a teammate on
@@ -419,7 +429,7 @@ export function TeamSessionChat({
     // A new send answers the previous one's notice, whatever it said.
     setDeliveredNoReply(null)
     const userMsg: Message = {
-      id: `pending-user-${Date.now()}`,
+      id: `pending-user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       role: 'user',
       content,
       timestamp: new Date().toISOString(),
@@ -439,20 +449,35 @@ export function TeamSessionChat({
       markSendFailed(userMsg.id, reason)
       return false
     }
-    const teamContext = { teamId, epochId: eid, correlationId: `user-${Date.now()}`, fromAppId: null, wait: false }
+    if (!isRemote) {
+      const created = !epochId ? createdDraft?.(eid) : undefined
+      const key = created?.key ?? draftKey ?? inputIdentity.current.key
+      const item = { content, images, references, at: Date.now(), optimisticId: userMsg.id }
+      const tracked = waitingAfter.send(convId, item, async isCurrent => {
+        const res = await api.appChatSend({ appId, spaceId, message: content, images, thinkingEnabled, conversationId: convId, references, trackInput: true }).catch(() => {
+          console.warn('[TeamSessionChat] Could not confirm submission', { conversationId: convId })
+          return { success: false as const, code: 'RESPONSE_UNCONFIRMED' as const, error: undefined }
+        })
+        if (!res.success) {
+          if (res.code === 'RESPONSE_UNCONFIRMED') return { unconfirmed: true }
+          if (isCurrent()) {
+            ownTurnRef.current = false
+            setMessages(prior => prior.filter(message => message.id !== userMsg.id))
+            useChatStore.getState().setSessionError(convId, res.error || t('Failed to send message'))
+          }
+          return false
+        }
+        if (isCurrent()) requestAnimationFrame(() => scrollToBottom('auto'))
+        return res.data?.correlationId ? res.data : true
+      }, () => restoreUnsentInput(key, created?.referenceKey ?? referenceScope?.conversationId ?? key, item))
+      if (!tracked) return handleFailure(t('Too many messages are waiting. Try again after some have been handled.'))
+      return tracked
+    }
 
     try {
-      const res = isRemote
-        ? await api.teamSendToMember({ teamId, appId, epochId: eid, message: content, images, thinkingEnabled, ...(references ? { spaceId, references } : {}) })
-        : await api.appChatSend({ appId, spaceId, message: content, images, thinkingEnabled, conversationId: convId, teamContext, ...(references ? { references } : {}) })
+      const res = await api.teamSendToMember({ teamId, appId, epochId: eid, message: content, images, thinkingEnabled, ...(references ? { spaceId, references } : {}) })
 
-      if (!res.success && res.code === 'RESPONSE_UNCONFIRMED' && options?.onUnconfirmed) {
-        ownTurnRef.current = false
-        setMessages(prev => prev.filter(message => message.id !== userMsg.id))
-        options.onUnconfirmed()
-        return false
-      }
-      const remoteResult = isRemote && res.success
+      const remoteResult = res.success
         ? (res.data as { ok?: boolean; reason?: string; delivery?: 'queued' | 'mid_turn' } | undefined)
         : undefined
       // Accepted, but no turn starts from this surface now — the message is
@@ -487,12 +512,9 @@ export function TeamSessionChat({
           t('Delivered. {{owner}} picked it up inside the work in progress; a reply will arrive as a separate message.', { owner })
         )
       }
-      const taskEnded = remoteResult?.reason === 'TASK_ENDED'
-      const failed = isRemote ? !res.success || remoteResult?.ok === false : !res.success || taskEnded
-      if (failed) {
+      if (!res.success || remoteResult?.ok === false) {
         const remoteReason = (): string => {
           switch (remoteResult?.reason) {
-            case 'TASK_ENDED': return t('This task was ended by its owner, so it does not take new messages. Only they can pick it up again.')
             case 'TIMEOUT': return t('No reply from {{owner}} in time — they may be busy. Try again shortly.', { owner })
             case 'UNDELIVERED': return t('Couldn\u2019t reach {{owner}} — your message was not delivered. Try again when they\u2019re back online.', { owner })
             case 'MEMBER_NOT_FOUND': return t('{{owner}} is no longer in this team.', { owner })
@@ -502,23 +524,16 @@ export function TeamSessionChat({
         }
         const reason = res.code === 'PAYLOAD_TOO_LARGE'
           ? res.error || t('Failed to send message')
-          : isRemote || taskEnded ? remoteReason() : String(res.error || t('Failed to send message'))
+          : remoteReason()
         return handleFailure(reason)
       }
       requestAnimationFrame(() => scrollToBottom('auto'))
       return true
-    } catch (err) {
-      const reason = isRemote
-        ? t('Couldn\u2019t reach {{owner}} just now — your message was not delivered. Try again when they\u2019re back online.', { owner: ownerName || t('this teammate') })
-        : String((err as Error).message || t('Failed to send message'))
-      return handleFailure(reason)
+    } catch {
+      return handleFailure(t('Couldn\u2019t reach {{owner}} just now — your message was not delivered. Try again when they\u2019re back online.', { owner: ownerName || t('this teammate') }))
     }
-  }, [appId, spaceId, teamId, conversationId, epochId, ensureEpochId, isRemote, ownerName, resetSession, scrollToBottom, markSendFailed, t])
+  }, [appId, spaceId, teamId, conversationId, epochId, ensureEpochId, isRemote, ownerName, resetSession, scrollToBottom, markSendFailed, draftKey, createdDraft, referenceScope?.conversationId, waitingAfter.send, t])
 
-  // The owner's words behind a turn serving someone else: sent now, waiting in
-  // the runtime's mailbox for that turn to end, shown below it until their own
-  // turn records them.
-  const waitingAfter = useWaitingAfterTurn({ appId, conversationId, messages, isGenerating, turnStartedAt: session.turnStartedAt, enabled: !isRemote && !readonly && !!epochId })
   const handleInject = useCallback((content: string, references?: ContentReference[], images?: ImageAttachment[]) => {
     if (isRemote || readonly || !epochId) return false as const
     const key = draftKey ?? inputIdentity.current.key
@@ -527,19 +542,16 @@ export function TeamSessionChat({
       const title = t('Failed to add message')
       useNotificationStore.getState().show({ title, body: body === title ? undefined : body, variant: 'warning', duration: 8000 })
     }
+    const submit = async (servesOther?: 'guest' | 'colleague') => {
+      const res = await api.appChatSend({ appId, spaceId, message: content, images, conversationId, references, trackInput: true })
+      if (!res.success && res.code === 'RESPONSE_UNCONFIRMED') return { unconfirmed: true }
+      if (!res.success) throw new Error(res.error || t('Failed to send message'))
+      return { ...res.data, servesOther }
+    }
     const result = waitingAfter.send(conversationId, item, isCurrent => injectTeamSessionMessage(
       { appId, conversationId, message: content, references, images },
-      async () => {
-        let unconfirmed = false
-        const accepted = await handleSend(content, images, undefined, { references, onUnconfirmed: () => { unconfirmed = true } })
-        return unconfirmed ? { unconfirmed: true } : accepted
-      },
-      async servesOther => {
-        const res = await api.appChatSend({ appId, spaceId, message: content, images, conversationId, references, trackInput: true })
-        if (!res.success && res.code === 'RESPONSE_UNCONFIRMED') return { unconfirmed: true }
-        if (!res.success) throw new Error(res.error || t('Failed to send message'))
-        return { ...res.data, servesOther }
-      },
+      submit,
+      submit,
       isCurrent,
     ).catch(error => {
       if (error?.code === 'RESPONSE_UNCONFIRMED') return { unconfirmed: true }
@@ -549,7 +561,7 @@ export function TeamSessionChat({
     }), () => restoreUnsentInput(key, referenceScope?.conversationId ?? key, item))
     if (!result) warn(t('Too many messages are waiting. Try again after some have been handled.'))
     return result
-  }, [appId, spaceId, conversationId, epochId, isRemote, readonly, handleSend, waitingAfter.send, draftKey, referenceScope?.conversationId, t])
+  }, [appId, spaceId, conversationId, epochId, isRemote, readonly, waitingAfter.send, draftKey, referenceScope?.conversationId, t])
 
   const handleStop = useCallback(async () => {
     // Settle the UI first and unconditionally. The abort may be swallowed
@@ -690,7 +702,7 @@ export function TeamSessionChat({
               : streamingSection)}</div>}
             {hasStreaming && renderAfterStreaming?.(thoughts)}
             {waitingAfter.waiting.length > 0 && <div className="pb-4">
-              <WaitingAfterTurnPanel waiting={waitingAfter.waiting} onWithdraw={waitingAfter.withdraw} onRestore={item => {
+              <WaitingAfterTurnPanel waiting={waitingAfter.waiting} servesOther={waitingAfter.servesOther} onWithdraw={waitingAfter.withdraw} onRestore={item => {
                 const key = draftKey ?? inputIdentity.current.key
                 if (!restoreUnsentInput(key, referenceScope?.conversationId ?? key, item)) return false
                 waitingAfter.remove(item.key)

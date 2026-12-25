@@ -20,7 +20,7 @@ export function useEndTask(detail: TeamDetail, task: TeamConversation, state: Ta
   const { showConfirm, DialogComponent } = useConfirmDialog()
   // An IM message starts a fresh session instead of reopening the ended task.
   const hosting = detail.team.hostNodeId == null
-  const allowed = (hosting || task.createdByMe) && isTeamWork(task) && task.kind !== 'im'
+  const allowed = hosting && isTeamWork(task) && task.kind !== 'im'
   const canEnd = allowed && state !== 'done' && state !== 'running' && finishedAt === undefined
   const checkEnd = async (expectedEnd: number) => {
     if (ending.current) return
@@ -34,9 +34,7 @@ export function useEndTask(detail: TeamDetail, task: TeamConversation, state: Ta
     if (ending.current) return
     const startedBy = task.createdByMe ? undefined : task.startedBy
     const waiting = state === 'waiting_member' || state === 'waiting_user' || asksUser(detail, task)
-    const message = !hosting
-      ? t('Members will stop working on this task. Its outputs and record are kept. Only the team owner can reopen unfinished work.')
-      : startedBy
+    const message = startedBy
       ? t('{{name}} started this task and will see that you ended it. Members will stop working on it. Its outputs and record are kept, and sending it a new message picks it up again.', { name: startedBy })
       : t('Members will stop working on it. Its outputs and record are kept, and sending it a new message picks it up again.')
     const confirmed = await showConfirm({

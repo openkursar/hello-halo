@@ -11,9 +11,8 @@ import { getCurrentLanguage, useTranslation } from '../../i18n'
 import { useEffect, useRef } from 'react'
 import { useAppRemindersStore, useConversationReminders } from '../../stores/app-reminders.store'
 import { useChatStore } from '../../stores/chat.store'
-import { formatStandingTime, StandingRunLine, StandingWorkPopover, type StandingItem } from '../chat/StandingWork'
+import { formatStandingTime, StandingWorkPopover, type StandingItem } from '../chat/StandingWork'
 import { formatCronHumanReadable, formatFrequency } from './schedule-utils'
-import type { Message } from '../../types'
 
 /**
  * Read a digital human's reminders again each time a turn of `conversationId` ends: the
@@ -61,10 +60,4 @@ export function ConversationRemindersMark({ appId, conversationId }: { appId: st
     <Timer size={13} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />
     <span>{reminders.length}</span>
   </StandingWorkPopover>
-}
-
-/** The reply a reminder's coming-due drew from the digital human, as the run line a team check's reply is. */
-export function ReminderRunLine({ message }: { message: Message }) {
-  const { t } = useTranslation()
-  return <StandingRunLine message={message} label={t('Reminder')} />
 }

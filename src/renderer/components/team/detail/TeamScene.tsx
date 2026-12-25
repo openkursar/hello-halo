@@ -9,7 +9,7 @@ import { progressMemberName } from '../workbench/progress-labels'
 import type { TaskProgress } from '../workbench/progress'
 import { taskTime } from '../workbench/time'
 import type { TaskActivityData } from '../workbench/useTaskActivity'
-import { capStage, crewState, isExchange, needsAttention, orderCrew, partnersOf, talkLinks, type CrewEntry, type CrewState } from './crew'
+import { capStage, crewState, isExchange, orderCrew, partnersOf, talkLinks, type CrewEntry, type CrewState } from './crew'
 import { crewStateText, useRecentTalk } from './crew-ui'
 import { LABEL_LINE, layoutScene, MORE_RADIUS, SCENE_RADIUS } from './scene-layout'
 import { CollaborationRecordLink } from './task-ui'
@@ -27,19 +27,17 @@ const NARROW_PILE_HEIGHT = 96
 const BODY_PAD = 20
 const BODY_GAP = 8
 
-const DOT: Partial<Record<CrewState, string>> = { working: 'working', waiting: 'waiting', failed: 'failed', done: 'done' }
+const DOT: Partial<Record<CrewState, string>> = { working: 'working', waiting: 'waiting', failed: 'failed' }
 const STATE_TONE: Partial<Record<CrewState, string>> = { waiting: 'text-halo-warning', failed: 'text-destructive' }
 
 /**
  * Who is on the task right now and who is free, at a fixed height so members
  * coming and going move faces around instead of resizing the card.
  */
-export function TeamScene({ detail, epochId, progress, ended = false, data, onOpenMember, onOpenAll, onOpenExchange }: {
+export function TeamScene({ detail, epochId, progress, data, onOpenMember, onOpenAll, onOpenExchange }: {
   detail: TeamDetail
   epochId: string
   progress: TaskProgress
-  /** A person closed it unfinished, so nobody earns a done check. */
-  ended?: boolean
   data: TaskActivityData
   onOpenMember: (appId: string) => void
   onOpenAll: () => void
@@ -64,12 +62,10 @@ export function TeamScene({ detail, epochId, progress, ended = false, data, onOp
     .filter(row => row.state === 'working' || row.state === 'waiting' || row.state === 'failed')
     .map(row => ({ appId: row.appId, state: crewState(members.get(row.appId), row.state === 'waiting', row.state === 'failed') })), [progress.finished, progress.members, members])
   const tookPart = useMemo(() => new Set([...progress.members.filter(row => row.state !== 'idle').map(row => row.appId), ...data.participants]), [progress.members, data.participants])
-  const didPart = useMemo(() => new Set(progress.members.filter(row => row.state === 'done').map(row => row.appId)), [progress.members])
-  // With nobody on it, the stage keeps who took part (lead first) instead of standing empty; work ended unfinished earns no check.
   const cast = useMemo<CrewEntry[]>(() => crew.length ? crew : roster
     .filter(member => member.appId === leadAppId || tookPart.has(member.appId))
     .sort((a, b) => Number(b.appId === leadAppId) - Number(a.appId === leadAppId))
-    .map(member => ({ appId: member.appId, state: !ended && (progress.finished || didPart.has(member.appId)) ? 'done' : 'idle' })), [crew, progress.finished, ended, roster, leadAppId, tookPart, didPart])
+    .map(member => ({ appId: member.appId, state: member.presence === 'offline' ? 'offline' : 'idle' })), [crew, roster, leadAppId, tookPart])
   const recent = useRecentTalk(data.activities)
   const links = useMemo(() => talkLinks(recent, epochId, new Set(crew.filter(entry => entry.state !== 'offline').map(entry => entry.appId))), [recent, epochId, crew])
   const ordered = useMemo(() => orderCrew(cast, links), [cast, links])
@@ -146,7 +142,7 @@ export function TeamScene({ detail, epochId, progress, ended = false, data, onOp
             className="team-scene-move absolute left-0 top-0 flex items-center justify-center rounded-full border border-dashed border-border text-[11.5px] tabular-nums text-subtle-foreground">+{layout.more.count}</span>}
         </div>}
       </div>
-      <IdlePile idle={idle} offline={offline} tookPart={tookPart} wide={wide} onOpenMember={onOpenMember} t={t} />
+      <IdlePile idle={idle} offline={offline} wide={wide} onOpenMember={onOpenMember} t={t} />
     </div>}
     <div className="grid gap-[3px] px-3.5 pb-1.5 pt-1.5">
       {latest && <button type="button" onClick={() => onOpenExchange(latest.activity.id)} className="block w-full truncate rounded text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
@@ -166,12 +162,8 @@ function SingleLabel({ appId, state, lead, name, lines, t }: { appId: string; st
   </>
 }
 
-/**
- * Members not on the task, faded: those free for work, then those whose owner's
- * computer is offline, greyed in their own group. A green dot marks those who did their part.
- */
-function IdlePile({ idle, offline, tookPart, wide, onOpenMember, t }: {
-  idle: readonly RosterMember[]; offline: readonly RosterMember[]; tookPart: ReadonlySet<string>; wide: boolean
+function IdlePile({ idle, offline, wide, onOpenMember, t }: {
+  idle: readonly RosterMember[]; offline: readonly RosterMember[]; wide: boolean
   onOpenMember: (appId: string) => void; t: TFunction
 }) {
   const split = offline.length > 0
@@ -189,14 +181,14 @@ function IdlePile({ idle, offline, tookPart, wide, onOpenMember, t }: {
     {groups.map(group => <div key={group.key} className={wide ? '[&+&]:mt-2.5' : group.key === 'idle' ? 'min-w-0 flex-1' : 'shrink-0'}>
       <h4 className="mb-2 text-xs font-medium text-subtle-foreground">{group.title}</h4>
       {!group.members.length ? <p className="text-xs text-faint-foreground">{t('Everyone is on this task')}</p>
-        : <PileFaces members={group.members} slots={group.slots} offline={group.key === 'offline'} named={named} tookPart={tookPart} onOpenMember={onOpenMember} t={t} />}
+        : <PileFaces members={group.members} slots={group.slots} offline={group.key === 'offline'} named={named} onOpenMember={onOpenMember} t={t} />}
     </div>)}
   </div>
 }
 
 /** At most `slots` items, the "+N" chip included. */
-function PileFaces({ members, slots, offline, named, tookPart, onOpenMember, t }: {
-  members: readonly RosterMember[]; slots: number; offline: boolean; named: boolean; tookPart: ReadonlySet<string>
+function PileFaces({ members, slots, offline, named, onOpenMember, t }: {
+  members: readonly RosterMember[]; slots: number; offline: boolean; named: boolean
   onOpenMember: (appId: string) => void; t: TFunction
 }) {
   const shown = members.length <= slots ? members : members.slice(0, slots - 1)
@@ -204,15 +196,10 @@ function PileFaces({ members, slots, offline, named, tookPart, onOpenMember, t }
   const size = named ? 28 : 24
   return <div className={`flex flex-wrap ${named ? 'gap-x-1.5 gap-y-2' : 'gap-1.5'}`}>
     {shown.map(member => {
-      const took = tookPart.has(member.appId)
-      const text = `${member.memberName} · ${offline ? t('Offline') : took ? t('Did their part') : t('On standby')}`
+      const text = `${member.memberName} · ${offline ? t('Offline') : t('On standby')}`
       return <button key={member.appId} type="button" onClick={() => onOpenMember(member.appId)} title={text} aria-label={text}
         className={`flex flex-col items-center gap-0.5 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${named ? 'w-[46px]' : ''}`}>
-        <span className="relative flex">
-          {/* Only offline is greyed: a member merely off this task keeps its colours, so standing by never reads as offline. */}
-          <span className={`flex ${offline ? 'opacity-40 grayscale' : ''}`}><AutomationAvatar name={member.memberName} size={size} /></span>
-          {took && <i aria-hidden="true" data-tone="done" data-size="small" className="avatar-status-dot" />}
-        </span>
+        <span className={`flex ${offline ? 'opacity-40 grayscale' : ''}`}><AutomationAvatar name={member.memberName} size={size} /></span>
         {named && <span className="max-w-[46px] truncate text-[10.5px] text-faint-foreground">{member.memberName}</span>}
       </button>
     })}

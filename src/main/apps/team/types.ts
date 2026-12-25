@@ -235,6 +235,7 @@ export interface TeamEpochRow {
   /** First person-written turn into a run; added in migration v27 (null → never). */
   first_human_turn_at?: number | null
   task_status?: NonNullable<TeamEpoch['workItem']>['status'] | null
+  task_updated_at?: number | null
   task_created_by?: string | null
 }
 
@@ -471,15 +472,7 @@ export interface TeamStore {
   listActivityByEpochSince(teamId: string, epochId: string, sinceCreatedAt: number): TeamActivity[]
   /** Unanswered requests on the shared record, grouped by open task. */
   listUnansweredDecisionMembers(teamId: string, epochIds?: string[]): Map<string, string[]>
-  /** Exchanges needed to settle delegations, oldest first, without bodies. */
-  listExchangesByEpochs(teamId: string, epochIds: string[]): TeamActivity[]
-  /** Latest unanswered delivery per member and failed turn per sender clock, without bodies. */
-  listActivityOfFailedEpochs(teamId: string, epochIds: string[], turnActor?: string): (TeamActivity & { turnRecovered?: boolean })[]
-  listTurnReceipts(teamId: string, epochIds: string[]): TeamActivity[]
-  recordLocalTurnFailure(teamId: string, epochId: string, appId: string, correlationId: string): void
-  localTurnFailureTime(teamId: string, epochId: string, appId: string, activityId: string): number | null
-  saveTurnSuccess(teamId: string, epochId: string, appId: string, owner: string, startedAt: number, turnId?: string): { failureId: string | null } | undefined
-  pendingTurnRecoveries(teamId: string, epochId?: string, appId?: string): Array<{ epochId: string; appId: string; failureId: string }>
+  listActivityOfFailedEpochs(teamId: string, epochIds: string[]): TeamActivity[]
   /** Conversations people started here, and runs a person has since written into. */
   listNativeTaskEpochs(spaceId: string, localAppIds: string[], limit: number, cursor?: { at: number; id: string }, epochIds?: string[], scope?: NativeTaskScope): TeamEpoch[]
   /** Which of the given digital humans took part in each given task (activity either way, board work created or taken). */
@@ -543,11 +536,8 @@ export interface TeamStore {
    * authority as single writer; later writes win field-by-field on re-apply.
    */
   upsertEpoch(epoch: TeamEpoch, triggerType?: TeamRunTriggerType): void
-  /** Admit a member's write and return the canonical row for authority replication. */
-  applyMemberEpoch(epoch: TeamEpoch, fromHost: boolean): TeamEpoch
   getEpochSummaryStats(teamId: string): Map<string, { taskCount: number; doneCount: number; lastActivityAt: number }>
   getLatestEpochForTeam(teamId: string): TeamEpoch | null
-  recentMemberTasks(teamId: string, assignee: string | null, epochId?: string): TeamEpoch[]
   listEpochsById(teamId: string, epochIds: string[]): TeamEpoch[]
   listEpochPage(teamId: string, limit: number, before?: { at: number; id: string }): TeamEpoch[]
   listEpochsByTeam(teamId: string): TeamEpoch[]

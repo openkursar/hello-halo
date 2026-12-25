@@ -15,6 +15,7 @@ import type {
   TeamListNativeTasksInput,
   TeamArchiveInput,
   TeamConversationQuery,
+  TeamModelCheckInput,
   UpdateTeamInput,
   TeamMemberInput,
   UpdateTeamMemberInput,
@@ -247,7 +248,7 @@ export function registerTeamIpc(): void {
   ipcMain.handle(
     TEAM_IPC.archiveConversation,
     async (_e, input: TeamArchiveInput) =>
-      handle('team:archive-conversation', (s) => s.archiveConversation(input.teamId, input.epochId, undefined, input.expectedEnd))
+      handle('team:archive-conversation', (s) => s.archiveConversation(input.teamId, input.epochId, input.expectedEnd))
   )
 
   // ── team:list-epochs — run history (newest first) ─────────────────────────
@@ -255,8 +256,8 @@ export function registerTeamIpc(): void {
     handle('team:list-epochs', (s) => s.listEpochs(teamId))
   )
 
-  ipcMain.handle('team:check-models', async (_e, input: { teamId: string; epochId: string }) =>
-    handle('team:check-models', (s) => s.checkTaskModels(input.teamId, input.epochId))
+  ipcMain.handle('team:check-models', async (_e, input: TeamModelCheckInput) =>
+    handle('team:check-models', (s) => s.checkTaskModels(input.teamId, input.epochId, input.activityIds))
   )
 
   // ── team:epoch-board — tasks/findings/roster snapshot for a past run ──────

@@ -20,7 +20,11 @@ const injection = () => message({ role: 'user', source: 'injection' })
 
 /** What the transcript showed before rows were derived incrementally. */
 function reference(source: readonly Message[], isGenerating: boolean) {
-  let display = source.filter(m => m.source !== 'injection')
+  let display = source.filter((m, index) => {
+    if (m.source !== 'injection') return true
+    while (index && source[index - 1].source === 'injection') index--
+    return source[index - 1]?.role !== 'assistant'
+  })
   if (isGenerating) {
     display = display.filter((m, i) => !(i === display.length - 1 && m.role === 'assistant' && !m.content
       && source.at(-1)?.source !== 'injection'))
@@ -73,6 +77,24 @@ describe('transcript rows', () => {
     expectMatchesReference(done, settled, false)
     expect(done.previousCosts.at(-1)).toBe(0.3)
     expect(nextTranscriptRows(done, settled, false)).toBe(done)
+  })
+
+  it.each([2, 3, 4])('shows a %i MiB image added before any reply block once, including after stop and reopen', mib => {
+    const initial = [user(), reply(), user()]
+    const addition = user({ source: 'injection', content: 'also', images: [
+      { id: 'image', type: 'image', mediaType: 'image/png', data: 'A'.repeat(4 * Math.ceil(mib * 1024 * 1024 / 3)) },
+    ] })
+    const source = [...initial, addition]
+    const overlay = appendLiveInputs([], [addition], { textBlockVersion: 1, textOffset: 0 })
+    const active = nextTranscriptRows(nextTranscriptRows(null, initial, true), withoutLiveInputs(source, overlay), true)
+    expect([...active.messages, ...overlay.map(item => item.message)].filter(item => item === addition)).toHaveLength(1)
+    expect(active.injections.size).toBe(0)
+    for (const ended of [[...source, reply()], [...initial, { ...addition, metadata: { inputOutcome: 'stopped' as const } }]]) {
+      const finished = nextTranscriptRows(active, ended, false)
+      expect(finished.messages).toEqual(ended)
+      expect(finished.injections.size).toBe(0)
+      expect(nextTranscriptRows(null, ended, false).messages).toEqual(ended)
+    }
   })
 
   it('keeps a running turn’s placeholder visible for transcript-only injections through turn end', () => {

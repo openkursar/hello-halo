@@ -849,32 +849,6 @@ html.platform-desktop body::after {
   background: hsl(var(--halo-success));
 }
 
-/* On the stage done carries a check: a plain green dot there reads as "online". Floored so the check stays legible on small faces. */
-[data-team-scene] .avatar-status-dot[data-tone="done"] {
-  width: max(34%, 11px);
-  height: max(34%, 11px);
-}
-
-[data-team-scene] .avatar-status-dot[data-tone="done"]::after {
-  --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 6.3 5 8.6 9.4 3.7' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  content: '';
-  position: absolute;
-  inset: 12%;
-  background: hsl(var(--accent-foreground));
-  -webkit-mask: var(--check) center / contain no-repeat;
-  mask: var(--check) center / contain no-repeat;
-}
-
-/* Beside faded faces the check is a footnote, not a badge. */
-[data-team-scene] .avatar-status-dot[data-tone="done"][data-size="small"] {
-  width: 9px;
-  height: 9px;
-}
-
-[data-team-scene] .avatar-status-dot[data-tone="done"][data-size="small"]::after {
-  inset: 8%;
-}
-
 .member-rail-name {
   max-width: 0;
   margin-left: 0;
@@ -1785,8 +1759,7 @@ html.platform-desktop body::after {
 }
 
 .pulse-dot-waiting,
-.pulse-dot-waiting-others,
-.pulse-dot-stalled {
+.pulse-dot-waiting-others {
   --task-status-color: hsl(var(--halo-warning));
 }
 

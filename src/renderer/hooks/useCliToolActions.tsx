@@ -26,7 +26,7 @@ export function useCliToolActions(tool: CliToolView) {
   const endWrite = useCliToolsStore(state => state.endWrite)
   const [error, setError] = useState<string | null>(null)
 
-  async function run(action: () => Answer, done?: string, onRefusal?: (code: string) => string): Promise<boolean> {
+  async function run(action: () => Answer, done?: string): Promise<boolean> {
     if (!beginWrite(tool.id, 'change')) return false
     setError(null)
     const sameDevice = sameDeviceCheck()
@@ -37,7 +37,7 @@ export function useCliToolActions(tool: CliToolView) {
         ? res.data
         : { ok: false, code: 'UNEXPECTED', message: res.error ?? '' }
       if (!result.ok) {
-        setError(onRefusal?.(result.code) ?? cliToolsErrorText(t, result.code, result.message))
+        setError(cliToolsErrorText(t, result.code, result.message))
         return false
       }
       setOverview(result.data)
@@ -58,25 +58,6 @@ export function useCliToolActions(tool: CliToolView) {
     DialogComponent,
     toggle: () => run(() => api.cliToolsSetDisabled({ id: tool.id, disabled: !tool.disabled })),
     reconfirm: () => run(() => api.cliToolsReconfirmExternal({ id: tool.id }), t('Program re-confirmed.')),
-    restorePreset: async () => {
-      const plan = tool.presetRestore
-      if (!plan) return false
-      const sameDevice = sameDeviceCheck()
-      const confirmed = await showConfirm({
-        title: t('Restore built-in version?'),
-        message: t('Halo will remove all your imported copies of {{name}} ({{total}} in total, including v{{current}}) and use built-in v{{version}} and its skill. Your original files and the on/off setting stay unchanged.', {
-          name: tool.name, total: plan.imports, current: tool.current, version: plan.version,
-        }),
-        confirmLabel: t('Remove and restore'), cancelLabel: t('Cancel'), variant: 'danger', confirmOnEnter: false,
-      })
-      if (!confirmed || !sameDevice()) return false
-      return run(() => api.cliToolsRestorePreset({ id: tool.id, snapshot: plan.snapshot }), t('Built-in version restored.'), code => {
-        void useCliToolsStore.getState().load(true)
-        if (code === 'VERSION_CONFLICT') return t('This tool changed. Check the latest details before trying again.')
-        if (code === 'UNEXPECTED') return t('Could not confirm the restore. Check the current version and try again.')
-        return t('Halo could not verify the built-in version. Your imports were kept. Check your Halo installation and try again.')
-      })
-    },
     removeTool: async () => {
       const confirmed = await showConfirm({
         title: t('Remove {{name}}?', { name: tool.name }),

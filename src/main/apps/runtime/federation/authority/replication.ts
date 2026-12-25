@@ -51,7 +51,6 @@ import type {
   OfficeStateOp,
 } from '../protocol-m2'
 import { createFidDedup } from '../protocol-m2'
-import { activityForPeer, activityFromPeer, localEntry, payloadForPeer } from './activity-wire'
 import type { AuthorityStore, ReplicationLogEntry } from '../../../federation/types'
 import type { TeamStore } from '../../../team'
 import type { BlackboardWriteRecord } from '../../team/blackboard'
@@ -158,8 +157,6 @@ const REPLICATION_REPORT_INTERVAL_MS = 5 * 60_000
 // ── Member-write record passed to the authority's kernel apply ──
 
 export interface MemberWriteRecord {
-  /** Authenticated peer for epoch writes, never taken from the epoch payload. */
-  fromNode?: NodeId
   teamId: string
   epochId: string
   op: Exclude<ReplicationOp, 'roster_join' | 'roster_leave'>
@@ -528,7 +525,7 @@ export function createReplication(deps: ReplicationDeps): Replication {
       term,
       seq,
       op,
-      payload: payloadForPeer(op, payload),
+      payload,
       ...(taskId !== undefined ? { taskId } : {}),
       // Raft leaderCommit: tell standbys how far the log is committed so they can
       // enforce the election restriction after a handover.
@@ -731,7 +728,6 @@ export function createReplication(deps: ReplicationDeps): Replication {
     // that also stalls the authority's committedSeq. Applying first makes the trio
     // fail-safe: any abort leaves the seq unadvanced and the fid unpersisted, so a
     // retransmit / catch-up cleanly retries.
-    frame = localEntry(frame)
     const rowChanged = applyToReplica(frame)
     // Persist to the local durable log too (so a standby promoted to authority can
     // serve catch-up + continue the seq).
@@ -828,7 +824,7 @@ export function createReplication(deps: ReplicationDeps): Replication {
       return
     }
     if (!deps.applyMemberWrite) return
-    const { payload } = localEntry(frame)
+    const payload = frame.payload
     const teamId = typeof payload.teamId === 'string' ? payload.teamId : officeId
     // For epoch_upsert the payload IS the epoch row, whose own id is the epoch id.
     const epochId =
@@ -843,7 +839,6 @@ export function createReplication(deps: ReplicationDeps): Replication {
     // Apply through the authority's kernel blackboard, which re-fires onWrite →
     // captureLocalWrite, so the member write joins the single-writer log + fan-out.
     deps.applyMemberWrite({
-      ...(frame.op === 'epoch_upsert' ? { fromNode: from } : {}),
       teamId,
       epochId,
       op: frame.op,
@@ -899,8 +894,7 @@ export function createReplication(deps: ReplicationDeps): Replication {
       if (entries.some((e) => !displacedFids.has(e.fid) && authorityStore.hasFid(officeId, e.fid))) return null
       authorityStore.truncateLogAfter(officeId, floor)
       let applied = 0
-      for (const received of entries) {
-        const entry = localEntry(received)
+      for (const entry of entries) {
         authorityStore.appendLogEntry({
           officeId,
           seq: entry.seq,
@@ -964,9 +958,8 @@ export function createReplication(deps: ReplicationDeps): Replication {
   function appendMissingEntries(entries: CatchupEntry[]): number {
     const rows: ReplicaAppliedEntry[] = []
     let appended = 0
-    for (const received of entries) {
-      if (authorityStore.hasFid(officeId, received.fid)) continue
-      const entry = localEntry(received)
+    for (const entry of entries) {
+      if (authorityStore.hasFid(officeId, entry.fid)) continue
       if (authorityStore.transaction(() => applyToReplica(entryFrame(entry)))) rows.push(appliedRow(entry))
       appendAndBroadcast(entry.op, entry.payload, entry.taskId, entry.fid)
       appended++
@@ -994,7 +987,7 @@ export function createReplication(deps: ReplicationDeps): Replication {
         insertFindingIdempotent(finding)
         added++
       }
-      for (const activity of snapshot.activities as TeamActivity[]) replicaStore.insertActivity(activityFromPeer(activity))
+      for (const activity of snapshot.activities as TeamActivity[]) replicaStore.insertActivity(activity)
       const epochs = new Set(replicaStore.listEpochsByTeam(officeId).map((e) => e.id))
       for (const epoch of snapshot.epochs as TeamEpoch[]) {
         if (epochs.has(epoch.id)) continue
@@ -1045,9 +1038,9 @@ export function createReplication(deps: ReplicationDeps): Replication {
   /** `rowsAbove`: also carry the findings and record written in the log above that seq. */
   function buildSnapshot(rowsAbove?: number): ReplicationSnapshot {
     const tasks = replicaStore.listTasksByTeam(officeId)
-    const open = replicaStore.listOpenEpochs(officeId)
-    const activities = open.flatMap(epoch => replicaStore.listRecentActivityByEpoch(officeId, epoch.id, SNAPSHOT_EPOCH_ACTIVITY_LIMIT))
-    activities.push(...replicaStore.listTurnReceipts(officeId, open.map(epoch => epoch.id)))
+    const activities = replicaStore
+      .listOpenEpochs(officeId)
+      .flatMap((epoch) => replicaStore.listRecentActivityByEpoch(officeId, epoch.id, SNAPSHOT_EPOCH_ACTIVITY_LIMIT))
     // Findings are per-epoch; gather across the office's tasks' epochs. The replica
     // mirrors the authority, so a per-team aggregation reconstructs the board.
     const epochs = new Set(tasks.map((t) => t.epochId))
@@ -1145,7 +1138,7 @@ export function createReplication(deps: ReplicationDeps): Replication {
               seq: e.seq,
               term: e.term,
               op: e.op,
-              payload: payloadForPeer(e.op, e.payload),
+              payload: e.payload,
               ...(e.taskId !== null ? { taskId: e.taskId } : {}),
               fid: e.fid,
             })),
@@ -1162,7 +1155,7 @@ export function createReplication(deps: ReplicationDeps): Replication {
             term: getTerm(),
             reFid: frame.fid,
             mode: 'snapshot',
-            snapshot: { ...result.snapshot, activities: result.snapshot.activities.map(activityForPeer) },
+            snapshot: result.snapshot,
             committedSeq: getCommittedSeq(),
             fid: randomUUID(),
           }
@@ -1331,7 +1324,7 @@ export function createReplication(deps: ReplicationDeps): Replication {
     // Acts are immutable and the snapshot carries only the open epochs' recent
     // record, so they are added, never pruned (a rejected optimistic act is
     // rolled back by its author's own shadow-write backstop).
-    for (const activity of snapshot.activities as TeamActivity[]) replicaStore.insertActivity(activityFromPeer(activity))
+    for (const activity of snapshot.activities as TeamActivity[]) replicaStore.insertActivity(activity)
 
     // Epochs and checks converge by idempotent upsert, the way their log entries
     // would have applied them.

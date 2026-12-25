@@ -74,15 +74,16 @@ describe('scene layout', () => {
     expect(layoutScene([], 0, [], null, 300)).toMatchObject({ faces: [], labels: [], height: 0 })
   })
 
-  it('staggers a working row but lines a finished team up', () => {
+  it('staggers a working row but lines up members on standby or offline', () => {
     const rowYs = (state: CrewEntry['state']) => new Set(layoutScene(['a', 'b', 'c', 'd'].map(appId => ({ appId, state })), 0, [], null, 600).faces.map(face => face.y)).size
     expect(rowYs('working')).toBe(2)
-    expect(rowYs('done')).toBe(1)
+    expect(rowYs('idle')).toBe(1)
+    expect(rowYs('offline')).toBe(1)
   })
 
   it('writes a state under the name only when the dot cannot say it', () => {
     const lines = (state: CrewEntry['state']) => layoutScene([{ appId: 'a', state }], 0, [], null, 300).labels[0].lines
-    expect([lines('working'), lines('done'), lines('waiting'), lines('failed'), lines('offline')]).toEqual([1, 1, 2, 2, 2])
+    expect([lines('working'), lines('idle'), lines('waiting'), lines('failed'), lines('offline')]).toEqual([1, 2, 2, 2, 2])
   })
 
 })

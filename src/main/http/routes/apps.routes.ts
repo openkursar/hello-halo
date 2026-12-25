@@ -1125,15 +1125,6 @@ export function registerAppsRoutes(app: Express, options: { assistant?: boolean 
         return
       }
       const request = built.request
-      if (assistant && res.locals.selfApiAppId && request.teamContext) {
-        console.warn('[HTTP] Team chat refused: digital-human caller', { appId, senderAppId: res.locals.selfApiAppId })
-        res.status(403).json({
-          success: false,
-          code: 'halo.team.use_team_send',
-          error: 'In a team conversation use team_send; otherwise use POST /api/teams/:teamId/members/:appId/team-send with the selected epochId. Do not fall back to direct chat.',
-        })
-        return
-      }
       const conversationId = request.conversationId
       sendAppChatMessage(request).catch((error: unknown) => {
         const err = error as Error

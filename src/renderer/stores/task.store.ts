@@ -71,7 +71,8 @@ function digitalHumanConversationToTaskItem(item: PulseItem, appId: string, apps
 export function teamTaskToTaskItem({ task, status }: TeamTaskNeed): TaskItem {
   const why = status === 'waiting' ? i18n.t('Needs your reply')
     : status === 'error' ? (task.failure?.reason?.split('\n')[0] || i18n.t('Errored'))
-      : i18n.t('Completed')
+      : !task.endedManually ? i18n.t('Completed')
+        : task.endedBy ? i18n.t('Ended by {{name}}', { name: task.endedBy }) : i18n.t('Ended manually')
   return {
     key: teamTaskKey(task.teamId, task.epochId),
     source: 'team',

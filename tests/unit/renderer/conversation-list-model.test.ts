@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { LIST_PEEK, attentionFirst, attentionRank, headingStatus, nextShown, peek, rowRank } from '../../../src/renderer/components/chat/conversation-list-model'
 
 describe('the order of what needs the person', () => {
-  it('ranks a question before a failure before stopped work before an unseen finish, and nothing else', () => {
-    expect(['waiting', 'error', 'stalled', 'completed-unseen', 'generating', 'waiting-others', 'idle', undefined].map(status => attentionRank(status as any))).toEqual([0, 1, 2, 3, undefined, undefined, undefined, undefined])
+  it('ranks a question before a failure before an unseen finish, and nothing else', () => {
+    expect(['waiting', 'error', 'completed-unseen', 'generating', 'waiting-others', 'idle', undefined].map(status => attentionRank(status as any))).toEqual([0, 1, 2, undefined, undefined, undefined, undefined])
   })
   it('keeps the place a row held while it is the one open', () => {
     expect(rowRank('a', 'idle', { key: 'a', rank: 2 })).toBe(2)

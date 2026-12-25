@@ -8,7 +8,6 @@ export const MODULE: RouteModuleMeta = {
     'POST /api/cli-tools/overview': { expose: 'internal' },
     'POST /api/cli-tools/guide': { expose: 'internal' },
     'POST /api/cli-tools/set-disabled': { expose: 'internal' },
-    'POST /api/cli-tools/restore-preset': { expose: 'internal' },
     'POST /api/cli-tools/remove-tool': { expose: 'internal' },
     'POST /api/cli-tools/reconfirm-external': { expose: 'internal' },
     'POST /api/cli-tools/pick-package': { expose: 'internal' },

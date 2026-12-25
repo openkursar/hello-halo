@@ -193,7 +193,7 @@ function Page({ title, subtitle, children }: { title: string; subtitle?: string;
   </>
 }
 
-type MemberGroup = 'waiting' | 'failed' | 'working' | 'pending' | 'done' | 'idle' | 'absent' | 'offline'
+type MemberGroup = MemberProgress['state'] | 'absent' | 'offline'
 
 interface MemberWork {
   progressOf: ReadonlyMap<string, MemberProgress>
@@ -213,9 +213,7 @@ function memberWork(detail: TeamDetail, progress: Progress, tasks: readonly Blac
     // and its owner's computer would not even receive new work, as the member selector and team scene say.
     if (row?.state === 'failed' || (row?.state === 'waiting' && row.decisionId)) return row.state === 'failed' ? 'failed' : 'waiting'
     if (memberOf(appId)?.presence === 'offline') return 'offline'
-    return !row ? 'absent'
-      : row.state === 'waiting' ? (row.decisionId ? 'waiting' : 'working')
-        : row.state === 'idle' ? (row.taskTitle ? 'pending' : 'idle') : row.state
+    return row?.state ?? 'absent'
   }
   const record = (appId: string) => {
     const finished = tasks.filter(task => task.assigneeAppId === appId && task.status === 'done').sort((a, b) => b.updatedAt - a.updatedAt)
@@ -229,14 +227,12 @@ function memberWork(detail: TeamDetail, progress: Progress, tasks: readonly Blac
     const row = progressOf.get(appId)
     if (groupOf(appId) === 'offline') return [t('Offline'), memberOf(appId)?.owner].filter(Boolean).join(' · ')
     if (!row) return memberOf(appId)?.duty ?? ''
-    if (row.state === 'idle' && row.taskTitle) return t('Up next: “{{task}}”', { task: row.taskTitle })
-    if (row.state === 'done') return record(appId) || t('Done')
-    if (row.state === 'idle') return record(appId) || t('Idle')
+    if (row.state === 'idle') return row.taskTitle || record(appId) || t('Idle')
     return memberProgressText(row, detail.roster, t)
   }
   const labels: Record<MemberGroup, string> = {
-    waiting: t('Waiting on you'), failed: t('Errored'), working: t('In progress'), pending: t('Not started yet'),
-    done: t('Completed'), idle: t('Idle'), absent: t('Not in this task'), offline: t('Offline'),
+    waiting: t('Waiting for a decision'), failed: t('Errored'), working: t('In progress'),
+    idle: t('Idle'), absent: t('Not in this task'), offline: t('Offline'),
   }
   return { progressOf, groupOf, workOf, labels }
 }

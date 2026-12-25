@@ -284,12 +284,6 @@ export async function removeCliToolVersion(id: string, version: string): Promise
   return cliStore.removeVersion(id, version)
 }
 
-export async function restoreCliToolPreset(id: string, snapshot: string): Promise<void> {
-  const cliStore = requireStore()
-  await prepareCliTools()
-  return cliStore.restorePreset(id, snapshot)
-}
-
 export async function removeCliTool(id: string): Promise<{ deferred: number }> {
   const cliStore = requireStore()
   await prepareCliTools()

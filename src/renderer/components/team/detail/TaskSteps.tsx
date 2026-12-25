@@ -1,13 +1,12 @@
 import { useMemo, useRef, type ReactNode } from 'react'
 import type { TFunction } from 'i18next'
-import { ChevronRight, Loader2, MessageSquare, MessagesSquare } from 'lucide-react'
+import { ChevronRight, MessageSquare, MessagesSquare } from 'lucide-react'
 import type { BlackboardTask, RosterMember, TeamActivity, TeamDetail } from '../../../../shared/apps/team-types'
 import { getCurrentLanguage, useTranslation } from '../../../i18n'
 import { formatRunStart } from '../../../utils/format-time'
 import { markdownPreview } from '../../../utils/markdown-preview'
 import { AutomationAvatar } from '../../apps/AutomationAvatar'
 import { FileIcon } from '../../icons/ToolIcons'
-import { isDelegatedTask } from '../../../../shared/apps/team-delegations'
 import { ActivityContent } from '../workbench/TaskActivityTimeline'
 import type { MemberProgress, TaskProgress } from '../workbench/progress'
 import { memberProgressText, progressMemberName } from '../workbench/progress-labels'
@@ -15,10 +14,8 @@ import { answeredDecisions, subtaskBoard, subtaskDurations, subtaskRecord, union
 import { memberAnsweredText, memberAnswererName, memberWaitText } from '../workbench/task-brief'
 import { formatSpan, taskTime } from '../workbench/time'
 import type { TaskActivityData } from '../workbench/useTaskActivity'
-import type { TaskStateKey } from './status'
 
-/** `stalled`: taken up on the board, but the task is idle and nobody is on it. */
-type StepState = 'done' | 'rejected' | 'waiting' | 'failed' | 'running' | 'stalled' | 'todo'
+type StepState = 'done' | 'rejected' | 'waiting' | 'failed' | 'running' | 'todo'
 
 export interface Step { row: BlackboardTask; state: StepState }
 
@@ -42,9 +39,8 @@ export function stepsHidden(open: Readonly<Record<string, boolean>>, finished: b
 export const DECISION_ANCHOR = 'decision'
 
 /** The lead's plan as a timeline: what is done, the questions it waited on, what is under way, and what comes next. Trouble is told by the brief card above, so here it is only a node and a word. */
-export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, onToggle, onOpenMember }: {
+export function TaskSteps({ detail, data, progress, lastActs, open, onToggle, onOpenMember }: {
   detail: TeamDetail
-  stateKey: TaskStateKey
   data: TaskActivityData
   progress: TaskProgress
   lastActs: ReadonlyMap<string, TeamActivity>
@@ -54,16 +50,16 @@ export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, on
 }) {
   const { t } = useTranslation()
   const listed = useMemo(() => {
-    const board = subtaskBoard(data.tasks, progress.members, data.tasks.some(isDelegatedTask))
+    const board = subtaskBoard(data.tasks, progress.members)
     const group = (id: string) => board.groups.find(item => item.id === id)?.tasks ?? []
     return [
       ...group('done').map(row => ({ row, state: row.status === 'rejected' ? 'rejected' : 'done' }) as Step),
       ...group('failed').map(row => ({ row, state: 'failed' }) as Step),
       ...group('waiting').map(row => ({ row, state: 'waiting' }) as Step),
-      ...group('working').map(row => ({ row, state: stateKey === 'idle' || stateKey === 'stalled' ? 'stalled' : 'running' }) as Step),
+      ...group('working').map(row => ({ row, state: 'running' }) as Step),
       ...group('pending').map(row => ({ row, state: 'todo' }) as Step),
     ]
-  }, [data.tasks, progress.members, stateKey])
+  }, [data.tasks, progress.members])
   const durations = useMemo(() => subtaskDurations(data.tasks, data.activities), [data.tasks, data.activities])
   const records = useMemo(() => new Map(listed.map(step => [step.row.id, subtaskRecord(step.row, data.activities)])), [listed, data.activities])
   const steps = useMemo(() => settledByStart(listed, records), [listed, records])
@@ -93,8 +89,9 @@ export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, on
     return <DecisionRun key={line.key} decisions={line.decisions} next={line.next} detail={detail} open={line.open} onToggle={() => onToggle(line.key)} />
   })
 
+  if (!entries.length) return null
   const counts = [
-    steps.length ? t('Subtasks {{done}}/{{total}}', { done: settled, total: steps.length }) : null,
+    steps.length ? t('Subtasks {{done}}/{{total}}', { done: progress.counts.done, total: steps.length }) : null,
     decisions.length ? t('{{count}} confirmations', { count: decisions.length }) : null,
   ].filter(Boolean).join(' · ')
 
@@ -106,9 +103,6 @@ export function TaskSteps({ detail, data, progress, stateKey, lastActs, open, on
         <ChevronRight size={13} aria-hidden="true" className={`text-faint-foreground transition-transform ${hidden ? '' : 'rotate-90'}`} />
       </button>
     </h3>
-    {!hidden && !steps.length && !decisions.length && (!data.loaded && !data.failed
-      ? <p role="status" className="flex items-center gap-2 text-xs text-faint-foreground"><Loader2 size={14} className="animate-spin" />{t('Loading conversation…')}</p>
-      : <ol className="pl-3"><NoSteps detail={detail} settled={progress.finished || stateKey === 'idle' || stateKey === 'stalled'} onOpenMember={onOpenMember} /></ol>)}
     {!hidden && shown.length > 0 && <ol className="pl-3 [container-type:inline-size]">
       {foldable > 0 && <FoldItem count={foldable} open={!!open[FOLD_KEY]} onToggle={() => onToggle(FOLD_KEY)} />}
       {lines}
@@ -182,7 +176,7 @@ function FoldItem({ count, open, onToggle }: { count: number; open: boolean; onT
     <span className="flex self-start justify-center pt-[15px]"><StepNode state="done" /></span>
     <div className="min-w-0 pb-1">
       <button onClick={onToggle} aria-expanded={open} className="flex items-center gap-1 rounded-[10px] px-2.5 py-2 text-[13px] text-subtle-foreground transition-colors hover:bg-secondary/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-        {t('{{count}} steps done', { count })}
+        {t('{{count}} earlier steps', { count })}
         <ChevronRight size={14} aria-hidden="true" className={`text-faint-foreground transition-transform ${open ? 'rotate-90' : ''}`} />
       </button>
     </div>
@@ -190,24 +184,6 @@ function FoldItem({ count, open, onToggle }: { count: number; open: boolean; onT
 }
 
 const LINE_WALKED = 'border-subtle-foreground/35'
-
-/**
- * No plan to show: the timeline with a single hollow node, on the same axis and indent as
- * a step, saying who handled the work instead (or will list the steps here, while it goes on).
- */
-function NoSteps({ detail, settled, onOpenMember }: { detail: TeamDetail; settled: boolean; onOpenMember: (appId: string) => void }) {
-  const { t } = useTranslation()
-  const lead = detail.team.leadAppId ?? detail.roster.find(member => member.isLead)?.appId ?? null
-  const head = <span className="min-w-0 flex-1 leading-5">
-    <span className="block text-[13.5px] text-subtle-foreground">{settled ? t('Not split into subtasks') : t('Not split into subtasks yet')}</span>
-    {lead && <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12.5px] text-faint-foreground">
-      <MemberTag roster={detail.roster} appId={lead} onOpen={onOpenMember} />
-      <span className="min-w-0 truncate">{settled ? t('handled this task directly') : t('will list them here once split')}</span>
-    </span>}
-  </span>
-  return <TimelineRow next={undefined} opens={false} expanded={false} onToggle={() => {}} head={head}
-    node={<span aria-hidden="true" className={`block h-[9px] w-[9px] rounded-full border-[1.5px] bg-background ${settled ? 'border-faint-foreground/45' : 'border-primary/60'}`} />} />
-}
 
 /** A step unfolds in place into what it was asked, how it went and what it produced. */
 function StepItem({ step, next, at, detail, member, took, latest, record, data, open, onToggle, onOpenMember }: {
@@ -226,9 +202,9 @@ function StepItem({ step, next, at, detail, member, took, latest, record, data, 
   const opens = state !== 'todo' && !!(record.brief || updates.length || result || row.resultRef)
   const expanded = opens && open
   // Under the title: where a step in trouble stands, else what it did.
-  const summary = trouble ? null : state === 'running' || state === 'stalled' ? note : result ? { text: headline(result, row.title), tone: '' } : null
+  const summary = trouble ? null : state === 'running' ? note : result ? { text: headline(result, row.title), tone: '' } : null
   const span = state === 'done' && took !== undefined ? t('Took {{time}}', { time: formatSpan(took.ms, t) })
-    : state === 'running' && at !== null && Date.now() > at ? t('{{time}} so far', { time: formatSpan(Date.now() - at, t) })
+    : state === 'running' && member?.state === 'working' && at !== null && Date.now() > at ? t('{{time}} so far', { time: formatSpan(Date.now() - at, t) })
     // A dropped or unstarted step has no time worth counting, but a blank cell reads as missing: say where it stands.
     : state === 'rejected' ? t('Rejected') : state === 'todo' ? t('Not started yet') : null
   // The same columns as a question's line: who, what (title over how it went), how long, when.
@@ -410,10 +386,9 @@ function stepNote(step: Step, member: MemberProgress | undefined, latest: string
     return { text: t('Errored'), full: reason, tone: 'text-destructive' }
   }
   if (state === 'running') {
-    const text = row.note?.trim() || latest?.trim()
-    return { text: text || t('Working…'), tone: '' }
+    const text = row.note?.trim() || (member?.state === 'working' ? latest?.trim() || t('Working…') : undefined)
+    return text ? { text, tone: '' } : null
   }
-  if (state === 'stalled') return { text: t('Nobody is on it right now'), full: row.note?.trim() || undefined, tone: '' }
   return null
 }
 
@@ -421,7 +396,6 @@ const NODE: Record<StepState, string> = {
   done: 'bg-halo-success',
   rejected: 'bg-faint-foreground/50',
   running: 'bg-primary',
-  stalled: 'border-[1.5px] border-primary/60 bg-background',
   waiting: 'bg-halo-warning ring-[3px] ring-halo-warning/20',
   failed: 'bg-destructive ring-[3px] ring-destructive/20',
   todo: 'border-[1.5px] border-faint-foreground/60 bg-background',
@@ -430,7 +404,7 @@ const NODE: Record<StepState, string> = {
 /** A static dot: state is told by its colour and label, never by motion. `forMe` says whose answer a waiting step needs. */
 function StepNode({ state, forMe = true }: { state: StepState; forMe?: boolean }) {
   const { t } = useTranslation()
-  const label = { done: t('Completed'), rejected: t('Rejected'), running: t('In progress'), stalled: t('Unfinished'), waiting: forMe ? t('Waiting on you') : t('Waiting for someone'), failed: t('Errored'), todo: t('Not started yet') }[state]
+  const label = { done: t('Completed'), rejected: t('Rejected'), running: t('In progress'), waiting: forMe ? t('Waiting on you') : t('Waiting for someone'), failed: t('Errored'), todo: t('Not started yet') }[state]
   return <span role="img" aria-label={label} className={`relative block h-[9px] w-[9px] rounded-full ${NODE[state]}`} />
 }
 

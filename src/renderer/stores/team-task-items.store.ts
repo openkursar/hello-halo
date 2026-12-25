@@ -171,7 +171,6 @@ function refreshTeam(teamId: string, epochIds?: string[]) {
 
 function onTeamUpdated(data: unknown) {
   const event = data as TeamUpdatedEvent
-  if (event.modelCheckEpochId) return refreshTeam(event.teamId, [event.modelCheckEpochId])
   if (event.removed || !event.changed || event.changed.includes('members')) return refreshMembership()
   if (!teamEventMatters(event, tasks)) return
   if (event.activeEpochIds && event.changed.every(key => key === 'status' || key === 'work')) {
@@ -183,7 +182,7 @@ function onTeamUpdated(data: unknown) {
 function onBoard(data: unknown) {
   const { activity, task: assignment } = data as TeamBlackboardEvent
   const row = activity ?? assignment
-  if (row && ((activity && isFailedActivity(activity)) || tasks.some(task => task.epochId === row.epochId && (task.failure || task.recoveredFailureIds?.length)))) refreshTeam(row.teamId, [row.epochId])
+  if (row && ((activity && isFailedActivity(activity)) || tasks.some(task => task.epochId === row.epochId && task.failure))) refreshTeam(row.teamId, [row.epochId])
 }
 
 function onDecision(data: unknown) {

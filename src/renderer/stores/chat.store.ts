@@ -196,9 +196,8 @@ function _computePulseItems(state: ChatState): PulseItem[] {
     'generating': 1,
     'completed-unseen': 2,
     'error': 3,
-    'stalled': 4,
-    'waiting-others': 5,
-    'idle': 6
+    'waiting-others': 4,
+    'idle': 5
   }
   items.sort((a, b) => {
     const pa = priorityOrder[a.status]

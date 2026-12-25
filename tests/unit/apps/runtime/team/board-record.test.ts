@@ -140,12 +140,12 @@ describe('office record + board digest', () => {
       )
     })
 
-    it.each(['turn-closing', null])('keeps unsent text in human history only (marker %s)', refId => {
+    it.each(['turn-closing', null])('does not present a legacy sign-off as a reply (marker %s)', refId => {
       const board = createBlackboard({ store })
       board.postActivity({ teamId: TEAM_ID, epochId: EPOCH_ID, kind: 'reply', status: 'ok', refId,
         actorAppId: RESEARCHER_APP, targetAppId: LEAD_APP, subject: 'Private sign-off', body: 'Private sign-off in full' })
       const rows = store.listActivityByEpoch(TEAM_ID, EPOCH_ID)
-      expect(rows[0]).toMatchObject({ refId, body: 'Private sign-off in full' })
+      expect(rows).toEqual([])
       const digest = createBoardDigest({ store })
       for (const viewerAppId of [LEAD_APP, WRITER_APP]) {
         expect(digest.render({ teamId: TEAM_ID, epochId: EPOCH_ID, viewerAppId })).toBeNull()
@@ -153,7 +153,6 @@ describe('office record + board digest', () => {
         expect(JSON.stringify(snapshot.activities)).not.toContain('Private sign-off')
         for (const activities of [rows, snapshot.activities]) {
           const table = renderActivityTable(activities, id => id ?? '', () => 'now')
-          expect(table).toContain('turn ended')
           expect(table).not.toMatch(/Private sign-off|reply|app-lead/)
         }
       }

@@ -34,9 +34,7 @@ export function layoutScene(shown: readonly CrewEntry[], hidden: number, links: 
   const state = new Map(shown.map(entry => [entry.appId, entry.state]))
   const rank = (group: string[]) => group.some(appId => needsAttention(state.get(appId)!)) ? 0 : group.includes(leadAppId ?? '') ? 1 : group.length > 1 ? 2 : 3
   const groups = talkClusters(shown.map(entry => entry.appId), links).sort((a, b) => rank(a) - rank(b))
-  // Working and done need no words: the dot and the check already say it.
-  const quiet = (appId: string) => state.get(appId) === 'working' || state.get(appId) === 'done'
-  const items: Item[] = groups.map(group => group.length > 1 ? cluster(group, leadAppId) : single(group[0], !quiet(group[0])))
+  const items: Item[] = groups.map(group => group.length > 1 ? cluster(group, leadAppId) : single(group[0], state.get(group[0]) !== 'working'))
   if (hidden) items.push({
     width: 48, up: 22, down: 22,
     place: (x, y, out) => { out.more = { x, y, count: hidden } },
@@ -56,7 +54,7 @@ export function layoutScene(shown: readonly CrewEntry[], hidden: number, links: 
   }
 
   // A resting team stands in a line; while working, a slight stagger keeps it from reading as a table.
-  const stagger = shown.some(entry => entry.state !== 'done' && entry.state !== 'idle')
+  const stagger = shown.some(entry => entry.state !== 'idle' && entry.state !== 'offline')
   const out: SceneLayout = { faces: [], labels: [], more: null, width: stageWidth, height: 0 }
   let y = 0
   let top = Infinity

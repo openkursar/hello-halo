@@ -157,7 +157,7 @@ test('rewinding a current profile drops the tables a v19 profile never had, so t
       ('team_turn_failures', 'team_confirm_recovery', 'team_late_failure') ORDER BY name`).pluck()
     assert.deepEqual(recoveryObjects.all(), [])
     manager.runMigrations(db, 'app_team', migrations)
-    assert.deepEqual(recoveryObjects.all(), ['team_confirm_recovery', 'team_late_failure', 'team_turn_failures'])
+    assert.deepEqual(recoveryObjects.all(), [])
     const current = readTeamMigration(file)
     assert.equal(current.version, currentTeamVersion)
     assert.deepEqual(current.tables, expectedTeamRows(prepared.old.tables))

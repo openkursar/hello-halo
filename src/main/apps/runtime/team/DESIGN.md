@@ -227,35 +227,13 @@ Bootstrap owns cross-module subscriptions and disposes them before their stores.
   notices merge into a following turn. A lead on another machine gets a
   15-second coalescing window instead, because its busyness is not visible here
   and an older build runs each notice as a turn of its own. Completed tasks are
-  checked before handoff and again before a deferred turn starts. A member that
-  was asked by a teammate, ended normally and wrote back to nobody (no message to
-  the asker, no finding) has its closing text filed for human history as an `ok`
-  `reply` with `refId: 'turn-closing'` (body capped at `REPLY_BODY_LIMIT`), so the asker's delegated
-  subtask can settle. Nothing is filed while the member still waits: on a person's
-  decision (in any turn of the task, `hasPendingDecision`), or on a teammate it
-  handed work to — a task posted or a check set this turn, or a message to a
-  helper nobody has answered (`openExchanges` reads the task's exchanges; whoever
-  wrote first asked, whoever was written to first helps). Those closing words are
-  held (`heldAnswers`) and filed once the helper's answer lands on the record
-  without waking the member (an automatic reply or a finding); a helper's message
-  wakes the member instead, and that turn's ending answers. The reply goes to the
-  earliest teammate whose ask is still open, not to the helper whose answer woke
-  the turn. After a remote write, catch-up page or snapshot lands, bootstrap asks
-  `reconcileHeldAnswers` to recheck local handoffs against the shared record, not
-  to replay activity as new acts in a turn. Only failed handoffs have retry timers.
-
-  **Task-end notices (`task-end-notice.ts`).** A separate module tells the person
-  when a team task they care about stops: its round of work finished (quiet for
-  `TASK_QUIET_CONFIRM_MS` with no turn, notice or mail left, and begun by a person's
-  message, answer or a run's start) or it failed. Both respect the task notification
-  setting and the digital human's mute preference. When notices are off, work
-  changes skip the watch entirely. Remote waits require both a waiting member
-  and an unanswered decision in this task. Only the hosting node watches; nothing is said about work this process did not see, about a task a
-  person ended or paused, or while a member waits on a person. It reaches the
-  application through one injected seam, `CreateTeamRuntimeDeps.taskEndNotice`
-  (`TaskEndNoticeSink`: the viewer's identity, the completion setting, and
-  delivery), bound in `bootstrap/extended.ts`; the runtime does not import the
-  notification service.
+  checked before handoff and again before a deferred turn starts. Only failed
+  handoffs have retry timers.
+- `task-end-notice.ts` coalesces turns on the hosting machine before notifying
+  the viewer of an actual reply or execution failure. No reply, no reply notice:
+  a quiet task, an old summary and a member's internal report are not completion
+  events. The viewer's settings, pending decisions and repeat window still apply.
+  Turn-end reports to the lead are independent of these desktop notifications.
   An ending carries the origin of the turn it describes, and only a guest's
   travels on: a notice reporting what a guest's request produced wakes the lead
   as the guest's, for that one wake. A colleague's result is the lead's to weigh
@@ -464,8 +442,7 @@ the notice is delivered, at the time each notice is handed to the mailbox.
 
 This deliberately accepts a bounded duplicate of an explicitly sent result for
 coordination context; it does not convert a final reply into another team message
-or suppress any member-ending notice. The one record it adds is the `reply`
-activity above for a member that answered nobody: a board entry, never a wake. The report explicitly says that excerpts
+or suppress any member-ending notice. The report explicitly says that excerpts
 are not addressed to the lead and do not prove the requester received a reply.
 They are neither instructions nor a claim that the task is complete. Human
 conversations do not participate, and absent trigger origin defaults to human.
@@ -552,15 +529,18 @@ the same. Nowhere did "who contacted whom" exist as a fact.
 - **Append-only.** A `reply` act is a NEW row carrying the original's
   `correlationId`, never an edit of the message row — so replication is a single
   idempotent insert and a rejected shadow write rolls back to a plain delete.
-  A closing note can settle a delegation across replicas without proving
-  delivery. A deliberate reply to a teammate is a separate `message` act.
+  Note what this does NOT give you: a normal reply is not a `reply` act at all
+  (next bullet), so the rows can tell you a message FAILED but never that one was
+  answered. Do not build "is this still waiting?" on top of them.
 - **A turn ending is not a reply** (`isRecordableFate`). `completeTurn` files a
   `reply` act only for the fates the sender cannot learn any other way — `error`,
   `timeout`, `undelivered` — because the member is not running and cannot report
-  those itself. The separate closing note above never enters a digest. The
-  agent-facing board, archive and compaction context show only that the turn
-  ended, never a recipient or excerpt. This applies to older body-bearing `ok`
-  rows too. Only the topology-checked lifecycle notice may carry an excerpt.
+  those itself. A turn that simply *ran* files nothing: its closing words went to
+  whoever is watching that member's chat, and if they were meant for the sender
+  they were sent with `team_send`, which files its own `message` act. Recording
+  every turn end as a reply would quote the member's closing line back at the
+  sender through the digest ("X answered you: …") — the same conflation as
+  auto-delivery, moved into the record.
 - **Recorded where the system already knows.** Messages and failed fates are
   recorded by the BUS (`send`, `completeTurn`, `resolvePendingWaitsForMember`)
   because that is the one point every teammate message path converges — a

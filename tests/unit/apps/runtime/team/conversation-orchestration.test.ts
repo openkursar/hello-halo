@@ -78,9 +78,15 @@ describe('conversation + outcome orchestration', () => {
   const epochMutations: TeamEpoch[] = []
   const profilePublishes: { teamId: string; appId: string }[] = []
 
-  function build(pending?: Set<string>, lifecycle?: { closeSession?: OrchestrationSessionDeps['closeTeamSession']; onTaskClosed?: (teamId: string, epochId: string) => void; closePrivateCollaborations?: (teamId: string, epochId: string) => Promise<void> }): Orchestration {
+  function build(pending?: Set<string>, lifecycle?: {
+    send?: OrchestrationSessionDeps['sendAppChatMessage']
+    closeSession?: OrchestrationSessionDeps['closeTeamSession']
+    onTaskClosed?: (teamId: string, epochId: string) => void
+    closePrivateCollaborations?: (teamId: string, epochId: string) => Promise<void>
+  }): Orchestration {
     active = new Set<string>()
     const session = makeSession(active)
+    if (lifecycle?.send) session.sendAppChatMessage = lifecycle.send
     if (lifecycle?.closeSession) session.closeTeamSession = lifecycle.closeSession
     let orch: Orchestration
     bus = createMessageBus({
@@ -112,12 +118,12 @@ describe('conversation + outcome orchestration', () => {
 
   afterEach(() => { dbManager.closeAll() })
 
-  it('lets only its owner pick up work they ended by hand; a colleague is refused, finished work stays open to anyone', () => {
+  it('accepts human follow-ups on ended and finished work but not a background wake', () => {
     const orch = build()
     const ended = orch.ensureConversationEpoch(TEAM_ID, nativeConversationChatKey('ended-by-hand'))
     store.updateWorkItem(ended.id, { status: 'completed', endedBy: 'owner' })
     store.endEpoch(ended.id, Date.now(), 'ended', null)
-    expect(orch.noteEpochTurn(TEAM_ID, ended.id, true, { outsider: true })).toBe(false)
+    expect(orch.noteEpochTurn(TEAM_ID, ended.id, false)).toBe(false)
     expect(store.getEpochById(ended.id)?.workItem?.status).toBe('completed')
     expect(orch.noteEpochTurn(TEAM_ID, ended.id, true)).toBe(true)
     expect(store.getEpochById(ended.id)?.workItem?.status).toBe('open')
@@ -125,7 +131,7 @@ describe('conversation + outcome orchestration', () => {
     const finished = orch.ensureConversationEpoch(TEAM_ID, nativeConversationChatKey('finished'))
     store.updateWorkItem(finished.id, { status: 'completed' })
     store.endEpoch(finished.id, Date.now(), 'completed', null)
-    expect(orch.noteEpochTurn(TEAM_ID, finished.id, true, { outsider: true })).toBe(true)
+    expect(orch.noteEpochTurn(TEAM_ID, finished.id, true)).toBe(true)
   })
 
   function archiveService(orch: Orchestration) {
@@ -143,14 +149,13 @@ describe('conversation + outcome orchestration', () => {
     const persist = vi.spyOn(store, 'endEpoch')
     const failing = stage === 'children' ? children : closeSession
     failing.mockRejectedValueOnce(new Error('busy'))
-    await expect(service.archiveConversation(TEAM_ID, id, 'starter')).rejects.toThrow()
+    await expect(service.archiveConversation(TEAM_ID, id)).rejects.toThrow()
     const first = store.getEpochById(id)!
-    expect(first.workItem?.endedBy).toBe('starter')
+    expect(first.workItem?.endedBy).toBe('host')
     expect(first.endedAt).not.toBeNull()
     expect(closed).toHaveBeenCalledWith(TEAM_ID, id)
-    const check = () => service.archiveConversation(TEAM_ID, id, 'starter', first.endedAt!)
-    await expect(service.archiveConversation(TEAM_ID, id, 'other', first.endedAt!)).rejects.toThrow('starter')
-    await expect(service.archiveConversation(TEAM_ID, id, 'starter', first.endedAt! + 1)).rejects.toThrow('changed')
+    const check = () => service.archiveConversation(TEAM_ID, id, first.endedAt!)
+    await expect(service.archiveConversation(TEAM_ID, id, first.endedAt! + 1)).rejects.toThrow('changed')
     await Promise.all([check(), service.archiveConversation(TEAM_ID, id)])
     await check()
     expect(store.getEpochById(id)).toEqual(first)
@@ -177,7 +182,7 @@ describe('conversation + outcome orchestration', () => {
     const { id } = orch.ensureConversationEpoch(TEAM_ID, nativeConversationChatKey('restart'), 'Task', 'starter')
     ask('original', id)
     ask('other', 'another-task')
-    await expect(archiveService(orch).archiveConversation(TEAM_ID, id, 'starter')).rejects.toThrow()
+    await expect(archiveService(orch).archiveConversation(TEAM_ID, id)).rejects.toThrow()
     const recorded = store.getEpochById(id)!
     expect(activity.getEntry('original')?.content.resolution?.reason).toBe('task_closed')
     expect(() => activity.acceptDecision(LEAD_APP, 'original', { ts: 1, text: 'yes' })).toThrow(/closed/)
@@ -190,8 +195,8 @@ describe('conversation + outcome orchestration', () => {
     const closeSession = vi.fn(async () => {})
     const restarted = build(undefined, { onTaskClosed, closeSession, closePrivateCollaborations: children })
     const service = archiveService(restarted)
-    const check = (actor = 'starter') => service.archiveConversation(TEAM_ID, id, actor, recorded.endedAt!)
-    await expect(check('other')).rejects.toThrow('starter')
+    const check = () => service.archiveConversation(TEAM_ID, id, recorded.endedAt!)
+    await expect(service.archiveConversation(TEAM_ID, id, recorded.endedAt! + 1)).rejects.toThrow('changed')
     expect(children).not.toHaveBeenCalled()
     await expect(check()).rejects.toThrow('still busy')
     expect(activity.getEntry('late')?.content.resolution?.reason).toBe('task_closed')
@@ -219,11 +224,72 @@ describe('conversation + outcome orchestration', () => {
     await expect(service.archiveConversation(TEAM_ID, id)).rejects.toThrow('busy')
     const end = store.getEpochById(id)!.endedAt!
     expect(orch.noteEpochTurn(TEAM_ID, id, true)).toBe(true)
-    await expect(service.archiveConversation(TEAM_ID, id, undefined, end)).rejects.toThrow('changed')
+    await expect(service.archiveConversation(TEAM_ID, id, end)).rejects.toThrow('changed')
     await expect(service.archiveConversation(TEAM_ID, id)).rejects.toThrow('changed')
-    await expect(service.archiveConversation(TEAM_ID, id, undefined, end)).rejects.toThrow('changed')
+    await expect(service.archiveConversation(TEAM_ID, id, end)).rejects.toThrow('changed')
     expect(store.getEpochById(id)?.endedAt).toBeNull()
     expect(closeSession).not.toHaveBeenCalled()
+  })
+
+  it('ending one of two active tasks lets the same member finish the other and return its reply', async () => {
+    const running = new Map<string, (reply: string) => void>()
+    const orch = build(undefined, {
+      send: request => new Promise(resolve => {
+        running.set(request.teamContext.epochId, reply => {
+          running.delete(request.teamContext.epochId)
+          resolve({ finalMessage: reply })
+        })
+      }),
+      closeSession: async (appId, teamId, epochId) => {
+        if (appId === RESEARCHER_APP && teamId === TEAM_ID) running.get(epochId)?.('Stopped')
+      },
+    })
+    const first = orch.ensureConversationEpoch(TEAM_ID, nativeConversationChatKey('first'))
+    const second = orch.ensureConversationEpoch(TEAM_ID, nativeConversationChatKey('second'))
+    const ask = (epochId: string, wait: boolean) => bus.send({ teamId: TEAM_ID, epochId, fromAppId: null, to: 'researcher', message: 'Report', wait })
+    await ask(first.id, false)
+    const reply = ask(second.id, true)
+    await vi.waitFor(() => expect(running.size).toBe(2))
+    await archiveService(orch).archiveConversation(TEAM_ID, first.id)
+    expect([...running.keys()]).toEqual([second.id])
+    running.get(second.id)!('Second report')
+    expect(await reply).toMatchObject({ message: 'Second report' })
+    await vi.waitFor(() => expect(orch.getActiveEpochIds(TEAM_ID).size).toBe(0))
+  })
+
+  it('publishes only the reopened run on its first human follow-up', async () => {
+    const orch = build()
+    const run = await orch.startEpoch(TEAM_ID)
+    await archiveService(orch).archiveConversation(TEAM_ID, run.id)
+    epochMutations.length = 0
+    expect(orch.noteEpochTurn(TEAM_ID, run.id, true)).toBe(true)
+    expect(epochMutations).toMatchObject([{
+      id: run.id, firstHumanTurnAt: expect.any(Number), endedAt: null, endReason: null,
+      workItem: { status: 'open', endedBy: null },
+    }])
+  })
+
+  it.each(['before cleanup', 'children', 'session'])('stops stale teardown when a replicated reopen arrives during %s', async stage => {
+    const closed = vi.fn()
+    const children = vi.fn(async () => { if (stage === 'children') reopen() })
+    const closeSession = vi.fn(async () => { if (stage === 'session') reopen() })
+    const orch = build(undefined, { closeSession, onTaskClosed: closed, closePrivateCollaborations: children })
+    const { id } = orch.ensureConversationEpoch(TEAM_ID, nativeConversationChatKey('peer-reopen'))
+    store.updateWorkItem(id, { status: 'completed', endedBy: 'host' })
+    store.endEpoch(id, Date.now(), 'ended', null)
+    const ended = store.getEpochById(id)!
+    function reopen() {
+      const item = ended.workItem!
+      store.upsertEpoch({ ...ended, endedAt: null, endReason: null,
+        workItem: { ...item, status: 'open', endedBy: null, updatedAt: item.updatedAt + 1 } })
+    }
+    const closing = orch.closeEpochResources(TEAM_ID, id)
+    if (stage === 'before cleanup') reopen()
+    await expect(closing).rejects.toThrow(/changed/)
+    expect(children).toHaveBeenCalledTimes(stage === 'before cleanup' ? 0 : 1)
+    expect(closeSession).toHaveBeenCalledTimes(stage === 'session' ? 1 : 0)
+    expect(closed).not.toHaveBeenCalled()
+    expect(orch.noteEpochTurn(TEAM_ID, id)).toBe(true)
   })
 
   it('awaits private assistant teardown before releasing a completed parent and retries failures', async () => {

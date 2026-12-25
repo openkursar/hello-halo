@@ -9,7 +9,7 @@ export function plainLine(markdown: string): string {
   return markdownPreview(markdown).replace(/^• /gm, '').replace(/\s+/g, ' ').trim()
 }
 
-export type AttentionKind = 'error' | 'answer' | 'confirm' | 'stalled'
+export type AttentionKind = 'error' | 'answer' | 'confirm'
 
 export interface AttentionRow {
   key: string
@@ -37,19 +37,17 @@ export function AttentionDot() {
   return <span aria-hidden="true" className="shrink-0 text-faint-foreground">·</span>
 }
 
-const KIND_ORDER: Record<AttentionKind, number> = { error: 0, answer: 1, confirm: 2, stalled: 3 }
-const DOT: Record<AttentionKind, string> = { error: 'bg-halo-error', answer: 'bg-halo-warning', confirm: 'bg-halo-warning', stalled: 'bg-halo-warning' }
+const KIND_ORDER: Record<AttentionKind, number> = { error: 0, answer: 1, confirm: 2 }
+const DOT: Record<AttentionKind, string> = { error: 'bg-halo-error', answer: 'bg-halo-warning', confirm: 'bg-halo-warning' }
 const SURFACE: Record<AttentionKind, { head: string; title: string }> = {
   error: { head: 'bg-halo-error/[0.06]', title: 'text-destructive' },
   answer: { head: 'bg-halo-warning/[0.08]', title: 'text-halo-warning' },
   confirm: { head: 'bg-secondary/40', title: 'text-halo-warning' },
-  stalled: { head: 'bg-halo-warning/[0.08]', title: 'text-halo-warning' },
 }
 const CHIP: Record<AttentionKind, string> = {
   error: 'bg-destructive/[0.08] text-destructive',
   answer: 'bg-halo-warning/[0.12] text-halo-warning',
   confirm: 'bg-halo-warning/[0.08] text-halo-warning',
-  stalled: 'bg-halo-warning/[0.12] text-halo-warning',
 }
 
 export function attentionLabel(kind: AttentionKind, t: TFunction): string {
@@ -57,7 +55,6 @@ export function attentionLabel(kind: AttentionKind, t: TFunction): string {
     case 'error': return t('Errored')
     case 'answer': return t('Awaiting your answer')
     case 'confirm': return t('Awaiting confirmation')
-    case 'stalled': return t('Stopped partway')
   }
 }
 
@@ -104,11 +101,11 @@ export function AttentionCard({ title, rows, headerAction, footer, onOpenMember,
           <span role="cell" className="attention-state"><KindChip kind={row.kind} /></span>
           <span role="cell" title={typeof row.on === 'string' ? row.on : undefined} className="attention-on truncate text-subtle-foreground">{row.on}</span>
           <div role="cell" className="attention-note min-w-0">
-            {(row.note || row.action || row.trailing) && <p className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap text-[12.5px] text-subtle-foreground">
+            {(row.note || row.action || row.trailing) && <p className={`flex min-w-0 items-baseline gap-1.5 text-[12.5px] text-subtle-foreground ${row.trailing ? 'flex-wrap' : 'whitespace-nowrap'}`}>
               {row.note && <span title={row.noteTitle ?? (typeof row.note === 'string' ? markdownPreview(row.note) : undefined)} className="min-w-0 truncate">{typeof row.note === 'string' ? plainLine(row.note) : row.note}</span>}
               {row.note && row.action && <AttentionDot />}
               {row.action && <span className="shrink-0">{row.action}</span>}
-              {row.trailing && <span className="ml-auto shrink-0 text-right">{row.trailing}</span>}
+              {row.trailing && <span className="ml-auto max-w-full text-right">{row.trailing}</span>}
             </p>}
             {row.below}
           </div>

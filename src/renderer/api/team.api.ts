@@ -196,9 +196,9 @@ export const teamApi = {
     return httpRequest('GET', `/api/teams/${teamId}/epochs`)
   },
 
-  teamCheckModels: async (teamId: string, epochId: string): Promise<ApiResponse> => {
-    if (isElectron()) return window.halo.teamCheckModels({ teamId, epochId })
-    return httpRequest('POST', `/api/teams/${encodeURIComponent(teamId)}/epochs/${encodeURIComponent(epochId)}/check-models`)
+  teamCheckModels: async (teamId: string, epochId: string, activityIds: string[]): Promise<ApiResponse<boolean>> => {
+    if (isElectron()) return window.halo.teamCheckModels({ teamId, epochId, activityIds })
+    return httpRequest('POST', `/api/teams/${encodeURIComponent(teamId)}/epochs/${encodeURIComponent(epochId)}/check-models`, { activityIds })
   },
 
   /** Tasks/findings/members snapshot for one past run. */

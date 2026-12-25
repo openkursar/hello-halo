@@ -13,19 +13,18 @@ export function memberProgressText(row: MemberProgress, roster: readonly RosterM
   if (row.state === 'waiting') return row.question ? t('Waiting for you · {{question}}', { question: row.question }) : t('Waiting for its owner’s decision')
   if (row.state === 'failed') return row.senderAppId !== undefined ? t('Didn’t receive {{sender}}’s message', { sender: progressMemberName(roster, row.senderAppId, t) }) : failureCauseText(failureCause(row), t)
   if (row.state === 'working') return row.taskTitle ? t('Working on {{task}}', { task: row.taskTitle }) : t('Working…')
-  if (row.state === 'done') return t('Done')
   return row.taskTitle ?? ''
 }
 
 export function failureCauseText(cause: FailureCause | null, t: TFunction): string {
   switch (cause) {
-    case 'model': return t('Its model is no longer available')
+    case 'model': return t('Its model was unavailable')
     case 'account': return t('Its model account was rejected')
     case 'quota': return t('Its model quota or rate limit was hit')
-    case 'service': return t('Its model service is temporarily unavailable')
+    case 'service': return t('Its model service was unavailable')
     case 'network': return t('It couldn’t reach its model service')
     case 'timeout': return t('It didn’t finish in time')
-    default: return t('Its last turn failed')
+    default: return t('A previous turn failed')
   }
 }
 

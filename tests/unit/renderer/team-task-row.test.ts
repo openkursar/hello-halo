@@ -38,7 +38,7 @@ describe('task row', () => {
 
   it('gives the time a column of its own, so the line under the title stops short of it', () => {
     const html = shown({ summary: 'Shipped the brief', active: true })
-    expect(html).toMatch(/Shipped the brief<\/span><\/span><\/span><span class="[^"]*min-w-\[4\.5rem\][^"]*tabular-nums[^"]*">just now<\/span><\/button>/)
+    expect(html).toMatch(/Shipped the brief<\/span><\/span><span class="[^"]*min-w-\[4\.5rem\][^"]*tabular-nums[^"]*">just now<\/span><\/button>/)
   })
 
   it('shows the latest activity for this task without changing its sort time', () => {
@@ -65,7 +65,7 @@ describe('task row', () => {
   })
 
   it('gives finished work no summary line, so finished rows read alike whether or not one was kept', () => {
-    for (const task of [{ completed: true, summary: 'Shipped the brief' }, { subtasks: { done: 2, open: 0 }, summary: 'Shipped the brief' }]) {
+    for (const task of [{ completed: true, summary: 'Shipped the brief' }, { finishedAt: 5, subtasks: { done: 2, open: 0 }, summary: 'Shipped the brief' }]) {
       const html = shown(task)
       expect(html).not.toContain('Shipped the brief<')
       expect(html).toContain('<span class="sr-only">Completed · </span>')
@@ -91,8 +91,8 @@ describe('task row', () => {
 
   it('leads with a check once done, a still blue dot while running and a dot otherwise', () => {
     expect(row({ completed: true })).toContain('data-done=""')
-    // The team answered and went quiet with nothing left open: done, as the homepage calls it.
-    expect(row({})).toContain('data-done=""')
+    expect(row({})).not.toContain('data-done')
+    expect(row({ subtasks: { done: 2, open: 0 } })).not.toContain('data-done')
     const running = row({ active: true })
     expect(running).toContain('bg-primary')
     expect(running).not.toContain('animate-')
@@ -101,9 +101,10 @@ describe('task row', () => {
     expect(idle).not.toContain('<svg')
   })
 
-  it('distinguishes abandoned subtasks from work waiting on another person', () => {
-    const stalled = row({ subtasks: { done: 1, open: 2 } })
-    expect(stalled).toContain('2 subtasks left')
+  it('keeps open assignments idle unless someone is waiting for a decision', () => {
+    const idle = row({ subtasks: { done: 1, open: 2 } })
+    expect(idle).toContain('Idle')
+    expect(idle).not.toContain('Stopped partway')
     const waiting = row({ waitingMemberAppIds: ['a'] })
     expect(waiting).toMatch(/waiting for a confirmation|Waiting for someone/)
     expect(waiting).not.toContain('data-done')

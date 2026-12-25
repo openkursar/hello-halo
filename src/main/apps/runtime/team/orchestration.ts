@@ -14,7 +14,6 @@ import { inertCommandText } from '../turn-skills'
 import { teamTimeoutNotice } from '../../../../shared/apps/team-turn-timeout'
 import {
   buildTeamSessionKey,
-  isEndedByHand,
   isRemoteMember,
   REMOTE_WAIT_ABANDONED_REASON,
   TEAM_EVENTS,
@@ -225,11 +224,9 @@ export interface Orchestration {
   /** Return the newly saved title, if the person's message named this native conversation. */
   maybeAutoNameConversation(teamId: string, epochId: string, fromHuman: boolean, message: string): string | undefined
   /**
-   * Only a human request can reopen completed work. If the owner ended it by hand,
-   * only that owner can reopen it, not a colleague or guest (`outsider`).
    * An `ambient` check runs without moving the conversation up the list.
    */
-  noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean, options?: { ambient?: boolean; outsider?: boolean }): boolean
+  noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean, options?: { ambient?: boolean }): boolean
   noteLiveHumanInput(teamId: string, epochId: string): void
   closeEpochResources(teamId: string, epochId: string, options?: { disposing?: boolean }): Promise<void>
   sealEpoch(teamId: string, endReason: EpochEndReason, summary?: string | null): Promise<void>
@@ -1706,8 +1703,18 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
       if (sessionKey.endsWith(`:${epochId}`)) settleDecision(correlationId, { kind: 'undelivered', reason: 'Task closed' })
     }
     bus.resetEpoch(epochId)
+    // Replication can reopen the same session keys while local admission is fenced.
+    const sealed = options?.disposing ? null : store.getEpochById(epochId)
+    function checkSeal(epoch: TeamEpoch | null): void {
+      if (sealed?.teamId === teamId && (sealed.endedAt !== null || sealed.workItem?.status === 'completed') &&
+          (epoch?.teamId !== teamId || epoch.endedAt !== sealed.endedAt || epoch.endReason !== sealed.endReason ||
+            (sealed.workItem?.status === 'completed' && epoch.workItem?.status !== 'completed'))) {
+        throw new Error(`Task changed during cleanup: team=${teamId} epoch=${epochId}`)
+      }
+    }
     const closing = Promise.resolve().then(async () => {
       const epoch = store.getEpochById(epochId)
+      checkSeal(epoch)
       // Disposal callers have already awaited descendants; normal task closure owns them here.
       if (!options?.disposing && epoch?.teamId === teamId && (epoch.endReason === 'cleared' || epoch.workItem?.status === 'completed')) {
         try { await deps.closePrivateCollaborations?.(teamId, epochId) }
@@ -1718,6 +1725,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
       }
       const failures: unknown[] = []
       for (const member of listWorkMembers(store, teamId, epochId)) {
+        if (sealed) checkSeal(store.getEpochById(epochId))
         try {
           await session.closeTeamSession(member.appId, teamId, epochId)
         } catch (error) {
@@ -1737,6 +1745,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
 
     function withdrawDecisions(resourcesClosed: boolean): void {
       const epoch = store.getEpochById(epochId)
+      if (resourcesClosed) checkSeal(epoch)
       if (epoch?.teamId !== teamId) return
       // A failed disposal can leave work open. A persisted business end still withdraws its decisions.
       const terminal = epoch.endReason === 'cleared' || epoch.workItem?.status === 'completed'
@@ -1751,7 +1760,9 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
   }
 
   function recordParticipation(epoch: TeamEpoch): void {
-    if (epoch.lifecycle === 'run' && epoch.firstHumanTurnAt == null && store.markRunHumanTurn(epoch.id, Date.now())) {
+    if (epoch.lifecycle !== 'run' || epoch.firstHumanTurnAt != null || !store.markRunHumanTurn(epoch.id, Date.now())) return
+    // A reopening turn publishes the stamp together with the open state, never the old seal.
+    if (epoch.endedAt === null && epoch.workItem?.status !== 'completed') {
       publishEpoch(epoch.id)
       emitTeamUpdated(epoch.teamId)
     }
@@ -1766,18 +1777,11 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     recordParticipation(epoch)
   }
 
-  function noteEpochTurn(teamId: string, epochId: string, fromHuman = false, options?: { ambient?: boolean; outsider?: boolean }): boolean {
+  function noteEpochTurn(teamId: string, epochId: string, fromHuman = false, options?: { ambient?: boolean }): boolean {
     const epoch = store.getEpochById(epochId)
     if (!epoch || epoch.teamId !== teamId) return false
     if (closingEpochs.has(epochId) || epoch.endReason === 'cleared' || (epoch.workItem?.status === 'completed' && !fromHuman)) {
       console.warn(`${LOG_TAG} Rejected turn for closed task: team=${teamId} epoch=${epochId}`)
-      return false
-    }
-    // Ending work by hand stops it for good until its owner says otherwise: a
-    // colleague's message, or one on a node that only joined the team, does not
-    // undo it (only the hosting node ends tasks, so only its owner reopens them).
-    if (fromHuman && isEndedByHand(epoch) && (options?.outsider || store.getTeamById(teamId)?.hostNodeId != null)) {
-      console.warn(`${LOG_TAG} Rejected turn for a task its owner ended: team=${teamId} epoch=${epochId}`)
       return false
     }
     // An hourly check would otherwise pull its conversation to the top of every list, every hour.

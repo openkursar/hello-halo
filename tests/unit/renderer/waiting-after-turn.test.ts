@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('../../../src/renderer/api', () => ({ api: {} }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }) }))
 
-import { stillWaiting, type WaitingMessage } from '../../../src/renderer/components/team/WaitingAfterTurn'
+import { stillWaiting, waitingPanelItems, type WaitingMessage } from '../../../src/renderer/components/team/WaitingAfterTurn'
 
 import { createWaitingMessages } from '../../../src/renderer/components/team/waiting-messages'
 import type { AppChatInputReceipt } from '../../../src/shared/apps/app-types'
@@ -46,6 +46,29 @@ describe('waiting after the turn', () => {
     queue.update('a', [])
     queue.update('b', [])
     expect(stop).toHaveBeenCalledOnce()
+  })
+
+  it('shows an ordinary send once, keeps it withdrawable on return and respects a racing receipt', async () => {
+    let receive!: (receipt: AppChatInputReceipt) => void
+    const queue = createWaitingMessages(callback => { receive = callback; return vi.fn() })
+    const key = { conversationId: 'lead', correlationId: 'one' }
+    const bubble = { id: 'local', role: 'user' as const, content: 'same', timestamp: new Date(at).toISOString() }
+    const input = { content: bubble.content, at, optimisticId: bubble.id }
+    await queue.send('lead', input, async () => key)
+    const [item] = queue.get('lead')
+    expect(waitingPanelItems(queue.get('lead'), [bubble])).toEqual([])
+    expect(waitingPanelItems(queue.get('lead'), [bubble], 'colleague')).toEqual([item])
+    expect(waitingPanelItems(queue.get('research'), [])).toEqual([])
+    expect(waitingPanelItems(queue.get('lead'), [user('same', at)])).toEqual([item])
+    expect(queue.applyWithdrawal('lead', item, { withdrawn: false, status: 'pending' })).toBe(false)
+    receive({ ...key, status: 'recorded' })
+    queue.applyWithdrawal('lead', item, { withdrawn: false, status: 'unconfirmed' })
+    expect(queue.get('lead')).toEqual([])
+    await queue.send('lead', input, async () => ({ ...key, correlationId: 'two' }))
+    const [second] = waitingPanelItems(queue.get('lead'), [])
+    expect(queue.applyWithdrawal('lead', second, { withdrawn: true })).toBe(true)
+    receive({ ...key, correlationId: 'two', status: 'withdrawn' })
+    expect(queue.get('lead')).toEqual([])
   })
 
   it('does not infer rejection or delivery from a lost response and identical text', async () => {

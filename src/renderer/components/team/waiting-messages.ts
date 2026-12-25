@@ -8,6 +8,7 @@ export interface WaitingMessage {
   key: string
   content: string
   correlationId?: string
+  optimisticId?: string
   images?: ImageAttachment[]
   references?: ContentReference[]
   at: number

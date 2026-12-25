@@ -72,6 +72,25 @@ describe('two surfaces on two teams', () => {
     expect(useTeamStore.getState().views).toEqual({})
   })
 
+  it('reads one task after leaving its team page without truncating the remembered list', async () => {
+    const state = useTeamStore.getState()
+    state.selectTeam('B')
+    const leave = state.holdTeamRoster('B')
+    await flush()
+    leave()
+    const release = state.retainTeamView('B', 'task')
+    const close = state.retainTask('B', 'b2')
+    await flush()
+    expect(env.teamListConversations.mock.calls).toEqual([['B'], ['B', { epochIds: ['b2'] }]])
+    expect(useTeamStore.getState().views.B.conversations).toEqual([{ epochId: 'b2' }])
+    expect(useTeamStore.getState().conversations).toHaveLength(2)
+    const back = state.holdTeamRoster('B')
+    await flush()
+    expect(env.teamListConversations).toHaveBeenLastCalledWith('B')
+    expect(useTeamStore.getState().views.B.conversations).toHaveLength(2)
+    back(); close(); release()
+  })
+
   it('reads only mounted task IDs and never replaces a team list with a late task response', async () => {
     const state = useTeamStore.getState()
     const release = state.retainTeamView('B', 'task')
@@ -117,7 +136,7 @@ describe('two surfaces on two teams', () => {
     back(); release()
   })
 
-  it('reads a recovered task on reopening its canvas without fetching it while closed', async () => {
+  it('reads an updated task on reopening its canvas without fetching it while closed', async () => {
     const state = useTeamStore.getState()
     const home = state.retainTeamView('B', 'task')
     const closeHome = state.retainTask('B', 'b1')
@@ -130,19 +149,19 @@ describe('two surfaces on two teams', () => {
     env.teamListConversations.mockClear()
     vi.useFakeTimers()
     try {
-      state.applyTeamUpdated({ teamId: 'B', changed: ['conversations'], modelCheckEpochId: 'b2' })
+      state.applyTeamBlackboard({ teamId: 'B', epochId: 'b2', kind: 'activity', activity: { status: 'error' } } as Parameters<typeof state.applyTeamBlackboard>[0])
       await vi.runAllTimersAsync()
       expect(env.teamListConversations).not.toHaveBeenCalled()
     } finally { vi.useRealTimers() }
 
-    const recovered = [{ epochId: 'b1' }, { epochId: 'b2', recoveredFailureIds: ['f'] }]
-    env.teamListConversations.mockResolvedValueOnce({ success: true, data: recovered })
+    const refreshed = [{ epochId: 'b1' }, { epochId: 'b2', failure: { activityId: 'new' } }]
+    env.teamListConversations.mockResolvedValueOnce({ success: true, data: refreshed })
     const reopen = state.retainTeamView('B', 'task')
     const back = state.retainTask('B', 'b2')
     await flush()
     const rows = useTeamStore.getState().views.B.conversations
     back(); reopen(); closeHome(); home()
-    expect(rows).toEqual(recovered)
+    expect(rows).toEqual(refreshed)
     expect(env.teamListConversations.mock.calls).toEqual([['B', { epochIds: ['b1', 'b2'] }]])
   })
 

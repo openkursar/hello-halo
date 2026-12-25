@@ -34,12 +34,12 @@ import {
   type CliDeliveryFailure, type CliToolInstallRecord, type CliToolRecord, type CliToolState,
 } from './state'
 import {
-  activateDeliveryLocked, importLocked, importBundleLocked, realignBundleLocked, previewPackage, verifyInstalledPreset,
+  activateDeliveryLocked, importLocked, importBundleLocked, realignBundleLocked, previewPackage,
   type ImportOptions, type ImportResult, type PackagePreview,
 } from './importer'
 import type { VerifiedBundle } from './contract/bundle'
 import {
-  activateVersion, collectPendingCleanup, removeTool, removeVersion, restorePreset, setDisabled, setRevoked,
+  activateVersion, collectPendingCleanup, removeTool, removeVersion, setDisabled, setRevoked,
 } from './lifecycle'
 import { checkExternals, reconfirmExternal, registerExternal, type RegisterExternalOptions } from './externals'
 import { applyCatalogStatus, recordDeliveryFailure, type CatalogToolStatus } from './catalog-status'
@@ -201,10 +201,6 @@ export class CliToolStore {
   /** Make an installed version current (upgrade or rollback). A command already running finishes on its version. */
   activateVersion(id: string, version: string): Promise<{ current: string; previous: string | null }> {
     return this.serialize(() => activateVersion(this.ctx, id, version))
-  }
-
-  restorePreset(id: string, snapshot: string): Promise<void> {
-    return this.serialize(() => restorePreset(this.ctx, id, snapshot, verifyInstalledPreset))
   }
 
   /** Recheck a previously installed target before a catalog-driven switch. */

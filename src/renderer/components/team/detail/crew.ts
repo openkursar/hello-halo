@@ -2,11 +2,7 @@ import type { RosterMember, TeamActivity, TeamConversation, TeamDetail } from '.
 import { isFailedActivity } from '../../../../shared/apps/team-failures'
 import { taskTime } from '../workbench/time'
 
-/**
- * How a member on a task stands: at work, waiting on its owner, stopped by a failure,
- * on an offline computer, having done its part, or between turns on unfinished work.
- */
-export type CrewState = 'working' | 'waiting' | 'failed' | 'offline' | 'done' | 'idle'
+export type CrewState = 'working' | 'waiting' | 'failed' | 'offline' | 'idle'
 
 export interface CrewEntry {
   appId: string

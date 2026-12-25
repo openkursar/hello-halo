@@ -52,8 +52,8 @@ describe('task detail status projection', () => {
   it('does not infer a stuck state from silence', () => {
     expect(taskState(detail, task()).key).toBe('idle')
   })
-  it('calls work done once the team went quiet with nothing left open, as the homepage does', () => {
-    expect(taskState(detail, task({ lastActivityAt: 5 })).key).toBe('done')
+  it('keeps quiet work idle unless someone is waiting', () => {
+    expect(taskState(detail, task({ lastActivityAt: 5 })).key).toBe('idle')
     expect(taskState(detail, task({ lastActivityAt: 5, waitingMemberAppIds: ['a'] })).key).toBe('waiting_member')
   })
   it('reads a member the live list has as failed on the task as an error, not running', () => {
@@ -61,9 +61,9 @@ describe('task detail status projection', () => {
     expect(state.key).toBe('error')
     expect(state.fact).toEqual({ kind: 'error', memberName: 'Ana' })
   })
-  it('settles work nobody is on by its board', () => {
-    expect(taskState(detail, task({ subtasks: { done: 2, open: 0 } })).key).toBe('done')
-    expect(taskState(detail, task({ subtasks: { done: 1, open: 1 } })).key).toBe('stalled')
+  it('shows open subtasks without inferring overall completion from the board', () => {
+    expect(taskState(detail, task({ subtasks: { done: 2, open: 0 } })).key).toBe('idle')
+    expect(taskState(detail, task({ subtasks: { done: 1, open: 1 } })).key).toBe('idle')
     expect(taskState(detail, task({ active: true, subtasks: { done: 2, open: 0 } })).key).toBe('running')
   })
   it('tells team work from a question the lead simply answered', () => {
@@ -72,8 +72,7 @@ describe('task detail status projection', () => {
   })
   it('orders tasks by need, then by recency', () => {
     const rows = [task({ epochId: 'done', completed: true, lastActivityAt: 9 }), task({ epochId: 'old', lastActivityAt: 1 }), task({ epochId: 'ask', waitingForMe: true, lastActivityAt: 0 }), task({ epochId: 'new', lastActivityAt: 5 })]
-    // `new` moved after it began, so it is done; `old` never did, so nothing can be said of it yet.
-    expect(sortByState(detail, rows).map(row => row.epochId)).toEqual(['ask', 'old', 'done', 'new'])
+    expect(sortByState(detail, rows).map(row => row.epochId)).toEqual(['ask', 'new', 'old', 'done'])
   })
   it('puts a failure ahead of a question for the person', () => {
     const rows = [task({ epochId: 'ask', waitingForMe: true, lastActivityAt: 9 }), task({ epochId: 'failed', failure: { appId: 'a', activityId: 'lost' }, lastActivityAt: 0 })]
@@ -384,16 +383,11 @@ describe('conversation progress', () => {
     expect(progressSummary(taskProgress({ ...input, completed: true, endedManually: true }), 'lead')).toEqual({ kind: 'ended' })
     expect(progressSummary(taskProgress({ ...input, completed: true, waitingAppIds: ['analyst'] }), 'lead')).toEqual({ kind: 'decision', count: 1 })
   })
-  it('keeps a quota error across board closure until a successful turn leaves only the decision', () => {
+  it('keeps a quota error when all subtasks are done and a decision is pending', () => {
     const turn = { ...activity, id: 'quota', kind: 'reply', actorAppId: 'writer', status: 'error', subject: '429', createdAt: 100 } as TeamActivity
     const input = { ...base, activities: [turn], tasks: [work('draft', 'writer', 'done', 80), work('review', 'analyst', 'done', 120)], waitingAppIds: ['analyst'] }
     expect(taskProgress(input).members.find(row => row.appId === 'writer')?.state).toBe('failed')
-    const recovered = { ...input, resolvedTurnIds: ['quota'] }
-    const lost = { ...turn, id: 'lost', status: 'undelivered' as const, targetAppId: 'lead', createdAt: 90 }
-    const mixed = taskProgress({ ...recovered, activities: [lost, turn] })
-    expect(mixed.members.find(row => row.appId === 'writer')).toMatchObject({ state: 'failed', activityId: 'lost' })
-    expect(progressSummary(taskProgress(recovered), 'lead')).toEqual({ kind: 'decision', count: 1 })
-    expect(progressSummary(taskProgress({ ...recovered, waitingAppIds: [] }), 'lead')).toEqual({ kind: 'done' })
+    expect(taskProgress(input).finished).toBe(false)
     expect(progressSummary(taskProgress({ ...input, activities: [{ ...turn, createdAt: 130 }] }), 'lead')).toEqual({ kind: 'failed', count: 1 })
     expect(progressSummary(taskProgress({ ...base, activities: [turn], completed: true }), 'lead')).toEqual({ kind: 'done' })
   })
@@ -419,15 +413,16 @@ describe('conversation progress', () => {
     expect(failureFix({ ...row, reason: 'fetch failed' }, [member('analyst', { owner: 'Lin', sameMachine: false })], t)).toEqual({})
     expect(failureFix({ ...row, senderAppId: 'lead' }, [member('analyst')], t)).toEqual({})
   })
-  it('reads everyone as done once the conversation is completed', () => {
+  it('records a finished assignment without judging the member’s work', () => {
     const progress = taskProgress({ ...base, completed: true, tasks: [work('draft', 'writer', 'done')] })
-    expect(progress.members.map(row => row.state)).toEqual(['done', 'done', 'done'])
-    expect(progress.members.find(row => row.appId === 'writer')?.taskTitle).toBe('draft')
+    expect(progress.members.map(row => row.state)).toEqual(['idle', 'idle', 'idle'])
+    expect(progress.counts.done).toBe(1)
     expect(progress.finished).toBe(true)
   })
-  it('reads the work as finished once every subtask is settled and nobody is still at it', () => {
+  it('counts completed tasks without treating rejection or inactivity as completion', () => {
     const settled = [work('draft', 'writer', 'done'), work('extra', 'analyst', 'rejected')]
-    expect(taskProgress({ ...base, tasks: settled }).finished).toBe(true)
+    expect(taskProgress({ ...base, tasks: settled })).toMatchObject({ finished: false, counts: { done: 1, rejected: 1 } })
+    expect(taskProgress({ ...base, tasks: settled }).members.find(row => row.appId === 'analyst')?.state).toBe('idle')
     expect(taskProgress({ ...base, tasks: [work('draft', 'writer', 'done'), work('review', 'analyst', 'pending')] }).finished).toBe(false)
     expect(taskProgress({ ...base, tasks: [work('extra', 'analyst', 'rejected')] }).finished).toBe(false)
     expect(taskProgress({ ...base }).finished).toBe(false)

@@ -154,11 +154,6 @@ function ToolDetail({ tool, failures }: { tool: CliToolView; failures: CliDelive
       </dl>
     </Disclosure>
 
-    {tool.presetRestore && <div className="border-t border-border-soft pt-3">
-      <button type="button" disabled={busy} onClick={() => void actions.restorePreset()} className={buttonClass}>
-        {t('Restore built-in version')}
-      </button>
-    </div>}
     {!isBuiltInTool(tool) && <div className="border-t border-border-soft pt-3">
       <button type="button" disabled={busy} onClick={() => void actions.removeTool()}
         className="inline-flex items-center gap-1.5 rounded-lg border border-halo-error/30 px-3 py-1.5 text-sm text-halo-error transition-colors hover:bg-halo-error/5 disabled:opacity-40">

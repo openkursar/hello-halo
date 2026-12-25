@@ -107,20 +107,6 @@ function feedThinkingOnly(sink: ReturnType<typeof makeSink>) {
   })
 }
 
-it('reports only a clean team turn, even if an interrupted turn produced text', async () => {
-  const sink = makeSink()
-  const onTeamTurnSucceeded = vi.fn()
-  for (const outcome of [{ wasAborted: true }, { reachedMaxTurns: true }, { isInterrupted: true }, { hasErrorThought: true }, {}]) {
-    const round = sink.beginRound({ onTeamTurnSucceeded })
-    sink.onTurnStart()
-    feedText(sink, 'draft')
-    sink.onTurnComplete(makeResult(outcome))
-    await round.done
-  }
-  expect(onTeamTurnSucceeded).toHaveBeenCalledTimes(1)
-  disposeAppChatSink(IM_KEY)
-})
-
 describe('disposed chat writers', () => {
   it('rejects late output and binding writes after workspace sinks were retired', () => {
     const sink = makeSink()

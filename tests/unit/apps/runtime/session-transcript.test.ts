@@ -44,18 +44,6 @@ const toolResult = (id: string, n: number): StoredEvent => ({
 })
 const result = (t: string, n: number): StoredEvent => ({ _ts: ts(n), type: 'result', result: t })
 
-it('requires an explicit team result, not a partial reply, child result, stop or timeout', () => {
-  const start = [user('continue', 1, { _teamOrigin: { kind: 'human_message' } }), assistant([text('draft')], 2)]
-  const ok = { ...result('draft', 3), subtype: 'success', is_error: false }
-  const receipt = (...tail: StoredEvent[]) => convertEventsToMessages([...start, ...tail]).at(-1)?.metadata?.teamTurnSucceededAt
-  expect(receipt()).toBeUndefined()
-  expect(receipt(ok)).toBe(Date.parse(ts(3)))
-  expect(receipt({ ...ok, parent_tool_use_id: 'nested' })).toBeUndefined()
-  expect(receipt({ ...ok, is_error: true })).toBeUndefined()
-  expect(receipt(ok, { type: 'reply_ending', _ts: ts(4), ending: 'stopped' })).toBeUndefined()
-  expect(receipt(ok, { type: 'reply_ending', _ts: ts(4), teamTurnTimeoutMs: 5000 })).toBeUndefined()
-})
-
 /** A run with a tool-heavy first turn, an injection, and a second turn. */
 function sampleRun(): StoredEvent[] {
   return [
@@ -537,6 +525,18 @@ describe('thoughts on demand', () => {
 })
 
 describe('provenance', () => {
+  it('keeps a mid-turn reminder distinct from a reminder that started a turn on reopen', () => {
+    const history = convertEventsToMessages([
+      user('question', 1), assistant([toolUse('search')], 2), toolResult('search', 3),
+      user('notice', 4, { _source: 'reminder', _metadata: { inputMode: 'live' } }),
+      assistant([text('ordinary answer')], 5), result('ordinary answer', 6),
+      user('notice', 7, { _source: 'reminder', _metadata: { inputMode: 'turn' } }),
+      assistant([text('scheduled answer')], 8), result('scheduled answer', 9),
+    ])
+    expect(history.filter(message => message.source === 'reminder').map(message => message.metadata?.inputMode)).toEqual(['live', 'turn'])
+    expect(history.filter(message => message.role === 'assistant').map(message => message.content)).toContain('ordinary answer')
+  })
+
   it('distinguishes a scheduled reminder from the same words typed by a person', () => {
     const [scheduled, typed] = convertEventsToMessages([user('check', 1, { _source: 'reminder' }), user('check', 2)])
     expect(scheduled).toMatchObject({ role: 'user', source: 'reminder' })

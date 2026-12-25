@@ -161,7 +161,7 @@ export function StreamingSection({
   apiRetry = null,
   onStop,
 }: StreamingSectionProps) {
-  const conversationInputs = useMemo(() => liveInputs.filter(input => input.message.source !== 'injection' && !isArrivalRecord(input.message)), [liveInputs])
+  const conversationInputs = useMemo(() => liveInputs.filter(input => input.message.source !== 'injection' && input.message.source !== 'reminder' && !isArrivalRecord(input.message)), [liveInputs])
   const injectionMessages = useMemo(() => liveInputs.filter(input => input.message.source === 'injection').map(input => input.message), [liveInputs])
   const arrivalMessages = useMemo(() => arrivals ?? liveInputs.filter(input => isShownArrival(input.message)).map(input => input.message), [liveInputs, arrivals])
   const hasOwnThoughts = thoughts.length > 0

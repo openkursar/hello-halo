@@ -56,7 +56,7 @@ describe('TeamService.listNativeTasks — digital humans kept in other spaces', 
   }
 
   function reply(id: string, epochId: string, actorAppId: string, createdAt = now) {
-    store.insertActivity({ id, teamId: TEAM, epochId, kind: 'reply', actorAppId, targetAppId: 'their-app', subject: 's', body: 'b', refId: null, correlationId: null, status: 'ok', createdAt })
+    store.insertActivity({ id, teamId: TEAM, epochId, kind: 'reply', actorAppId, targetAppId: 'their-app', subject: 's', body: null, refId: null, correlationId: 'message', status: 'ok', createdAt })
   }
 
   beforeEach(() => {

@@ -7,7 +7,7 @@ import Database from 'better-sqlite3'
 
 export const teamTables = ['teams', 'team_members', 'team_edges', 'blackboard_tasks', 'blackboard_findings', 'team_epochs', 'team_triggers', 'team_checks', 'team_activity', 'team_tool_audit'] as const
 export const legacyTeamVersion = 19
-export const currentTeamVersion = 32
+export const currentTeamVersion = 33
 /** Columns appended by migrations after the frozen checkpoint; rows that predate them hold NULL. */
 export const columnsAddedSinceFrozen: Partial<Record<typeof teamTables[number], readonly string[]>> = {
   teams: ['saved_team_id', 'roster_revision'],
@@ -188,8 +188,6 @@ export function prepareLegacyTeamDatabase(db: Database.Database, ids: TeamMigrat
           assert.deepEqual(records, [], `Cannot represent ${table} records in v19`)
         }
       }
-      // SQLite drops attached triggers with their table, but leaves dependent views behind.
-      db.exec('DROP VIEW team_turn_failures')
       for (const table of [...teamTables, ...addedTables].reverse()) db.exec(`DROP TABLE "${table}"`)
       installFrozenTeamSchema(db)
       for (const table of teamTables) for (const record of before.tables[table]) insert(db, table, frozenRecord(table, record))

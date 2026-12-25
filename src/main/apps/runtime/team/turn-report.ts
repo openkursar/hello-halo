@@ -4,9 +4,8 @@
  */
 
 import { randomUUID } from 'crypto'
-import { isRemoteMember, toActivitySubject, TURN_CLOSING_REF } from '../../../../shared/apps/team-types'
+import { isRemoteMember } from '../../../../shared/apps/team-types'
 import { hasTeamDeadline, validTimeoutMs } from '../../../../shared/apps/team-turn-timeout'
-import { isFailedActivity } from '../../../../shared/apps/team-failures'
 import type {
   MemberTurnFate,
   TeamActivityKind,
@@ -54,7 +53,6 @@ export interface TurnReport {
   noteTurnEnded(input: NoteTurnEndedInput): void
   /** Watch an act as it is filed, so "recorded nothing" is observed and not inferred. */
   noteAct(input: PostActivityInput): void
-  reconcileHeldAnswers(teamId: string, epochIds?: ReadonlySet<string>): void
   clearEpoch(epochId: string): void
   hasPendingEpoch(epochId: string): boolean
 }
@@ -64,10 +62,6 @@ export interface TurnReportDeps {
   bus: MessageBus
   requestAllowed?(requestId: string): boolean
   onPendingSettled?(teamId: string, epochId: string): void
-  /** Records a closing note for the human timeline without delivering a message. */
-  recordReply?(input: PostActivityInput): void
-  /** Whether the member still waits on a person's decision in this task, raised in any turn. */
-  hasPendingDecision?(appId: string, teamId: string, epochId: string): boolean
 }
 
 /** One act a member filed, kept only long enough to describe the turn it fell in. */
@@ -76,19 +70,6 @@ interface ActNote {
   kind: TeamActivityKind
   targetAppId: string | null
   refId: string | null
-}
-
-/** One exchange as `openExchanges` reads it. */
-interface ExchangeRow { actor: string; target: string | null; kind: TeamActivityKind; at: number; failed: boolean }
-
-/** Where a member stands with its teammates in one task. */
-interface OpenExchanges {
-  waitingOn: ReadonlySet<string>
-  answers: ReadonlyMap<string, TeamActivityKind>
-  /** The earliest teammate whose ask the member has not answered. */
-  firstAsker: string | null
-  /** Teammates the member wrote to before they wrote to it. */
-  helpers: ReadonlySet<string>
 }
 
 /** One member's ending, as the lead will read it. */
@@ -122,8 +103,6 @@ const REPORTED_CAP = 512
 /** A failure message is passed through, but a stack trace is not a notice. */
 const FATE_MESSAGE_MAX = 500
 export const FINAL_REPLY_LIMIT = 500
-/** A closing text filed as a member's answer is kept to this much on the shared record. */
-export const REPLY_BODY_LIMIT = 4000
 export const REQUEST_SUMMARY_LIMIT = 200
 
 /** Independent backstop for lifecycle notices, separate from member message budgets. */
@@ -148,13 +127,6 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
   const turnStartedAt = new Map<string, number>()
   /** Acts filed per (epoch, member), newest last. */
   const acts = new Map<string, ActNote[]>()
-  /**
-   * Closing words held back while the member waits on a helper, by (epoch, member).
-   * They are filed once the helper's answer lands on the record without waking the
-   * member (an automatic reply or a finding); an answer by message wakes the member
-   * instead, and that turn's own ending answers.
-   */
-  const heldAnswers = new Map<string, { teamId: string; epochId: string; appId: string; text: string; correlationId: string | null; requestFromAppId: string; waitingOn: ReadonlySet<string> }>()
   /** Endings already reported, keyed by the wake they served → its epoch. */
   const reported = new Map<string, string>()
   /** Endings waiting for a lead turn to carry them. */
@@ -184,8 +156,6 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
   function noteTurnStarted(params: { appId: string; teamId: string; epochId: string }): void {
     const key = memberKey(params.epochId, params.appId)
     turnStartedAt.set(key, Date.now())
-    // The member is working again; this turn's own ending answers.
-    heldAnswers.delete(key)
   }
 
   function noteAct(input: PostActivityInput): void {
@@ -199,24 +169,6 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
     })
     if (list.length > ACTS_PER_MEMBER) list.splice(0, list.length - ACTS_PER_MEMBER)
     acts.set(key, list)
-    releaseHeldAnswers(input)
-  }
-
-  /** A helper answered on the record: file what the member it helped said when it stopped, once nothing else is open. */
-  function releaseHeldAnswers(input: PostActivityInput): void {
-    if (!heldAnswers.size || (input.kind !== 'reply' && input.kind !== 'finding' && input.kind !== 'message')) return
-    if (isFailedActivity({ status: input.status ?? null })) return
-    for (const [key, held] of [...heldAnswers]) {
-      if (heldAnswers.get(key) !== held || held.epochId !== input.epochId || held.appId === input.actorAppId) continue
-      if (input.kind !== 'finding' && input.targetAppId !== held.appId) continue
-      // A message wakes the member; its next turn answers for itself.
-      if (input.kind === 'message') { heldAnswers.delete(key); continue }
-      const landed = { actor: input.actorAppId, target: input.targetAppId ?? null, kind: input.kind, at: Date.now(), failed: false }
-      const standing = openExchanges(held.teamId, held.epochId, held.appId, [landed])
-      if (standing.waitingOn.size) continue
-      heldAnswers.delete(key)
-      fileAnswer(held, standing)
-    }
   }
 
   /**
@@ -254,121 +206,6 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
         return 'ended the run'
       default:
         return 'wrote to the board'
-    }
-  }
-
-  /**
-   * An unsent closing note can settle the original delegation on the timeline,
-   * but never while a person or helper is still deciding its outcome. The target
-   * identifies the open ask, not necessarily the helper who woke this turn.
-   */
-  function recordUnsentReply(input: NoteTurnEndedInput, startedAt: number | undefined): void {
-    const { appId, teamId, epochId, requestFromAppId } = input
-    const text = input.finalReply?.trim()
-    if (!deps.recordReply || input.fate.kind !== 'ended' || input.triggerKind !== 'message'
-      || !requestFromAppId || requestFromAppId === appId || !text || startedAt === undefined) return
-    const inTurn = (acts.get(memberKey(epochId, appId)) ?? []).filter((a) => a.at >= startedAt)
-    const answered = inTurn.some((a) => a.kind === 'finding' || (a.kind === 'message' && a.targetAppId === requestFromAppId))
-    const askedAPerson = inTurn.some((a) => a.kind === 'decision') || deps.hasPendingDecision?.(appId, teamId, epochId) === true
-    const handedOn = inTurn.some((a) => a.kind === 'task_post' || a.kind === 'check_set')
-    if (answered || askedAPerson || handedOn) return
-    const sentNow = inTurn.filter((a) => a.kind === 'message' && a.targetAppId)
-      .map((a) => ({ actor: appId, target: a.targetAppId, kind: a.kind, at: a.at, failed: false }))
-    const held = { teamId, epochId, appId, text, correlationId: input.correlationId ?? null, requestFromAppId }
-    const exchanges = openExchanges(teamId, epochId, appId, sentNow)
-    if (exchanges.waitingOn.size) {
-      heldAnswers.set(memberKey(epochId, appId), { ...held, waitingOn: exchanges.waitingOn })
-      return
-    }
-    fileAnswer(held, exchanges)
-  }
-
-  function fileAnswer(held: { teamId: string; epochId: string; appId: string; text: string; correlationId: string | null; requestFromAppId: string }, standing: OpenExchanges): void {
-    // Woken by a helper's answer with nobody left waiting on this member: nothing to answer.
-    const target = standing.firstAsker ?? (standing.helpers.has(held.requestFromAppId) ? null : held.requestFromAppId)
-    if (!target || !deps.recordReply) return
-    const { text } = held
-    deps.recordReply({
-      teamId: held.teamId, epochId: held.epochId, kind: 'reply', actorAppId: held.appId, targetAppId: target,
-      subject: toActivitySubject(text), body: text.length > REPLY_BODY_LIMIT ? `${text.slice(0, REPLY_BODY_LIMIT)}…` : text,
-      correlationId: held.correlationId, status: 'ok', refId: TURN_CLOSING_REF,
-    })
-  }
-
-  /**
-   * Where a member stands with its teammates in one task, from the exchanges on
-   * record plus `extra` acts not yet stored (this turn's messages, which on a
-   * joined node may not have come back replicated, or an act being filed now). Whoever wrote to the member first asked it
-   * something; whoever the member wrote to first is helping it. An ask stays
-   * open until the other side writes back or shares a finding.
-   *
-   * `waitingOn`: some helper has not answered the member yet.
-   * `firstAsker`: the earliest teammate whose ask the member has not answered.
-   */
-  function openExchanges(teamId: string, epochId: string, appId: string, extra: readonly ExchangeRow[]): OpenExchanges {
-    let recorded: ExchangeRow[] = []
-    try {
-      recorded = (store.listExchangesByEpochs?.(teamId, [epochId]) ?? []).map((row) => ({
-        actor: row.actorAppId, target: row.targetAppId ?? null, kind: row.kind, at: Number(row.createdAt) || 0, failed: isFailedActivity(row),
-      }))
-    } catch (err) {
-      console.warn(`${LOG_TAG} exchanges unreadable; settling from this turn alone: team=${teamId} epoch=${epochId}`, err)
-    }
-    const rows = [...recorded, ...extra].sort((a, b) => a.at - b.at)
-    const askers = new Set<string>()
-    const helpers = new Set<string>()
-    /** Open asks to this member, by asker → when asked. */
-    const openFrom = new Map<string, number>()
-    /** Open asks this member made, by helper. */
-    const openTo = new Set<string>()
-    const answers = new Map<string, TeamActivityKind>()
-    for (const row of rows) {
-      if (row.failed) continue
-      if (row.actor === appId) {
-        if (row.kind === 'finding') { openFrom.clear(); continue }
-        const other = row.target
-        if (!other || other === appId) continue
-        if (!askers.has(other) && !helpers.has(other)) helpers.add(other)
-        if (askers.has(other)) openFrom.delete(other)
-        else if (row.kind === 'message') { openTo.add(other); answers.delete(other) }
-        continue
-      }
-      const other = row.actor
-      if (row.kind === 'finding' || (row.target === appId && helpers.has(other))) {
-        if (openTo.delete(other) || (row.kind === 'message' && answers.has(other))) answers.set(other, row.kind)
-        continue
-      }
-      if (row.target !== appId) continue
-      askers.add(other)
-      if (row.kind === 'message' && !openFrom.has(other)) openFrom.set(other, row.at)
-    }
-    let firstAsker: string | null = null
-    let firstAt = Infinity
-    for (const [asker, at] of openFrom) if (at < firstAt) { firstAsker = asker; firstAt = at }
-    return { waitingOn: openTo, answers, firstAsker, helpers }
-  }
-
-  // A replica can replay older messages or replace a whole page. Only evidence
-  // after the outstanding asks counts; replay is never a new act in a local turn.
-  function reconcileHeldAnswers(teamId: string, epochIds?: ReadonlySet<string>): void {
-    if (!heldAnswers.size) return
-    for (const [key, held] of [...heldAnswers]) {
-      if (held.teamId !== teamId || heldAnswers.get(key) !== held || (epochIds && !epochIds.has(held.epochId))) continue
-      try {
-        const epoch = store.getEpochById(held.epochId)
-        if (!epoch || epoch.endedAt !== null || epoch.workItem?.status === 'completed') {
-          heldAnswers.delete(key)
-          continue
-        }
-        const standing = openExchanges(teamId, held.epochId, held.appId, [])
-        const responses = [...held.waitingOn].map(helper => standing.answers.get(helper))
-        if (responses.includes('message')) { heldAnswers.delete(key); continue }
-        if (standing.waitingOn.size || responses.includes(undefined)) continue
-        heldAnswers.delete(key)
-        fileAnswer(held, standing)
-      } catch (error) {
-        console.error(`${LOG_TAG} could not settle replicated answer: team=${teamId} epoch=${held.epochId} app=${held.appId}`, error)
-      }
     }
   }
 
@@ -479,7 +316,6 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
       pending.set(key, queue)
 
       requestFlush(teamId, epochId)
-      recordUnsentReply(input, startedAt)
     } catch (err) {
       // The lead not hearing must never take a member's turn down with it.
       console.error(`${LOG_TAG} noteTurnEnded failed:`, err)
@@ -628,9 +464,6 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
     for (const k of [...acts.keys()]) {
       if (k.startsWith(`${epochId}:`)) acts.delete(k)
     }
-    for (const k of [...heldAnswers.keys()]) {
-      if (k.startsWith(`${epochId}:`)) heldAnswers.delete(k)
-    }
     for (const [corr, epoch] of reported) {
       if (epoch === epochId) reported.delete(corr)
     }
@@ -661,7 +494,7 @@ export function createTurnReport(deps: TurnReportDeps): TurnReport {
     if (teamId) settlePending(teamId, epochId)
   }
 
-  return { noteTurnStarted, noteTurnEnded, noteAct, reconcileHeldAnswers, clearEpoch, hasPendingEpoch: epochId => pendingEpochs.has(epochId) }
+  return { noteTurnStarted, noteTurnEnded, noteAct, clearEpoch, hasPendingEpoch: epochId => pendingEpochs.has(epochId) }
 }
 
 /** One line, bounded — a failure message is passed through, a stack trace is not. */

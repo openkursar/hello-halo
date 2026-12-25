@@ -18,7 +18,6 @@ export function registerCliToolsRoutes(app: Express): void {
   app.post('/api/cli-tools/overview', (_req, res) => respond(res, 'overview', () => cliTools.overview()))
   app.post('/api/cli-tools/guide', (req, res) => respond(res, 'guide', () => cliTools.guide(req.body)))
   app.post('/api/cli-tools/set-disabled', (req, res) => respond(res, 'set-disabled', () => cliTools.setDisabled(req.body)))
-  app.post('/api/cli-tools/restore-preset', (req, res) => respond(res, 'restore-preset', () => cliTools.restorePreset(req.body)))
   app.post('/api/cli-tools/remove-tool', (req, res) => respond(res, 'remove-tool', () => cliTools.removeTool(req.body)))
   app.post('/api/cli-tools/reconfirm-external', (req, res) => respond(res, 'reconfirm-external', () => cliTools.reconfirmExternal(req.body)))
   // Picking, and confirming what was picked, needs the native file dialog.

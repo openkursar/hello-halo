@@ -13,7 +13,6 @@ export const cliToolsRpc = {
   cliToolsOverview: rpcMethod<[], CliToolsOverview>('cli-tools:overview'),
   cliToolsGuide: rpcMethod<[input: { id: string }], CliToolsResult<CliToolGuide>>('cli-tools:guide'),
   cliToolsSetDisabled: rpcMethod<[input: { id: string; disabled: boolean }], CliToolsResult<CliToolsOverview>>('cli-tools:set-disabled'),
-  cliToolsRestorePreset: rpcMethod<[input: { id: string; snapshot: string }], CliToolsResult<CliToolsOverview>>('cli-tools:restore-preset'),
   cliToolsRemoveTool: rpcMethod<[input: { id: string }], CliToolsResult<CliToolsOverview>>('cli-tools:remove-tool'),
   cliToolsPickPackage: rpcMethod<[], CliToolsResult<CliPackagePreviewView | null>>('cli-tools:pick-package'),
   cliToolsConfirmImport: rpcMethod<[input: { previewId: string }], CliToolsResult<CliToolsOverview>>('cli-tools:confirm-import'),

@@ -116,7 +116,7 @@ import type { ImSessionContext } from './im-channels/im-prompt'
 import { buildRestrictionNotice } from './team/team-prompt'
 import { getActiveTeamRuntime } from './team'
 import { consumeIntentionalStop } from './intentional-stop'
-import { isEndedByHand, TEAM_MCP_SERVER_NAME } from '../../../shared/apps/team-types'
+import { TEAM_MCP_SERVER_NAME } from '../../../shared/apps/team-types'
 import {
   applyCapabilityPolicy,
   describeAppliedPolicy,
@@ -206,13 +206,6 @@ import { getImStreamHandle, clearImStreamHandle } from './im-stream-registry'
 import { createAppChatDelivery, createChatInputReceipts, isPersonRequest, reportAdmittedCommunication, trackChatInput } from './app-chat-delivery'
 import { awaitWorkspaceDrain, pendingWorkspaceChange, pendingWorkspaceRecovery } from './workspace-admission'
 
-/** Why a turn into a closed task was refused, in the words the person reads. */
-function closedTaskMessage(epochId: string): string {
-  const epoch = getTeamStore()?.getEpochById(epochId)
-  return epoch && isEndedByHand(epoch)
-    ? 'This task was ended by its owner. Only they can pick it up again.'
-    : 'This task is closed; a human must resume it.'
-}
 export { getAppChatConversationId, buildImSessionKey }
 
 // ============================================
@@ -271,6 +264,7 @@ export interface AppChatRequest {
   /** A client waiting for this input needs its outcome independently of the model reply. */
   trackInput?: boolean
   onInputRecorded?: (correlationId: string) => void
+  onInputRejected?: () => void
   onWithdrawn?: () => void
   /** App ID */
   appId: string
@@ -866,7 +860,7 @@ async function runAppChatTurn(
       caller.requestId = adopted
     }
     const fromHuman = !!request.collaborationRequestId || teamContext.personalChat || (teamContext.kind ?? 'human_message') === 'human_message'
-    if (getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman, { ambient: teamContext.kind === 'periodic_check', outsider: !!teamContext.origin }) === false) throw new Error(closedTaskMessage(teamContext.epochId))
+    if (getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman) === false) throw new Error('This task is closed; a human must resume it.')
     // A relayed turn-end notice arrives without its request; it reports the stopped work, not new work.
     if (!caller.requestId && teamContext.kind !== 'member_stopped') {
       participants.beginWake({ teamId: teamContext.teamId, epochId: teamContext.epochId, appId })
@@ -1049,7 +1043,7 @@ async function runAppChatTurn(
     // Every team turn (user/IM/teammate) stamps the epoch's activity, and wakes
     // it when hibernated so coordination resumes and member replies route back.
     const fromHuman = !teamContext.kind || teamContext.kind === 'human_message'
-    if (!participants && getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman, { ambient: teamContext.kind === 'periodic_check', outsider: !!teamContext.origin }) === false) throw new Error(closedTaskMessage(teamContext.epochId))
+    if (!participants && getActiveTeamRuntime()?.noteEpochTurn(teamContext.teamId, teamContext.epochId, fromHuman) === false) throw new Error('This task is closed; a human must resume it.')
     // Auto-name a native "New session" from the person's first message (parity
     // with the space chat). A teammate-driven turn's input is a relayed
     // envelope, never the user's words.
@@ -1325,7 +1319,6 @@ async function runAppChatTurn(
   const sdkOptions = await prepare(() => buildUserSessionSdkOptions({
     engineId,
     selfApiAccess: usesHaloApi,
-    selfApiAppId: appId,
     organizationAccess: servesOwner,
     credentials: resolvedCreds,
     workDir,
@@ -1915,6 +1908,7 @@ async function runAppChatTurn(
     catch (error) { deliveryRefusal = error instanceof Error ? error.message : String(error) }
     if (deliveryRefusal || !reportAllowed() || request.canStart?.() === false) {
       console.warn(`[AppChat][${appId}] Deferred message discarded before dispatch: conversation=${conversationId} reason=${deliveryRefusal ?? 'source request no longer active'}`)
+      request.onInputRejected?.()
       endStoppedOnTheWay()
       return
     }
@@ -1926,9 +1920,6 @@ async function runAppChatTurn(
     // round, not the start, is what holds the conversation.
     round = sink.beginRound({
       onProgress, onWorkProgress: request.onWorkProgress, onMessageAccepted, onResult: request.onResult,
-      onTeamTurnSucceeded: startedTeamSession ? at => getTeamService()?.recordTurnSuccess(
-        startedTeamSession, at, sink.getRecordedInputIds(userRecords)[0] ?? teamContext?.correlationId
-      ) : undefined,
       readTeamTurnTimeoutMs: request.readTeamTurnTimeoutMs,
       replyOnEmpty: request.replyOnEmpty,
       onReply: (content, ending) => {
@@ -2378,12 +2369,7 @@ export function readTeamMemberMessages(appId: string, teamId: string, epochId: s
   const spacePath = chatRecordPath(appId, conversationId, getSpace(spaceId)?.path ?? '')
   if (!spacePath) return []
   const runId = deriveRunId(conversationId, appId)
-  const messages = from === undefined ? readSessionMessages(spacePath, appId, runId) : readSessionMessagesFrom(spacePath, appId, runId, from)
-  const last = messages[messages.length - 1]
-  if (last?.role === 'assistant' && last.metadata?.teamTurnSucceededAt && !last.error && !last.metadata.ending && !last.metadata.teamTurnTimeoutMs) {
-    getTeamService()?.noteTurnSuccess({ teamId, epochId, appId }, last.metadata.teamTurnSucceededAt)
-  }
-  return messages
+  return from === undefined ? readSessionMessages(spacePath, appId, runId) : readSessionMessagesFrom(spacePath, appId, runId, from)
 }
 
 /**

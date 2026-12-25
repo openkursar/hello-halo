@@ -41,6 +41,7 @@ vi.mock('../../../../../src/main/services/agent/resolved-sdk', async () =>
 import { createDatabaseManager } from '../../../../../src/main/platform/store/database-manager'
 import type { DatabaseManager } from '../../../../../src/main/platform/store/types'
 import { TeamStore } from '../../../../../src/main/apps/team/store'
+import { createParticipantService } from '../../../../../src/main/apps/team/participant-service'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../../src/main/apps/team/migrations'
 import { createBlackboard } from '../../../../../src/main/apps/runtime/team/blackboard'
 import { createTeamMcpServer } from '../../../../../src/main/apps/runtime/team/team-tools'
@@ -134,6 +135,7 @@ describe('team tools publish gate', () => {
       selfIsLead: true,
       bus: {} as MessageBus,
       blackboard: createBlackboard({ store }),
+      participants: createParticipantService({ store, getRuntime: () => null }),
       callerWorkDir: workDir,
       callerTeamFolder: { shared: teamShared, self: teamSelf },
       teamFolders: {
@@ -363,13 +365,14 @@ describe('team tools publish gate', () => {
       const epoch = store.getEpochById(EPOCH_ID)!
       store.insertEpoch({ ...epoch, id: 'elsewhere' })
       const foreign = '12345678-1234-4567-8888-010203040506'
-      const local = seedTask()
+      const local = seedTask(APP_ID, 'abcdef12-1234-4567-8888-010203040506')
       store.insertTask({ ...store.getTaskById(local)!, id: foreign, epochId: 'elsewhere' })
       const update = (taskId: string) => call(TEAM_TOOL_NAMES.updateTask, { taskId, status: 'done' })
       expect((await update(foreign)).isError).toBe(true)
       expect((await update('12345678')).isError).toBe(true)
       store.endEpoch(EPOCH_ID, Date.now(), 'completed', null)
       expect((await update(local)).isError).toBe(true)
+      expect((await update('abcdef12')).isError).toBe(true)
       expect(store.getTaskById(foreign)?.status).toBe('in_progress')
       expect(store.getTaskById(local)?.status).toBe('in_progress')
       expect(store.listActivityByEpoch(TEAM_ID, EPOCH_ID)).toEqual([])

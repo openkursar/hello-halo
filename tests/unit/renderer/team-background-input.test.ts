@@ -7,7 +7,10 @@ const { session } = vi.hoisted(() => ({ session: {
   thoughts: [{ id: 'private-thought', type: 'thinking', content: 'PRIVATE_BACKGROUND_THOUGHT' }],
   isThinking: false, textBlockVersion: 1, liveInputs: [] as any[], pendingQuestion: undefined as any,
 } }))
-const input = vi.hoisted(() => ({ appChatInject: vi.fn(), appChatSend: vi.fn(), setSessionError: vi.fn(), composer: vi.fn() }))
+const input = vi.hoisted(() => ({
+  appChatInject: vi.fn(), appChatSend: vi.fn(), onAppChatReceipt: vi.fn((_receive: (receipt: unknown) => void) => () => {}),
+  setSessionError: vi.fn(), composer: vi.fn(), restore: vi.fn(() => true),
+}))
 vi.mock('../../../src/renderer/api', () => ({ api: input }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }), default: { t: (text: string) => text } }))
 vi.mock('../../../src/renderer/stores/chat.store', () => ({
@@ -34,7 +37,8 @@ vi.mock('../../../src/renderer/components/chat/transcript', () => ({
 }))
 vi.mock('../../../src/renderer/components/chat/useBrowserToolCalls', () => ({ useBrowserToolCalls: () => [] }))
 vi.mock('../../../src/renderer/components/chat/MessageRow', () => ({ MessageRow: () => null }))
-vi.mock('../../../src/renderer/components/chat/InputArea', () => ({ InputArea: (props: unknown) => { input.composer(props); return 'EDITABLE_COMPOSER' } }))
+vi.mock('../../../src/renderer/components/chat/InputArea', () => ({ restoreUnsentInput: input.restore, InputArea: (props: unknown) => { input.composer(props); return 'EDITABLE_COMPOSER' } }))
+vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => true }))
 vi.mock('../../../src/renderer/components/references', () => ({ useConversationReferenceScope: () => null }))
 vi.mock('../../../src/renderer/components/chat/CompactNotice', () => ({ CompactNotice: () => null }))
 vi.mock('../../../src/renderer/components/chat/InterruptedBubble', () => ({ InterruptedBubble: () => null }))
@@ -58,6 +62,8 @@ const render = (background = true) => renderToStaticMarkup(createElement(TeamSes
 }))
 
 beforeEach(() => {
+  vi.clearAllMocks()
+  session.isGenerating = true
   session.streamingContent = 'PRIVATE_BACKGROUND_OUTPUT'
   session.thoughts = [{ id: 'private-thought', type: 'thinking', content: 'PRIVATE_BACKGROUND_THOUGHT' }]
   session.liveInputs = [{ message: { id: 'arrival', role: 'user', source: 'injection', content: 'OWNER_ADDITION', timestamp: 'now' },
@@ -66,6 +72,26 @@ beforeEach(() => {
 })
 
 describe('team input during background work', () => {
+  it('keeps a rejected ordinary send recoverable after acknowledgement without replacing a new draft', async () => {
+    session.isGenerating = false
+    render(false)
+    const composer = input.composer.mock.calls.at(-1)![0]
+    const images = [{ type: 'image', id: 'image', mediaType: 'image/png', data: 'aA==' }]
+    const references = [{ id: 'r', source: { kind: 'terminal', title: 'output' }, quote: 'result' }]
+    const key = { conversationId: composer.draftKey, correlationId: 'rejected' }
+    input.appChatSend.mockResolvedValueOnce({ success: true, data: key })
+    vi.stubGlobal('requestAnimationFrame', vi.fn())
+    try {
+      await composer.onSend('question', images, false, { references })
+      expect(input.appChatSend).toHaveBeenCalledWith(expect.objectContaining({ trackInput: true, images, references, conversationId: key.conversationId }))
+      expect(render(false)).not.toContain('After this turn')
+      input.onAppChatReceipt.mock.calls[0][0]({ ...key, status: 'failed' })
+      expect(render(false)).toContain('Not sent')
+      expect(input.restore).not.toHaveBeenCalled()
+      expect(input.appChatSend).toHaveBeenCalledOnce()
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it.each([false, true])('returns refused additions to the composer without ending the running turn (queued: %s)', async queued => {
     input.appChatInject.mockResolvedValueOnce(queued
       ? { success: true, data: { delivered: false, afterTurn: true, servesOther: 'guest' } }
@@ -74,7 +100,9 @@ describe('team input during background work', () => {
     render()
     const composer = input.composer.mock.calls.at(-1)![0]
     expect(composer.draftKey).toBeTruthy()
-    expect(await composer.onInject('addition', undefined, [{ id: 'image' }])).toBe(false)
+    const images = [{ type: 'image', id: 'image', mediaType: 'image/png', data: 'aA==' }]
+    await composer.onInject('addition', undefined, images)
+    expect(input.restore).toHaveBeenCalledWith(composer.draftKey, composer.draftKey, expect.objectContaining({ content: 'addition', images }))
     expect(input.setSessionError).not.toHaveBeenCalled()
     expect(useNotificationStore.getState().toasts.map(toast => toast.body)).toEqual([queued ? 'Mailbox unavailable' : 'Image not supported'])
     useNotificationStore.getState().clear()

@@ -126,45 +126,6 @@ describe('replication — authority commit + heir inclusion (O-R5-1/2)', () => {
 
   afterEach(() => dbManager.closeAll())
 
-  it('protects closing notes in both catch-up modes without changing messages, failures or local history', () => {
-    const note = { id: 'end', teamId: OFFICE, epochId: 'epoch-1', actorAppId: 'B', targetAppId: 'A',
-      kind: 'reply', status: 'ok', refId: null, body: 'DRAFT', subject: 'DRAFT', correlationId: 'ask', createdAt: 1 }
-    const message = { ...note, id: 'reply', kind: 'message', status: 'sent', subject: 'Sent', body: 'Sent' }
-    const failure = { ...note, id: 'failed', status: 'error', subject: 'Error', body: null }
-    for (const payload of [note, message, failure]) {
-      repl.captureLocalWrite({ teamId: OFFICE, epochId: 'epoch-1', op: 'post_activity', payload })
-    }
-    const request = { kind: 'catchup-request' as const, officeId: OFFICE, fromNode: HEIR, lastAckedSeq: 0, fid: 'catchup' }
-    repl.handleM2Frame(HEIR, request)
-    repl.requireSnapshotFor(HEIR, 0)
-    repl.handleM2Frame(HEIR, { ...request, lastAckedSeq: 3, fid: 'repair' })
-    const [incremental, snapshot] = sent.map(({ frame }) => frame as CatchupResponseFrame)
-    const safe = { ...note, kind: 'turn_end', subject: '', targetAppId: null, refId: 'A' }
-    expect(incremental.entries?.map(entry => entry.payload)).toEqual([safe, message, failure])
-    expect(snapshot.snapshot?.activities).toEqual([safe, message, failure])
-    expect(authorityStore.listLogAfter(OFFICE, 0, 3).map(entry => entry.payload)).toEqual([note, message, failure])
-    repl.mergeSnapshotRows(snapshot.snapshot!)
-    expect(teamStore.listActivityByEpoch(OFFICE, 'epoch-1')).toContainEqual({ ...note, refId: 'turn-closing' })
-  })
-
-  it('carries an older recovery past the snapshot window without adding a visible activity', () => {
-    const epochId = 'retry'
-    teamStore.insertEpoch({ teamId: OFFICE, id: epochId, lifecycle: 'run', startedAt: 1, endedAt: null, endReason: null, summary: null })
-    const failed = { id: 'failure', teamId: OFFICE, epochId, actorAppId: 'B', targetAppId: null, subject: '', body: null,
-      kind: 'reply' as const, status: 'error' as const, refId: null, correlationId: null, createdAt: 1 }
-    teamStore.insertActivity(failed)
-    teamStore.insertActivity({ ...failed, id: 'turn-recovered:failure', kind: 'turn_recovered', status: 'ok', refId: failed.id, createdAt: 2 })
-    for (let i = 0; i < 501; i++) teamStore.insertActivity({ ...failed, id: `m${i}`, kind: 'message', status: 'sent', createdAt: i + 3 })
-    repl.requireSnapshotFor(HEIR, 0)
-    repl.handleM2Frame(HEIR, { kind: 'catchup-request', officeId: OFFICE, fromNode: HEIR, lastAckedSeq: 1, fid: 'repair' })
-    const snapshot = (sent[0].frame as CatchupResponseFrame).snapshot!
-    expect(snapshot.activities).toHaveLength(501)
-    teamStore.deleteActivity('turn-recovered:failure')
-    repl.mergeSnapshotRows(snapshot)
-    expect(teamStore.listActivityOfFailedEpochs(OFFICE, [epochId])).toMatchObject([{ id: failed.id, turnRecovered: true }])
-    expect(teamStore.listActivityByEpoch(OFFICE, epochId)).toHaveLength(502)
-  })
-
   it('does not publish a private participant write from the shared SDK surface', () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {

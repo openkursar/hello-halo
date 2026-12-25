@@ -396,7 +396,7 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
             className={contentWidthClass}
             senderName={message.role === 'assistant' || receivedLineKey(message) !== null ? senderName : undefined}
             endingShownBelow={interruptedNoticeShown && index === latestReply}
-            reminderRun={message.role === 'assistant' && displayMessages[index - 1]?.source === 'reminder'}
+            reminderRun={message.role === 'assistant' && displayMessages[index - 1]?.source === 'reminder' && displayMessages[index - 1].metadata?.inputMode === 'turn'}
           />
         </div>
       )

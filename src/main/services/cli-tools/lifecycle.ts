@@ -5,8 +5,8 @@ import { physicalFiles } from './physical-files'
 import type { CliToolContext } from './context'
 import { CliToolError } from './contract/errors'
 import { integrityShortHex } from './contract/payload'
-import { isSemver, orderSemver } from '../../../shared/semver'
-import { assertToolOrigin, dropDeliveryFailure, setTreeReadOnly, sha256, type CliToolRecord, type CliToolState, type CliToolVersionRecord } from './state'
+import { isSemver } from '../../../shared/semver'
+import { assertToolOrigin, dropDeliveryFailure, setTreeReadOnly, type CliToolState, type CliToolVersionRecord } from './state'
 import { pruneSkills } from './skills'
 import { variantParent } from './support-variants'
 
@@ -95,40 +95,6 @@ export async function removeVersion(ctx: CliToolContext, id: string, version: st
   const deferred = await dropFiles(ctx, state, [{ id, version, record }])
   ctx.log.log('[CliTools] Removed version', { tool: `${id}@${version}`, deferred: deferred.length > 0 })
   return { deferred: deferred.length > 0 }
-}
-
-/** Bind confirmation to the installation and every copy, not a reusable version number. */
-export function presetRestore(id: string, tool: CliToolRecord | undefined) {
-  if (!tool?.current || tool.versions[tool.current]?.source !== 'user-import' || tool.revoked || tool.delisted) return
-  const entries = Object.entries(tool.versions)
-  const version = entries.filter(([, record]) => record.source === 'preset' && !record.withdrawn)
-    .map(([key]) => key).sort(orderSemver).pop()
-  if (!version) return
-  return { version, imports: entries.filter(([, record]) => record.source === 'user-import').length, snapshot: sha256(JSON.stringify([id, tool])) }
-}
-
-export async function restorePreset(
-  ctx: CliToolContext, id: string, snapshot: string,
-  verify: (ctx: CliToolContext, id: string, version: string, record: CliToolVersionRecord) => Promise<void>,
-): Promise<void> {
-  const state = await ctx.readState()
-  const tool = state.tools[id]
-  const plan = presetRestore(id, tool)
-  if (!plan || plan.snapshot !== snapshot) throw new CliToolError('VERSION_CONFLICT', 'The installation changed before confirmation')
-  const target = tool.versions[plan.version]
-  const victims = Object.entries(tool.versions).filter(([, record]) => record.source === 'user-import')
-    .map(([version, record]) => ({ id, version, record }))
-  for (const { version, record } of [...victims, { version: plan.version, record: target }]) {
-    if (!/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(id) || !isSemver(version) || record.external || record.nativePlatform ||
-        record.dir !== versionDir(id, version, record.integrity, undefined, record.asar?.sha256) || state.pendingCleanup?.includes(record.dir)) {
-      throw new CliToolError('STATE_CORRUPT', 'Invalid installed copy')
-    }
-  }
-  await verify(ctx, id, plan.version, target)
-  tool.current = plan.version
-  for (const { version } of victims) delete tool.versions[version]
-  const deferred = await dropFiles(ctx, state, victims)
-  ctx.log.log('[CliTools] Restored built-in tool', { tool: id, version: plan.version, removed: victims.length, deferred: deferred.length })
 }
 
 export async function removeTool(ctx: CliToolContext, id: string): Promise<{ deferred: number }> {

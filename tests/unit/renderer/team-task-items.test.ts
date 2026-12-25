@@ -12,7 +12,7 @@ vi.mock('../../../src/renderer/stores/team-chat-seen.store', async original => (
   useTeamChatSeenStore: (select: (state: object) => unknown) => select({ since: 1, seen: {} }),
 }))
 vi.mock('../../../src/renderer/api', () => ({ api: {} }))
-vi.mock('../../../src/renderer/i18n', () => ({ default: { t: (text: string) => text }, getCurrentLanguage: () => 'en' }))
+vi.mock('../../../src/renderer/i18n', () => ({ default: { t: (text: string, values?: { name: string }) => values ? text.replace('{{name}}', values.name) : text }, getCurrentLanguage: () => 'en' }))
 vi.mock('../../../src/renderer/stores/chat.store', () => ({ usePulseItems: () => [] }))
 vi.mock('../../../src/renderer/stores/apps.store', () => ({ useAppsStore: () => [], useAutomationTaskItems: () => [] }))
 vi.mock('../../../src/renderer/stores/space.store', () => ({ useSpaceNameResolver: () => () => '', useSpaceStore: { getState: () => ({ spaces: [] }), subscribe: () => () => {} } }))
@@ -38,9 +38,18 @@ describe('team tasks in the task panel', () => {
   })
 
   it('keeps only what needs the person: a question, a failure or a finish not yet opened', () => {
-    const tasks = [task('ask', { waitingForMe: true }), task('busy', { active: true }), task('broke', { failure: { appId: 'm', activityId: 'x', reason: 'Model quota exceeded\nretry later' } }), task('done'), task('old', { lastActivityAt: 10 })]
+    const tasks = [task('ask', { waitingForMe: true }), task('busy', { active: true }), task('broke', { failure: { appId: 'm', activityId: 'x', reason: 'Model quota exceeded\nretry later' } }), task('done', { completed: true }), task('old', { completed: true, lastActivityAt: 10 }), task('quiet')]
     const needs = teamTaskNeeds(tasks, { 'team:crew:done': 50 }, 20)
     expect(needs.map(need => [need.task.epochId, need.status])).toEqual([['ask', 'waiting'], ['broke', 'error'], ['done', 'completed-unseen']])
+  })
+
+  it('reports an unseen manual end separately from a completion until read', () => {
+    const ended = { completed: true, finishedAt: 120, endedManually: true }
+    const tasks = [task('other', { ...ended, endedBy: 'Taylor' }), task('unknown', ended),
+      task('mine', { ...ended, endedByMe: true }), task('done', { completed: true })]
+    const items = teamTaskNeeds(tasks, {}, 20).map(teamTaskToTaskItem)
+    expect(items.map(item => item.detail)).toEqual(['Crew · Ended by Taylor', 'Crew · Ended manually', 'Crew · Completed'])
+    expect(teamTaskNeeds(tasks, { 'team:crew:other': 120 }, 20).map(item => item.task.epochId)).toEqual(['unknown', 'done'])
   })
 
   it('names the entry by its task, says which team and why, and opens that task', () => {
@@ -55,15 +64,15 @@ describe('team tasks in the task panel', () => {
     const teams = [{ id: 'crew', memberCount: 1, localMembers: [{ appId: 'm' }] }] as TeamListItem[]
     const seen: Record<string, number> = { 'team:crew:read': 200 }
     const read = vi.fn(async ({ cursor, attentionSince, attentionTeamId, epochIds }: TeamListNativeTasksInput) => {
-      if (epochIds) return { items: epochIds.map(id => task(id)), nextCursor: null }
-      if (attentionTeamId) return { items: [task('joined', { teamId: attentionTeamId })], nextCursor: null }
-      if (attentionSince === 1 && !cursor) return { items: [task('read')], nextCursor: 'tail', attentionThrough: 300 }
-      if (cursor) return { items: [task('old')], nextCursor: null }
+      if (epochIds) return { items: epochIds.map(id => task(id, { completed: true })), nextCursor: null }
+      if (attentionTeamId) return { items: [task('joined', { teamId: attentionTeamId, completed: true })], nextCursor: null }
+      if (attentionSince === 1 && !cursor) return { items: [task('read', { completed: true })], nextCursor: 'tail', attentionThrough: 300 }
+      if (cursor) return { items: [task('old', { completed: true })], nextCursor: null }
       return { items: [task('ask', { waitingForMe: true })], nextCursor: null, attentionThrough: 400 }
     })
     const run = () => reconcileTeamTasks('s1', teams, 1, seen, read)
     try {
-      read.mockImplementationOnce(async () => ({ items: [task('read')], nextCursor: 'tail', attentionThrough: 200 }))
+      read.mockImplementationOnce(async () => ({ items: [task('read', { completed: true })], nextCursor: 'tail', attentionThrough: 200 }))
       read.mockRejectedValueOnce(new Error('interrupted'))
       await expect(run()).rejects.toThrow('interrupted')
       expect(storage.size).toBe(0)
@@ -90,7 +99,7 @@ describe('team tasks in the task panel', () => {
     vi.stubGlobal('localStorage', { getItem, setItem })
     const teams = [{ id: 'crew', memberCount: 1, localMembers: [] as TeamListItem['localMembers'] }] as TeamListItem[]
     const run = (through: number, items: any[]) => reconcileTeamTasks('s1', teams, 1, {}, async ({ epochIds }) =>
-      ({ items: epochIds ? epochIds.map(id => task(id)) : items, nextCursor: null, attentionThrough: through }))
+      ({ items: epochIds ? epochIds.map(id => task(id, { completed: true })) : items, nextCursor: null, attentionThrough: through }))
     const targeted = (previous: any[]) => reconcileTeamTasks('s1', teams, 1, {}, async () =>
       ({ items: [task('b', { active: true })], nextCursor: null }), { previous, ids: new Set(['b']) })
     try {
@@ -99,7 +108,7 @@ describe('team tasks in the task panel', () => {
       const delayed = reconcileTeamTasks('s1', teams, 1, {}, () => new Promise(resolve => {
         finish = () => resolve({ items: [], attentionThrough: 200, nextCursor: null })
       }))
-      await run(300, [task('a')])
+      await run(300, [task('a', { completed: true })])
       const refreshed = await targeted(stale)
       finish()
       await delayed
