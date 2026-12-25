@@ -23,6 +23,7 @@ import {
   Suspense,
 } from 'react'
 import { X, Loader2, FolderOpen, FileText, Archive, AlertCircle, Pencil } from 'lucide-react'
+import { v4 as uuidv4 } from 'uuid'
 import { api } from '../../api'
 import type { SkillCopy, SkillImportInput } from '../../../shared/types/skills'
 import { useSpaceStore } from '../../stores/space.store'
@@ -481,7 +482,7 @@ export function SkillInstallDialog({ onClose, initialSpaceId, initialMode, onIns
             return
           }
         }
-        attempt.current = { key, input: { spaceId, spec: fullSpec, requestId: crypto.randomUUID(), ...(replace ? { replace } : {}) } }
+        attempt.current = { key, input: { spaceId, spec: fullSpec, requestId: uuidv4(), ...(replace ? { replace } : {}) } }
       }
       const result = await api.skillsImport(attempt.current.input)
       if (!result.success || !result.data) throw new Error(result.error || t('Installation failed. Check the skill content and try again.'))
