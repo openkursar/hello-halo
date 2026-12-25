@@ -32,6 +32,7 @@ struct Fixture {
     path: PathBuf,
     iterations: mpsc::UnboundedReceiver<Vec<Value>>,
     stream: VecDeque<Value>,
+    calls: VecDeque<Value>,
     requests: Vec<Value>,
     summaries: Vec<Value>,
     pause_summary: Option<oneshot::Sender<String>>,
@@ -44,6 +45,10 @@ fn summary(text: &str) -> Value {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with_tools(&[]).await
+    }
+
+    async fn with_tools(tools: &[&str]) -> Self {
         let directory =
             std::env::temp_dir().join(format!("halo-compact-persistence-{}", uuid::Uuid::new_v4()));
         tokio::fs::create_dir_all(&directory).await.unwrap();
@@ -52,7 +57,7 @@ impl Fixture {
                 "capabilities":{"streaming":true,"toolCalling":true,"thinking":false,"imageInput":false,
                     "pdfInput":false,"audioInput":false,"videoInput":false,"caching":false,"systemPromptStyle":"top_level"}},
             "model":"fixture","cwd":directory,"env":{"HOME":directory,"CLAUDE_CONFIG_DIR":directory.join("state")},
-            "tools":[],"settingSources":[],"collaboration":false,"permissionMode":"bypassPermissions",
+            "tools":tools,"settingSources":[],"collaboration":false,"permissionMode":"bypassPermissions",
             "systemPrompt":"Test assistant.","maxTurns":4,"contextWindow":16000,"maxOutputTokens":1024,
             "thinking":{"type":"disabled"},"turnEndChecks":{"openWork":false,"completion":false}
         });
@@ -78,6 +83,7 @@ impl Fixture {
             path,
             iterations,
             stream: VecDeque::new(),
+            calls: VecDeque::new(),
             requests: Vec::new(),
             summaries: Vec::new(),
             pause_summary: None,
@@ -119,18 +125,22 @@ impl Fixture {
                     let input = &envelope["params"];
                     let value = match envelope["method"].as_str().unwrap() {
                         "provider.start" => {
-                            let text = if self.requests.is_empty() {
-                                format!("ORIGINAL_DETAIL {}", "old detail ".repeat(8_000))
-                            } else {
-                                "done".to_owned()
-                            };
+                            let block = self.calls.pop_front().unwrap_or_else(|| {
+                                let text = if self.requests.is_empty() {
+                                    format!("ORIGINAL_DETAIL {}", "old detail ".repeat(8_000))
+                                } else {
+                                    "done".to_owned()
+                                };
+                                json!({"type":"text","text":text})
+                            });
+                            let stop = if block["type"] == "tool_use" { "tool_use" } else { "end_turn" };
                             self.requests.push(input.clone());
                             assert!(self.stream.is_empty());
                             self.stream = VecDeque::from([
                                 json!({"type":"message_start","id":"reused-id","model":"fixture","usage":{"input_tokens":10,"output_tokens":2}}),
-                                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":text}}),
+                                json!({"type":"content_block_start","index":0,"content_block":block}),
                                 json!({"type":"content_block_stop","index":0}),
-                                json!({"type":"message_delta","stopReason":"end_turn"}),
+                                json!({"type":"message_delta","stopReason":stop}),
                                 json!({"type":"message_stop"}),
                             ]);
                             json!("fixture-stream")
@@ -206,6 +216,52 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.session.close();
     }
+}
+
+#[tokio::test]
+async fn blocked_directory_does_not_hide_a_follow_up_or_delay_shutdown() {
+    fn result<'a>(request: &'a Value, id: &str) -> &'a Value {
+        request["messages"].as_array().unwrap().iter()
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .find(|block| block["type"] == "tool_result" && block["tool_use_id"] == id)
+            .unwrap()
+    }
+
+    let mut fixture = Fixture::with_tools(&["Glob", "Read"]).await;
+    let path = fixture.directory.join("received.txt");
+    tokio::fs::write(&path, "known contents").await.unwrap();
+    let (entered, waiting) = oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let (done, returned) = oneshot::channel();
+    crate::filesystem::bounded::pause::install(fixture.directory.clone(), move || {
+        entered.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(15)).unwrap();
+        done.send(()).unwrap();
+    });
+    fixture.calls.extend([
+        json!({"type":"tool_use","id":"search","name":"Glob","input":{"pattern":"*.txt","path":fixture.directory}}),
+        json!({"type":"tool_use","id":"attachment","name":"Read","input":{"file_path":path}}),
+    ]);
+    let session = fixture.session.clone();
+    let supplement = format!("Use this attachment: {}", path.display());
+    let inject = async {
+        tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap();
+        assert!(session.send(json!(supplement), uuid::Uuid::new_v4().to_string(), true).unwrap());
+    };
+    let (turn, ()) = tokio::join!(fixture.turn("Find my file."), inject);
+    turn.assert_result(false);
+    assert_eq!(fixture.requests.len(), 3);
+    let next = &fixture.requests[1];
+    assert!(next["messages"].to_string().contains(&json!(supplement).to_string()));
+    assert_eq!(result(next, "search")["is_error"], true);
+    assert_eq!(result(next, "search")["content"], crate::harness::baseline().render(
+        crate::harness::TextId::ToolsIoTimeout, &[("seconds", "0.3")],
+    ));
+    assert!(result(&fixture.requests[2], "attachment")["content"].as_str().unwrap().contains("known contents"));
+    assert_eq!(fixture.persisted().await.matches("\"tool_use_id\":\"search\"").count(), 1);
+    fixture.close().await;
+    release.send(()).unwrap();
+    returned.await.unwrap();
 }
 
 #[tokio::test]

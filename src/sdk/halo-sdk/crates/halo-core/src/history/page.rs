@@ -104,7 +104,7 @@ pub async fn read(
         tracing::warn!(count = damaged, "Malformed history records skipped");
     }
     if let Err(error) = result {
-        if explicit && messages.len() == limit as usize {
+        if error.code != super::UNSUPPORTED_MEDIA_VERSION && explicit && messages.len() == limit as usize {
             tracing::warn!(offset,limit,code=%error.code,"History page returned without final response metadata");
             return Ok(messages);
         }

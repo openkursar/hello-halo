@@ -168,6 +168,34 @@ describe('websocket handleClientMessage', () => {
     expect(client.sent).toContainEqual({ type: 'auth:success', payload: { browserLive: true, browserCredentials: false } })
   })
 
+  it.each(['', 'unrecognized'])('keeps both roster re-entry legs out of password accounting (token: %j)', (token) => {
+    const client = connect(startServer())
+    const payload = { token, federation: true, officeId: 'office' }
+    client.emitMessage({ type: 'auth', payload })
+    expect(client.sent).toContainEqual({ type: 'auth:challenge', payload: { nonce: expect.any(String) } })
+
+    client.emitMessage({ type: 'auth', payload: { ...payload, proof: { challenge: 'wrong' } } })
+    expect(client.sent).toContainEqual({ type: 'auth:failed', error: 'Invalid identity proof' })
+    expect(authenticateWebSocket).not.toHaveBeenCalled()
+  })
+
+  it('never grants remote control to a federation request, even with a valid password', () => {
+    authenticateWebSocket.mockReturnValue(true)
+    const client = connect(startServer())
+    client.emitMessage({ type: 'auth', payload: { token: 'good', federation: true } })
+    expect(client.sent).toContainEqual({ type: 'auth:failed', error: 'Invalid token' })
+    expect(authenticateWebSocket).not.toHaveBeenCalled()
+  })
+
+  it.each([{}, { federation: false, officeId: 'office' }])('checks a remote password exactly once with %j', (fields) => {
+    authenticateWebSocket.mockReturnValue(false)
+    const client = connect(startServer())
+    client.emitMessage({ type: 'auth', payload: { token: 'wrong', ...fields } })
+    expect(client.sent).toContainEqual({ type: 'auth:failed', error: 'Invalid token' })
+    expect(authenticateWebSocket).toHaveBeenCalledTimes(1)
+    expect(authenticateWebSocket).toHaveBeenCalledWith('wrong', '1.2.3.4')
+  })
+
   it('rejects terminal-resize with non-integer or negative dimensions', async () => {
     authenticateWebSocket.mockReturnValue(true)
     const server = startServer()

@@ -664,9 +664,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   // Local command-line tools
   cliToolsOverview: CliToolsRpcClient['cliToolsOverview']
   cliToolsGuide: CliToolsRpcClient['cliToolsGuide']
-  cliToolsSetCurrent: CliToolsRpcClient['cliToolsSetCurrent']
   cliToolsSetDisabled: CliToolsRpcClient['cliToolsSetDisabled']
-  cliToolsRemoveVersion: CliToolsRpcClient['cliToolsRemoveVersion']
   cliToolsRemoveTool: CliToolsRpcClient['cliToolsRemoveTool']
   cliToolsPickPackage: CliToolsRpcClient['cliToolsPickPackage']
   cliToolsConfirmImport: CliToolsRpcClient['cliToolsConfirmImport']
@@ -892,6 +890,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   gitListRepositories: GitRpcClient['gitListRepositories']
   gitDiscoverRepository: GitRpcClient['gitDiscoverRepository']
   gitOpenRepository: GitRpcClient['gitOpenRepository']
+  gitRemoveRepository: GitRpcClient['gitRemoveRepository']
   gitGetStatus: GitRpcClient['gitGetStatus']
   gitGetChanges: GitRpcClient['gitGetChanges']
   gitGetFileContents: GitRpcClient['gitGetFileContents']

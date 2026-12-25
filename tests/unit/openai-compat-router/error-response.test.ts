@@ -4,6 +4,12 @@ import { getUpstreamError } from '../../../src/main/openai-compat-router/server/
 const KEY = 'sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
 
 describe('getUpstreamError keeps the account key out of the message', () => {
+  it('distinguishes context overflow from a payload rejection when converting a 413', () => {
+    const error = { type: 'invalid_request_error', code: 'context_length_exceeded', message: 'Too long' }
+    expect(getUpstreamError(413, JSON.stringify({ error }), KEY).type).toBe('context_length_exceeded')
+    expect(getUpstreamError(413, 'Entity too large', KEY).type).toBe('request_too_large')
+  })
+
   it('in a plain-text reply', () => {
     expect(getUpstreamError(401, `invalid key ${KEY} for this route`, KEY)).toMatchObject({
       type: 'authentication_error',

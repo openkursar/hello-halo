@@ -66,11 +66,17 @@ async fn probe_distinguishes_the_rg13_diagnostic_from_other_failures() {
         (0, "", "x\n", Ok(true)),
     ];
     let mut results = Vec::new();
+    let processes = Arc::new(OwnedProcesses::default());
+    let cancel = CancellationToken::new();
     for (code, diagnostic, output, _) in cases {
         std::fs::write(dir.join("status"), format!("{code}\n")).unwrap();
         std::fs::write(dir.join("diagnostic"), diagnostic).unwrap();
         std::fs::write(dir.join("output"), output).unwrap();
-        results.push(tokio::time::timeout(Duration::from_secs(5), probe(&program)).await);
+        results.push(
+            tokio::time::timeout(Duration::from_secs(5), probe(&program, &processes, &cancel))
+                .await,
+        );
+        assert_eq!(processes.count(), 0);
     }
     std::fs::remove_dir_all(dir).unwrap();
     for (result, (code, diagnostic, output, expected)) in results.into_iter().zip(cases) {

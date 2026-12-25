@@ -80,6 +80,12 @@ export async function resolveWorktreePath(root: string, repoPath: string): Promi
   return absolute
 }
 
+export class MissingSpaceDirectory extends GitError {
+  constructor(readonly directory: string) {
+    super('GIT_NOT_A_REPOSITORY', `Missing directory in this space: ${directory}`)
+  }
+}
+
 /** Validate a directory below the space without following any child directory symlinks. */
 export async function requireSpaceDirectory(spaceDir: string, value: unknown): Promise<string> {
   if (typeof value !== 'string' || !value || value.length > MAX_PATH_CHARS || value.includes('\0') || !isAbsolute(value)) {
@@ -94,11 +100,16 @@ export async function requireSpaceDirectory(spaceDir: string, value: unknown): P
   const segments = rel ? rel.split(sep) : []
   if (segments.some((segment) => segment.startsWith('.') || namesGitDir(segment))) throw denied
   let current = spaceDir
-  try {
-    for (const segment of segments) {
-      current = join(current, segment)
+  for (const segment of segments) {
+    current = join(current, segment)
+    try {
       if (!(await lstat(current)).isDirectory()) throw denied
+    } catch (error) {
+      if (current === root && (error as NodeJS.ErrnoException).code === 'ENOENT') throw new MissingSpaceDirectory(root)
+      throw denied
     }
+  }
+  try {
     if (!isInside(await realpath(spaceDir), await realpath(root))) throw denied
   } catch {
     throw denied

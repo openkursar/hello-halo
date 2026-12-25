@@ -106,6 +106,10 @@ export function TerminalViewer({ tab }: TerminalViewerProps) {
     fitRef.current = fit
 
     term.attachCustomKeyEventHandler((e) => {
+      if (!IS_MAC && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'v') {
+        // Leave the default action enabled so xterm receives the native paste event.
+        return false
+      }
       if (!copiesSelection(e, IS_MAC, term.getSelection())) return true
       if (e.type === 'keydown') {
         const text = term.getSelection()

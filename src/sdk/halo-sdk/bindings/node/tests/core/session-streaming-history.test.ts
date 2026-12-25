@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSession, type SDKSession } from '../../index.js';
+import { createSession, ProviderError, type SDKSession } from '../../index.js';
 import { getTranscriptPath, transcriptLocation } from './session-history.fixture.js';
 import type { Options } from '../../types/config.js';
 import type { Message } from '../../types/provider.js';
@@ -172,6 +172,58 @@ describe('session compact persistence', () => {
     expect(restored).not.toContain('ORIGINAL_DETAIL');
   });
 
+  it('resumes after server overflow and two empty summaries without replaying a completed tool', async () => {
+    const requests: ProviderRequest[] = [];
+    const source = provider(async function* (request) {
+      requests.push(request);
+      if (requests.length === 1) {
+        yield* toolResponse();
+        yield { type: 'message_delta', stopReason: 'tool_use' };
+        yield { type: 'message_stop' };
+        return;
+      }
+      if (requests.length === 3) throw ProviderError.contextWindowExceeded();
+      yield* textResponse();
+    });
+    source.createMessage = vi.fn<LlmProvider['createMessage']>(async () => ({ id: 'empty', model: 'test',
+      content: [], stopReason: 'end_turn', usage: { input_tokens: 20, output_tokens: 3 } }));
+    const evidence = 'ORIGINAL_RECEIPT ' + 'recorded detail '.repeat(500);
+    const execute = vi.fn(async () => ({ content: evidence }));
+    const { session, resume, options } = await fixture(source, execute, {
+      strictResume: true, thinking: { type: 'disabled' }, turnEndChecks: compactOptions.turnEndChecks,
+    });
+    const previous = 'Record the change once.';
+    const latest = 'Report the result without another change.';
+    await session.send(previous);
+    expect((await drain(session)).at(-1)).toMatchObject({ is_error: false });
+    await session.send(latest);
+    const output = await drain(session);
+    expect(output.at(-1)).toMatchObject({ is_error: false });
+    expect(output.filter(event => event.type === 'system' && event.subtype === 'compact_boundary')).toHaveLength(1);
+    expect(source.createMessage).toHaveBeenCalledTimes(2);
+    expect(requests).toHaveLength(4);
+    expect(JSON.stringify(requests[2].messages)).toContain(evidence);
+    const path = getTranscriptPath(session.sessionId, options.cwd, options);
+    const recovered = JSON.stringify(requests[3].messages);
+    expect(recovered).toContain(JSON.stringify(path).slice(1, -1));
+    expect(recovered).toContain(previous);
+    expect(requests[3].messages.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes('done'))).toBe(true);
+    expect(recovered).toContain(latest);
+    expect(recovered).not.toMatch(/ORIGINAL_RECEIPT|call-one|tool_use|tool_result/);
+
+    const reopened = await resume(source);
+    await reopened.send('Continue after restart.');
+    expect((await drain(reopened)).at(-1)).toMatchObject({ is_error: false });
+    expect(requests).toHaveLength(5);
+    expect(requests[4].messages.slice(0, -2)).toEqual(requests[3].messages);
+    expect(JSON.stringify(requests[4].messages.at(-1))).toContain('Continue after restart.');
+    expect(source.createMessage).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledOnce();
+    const raw = await readFile(path, 'utf8');
+    expect(raw).toContain(evidence);
+    expect(raw.match(/compact_checkpoint/g)).toHaveLength(1);
+  });
+
   // Checkpoint write failure and cancellation ordering run against the real journal in
   // core::engine::persistence_tests::{checkpoint_write_failure_preserves_live_and_persisted_history,
   // interruption_during_checkpoint_write_installs_the_committed_history,
@@ -179,6 +231,174 @@ describe('session compact persistence', () => {
 });
 
 describe('session streaming history', () => {
+  it.each(['planning', 'executing', 'withdrawn'])('preserves paired results and live input across resume: %s', async phase => {
+    const started = deferred();
+    const release = deferred();
+    const requests: ProviderRequest[] = [];
+    const consumed = vi.fn();
+    const execute = vi.fn(async () => {
+      started.resolve();
+      await release.promise;
+      return { content: 'confirmed effect' };
+    });
+    const source = provider(async function* (request) {
+      requests.push(structuredClone(request));
+      if (requests.length > 1) { yield* textResponse(); return; }
+      if (phase === 'executing') {
+        yield* toolResponse();
+        await started.promise;
+      }
+      for (const update of ['use exact path', 'do not submit']) {
+        expect(session.sendIntoLiveTurn(update, { onConsumed: consumed })).toBe(true);
+      }
+      if (phase === 'withdrawn') expect(await session.withdrawUnreadInput()).toBe(2);
+      release.resolve();
+      if (phase !== 'executing') yield* toolResponse();
+      yield { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'call-two', name: 'Work', input: {} } };
+      yield { type: 'content_block_stop', index: 2 };
+      yield { type: 'message_delta', stopReason: 'tool_use' };
+      yield { type: 'message_stop' };
+    });
+    const { session, resume } = await fixture(source, execute);
+    await session.send('work');
+    expect((await drain(session)).at(-1)).toMatchObject({ is_error: false });
+    expect(requests).toHaveLength(2);
+    expect(consumed).toHaveBeenCalledTimes(phase === 'withdrawn' ? 0 : 2);
+    const reopened = await resume(source);
+    await reopened.send('resume');
+    expect((await drain(reopened)).at(-1)).toMatchObject({ is_error: false });
+    expect(requests).toHaveLength(3);
+    const completed = phase === 'planning' ? 0 : phase === 'executing' ? 1 : 2;
+    expect(execute).toHaveBeenCalledTimes(completed);
+    for (const { messages } of requests.slice(1)) {
+      const blocks = messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
+      const results = blocks.filter(block => block.type === 'tool_result');
+      expect(results.map(result => result.tool_use_id)).toEqual(['call-one', 'call-two']);
+      for (const [index, result] of results.entries()) {
+        if (index < completed) expect(result.content).toBe('confirmed effect');
+        else expect(result).toMatchObject({ is_error: true, content: expect.stringContaining('not executed') });
+      }
+      expect(JSON.stringify(messages).match(/use exact path|do not submit/g) ?? []).toEqual(
+        phase === 'withdrawn' ? [] : ['use exact path', 'do not submit']);
+    }
+  });
+
+  it('settles concurrent reads and defers a queued hook and later work when live input arrives', async () => {
+    const release = deferred();
+    const requests: ProviderRequest[] = [];
+    const consumed = vi.fn();
+    const hook = vi.fn(async () => ({}));
+    const allowed: string[] = [];
+    const started: string[] = [];
+    const names = ['Inspect', 'Inspect', 'Save', 'Inspect'];
+    let queued = false;
+    const source = provider(async function* (request) {
+      requests.push(structuredClone(request));
+      if (requests.length > 1) { yield* textResponse(); return; }
+      yield { type: 'message_start', id: 'batch', model: 'test', usage: { input_tokens: 10, output_tokens: 2 } };
+      for (const [index, name] of names.entries()) {
+        yield { type: 'content_block_start', index, content_block: { type: 'tool_use', id: `call-${index}`, name, input: {} } };
+        yield { type: 'content_block_stop', index };
+      }
+      queued = true;
+      yield { type: 'message_delta', stopReason: 'tool_use' };
+      yield { type: 'message_stop' };
+    });
+    const execute: Tool['execute'] = async (_input, context) => {
+      started.push(context.toolUseId!);
+      await release.promise;
+      return { content: `finished ${context.toolUseId}`, isError: false };
+    };
+    const { session, resume } = await fixture(source, execute, {
+      customTools: [
+        { name: 'Inspect', description: 'Inspect', inputSchema: { type: 'object' }, permissionLevel: 'readonly', isConcurrencySafe: () => true, execute },
+        { name: 'Save', description: 'Save', inputSchema: { type: 'object' }, permissionLevel: 'write', execute },
+      ],
+      hooks: { PreToolUse: [{ matcher: 'Save', hooks: [hook] }] },
+      permissionMode: 'default',
+      canUseTool: async (_name, _input, context) => {
+        allowed.push(context.toolUseID);
+        return { behavior: 'allow', updatedInput: {} };
+      },
+    });
+    await session.send('Inspect and save.');
+    const pending = drain(session);
+    try {
+      await vi.waitFor(() => {
+        expect(queued).toBe(true);
+        expect(started).toEqual(['call-0', 'call-1']);
+      }, { timeout: 2000 });
+      expect(session.sendIntoLiveTurn('Do not save.', { onConsumed: consumed })).toBe(true);
+    } finally {
+      release.resolve();
+    }
+    expect((await pending).at(-1)).toMatchObject({ is_error: false });
+    expect(requests).toHaveLength(2);
+    const reopened = await resume(source);
+    await reopened.send('Continue.');
+    expect((await drain(reopened)).at(-1)).toMatchObject({ is_error: false });
+    expect(requests).toHaveLength(3);
+    expect(started).toEqual(['call-0', 'call-1']);
+    expect(allowed).toEqual(started);
+    expect(hook).not.toHaveBeenCalled();
+    expect(consumed).toHaveBeenCalledOnce();
+    for (const { messages } of requests.slice(1)) {
+      const blocks = messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
+      expect(blocks.filter(block => block.type === 'tool_result')).toMatchObject([
+        { tool_use_id: 'call-0', content: 'finished call-0' },
+        { tool_use_id: 'call-1', content: 'finished call-1' },
+        { tool_use_id: 'call-2', is_error: true, content: expect.stringContaining('not executed') },
+        { tool_use_id: 'call-3', is_error: true, content: expect.stringContaining('not executed') },
+      ]);
+      expect(JSON.stringify(messages).match(/Do not save\./g)).toHaveLength(1);
+    }
+  });
+
+  it.each(['answered', 'denied', 'custom', 'model-only'])('retains only authorized built-in answers alongside live input: %s', async mode => {
+    const requests: ProviderRequest[] = [];
+    const execute = vi.fn(async () => ({ content: 'unexpected effect' }));
+    const source = provider(async function* (request) {
+      requests.push(structuredClone(request));
+      if (requests.length > 1) { yield* textResponse(); return; }
+      const input = {
+        questions: [{ question: 'Choose', header: 'Method', multiSelect: false,
+          options: [{ label: 'A', description: 'First' }, { label: 'B', description: 'Second' }] }],
+        answers: { Choose: 'model guess' },
+      };
+      yield { type: 'message_start', id: 'ask', model: 'test', usage: { input_tokens: 10, output_tokens: 2 } };
+      yield { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'question', name: 'AskUserQuestion', input } };
+      yield { type: 'content_block_stop', index: 0 };
+      yield { type: 'message_delta', stopReason: 'tool_use' };
+      yield { type: 'message_stop' };
+    });
+    const { session, resume } = await fixture(source, execute, {
+      tools: ['AskUserQuestion'],
+      ...(mode === 'custom' ? { customTools: [{ name: 'AskUserQuestion', description: 'Override',
+        inputSchema: { type: 'object' }, permissionLevel: 'write' as const, execute }] } : {}),
+      canUseTool: async () => {
+        expect(session.sendIntoLiveTurn('extra detail')).toBe(true);
+        if (mode === 'denied') return { behavior: 'deny', message: 'refused by host' };
+        return { behavior: 'allow', updatedInput: mode === 'model-only' ? {} : { answers: { Choose: 'host answer' } } };
+      },
+    });
+    await session.send('ask');
+    expect((await drain(session)).at(-1)).toMatchObject({ is_error: false });
+    const reopened = await resume(source);
+    await reopened.send('continue');
+    expect((await drain(reopened)).at(-1)).toMatchObject({ is_error: false });
+    expect(execute).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(3);
+    for (const { messages } of requests.slice(1)) {
+      const blocks = messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
+      const results = blocks.filter(block => block.type === 'tool_result');
+      expect(results).toHaveLength(1);
+      expect(results[0].tool_use_id).toBe('question');
+      expect(results[0].content).not.toContain('model guess');
+      expect(results[0].content).toContain(mode === 'answered' ? 'host answer' : mode === 'denied' ? 'refused by host' : 'not executed');
+      expect(JSON.stringify(messages).match(/extra detail/g)).toHaveLength(1);
+    }
+  });
+
   it('records the complete call before execution and resumes one paired response', async () => {
     const done = deferred();
     let requests = 0;

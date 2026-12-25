@@ -9,7 +9,7 @@
  * Trust file `trusted-keys.json` (next to the preset bundles):
  *   {"schema":"halo.cli.trust/1","keys":[{"keyId":"…","alg":"ed25519","publicKey":"<base64 raw 32 bytes>"}]}
  *
- * Policy: no trust file, or one with an empty key list → verification is off
+ * No trust file, or one with an empty key list → verification is off
  * and a bundle's `bundle.sig` is ignored. A file that lists keys → every
  * bundle must carry a valid signature from one of them. A file that cannot be
  * read or parsed fails closed. Node's built-in crypto only.
@@ -123,7 +123,7 @@ export function assertBundleSignature(
   }
   if (!signature) throw new CliToolError('SIGNATURE_MISSING', `${label} carries no valid bundle signature`)
   const key = trust.keys.get(signature.keyId)
-  if (!key) throw new CliToolError('SIGNATURE_INVALID', `signature key "${signature.keyId}" is not trusted`)
+  if (!key) throw new CliToolError('SIGNATURE_INVALID', `signature key for ${label} is not trusted`)
   const value = Buffer.from(signature.value, 'base64')
   let ok = false
   try {

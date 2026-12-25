@@ -11,6 +11,7 @@
 
 import { promises as fsp } from 'fs'
 import { dirname, join } from 'path'
+import { ASAR_FILE } from '../physical-files'
 import { CliToolError } from './errors'
 import { isSafeRelativePath } from './manifest'
 import { readZip, sha256Sliced, type ZipEntryInfo } from './zip'
@@ -36,15 +37,18 @@ export interface ExtractedArchive {
   archiveSha256: string
   fileCount: number
   extractedBytes: number
+  /** Kept off disk until the index, contents and manifest have all passed inspection. */
+  asar?: { data: Buffer; remainingEntries: number }
 }
 
-function checkEntryName(name: string): void {
+function checkEntryName(name: string, packed: boolean): void {
   const path = name.endsWith('/') ? name.slice(0, -1) : name
   if (!isSafeRelativePath(path)) {
     throw new CliToolError('PATH_UNSAFE', `archive entry "${name.slice(0, 200)}" is not a safe relative path`)
   }
   const root = path.split('/')[0]
-  if (path !== 'manifest.json' && !ALLOWED_ROOTS.has(root)) {
+  if (packed && name === ASAR_FILE) return
+  if ((packed && root === 'payload') || (path !== 'manifest.json' && !ALLOWED_ROOTS.has(root))) {
     throw new CliToolError('PACKAGE_INVALID', `archive entry "${name.slice(0, 200)}" is outside the package layout`)
   }
 }
@@ -54,20 +58,21 @@ function checkEntryName(name: string): void {
  * error before writing when the archive violates a limit or the layout.
  */
 export async function extractPackageArchive(
-  archivePath: string,
+  archivePath: string | Uint8Array,
   destDir: string,
-  limits: ArchiveLimits = DEFAULT_ARCHIVE_LIMITS
+  limits: ArchiveLimits = DEFAULT_ARCHIVE_LIMITS,
+  packed = false,
 ): Promise<ExtractedArchive> {
   let size: number
   try {
-    size = (await fsp.stat(archivePath)).size
+    size = typeof archivePath === 'string' ? (await fsp.stat(archivePath)).size : archivePath.byteLength
   } catch {
     throw new CliToolError('PACKAGE_INVALID', 'package archive cannot be read')
   }
   if (size > limits.maxArchiveBytes) {
     throw new CliToolError('PACKAGE_INVALID', `package archive is ${size} bytes (max ${limits.maxArchiveBytes})`)
   }
-  const bytes = await fsp.readFile(archivePath)
+  const bytes = typeof archivePath === 'string' ? await fsp.readFile(archivePath) : archivePath
   const archiveSha256 = await sha256Sliced(bytes)
 
   let declared = 0
@@ -76,7 +81,7 @@ export async function extractPackageArchive(
   let entries: Map<string, Uint8Array>
   try {
     entries = await readZip(bytes, (file: ZipEntryInfo) => {
-      checkEntryName(file.name)
+      checkEntryName(file.name, packed)
       const key = (file.name.endsWith('/') ? file.name.slice(0, -1) : file.name).toLowerCase()
       if (folded.has(key)) {
         throw new CliToolError('PATH_UNSAFE', `archive entry "${file.name.slice(0, 200)}" collides with another entry`)
@@ -103,6 +108,11 @@ export async function extractPackageArchive(
     throw new CliToolError('MANIFEST_INVALID', 'package has no manifest.json at its root')
   }
 
+  const payload = entries.get(ASAR_FILE)
+  if (packed && !payload) throw new CliToolError('PACKAGE_INVALID', 'missing prebuilt JavaScript archive')
+  const asar = payload && {
+    data: Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength), remainingEntries: limits.maxEntries - count + 1,
+  }
   let fileCount = 0
   let extractedBytes = 0
   for (const [name, data] of entries) {
@@ -114,11 +124,12 @@ export async function extractPackageArchive(
     if (extractedBytes > limits.maxExtractedBytes) {
       throw new CliToolError('PACKAGE_INVALID', `package expands beyond ${limits.maxExtractedBytes} bytes`)
     }
+    if (name === ASAR_FILE) continue
     const target = join(destDir, name)
     await fsp.mkdir(dirname(target), { recursive: true })
     // 'wx' refuses to follow or replace anything already at the path.
     await fsp.writeFile(target, data, { flag: 'wx', mode: 0o644 })
     fileCount += 1
   }
-  return { archiveSha256, fileCount, extractedBytes }
+  return { archiveSha256, fileCount, extractedBytes, ...(asar ? { asar } : {}) }
 }

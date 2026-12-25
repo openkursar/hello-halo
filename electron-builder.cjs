@@ -186,11 +186,7 @@ function distributionDirectory() {
 
 module.exports = {
   ...base,
-  get directories() {
-    const value = { ...base.directories, app: distributionDirectory() }
-    Object.defineProperty(this, 'directories', { value, writable: true, enumerable: true, configurable: true })
-    return value
-  },
+  directories: { ...base.directories, get app() { return distributionDirectory() } },
   asarUnpack: [...resolveAsarUnpack(base), ...cliSupportFiles],
   productName: field('name'),
   protocols: [{ name: field('name'), schemes: [product.content.deepLinkScheme || 'halo'] }],

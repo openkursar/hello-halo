@@ -189,7 +189,9 @@ test('a real manager v2 profile retains people and skills, keeps existing activi
     const skillBlocks = [...skillRequests[0].lastUserText.matchAll(/<skill-instructions name="([^"]+)">\n([\s\S]*?)\n<\/skill-instructions>/g)]
     expect(skillBlocks).toHaveLength(1)
     expect(skillBlocks[0][1]).toBe(skillName)
-    expect(skillBlocks[0][2]).toBe(skillInstruction)
+    const [directoryHint, ...instruction] = skillBlocks[0][2].split('\n')
+    expect(directoryHint).toContain(`Base directory for this skill: ${JSON.stringify(realpathSync(matches[0].path))}`)
+    expect(instruction.join('\n')).toBe(skillInstruction)
     const skillMessages = await readAcceptanceConversation(page, workspace.id, skillConversation.id)
     expect(skillMessages.messages.filter(message => message.role === 'user').map(message => message.content)).toEqual([skillCommand])
     expect(skillMessages.messages.filter(message => message.role === 'assistant').map(message => message.content)).toEqual([skillReply])

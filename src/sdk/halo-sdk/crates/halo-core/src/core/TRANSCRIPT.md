@@ -56,6 +56,13 @@ Like any saved session it is listed, can be forked, and is chosen by `continue`
 when it is the newest. Sessions without input, with history or without persistence
 write nothing; a failed write is logged and marks the journal incomplete.
 
+A top-level `mediaVersion` field marks a newer image representation. This reader
+supports no version of that representation. Resume (including non-strict resume),
+message pages and forks that encounter it fail with `UNSUPPORTED_MEDIA_VERSION`.
+Hosts must request an upgrade rather than retry with a fresh session. Writers
+using that representation put the marker first on every subsequent journal
+record, so a bounded tail and even a truncated record can identify it.
+
 ## Compaction checkpoints
 
 Main-session results are recorded once per batch. The public stream emits one

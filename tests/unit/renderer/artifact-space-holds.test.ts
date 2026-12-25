@@ -129,4 +129,19 @@ describe('holdArtifactSpace', () => {
     drop()
     retainArtifactSpace.mockResolvedValue({ success: true })
   })
+
+  it('loads and holds where crypto.randomUUID is absent (plain-HTTP remote client)', async () => {
+    vi.stubGlobal('crypto', {})
+    try {
+      vi.resetModules()
+      const mod = await import('../../../src/renderer/services/artifact-space-holds')
+      retainArtifactSpace.mockClear()
+      const drop = mod.holdArtifactSpace('s1')
+      expect(retainArtifactSpace).toHaveBeenCalledTimes(1)
+      expect(retainArtifactSpace.mock.calls[0][1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      drop()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

@@ -326,8 +326,17 @@ export function useStickToBottom({ nearEndThreshold = 100, onAtBottomChange, liv
     interactedUntil.current = 0
     if (!scroller) return
     stopGlide()
-    if (behavior === 'auto') pin(scroller)
-    else scroller.scrollTo({ top: scroller.scrollHeight, behavior })
+    if (behavior === 'auto') {
+      pin(scroller)
+      // Restoring the tail can replace estimates with real heights in one paint
+      // without changing the total observed size. Recheck only this explicit jump.
+      glideFrame.current = requestAnimationFrame(() => {
+        glideFrame.current = requestAnimationFrame(() => {
+          glideFrame.current = null
+          if (following.current && distanceToEnd(scroller) > REATTACH_PX) pin(scroller)
+        })
+      })
+    } else scroller.scrollTo({ top: scroller.scrollHeight, behavior })
     report(scroller)
   }, [scroller, pin, stopGlide, report])
 

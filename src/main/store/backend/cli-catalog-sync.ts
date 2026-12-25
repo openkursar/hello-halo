@@ -13,18 +13,11 @@
  * applies revocation, withdrawal, delisting and administrator texts (see
  * cli-catalog.ts), then delivers.
  *
- * Delivery picks, per tool, the highest listed version this device supports
- * and installs it when it is above every usable installed version, one tool
- * at a time. It never downgrades, except that a withdrawn current version
- * falls back to the highest remaining one (usually the copy shipped with
- * Halo). A current version the user imported or registered is left alone.
- * Partner tools are never installed here.
- *
- * Every tool's current preset or catalog version also follows its listed
- * bundle: when the catalog names a bundle this version has not taken (a new
- * skill, a new signing key, or a version installed before bundles), that
- * bundle is fetched and, its CLI content being the same, only the skill
- * changes. A bundle that fails its checks is remembered and not tried again
+ * Once installed, managed tools follow the catalog's target in either direction,
+ * including revisions of the same version. Only an administrator-delivered
+ * built-in tool may be installed for the first time here. User packages and
+ * registered programs are never taken over.
+ * A bundle that fails its checks is remembered and not tried again
  * by background reads while the catalog lists the same bundle; the user's
  * "Sync" tries it once more. A network fault is retried at the next read.
  *
@@ -32,8 +25,8 @@
  */
 
 import {
-  EXTERNAL_VERSION,
   batchCurrentToolChanges,
+  catalogSignatureMode,
   isCliToolError,
   readCliToolState,
   recordCliDeliveryFailure,
@@ -47,10 +40,12 @@ import { orderSemver } from '../../../shared/semver'
 import type { CliCatalogSyncResult } from '../../../shared/store/store-types'
 import {
   applyStatus,
-  downloadAndInstall,
+  assertCatalogTarget,
+  downloadAndRealign,
+  isCatalogTarget,
   cliCatalogOffered,
-  installableHere,
   loadCatalog,
+  matchesInstalledBundle,
   type CatalogToolRecord,
 } from './cli-catalog'
 import type { CliToolsOffer } from './server-features'
@@ -73,60 +68,33 @@ const PERMANENT_REFUSALS = new Set<CliToolErrorCode>([
   'SIGNATURE_MISSING', 'SIGNATURE_INVALID',
 ])
 
-/** `realign` takes the listed bundle of the version already current. */
 export type DeliveryStep = { action: 'install' | 'activate' | 'realign'; version: string }
 
-function highest(versions: string[]): string | undefined {
-  return [...versions].sort(orderSemver).pop()
-}
-
-type DeliveryFailures = CliToolState['deliveryFailures']
-
-function refused(tool: CatalogToolRecord, entry: CatalogToolRecord['versions'][number], failures: DeliveryFailures): boolean {
-  return failures?.[`${tool.id}@${entry.view.version}`]?.bundle === entry.bundle.sha256
-}
-
-/**
- * Whether the current version should take its listed bundle: it came from the
- * build or the catalog, the catalog still lists it, and the bundle differs
- * from the one it last took. Pure, exported for tests.
- */
-export function planRealign(
-  tool: CatalogToolRecord,
-  installed: CliToolRecord | undefined,
-  failures: DeliveryFailures,
-): DeliveryStep | null {
-  const version = installed?.current
-  const record = version ? installed!.versions[version] : undefined
-  if (!version || !record || (record.source !== 'preset' && record.source !== 'catalog')) return null
-  const entry = tool.versions.find(v => v.view.version === version)
-  if (!entry || refused(tool, entry, failures) || record.bundle?.sha256 === entry.bundle.sha256) return null
-  return { action: 'realign', version }
-}
-
-/** What the delivery pass should do for one `autoInstall` tool; pure, exported for tests. */
 export function planDelivery(
   tool: CatalogToolRecord,
   installed: CliToolRecord | undefined,
-  failures: DeliveryFailures,
-  nodeVersion: string,
+  failures: CliToolState['deliveryFailures'],
 ): DeliveryStep | null {
-  const candidates = tool.versions.filter(v => installableHere(v.view, nodeVersion) && !refused(tool, v, failures))
-  const best = highest(candidates.map(v => v.view.version))
-  if (!installed) return best ? { action: 'install', version: best } : null
-
-  const current = installed.current ? installed.versions[installed.current] : undefined
-  if (current && current.source !== 'preset' && current.source !== 'catalog') return null
-  const usable = Object.entries(installed.versions)
-    .filter(([version, r]) => version !== EXTERNAL_VERSION &&
-      (r.source === 'preset' || (r.source === 'catalog' && !r.withdrawn)))
-    .map(([version]) => version)
-  const target = highest(best ? [...usable, best] : usable)
-  if (!target) return null
-  if (!installed.versions[target]) return { action: 'install', version: target }
-  const fallBack = !current || (current.source === 'catalog' && current.withdrawn === true)
-  if (fallBack && target !== installed.current) return { action: 'activate', version: target }
-  return planRealign(tool, installed, failures)
+  if (tool.revoked || installed?.revoked || installed?.delisted) return null
+  const current = installed?.current ? installed.versions[installed.current] : undefined
+  if (installed && current?.source !== 'preset' && current?.source !== 'catalog') return null
+  const version = tool.latest
+  if (!version) {
+    if (tool.source !== 'builtin' || !installed?.autoInstall || !current?.withdrawn ||
+        tool.versions.length || tool.unavailableVersions?.length) return null
+    const preset = Object.keys(installed.versions).filter(v => installed.versions[v].source === 'preset').sort(orderSemver).pop()
+    return preset ? { action: 'activate', version: preset } : null
+  }
+  const entry = tool.versions.find(v => v.view.version === version)
+  if (!entry || failures?.[`${tool.id}@${version}`]?.bundle === entry.bundle.sha256) return null
+  if (!installed) return tool.autoInstall && !entry.bundle.nativePlatform ? { action: 'install', version } : null
+  // Choosing a JS tool is not consent to start running a native program (or vice versa).
+  if (current?.nativePlatform !== entry.bundle.nativePlatform) return null
+  const target = installed.versions[version]
+  if (!target) return { action: 'install', version }
+  if ((target.source !== 'preset' && target.source !== 'catalog') || target.nativePlatform !== entry.bundle.nativePlatform) return null
+  if (!matchesInstalledBundle(entry, target.bundle)) return { action: 'realign', version }
+  return installed.current === version ? null : { action: 'activate', version }
 }
 
 function failureCode(error: unknown): CliToolErrorCode | null {
@@ -139,47 +107,44 @@ function describe(error: unknown): string {
 }
 
 async function deliver(
+  source: string,
   tools: CatalogToolRecord[],
   state: CliToolState,
   result: CliCatalogSyncResult,
+  changed: Set<string>,
   retryRefused: boolean,
 ): Promise<void> {
   for (const tool of tools) {
-    if (tool.revoked) continue
-    const failures = retryRefused ? undefined : state.deliveryFailures
-    // With every delivered version withdrawn the catalog drops the mark; the
-    // device keeps it (applyCatalogStatus) so the fallback below still runs.
-    const step = tool.autoInstall || state.tools[tool.id]?.autoInstall
-      ? planDelivery(tool, state.tools[tool.id], failures, process.versions.node)
-      : planRealign(tool, state.tools[tool.id], failures)
+    const expected = state.tools[tool.id]
+    const step = planDelivery(tool, expected, retryRefused ? undefined : state.deliveryFailures)
     if (!step) continue
     const label = `${tool.id}@${step.version}`
+    const entry = tool.versions.find(v => v.view.version === step.version)
     try {
-      if (step.action === 'activate') {
-        await setCliToolCurrent(tool.id, step.version)
-        console.log('[CliCatalog] Withdrawn version replaced', { tool: label })
-        result.changed += 1
-        continue
-      }
-      const entry = tool.versions.find(v => v.view.version === step.version)!
-      await downloadAndInstall(entry)
-      if (step.action === 'realign') {
-        result.changed += 1
-        console.log('[CliCatalog] Installed version took its current bundle', { tool: label, revision: entry.bundle.revision })
-        continue
-      }
-      result.installed.push({ id: tool.id, version: step.version })
-      console.log('[CliCatalog] Delivered version installed', { tool: label, revision: entry.bundle.revision })
+      // The installed record does not prove trust under today's keys.
+      const local = step.action === 'activate' && (!entry || await catalogSignatureMode() === 'off')
+      const applied = local
+        ? await setCliToolCurrent(tool.id, step.version, { expected, assertListed: () => assertCatalogTarget(source, tool.id, entry) })
+        : await downloadAndRealign(entry!, source, expected ?? null)
+      if (!applied) continue
+      changed.add(tool.id)
+      if (step.action === 'install') result.installed.push({ id: tool.id, version: step.version })
+      console.log('[CliCatalog] Applied catalog target', { tool: label, action: step.action, revision: entry?.bundle.revision })
     } catch (error) {
-      result.failed.push({ id: tool.id, version: step.version })
       const code = failureCode(error)
-      const entry = tool.versions.find(v => v.view.version === step.version)
-      if (code && entry) {
-        await recordCliDeliveryFailure(tool.id, step.version, {
-          bundle: entry.bundle.sha256, code, ...(tool.displayName !== tool.id ? { name: tool.displayName } : {}),
+      const isCurrent = () => isCatalogTarget(source, tool.id, entry, !expected)
+      const refusal = code && entry ? {
+        bundle: entry.bundle.sha256, code, ...(tool.displayName !== tool.id ? { name: tool.displayName } : {}),
+      } : null
+      try {
+        if (!await recordCliDeliveryFailure(tool.id, step.version, refusal, expected ?? null, isCurrent)) continue
+        if (!refusal) console.warn('[CliCatalog] Delivered version not installed; retried at the next sync', { tool: label, reason: describe(error) })
+      } catch (checkError) {
+        console.warn('[CliCatalog] Delivery failed; could not check or record its status', {
+          tool: label, reason: describe(error), check: describe(checkError),
         })
       }
-      else console.warn('[CliCatalog] Delivered version not installed; retried at the next sync', { tool: label, reason: describe(error) })
+      result.failed.push({ id: tool.id, version: step.version })
     }
   }
 }
@@ -191,13 +156,10 @@ async function syncOnce(retryRefused: boolean): Promise<CliCatalogSyncResult> {
   const changed = new Set(loaded.changed)
   const before = await readCliToolState()
   if (!before) return result
-  await deliver(loaded.tools, before, result, retryRefused)
+  await deliver(loaded.source, loaded.tools, before, result, changed, retryRefused)
   // New versions get their flags now, not at the next read.
-  if (result.installed.length > 0) for (const id of await applyStatus(loaded.tools)) changed.add(id)
-  for (const item of result.installed) changed.add(item.id)
-  result.changed += changed.size
-  const after = await readCliToolState()
-  result.updates = Object.values(after?.tools ?? {}).filter(t => t.catalogUpdate && !t.autoInstall).length
+  if (result.installed.length > 0) for (const id of await applyStatus(loaded.source)) changed.add(id)
+  result.changed = changed.size
   return result
 }
 

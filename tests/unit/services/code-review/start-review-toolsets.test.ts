@@ -47,6 +47,7 @@ vi.mock('../../../../src/main/services/space.service', () => ({
 vi.mock('../../../../src/main/services/tlon', () => ({ getSeedKBIds: () => [] }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: () => m.config, saveConfig: m.saveConfig }))
 
+vi.mock('../../../../src/main/services/ai-sources', () => ({ getImageSource: () => undefined }))
 vi.mock('../../../../src/main/services/web-search', () => ({ createWebSearchMcpServer: () => ({}) }))
 vi.mock('../../../../src/main/services/app-bridge', () => ({ createHaloAppsMcpServer: () => ({}) }))
 vi.mock('../../../../src/main/services/official-docs-mcp', () => ({

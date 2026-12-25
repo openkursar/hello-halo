@@ -103,7 +103,7 @@ export function isRouterRunning(): boolean {
 }
 
 // Re-export components
-export { createApp } from './router'
+export { createApp, ROUTER_MAX_REQUEST_BYTES } from './router'
 export { handleMessagesRequest, handleCountTokensRequest } from './request-handler'
 export { handleResponsesRequest } from './codex-responses-handler'
 export { shouldForceStream } from './api-type'

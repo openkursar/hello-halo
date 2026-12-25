@@ -1,0 +1,227 @@
+version: 1
+id: models.tool-stream-integrity
+module: models
+title:
+  en: Recover a damaged tool request before acting
+  zh: 工具请求受损时，先恢复再执行
+story:
+  en: When I ask Halo to add a record, a damaged model reply must not cause a wrong or duplicate entry. If the model sends an intact reply on retry, the same chat finishes without me asking again.
+  zh: 我让 Halo 追加一条记录时，模型回复受损不能导致错记或重复记录。重试拿到完整回复后，原对话能自动完成，不用我再发一次。
+basis: documented
+references:
+  - src/sdk/halo-sdk/crates/halo-core/src/core/DESIGN.md
+  - src/main/services/agent/DESIGN.md
+  - src/main/apps/runtime/DESIGN.md
+  - src/main/openai-compat-router/stream/openai-chat-stream.ts
+  - src/main/openai-compat-router/stream/openai-responses-stream.ts
+  - src/main/openai-compat-router/converters/response/openai-responses-to-anthropic.ts
+  - src/shared/gateway-error-text.ts
+  - tests/e2e/specs/acceptance-tool-stream-integrity.spec.ts
+promises:
+  intact:
+    en: A missing part of a tool request cannot be silently skipped even when the remaining parts form a runnable command.
+    zh: 即使工具请求剩下的片段能拼成可执行的命令，也不能悄悄跳过损坏的部分继续执行。
+  recovery:
+    en: If the reply breaks before the command can run, Halo retries in the same chat. Only the complete command runs, once.
+    zh: 如果命令执行前回复就已损坏，Halo 会在原对话中自动重试。只有完整的命令会执行，且只执行一次。
+  replay:
+    en: A damaged reply after a tool executed stops the digital human with a visible failure, without starting another turn to ask for a report.
+    zh: 工具执行后回复受损，数字人明确记录失败，不再另开一轮要求补汇报。
+  recovery-limit:
+    en: When the engine exhausts recovery for a tool-use reply with no call, the digital human reports the failure without starting the same work again.
+    zh: 引擎多次收到声明调用工具却没有实际调用的回复后，数字人记录失败，不再自动催办。
+  compatible:
+    en: A confirmed command still returns its result when a gateway omits it from the final summary. Changes to text fragment IDs do not interrupt the answer.
+    zh: 网关未在结尾重复列出已完成的命令时，仍能回传结果；正文片段换编号不会中断回答。
+  ambiguous:
+    en: A tool must not run if its output ID already belongs to text, or if only an unterminated last line would allow missing arguments to be inferred.
+    zh: 工具复用正文的输出编号，或只有借助未换行末行才能补齐参数时，命令不能执行。
+  text-limit:
+    en: A text-only fallback that reports its output limit without requesting continuation does not trigger another request.
+    zh: 非流式回退只返回文字、仅报告输出达到上限而没有续写信号时，不追加模型请求。
+  duplicate:
+    en: If a single output is assigned two different calls, neither command runs, even when the whole reply arrives at once.
+    zh: 同一条输出对应两个不同的调用时，两条命令都不能执行，即使整份回复一次性返回也是如此。
+  finished:
+    en: Damage to the usage report alone cannot replace a finished answer or cause another request.
+    zh: 只有用量数据受损时，已完成的回答不会被替换，也不会再次请求模型。
+  private-retry:
+    en: The retry notice keeps the provider's explanation without disclosing the account key in the notice or application log.
+    zh: 重试提示保留供应商给出的原因，提示和应用日志都不泄露账号密钥。
+scenarios:
+  - id: models.tool-stream-integrity.committed
+    title:
+      en: Preserve one real receipt and stop after the response breaks
+      zh: 回复中断后保留唯一回执并停止执行
+    verifies: [replay]
+    profiles: [regression]
+    platforms: [darwin, win32, linux]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - An isolated independent digital human has a local Chat Completions account and a working shell. There is no receipt file.
+    steps:
+      - Start a manual run. Keep the provider stream open until a completed tool has appended a line to a disposable file, then send a damaged event.
+      - Inspect the activity entry, request count and file contents after the run finishes.
+    expected:
+      - There was exactly one provider request and one recorded line. The activity shows that the run failed and the request was not replayed.
+  - id: models.tool-stream-integrity.correction
+    title:
+      en: Keep the original replay stop when an accepted correction fails
+      zh: 已接收的补充处理失败时，仍保留先前禁止重放的决定
+    verifies: [replay]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Start an isolated digital human. After it appends one line, send a correction through the live process. Wait for acceptance before breaking the original reply, then reject the request carrying the correction with HTTP 401.
+    expected:
+      - The endpoint sees only the original request and the correction. There is one receipt, and the failure record still states that the earlier request was not replayed.
+  - id: models.tool-stream-integrity.empty-call
+    title:
+      en: Stop after the engine exhausts recovery for missing calls
+      zh: 空工具调用的引擎恢复耗尽后停止
+    verifies: [recovery-limit]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Run an isolated digital human against a local Chat Completions endpoint that always finishes for tool use but supplies no tool call.
+    expected:
+      - The endpoint receives one request and the engine's two recovery attempts. The activity records the missing call and no report reminder restarts the work.
+  - id: models.tool-stream-integrity.recover
+    title:
+      en: Append the correct batch once after a damaged reply
+      zh: 回复受损后，只追加一次正确的批次号
+    verifies: [intact, recovery]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: An isolated workspace has no receipt file. A single OpenAI-compatible account uses a local Chat Completions endpoint and the Halo SDK engine with a working command shell.
+        zh: 隔离工作区中还没有回执文件。唯一的 OpenAI 兼容账号指向本地 Chat Completions 端点，使用 Halo SDK 引擎且命令环境可用。
+    steps:
+      - en: Ask once in a space chat to append batch-17 to the receipt file. Damage the middle event carrying the batch number, then supply the remaining arguments and a normal finish. Skipping the bad event would record batch instead.
+        zh: 在空间对话中只发送一次追加 batch-17 的请求。让携带编号的中间事件受损，再发出其余参数并正常结束。跳过坏事件会误记成 batch。
+      - en: On retry, send all fragments of the same call in order in one event, then answer after receiving the command result.
+        zh: 重试时，在同一个事件中按顺序发送同一调用的全部片段，收到命令结果后再回复。
+    expected:
+      - en: The endpoint receives exactly three requests. The second repeats the original conversation without a tool result. Only the third includes the complete command and its single matching result.
+        zh: 端点恰好收到三次请求。第二次重发原始上下文，不带工具结果；只有第三次带有完整命令和唯一匹配的执行结果。
+      - en: The file contains only one line, batch-17. The retry clears, the answer appears in the same chat, and the saved conversation contains one request and one answer without an error.
+        zh: 文件中只有一行 batch-17。重试状态解除，答案出现在原对话中，保存的记录只有一次提问和一次回答，没有错误。
+    notes:
+      en: Only the model endpoint is scripted. This checks recovery before execution, not replay protection after an action has started, exhaustion of the retry limit, automation runs or other engines.
+      zh: 只有模型端点使用脚本。此场景验证执行前恢复，不覆盖操作开始后的防重放、重试耗尽、自动化运行或其他引擎。
+  - id: models.tool-stream-integrity.compatible
+    title:
+      en: Keep the confirmed receipt and complete the original answer
+      zh: 保留已确认的回执并完成原回答
+    verifies: [compatible]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - An isolated space uses a local Responses endpoint and has Bash available. There is no receipt file.
+    steps:
+      - Ask once to append a batch number. Finish the call with complete arguments, then end successfully with an empty output list. Send the next answer in two text fragments with the same position and different IDs.
+    expected:
+      - The file contains one correct line. The second request carries the single matching result. The full answer appears in the original chat and its saved history, without a retry or third request.
+  - id: models.tool-stream-integrity.ambiguous
+    title:
+      en: Retry without running a command with conflicting identity or incomplete input
+      zh: 命令身份冲突或参数不完整时，不执行命令并重试
+    verifies: [ambiguous]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      fault: [text-id, cut-stop]
+    preconditions:
+      - The isolated chat has Bash available and no receipt file.
+    steps:
+      - Ask to append a batch number. The local Responses endpoint reuses the ID of text with no position for a completed command, or the Chat Completions endpoint omits the closing brace and ends on an unterminated DONE. Answer the next request without any command.
+    expected:
+      - No command runs or writes a file. A conflict before the tool starts leaves no Bash step; an interrupted command already announced in the stream is marked as not run. The original input reaches the endpoint twice without a tool result. The final answer is visible and saved.
+  - id: models.tool-stream-integrity.text-limit
+    title:
+      en: Preserve a text-only fallback without a new continuation
+      zh: 非流式回退只返回文字时，不额外发起续写
+    verifies: [text-limit]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Ask once about the batch. The local Responses endpoint returns an unreadable first event and then a whole text reply with the output limit reported in incomplete details.
+    expected:
+      - Only the initial stream and the non-streaming fallback reach the endpoint. The original answer appears in the chat and saved conversation without an extra continuation.
+  - id: models.tool-stream-integrity.duplicate-item
+    title:
+      en: Reject both copies of a conflicting output after switching to a whole reply
+      zh: 回退到非流式请求后，同一输出中的两条冲突命令都不执行
+    verifies: [duplicate]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - An isolated space has a local Responses account, Bash available and no receipt file.
+    steps:
+      - Ask once to append a batch number. The first event contains a broken Unicode character in the model name and no output. Only on a non-streaming retry, return two completed Bash calls with identical append commands and the same output item ID but different call IDs.
+      - On the next request return a text answer without any commands.
+    expected:
+      - The endpoint observes a streaming request followed by two non-streaming requests with the original input and no tool results.
+      - Neither command runs. No receipt file or Bash step appears. The same conversation displays and saves the final answer once without an error.
+  - id: models.tool-stream-integrity.usage-tail
+    title:
+      en: Keep the original answer when only the final usage report is damaged
+      zh: 仅最后的用量数据损坏时，保留原回答
+    verifies: [finished]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Ask which batch is ready. The local Chat Completions endpoint answers batch 17, signals a normal finish, then sends a broken usage-only event. A repeated request would get batch 18.
+    expected:
+      - There is exactly one request and no retry notice. The chat displays and saves only the batch 17 answer without an error.
+  - id: models.tool-stream-integrity.private-retry
+    title:
+      en: Retry a temporary Responses error without exposing the account key
+      zh: Responses 临时出错后重试，不泄露账号密钥
+    verifies: [private-retry]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Send one question to a local Responses endpoint with a synthetic account key. The first stream returns a top-level error message containing the reason and the key. Answer normally on retry.
+    expected:
+      - The retry notice sent to the chat retains the reason. Neither the notice nor the main application log contains the synthetic key.
+      - The endpoint receives the same input twice. The retry clears and the original chat displays and saves one answer without an error.

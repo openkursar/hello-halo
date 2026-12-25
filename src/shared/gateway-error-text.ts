@@ -117,9 +117,15 @@ function decodeEntities(text: string): string {
   })
 }
 
-function pageWords(text: string, apiKey: string): string {
-  // Entities can reveal credentials; clean the decoded text before shortening the page or flattening its lines.
-  return sanitizeGatewayText(decodeEntities(text).replace(/[<>]/g, ' '), apiKey, MAX_PAGE_CHARS) ?? ''
+function redactKeys(text: string, keys: readonly string[]): string {
+  for (const key of keys) text = redactApiKey(text, key)
+  return text
+}
+
+function pageWords(text: string, keys: readonly string[]): string {
+  // Decode before the second redaction, and redact before the summary can cut a credential in half.
+  const words = redactKeys(decodeEntities(text), keys).replace(/[<>]/g, ' ')
+  return sanitizeGatewayText(words, '', MAX_PAGE_CHARS) ?? ''
 }
 
 const TAG = /<(\/?)([a-z][a-z0-9-]*)/iy
@@ -212,11 +218,11 @@ function readPage(source: string): { title: string; visible: string } {
   return { title, visible: words.join(' ') }
 }
 
-function pageSummary(page: string, apiKey: string): string | undefined {
-  const source = redactApiKey(page, apiKey).slice(0, MAX_PAGE_CHARS)
+function pageSummary(page: string, keys: readonly string[]): string | undefined {
+  const source = redactKeys(page, keys).slice(0, MAX_PAGE_CHARS)
   const read = readPage(source)
-  const title = pageWords(read.title, apiKey)
-  const visible = pageWords(read.visible, apiKey)
+  const title = pageWords(read.title, keys)
+  const visible = pageWords(read.visible, keys)
 
   if (!visible) return title || undefined
   if (title && visible.length > SHORT_PAGE_CHARS) return title
@@ -235,7 +241,7 @@ export function isMarkupReply(reply: string): boolean {
  * Summarising cuts the page, so the key it may echo is redacted first.
  */
 export function replyAsText(reply: string, apiKey = ''): string | undefined {
-  return isMarkupReply(reply) ? pageSummary(reply, apiKey) : reply
+  return isMarkupReply(reply) ? pageSummary(reply, [apiKey]) : reply
 }
 
 function fieldsOf(value: unknown): Record<string, unknown> | undefined {
@@ -247,6 +253,14 @@ function errorReason(value: unknown, depth = 0): string | undefined {
   const fields = fieldsOf(value)
   if (!fields || depth >= 4) return undefined
   return errorReason(fields.message, depth + 1) ?? errorReason(fields.detail, depth + 1) ?? errorReason(fields.error, depth + 1)
+}
+
+/** Read an already decoded error envelope without exposing diagnostics or echoed request credentials. */
+export function gatewayErrorMessage(value: unknown, keys: readonly string[]): string | undefined {
+  const reason = errorReason(fieldsOf(value)?.error) ?? errorReason(value)
+  if (!reason) return
+  const text = isMarkupReply(reason) ? pageSummary(reason, keys) : redactKeys(reason, keys)
+  return sanitizeGatewayText(text, '')
 }
 
 function safeJsonBody(parsed: unknown, apiKey: string): string | undefined {

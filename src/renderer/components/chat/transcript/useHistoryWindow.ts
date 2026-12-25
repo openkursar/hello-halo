@@ -10,8 +10,8 @@
  * `row.ts`).
  *
  * At most `maxLive` rows are live. Past that, rows farthest from the reader
- * are retired: measured, then rendered as empty placeholders of that height
- * (`placeholderHeight`), and mounted again as the reader nears them — from
+ * are measured and retired into a spacer on either side of the live rows,
+ * and mounted again as the reader nears them — from
  * above through the top sentinel, from below through the bottom one.
  *
  * When the list itself grows at the front (older history read in from the
@@ -22,7 +22,9 @@
  * stable row key, so an older page does not rebuild the rows below it.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { HistoryHeights } from './history-heights'
+import type { TranscriptRows } from './transcript-rows'
 
 export interface HistoryWindowOptions {
   /** Rows mounted when the transcript first appears. */
@@ -46,8 +48,8 @@ export interface HistoryWindow {
   /** Live rows are `liveStart <= index < liveEnd`; the other mounted rows are placeholders. */
   liveStart: number
   liveEnd: number
-  /** Measured height of a retired row, or undefined if it never rendered. */
-  placeholderHeight: (key: string) => number | undefined
+  beforeHeight: number
+  afterHeight: number
   /** Attach to an empty element placed right above the first live row. */
   sentinelRef: (el: HTMLElement | null) => void
   /** Attach to an empty element placed right after the last live row, while `liveEnd < count`. */
@@ -58,7 +60,7 @@ export interface HistoryWindow {
    */
   reveal: (index: number, onMounted: (el: HTMLElement) => void) => void
   /** Make the newest rows live (before scrolling to the end). */
-  toEnd: () => void
+  toEnd: (onMounted: () => void) => void
 }
 
 /** Rows kept above a revealed row, so it does not land against the loading edge. */
@@ -144,28 +146,6 @@ export function recoverViewport(range: LiveRange, count: number, probe: Viewport
 }
 
 /**
- * The first row in `[first, last]` whose bottom edge is below `y`: the row at
- * that height. Geometry only (a binary search over measured row edges), so an
- * overlay above the transcript — a floating button, a sticky header — cannot
- * hide the row. Null when `y` is below every row or a row is missing.
- */
-export function rowIndexAt(first: number, last: number, bottomOf: (index: number) => number | null, y: number): number | null {
-  if (first > last) return null
-  const lastBottom = bottomOf(last)
-  if (lastBottom === null || lastBottom <= y) return null
-  let lo = first
-  let hi = last
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-    const bottom = bottomOf(mid)
-    if (bottom === null) return null
-    if (bottom > y) hi = mid
-    else lo = mid + 1
-  }
-  return lo
-}
-
-/**
  * Whether rows retired from the top while following the end are on screen:
  * the top sentinel (right above the first live row) sits below the viewport's
  * top edge. A reader parked at the top then sees placeholders; a reader at the
@@ -246,20 +226,20 @@ function rowAt(scroller: HTMLElement, index: number): HTMLElement | null {
 }
 
 export function useHistoryWindow(
-  keys: readonly string[],
+  rows: TranscriptRows,
   scroller: HTMLElement | null,
   { initial = 40, page = 30, maxLive = MAX_LIVE_ROWS, preloadMargin = 1500, onReachStart }: HistoryWindowOptions = {}
 ): HistoryWindow {
+  const { keys } = rows
   const count = keys.length
   const firstKey: string | null = keys.length > 0 ? keys[0] : null
   const [windowState, setWindowState] = useState<WindowState>(() => {
     const start = Math.max(0, count - initial)
     return { start, liveStart: start, liveEnd: null, count, firstKey }
   })
-  const pendingAnchor = useRef<{ el: HTMLElement | null; top: number } | null>(null)
-  const heights = useRef(new Map<string, number>())
-  const keysRef = useRef(keys)
-  keysRef.current = keys
+  const pendingAnchor = useRef<{ el?: HTMLElement | null; index?: number; top: number } | null>(null)
+  const [heights] = useState(() => new HistoryHeights(rows))
+  heights.update(rows)
 
   /**
    * Record the height of every row live in `prev` that `next` retires. `prev`
@@ -269,14 +249,13 @@ export function useHistoryWindow(
     if (!scroller) return
     const prevEnd = endOf(prev, prevCount)
     const nextEnd = endOf(next, nextCount)
-    for (let index = prev.liveStart; index < prevEnd; index++) {
+    if (prev.liveStart + shift >= next.liveStart && prevEnd + shift <= nextEnd) return
+    let row: Element | null = rowAt(scroller, prev.liveStart)
+    for (let index = prev.liveStart; row && index < prevEnd; index++, row = row.nextElementSibling) {
       const moved = index + shift
-      if (moved >= next.liveStart && moved < nextEnd) continue
-      const key = keysRef.current[moved]
-      const row = key !== undefined ? rowAt(scroller, index) : null
-      if (row) heights.current.set(key, row.getBoundingClientRect().height)
+      if (moved < next.liveStart || moved >= nextEnd) heights.measure(moved, row.getBoundingClientRect().height)
     }
-  }, [scroller])
+  }, [scroller, heights])
 
   let current: WindowState = windowState
   if (windowState.count !== count || windowState.firstKey !== firstKey) {
@@ -344,14 +323,20 @@ export function useHistoryWindow(
     const last = rowAt(scroller, endOf(prev, prev.count) - 1)
     const showsLive = !!first && !!last
       && first.getBoundingClientRect().top < view.bottom && last.getBoundingClientRect().bottom > view.top
-    const rowAtTop = rowIndexAt(prev.start, prev.count - 1, (index) => rowAt(scroller, index)?.getBoundingClientRect().bottom ?? null, view.top + 1)
-    const hit = rowAtTop === null ? null : rowAt(scroller, rowAtTop)
     const atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= AT_END_PX
-    const next = recoverViewport(prev, prev.count, { showsLive, rowAtTop, atEnd }, maxLive)
+    if (showsLive && !atEnd) return
+    const above = first && first.getBoundingClientRect().top >= view.bottom
+    const from = above ? prev.start : endOf(prev, prev.count)
+    const to = above ? prev.liveStart : prev.count
+    const spacer = from < to ? rowAt(scroller, from) : null
+    const top = spacer?.getBoundingClientRect().top ?? 0
+    const hit = spacer && !atEnd ? heights.locate(from, to, view.top + 1 - top) : null
+    const rowAtTop = hit && hit.index < to ? hit.index : null
+    const next = recoverViewport(prev, prev.count, { showsLive, rowAtTop, atEnd }, Math.min(initial, maxLive))
     if (!next) return
-    if (hit && rowAtTop !== null) pendingAnchor.current = { el: hit, top: hit.getBoundingClientRect().top }
+    if (hit && rowAtTop !== null) pendingAnchor.current = { index: rowAtTop, top: top + hit.top }
     moveTo(next)
-  }, [scroller, maxLive, moveTo])
+  }, [scroller, maxLive, initial, heights, moveTo])
 
   useEffect(() => {
     if (!scroller) return
@@ -386,8 +371,9 @@ export function useHistoryWindow(
     const anchor = pendingAnchor.current
     if (anchor && scroller) {
       pendingAnchor.current = null
-      if (anchor.el?.isConnected) {
-        const delta = anchor.el.getBoundingClientRect().top - anchor.top
+      const anchored = anchor.index === undefined ? anchor.el : rowAt(scroller, anchor.index)
+      if (anchored?.isConnected) {
+        const delta = anchored.getBoundingClientRect().top - anchor.top
         if (delta !== 0) scroller.scrollTop += delta
       }
       // The observers only fire on changes; if the rows just mounted were too
@@ -445,29 +431,37 @@ export function useHistoryWindow(
   }, [scroller, endSentinel, preloadMargin, loadNewer])
 
   const reveal = useCallback((index: number, onMounted: (el: HTMLElement) => void) => {
-    if (index < 0) return
     const prev = currentRef.current
+    if (index < 0 || index >= prev.count) return
+    pendingAnchor.current = null
+    pendingReveal.current = null
     if (index >= prev.liveStart && index < endOf(prev, prev.count)) {
       const el = scroller && rowAt(scroller, index)
       if (el) onMounted(el)
       return
     }
     pendingReveal.current = { index, onMounted }
-    moveTo(liveAround(prev, prev.count, index, maxLive))
-  }, [scroller, maxLive, moveTo])
+    moveTo(liveAround(prev, prev.count, index, Math.min(initial, maxLive)))
+  }, [scroller, initial, maxLive, moveTo])
 
-  const toEnd = useCallback(() => {
+  const toEnd = useCallback((onMounted: () => void) => {
+    pendingAnchor.current = null
+    pendingReveal.current = null
     const prev = currentRef.current
-    if (prev.liveEnd !== null) moveTo(liveAtEnd(prev, prev.count, maxLive))
-  }, [maxLive, moveTo])
+    if (prev.liveEnd === null) return onMounted()
+    // Pin against the restored tail, not a spacer whose height is about to change.
+    pendingReveal.current = { index: prev.count - 1, onMounted }
+    moveTo(liveAtEnd(prev, prev.count, Math.min(initial, maxLive)))
+  }, [initial, maxLive, moveTo])
 
-  const placeholderHeight = useCallback((key: string) => heights.current.get(key), [])
-
+  const beforeHeight = useMemo(() => heights.locate(start, liveStart).top, [heights, rows, start, liveStart])
+  const afterHeight = useMemo(() => heights.locate(liveEnd ?? count, count).top, [heights, rows, liveEnd, count])
   return {
     start,
     liveStart,
     liveEnd: liveEnd ?? count,
-    placeholderHeight,
+    beforeHeight,
+    afterHeight,
     sentinelRef: setSentinel,
     endSentinelRef: setEndSentinel,
     reveal,

@@ -308,6 +308,7 @@ export interface AppChatRequest {
    * written, possibly nothing.
    */
   onReply?: AppChatRoundHooks['onReply']
+  replyOnEmpty?: boolean
   /**
    * The final response text for a caller that needs the answer but delivers it
    * nowhere. Unlike `onReply`, it fires even when this message joined a turn
@@ -1868,6 +1869,7 @@ async function runAppChatTurn(
     round = sink.beginRound({
       onProgress, onWorkProgress: request.onWorkProgress, onMessageAccepted, onResult: request.onResult,
       readTeamTurnTimeoutMs: request.readTeamTurnTimeoutMs,
+      replyOnEmpty: request.replyOnEmpty,
       onReply: (content, ...details) => {
         finalReply = content
         const [ending] = details

@@ -65,7 +65,7 @@ describe('image budget and passthrough capability', () => {
     expect(result.intercepted).toBe(false)
   })
 
-  it('uses the same history scan with or without the unsupported-image policy when no images are present', async () => {
+  it('skips the image history scan entirely for vision routes', async () => {
     const reads: number[] = []
     for (const stripImages of [false, true]) {
       let count = 0
@@ -75,11 +75,13 @@ describe('image budget and passthrough capability', () => {
         role: 'user' as const,
         content: [text(), { type: 'tool_result' as const, tool_use_id: 'read', content: [text()] }]
       }))
+      // Warmup inspects the latest input even on vision routes.
+      input.messages.push({ role: 'user', content: 'Continue' })
       await transform(input, { ...context, stripImages })
       reads.push(count)
     }
-    expect(reads[0]).toBeGreaterThan(0)
-    expect(reads[1]).toBe(reads[0])
+    expect(reads[0]).toBe(0)
+    expect(reads[1]).toBeGreaterThan(0)
   })
 
   it('removes every unsupported image in one policy decision regardless of payload size', async () => {
@@ -90,16 +92,14 @@ describe('image budget and passthrough capability', () => {
     expect(JSON.stringify(result.request).match(/current model cannot view images/g)).toHaveLength(3)
   })
 
-  it('evicts only the oldest base64 images for ordinary budgets and preserves original data and cache markers', async () => {
+  it('preserves large reference images alongside newer tool images on vision routes', async () => {
     const input = request()
     const cached = { ...image('x'.repeat(4 * 1024 * 1024)), cache_control: { type: 'ephemeral' as const } }
     const urlImage: AnthropicImageBlock = { type: 'image', source: { type: 'url', url: 'https://example.test/image.png' } }
     input.messages[1].content = [cached, urlImage]
     const result = await transform(input, { ...context, stripImages: false })
-    expect(result.request.messages[1].content).toEqual([
-      { type: 'text', text: expect.stringContaining('exceeded image budget'), cache_control: { type: 'ephemeral' } },
-      urlImage
-    ])
+    expect(result.intercepted).toBe(false)
+    expect(result.request.messages[1].content).toEqual([cached, urlImage])
     expect(result.request.messages[3]).toBe(input.messages[3])
     expect(input.messages[1].content).toEqual([cached, urlImage])
   })

@@ -549,6 +549,35 @@ async fn multi_image_record_fits_the_restoration_and_page_budgets() {
 }
 
 #[tokio::test]
+async fn newer_media_is_not_recovered_as_legacy_history() {
+    let directory = Directory::new();
+    let root = &directory.0;
+    let legacy = json!({"type":"user","uuid":"old","message":{"role":"user","content":"hello","mediaVersion":1}});
+    write_records(root, "legacy", &[legacy.clone()]);
+    assert_eq!(load_resume(root, "legacy", true).await.unwrap().len(), 1);
+    for record in [
+        json!({"mediaVersion":1,"type":"user","message":{"role":"user","content":"new"}}).to_string(),
+        json!({"type":"assistant_metadata","mediaVersion":null}).to_string(),
+        json!({"type":"compact_checkpoint","mediaVersion":2}).to_string(),
+        r#"{"mediaVersion":1,"type":"user"#.to_owned(),
+    ] {
+        let text = format!("{legacy}\n{record}");
+        let path = write_transcript(root, "media", &text);
+        for strict in [false, true] {
+            let error = load_resume(root, "media", strict).await.unwrap_err();
+            assert_eq!(error.code, super::UNSUPPORTED_MEDIA_VERSION);
+            assert!(error.message.contains("Upgrade"));
+        }
+        for operation in ["forkSession", "getSessionMessages"] {
+            let error = admin::execute(operation, &options(root), &json!({"sessionId":"media"}),
+                &CancellationToken::new()).await.unwrap_err();
+            assert_eq!(error.code, super::UNSUPPORTED_MEDIA_VERSION);
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+    }
+}
+
+#[tokio::test]
 async fn strict_resume_refuses_missing_history() {
     let directory = Directory::new();
     let error = load_resume(&directory.0, "missing", true)

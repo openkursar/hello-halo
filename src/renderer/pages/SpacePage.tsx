@@ -110,6 +110,7 @@ export function SpacePage() {
 
   // Mobile detection
   const isMobile = useIsMobile()
+  const [promptSlot, setPromptSlot] = useState<HTMLDivElement | null>(null)
 
   // Window maximize state
   const { isMaximized } = useWindowMaximize()
@@ -441,6 +442,7 @@ export function SpacePage() {
               </div>
 
               {/* Mobile: the way back to collapsed tabs, the same handle as the desktop's edge one */}
+              {isMobile && !isCanvasOpen && <div ref={setPromptSlot} className="no-drag flex empty:hidden" />}
               {isMobile && <CanvasToggleButton placement="header" />}
 
               <HeaderMoreMenu />
@@ -526,7 +528,7 @@ export function SpacePage() {
           {/* Mobile Layout */}
           {isMobile && (
             <div className="flex-1 flex flex-col min-w-0 isolate">
-              <ChatView isCompact={false} isVisible={!isCanvasOpen} />
+              <ChatView isCompact={false} isVisible={!isCanvasOpen} promptSlot={promptSlot} />
             </div>
           )}
 

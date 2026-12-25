@@ -57,7 +57,7 @@ impl AttemptClient {
         &self,
         url: &str,
         headers: &Value,
-        body: &Value,
+        encode: impl FnOnce() -> Result<String>,
         usage: Option<&super::usage::RequestUsage>,
         cancellation: &CancellationToken,
     ) -> Result<(reqwest::Client, reqwest::Request, bool)> {
@@ -65,7 +65,7 @@ impl AttemptClient {
             reqwest::Url::parse(url).is_ok_and(|url| usage.correlates(&url))
         });
         let client = self.transport.prepare_client(self.bridge.as_deref(), cancellation, correlates).await?;
-        let mut request = client.post(url).body(serialize_model_request(body));
+        let mut request = client.post(url).body(encode()?);
         for (name, value) in headers.as_object().into_iter().flatten() {
             if let Some(value) = value.as_str().filter(|_| !super::usage::reserved_header(name)) {
                 request = request.header(name, value);

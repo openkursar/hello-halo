@@ -161,6 +161,7 @@ pub struct ToolRuntime {
     files: file::FileTools,
     shell: Arc<shell::ShellTools>,
     owns_shell: AtomicBool,
+    live_input: Option<tokio::sync::watch::Receiver<bool>>,
     web: web::WebTool,
     output: Arc<output::OutputStore>,
     mcp: mcp::McpTools,
@@ -266,6 +267,7 @@ impl ToolRuntime {
             definitions: Vec::new(),
             shell,
             owns_shell: AtomicBool::new(true),
+            live_input: None,
             web,
             output,
             catalog: json!([]),
@@ -276,6 +278,12 @@ impl ToolRuntime {
             supplied: RwLock::new(None),
             supplied_revision: AtomicU64::new(0),
         }
+    }
+    pub(crate) fn attach_live_input(&mut self, pending: tokio::sync::watch::Receiver<bool>) {
+        self.live_input = Some(pending);
+    }
+    pub(crate) fn has_live_input(&self) -> bool {
+        self.live_input.as_ref().is_some_and(|pending| *pending.borrow())
     }
     pub fn attach_collaboration(
         &mut self,
@@ -844,6 +852,81 @@ impl ToolRuntime {
             }
         }
     }
+    pub(crate) fn is_answered_question(&self, tool: &SelectedTool, input: &Value) -> bool {
+        if tool.definition["name"] != "AskUserQuestion" || tool.mcp.is_some() || tool.source.is_some() {
+            return false;
+        }
+        let answered = match &input["answers"] {
+            Value::Object(answers) => !answers.is_empty(),
+            Value::Array(answers) => !answers.is_empty(),
+            _ => false,
+        };
+        if !answered {
+            return false;
+        }
+        if let Some(supplied) = self.supplied.read().unwrap().as_ref() {
+            return supplied.get("AskUserQuestion").is_some_and(|tool| {
+                tool.implementation.as_deref() == Some("AskUserQuestion")
+                    && !tool.descriptor["__haloSdkNativeMcp"].is_object()
+            });
+        }
+        self.custom("AskUserQuestion").is_none()
+    }
+    fn background_tool_available(&self, name: &str) -> bool {
+        if self.excludes_tool(name) {
+            return false;
+        }
+        if let Some(supplied) = self.supplied.read().unwrap().as_ref() {
+            return supplied.get(name).is_some_and(|tool| {
+                tool.implementation.as_deref() == Some(name)
+                    && !tool.descriptor["__haloSdkNativeMcp"].is_object()
+                    && !tool.descriptor["mcpSource"].is_object()
+            });
+        }
+        self.custom(name).is_none() && self.definitions.iter().any(|tool| tool["name"] == name)
+    }
+
+    fn background_guidance(&self, result: &mut Value, harness: &ResolvedHarness) {
+        if result["metadata"]["task_id"].as_str().is_none_or(str::is_empty) {
+            return;
+        }
+        let path = result["metadata"]["output_file"].as_str().filter(|path| !path.is_empty());
+        let receipt = result["content"].as_str().unwrap_or_default();
+        let includes_path = path.is_some_and(|path| receipt.contains(path));
+        let custom = match path {
+            None => harness.has_override(TextId::ToolsShellBackgroundNoFile),
+            Some(_) => harness.has_override(TextId::ToolsShellBackgroundStarted)
+                || harness.has_override(TextId::ToolsShellBackgroundReceipt)
+                || harness.has_override(TextId::ToolsShellBackgroundPathOmitted),
+        };
+        if custom {
+            return;
+        }
+        let mut content = receipt.trim_end().to_owned();
+        let budget = self.options["toolResultBudget"].as_u64().unwrap_or(50_000) as usize;
+        let mut remaining = budget.saturating_sub(crate::js::utf16_len(&content));
+        let mut append = |id| {
+            let hint = harness.text(id);
+            let size = crate::js::utf16_len(hint) + 1;
+            if size <= remaining && !hint.is_empty() {
+                content.push(' ');
+                content.push_str(hint);
+                remaining -= size;
+            }
+        };
+        if self.background_tool_available("TaskOutput") {
+            append(TextId::ToolsShellWaitHint);
+        }
+        if self.background_tool_available("TaskStop") {
+            append(TextId::ToolsShellStopHint);
+        }
+        // The reported path can be an alias. Do not resolve it on the async executor for a hint.
+        if includes_path && self.files.deny.is_empty() && self.background_tool_available("Read") {
+            append(TextId::ToolsShellReadHint);
+        }
+        result["content"] = json!(content);
+    }
+
     pub(crate) fn uses_builtin_shell(&self) -> bool {
         if let Some(supplied) = self.supplied.read().unwrap().as_ref() {
             return supplied.get("Bash").is_some_and(|tool| tool.implementation.as_deref() == Some("Bash"));
@@ -892,6 +975,9 @@ impl ToolRuntime {
     ) -> bool {
         if let Some(tool) = self.supplied_tool(name) {
             if tool.descriptor["isConcurrencySafe"]["__haloSdkNativeCallback"].is_string() {
+                if self.has_live_input() {
+                    return false;
+                }
                 return match self
                     .bridge
                     .call(
@@ -911,7 +997,7 @@ impl ToolRuntime {
             return self.is_concurrency_safe(name, input);
         }
         if let Some(tool) = self.custom(name) {
-            if tool.get("isConcurrencySafe").is_none() {
+            if tool.get("isConcurrencySafe").is_none() || self.has_live_input() {
                 return false;
             }
             return match self
@@ -1146,7 +1232,12 @@ impl ToolRuntime {
         admitted: Option<FileAdmission>,
     ) -> Result<Value> {
         ctx.cancellation = direct::execution_cancellation(name, ctx.cancellation);
-        self.execute_implementation(name, name, input, ctx, admitted, None).await
+        let mut result = self.execute_implementation(name, name, input, ctx, admitted, None).await?;
+        // A built-in invoked from a host callback returns a public tool result.
+        if let Some(object) = result.as_object_mut().filter(|_| name == "Grep") {
+            object.shift_remove("__haloSdkNativeOutput");
+        }
+        Ok(result)
     }
     async fn execute_implementation(
         &self,
@@ -1160,23 +1251,28 @@ impl ToolRuntime {
         let harness = &ctx.harness;
         let result = match implementation {
             "Read" | "Write" | "Edit" => self.files.execute_observed(implementation, &input, &ctx, admitted, usage.map(|usage| usage.file_change)).await?,
-            "Bash"
-                if self.options["nativeOwner"]
-                    .get("backgroundTasksPresent")
-                    .is_some() =>
-            {
-                self.shell
-                    .execute_external(
-                        &input,
-                        ctx,
-                        &self.options,
-                        (self.options["nativeOwner"]["externalBackgroundTasks"] == true)
-                            .then_some(&self.bridge),
-                        usage.is_some(),
-                    )
-                    .await
+            "Bash" => {
+                let background = crate::js::truthy(&input["run_in_background"])
+                    .then(|| ctx.harness.clone());
+                let mut result = if self.options["nativeOwner"].get("backgroundTasksPresent").is_some() {
+                    self.shell
+                        .execute_external(
+                            &input,
+                            ctx,
+                            &self.options,
+                            (self.options["nativeOwner"]["externalBackgroundTasks"] == true)
+                                .then_some(&self.bridge),
+                            usage.is_some(),
+                        )
+                        .await
+                } else {
+                    self.shell.execute_observed(&input, ctx, usage.map(|usage| usage.events.clone())).await
+                };
+                if let Some(harness) = background.filter(|_| result["isError"] != true) {
+                    self.background_guidance(&mut result, &harness);
+                }
+                result
             }
-            "Bash" => self.shell.execute_observed(&input, ctx, usage.map(|usage| usage.events.clone())).await,
             "TaskStop" | "TaskOutput"
                 if self.options["nativeOwner"]
                     .get("backgroundTasksPresent")
@@ -1192,15 +1288,18 @@ impl ToolRuntime {
                 )
                 .await?
             }
-            "TaskStop" | "TaskOutput" => self.shell.task_observed(implementation, &input, &ctx, usage.map(|usage| usage.background_task)).await,
+            "TaskStop" | "TaskOutput" => self.shell.task_with_input(
+                implementation, &input, &ctx, self.live_input.as_ref(), usage.map(|usage| usage.background_task),
+            ).await,
             "Glob" => search::glob(&input, &ctx, &self.files.deny).await,
             "Grep" => {
                 search::grep(
+                    name,
                     &input,
                     &ctx,
                     &self.files.deny,
                     self.processes.clone(),
-                    &crate::core::conventions::process_environment(&self.options),
+                    &self.options,
                 )
                 .await
             }

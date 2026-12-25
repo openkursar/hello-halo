@@ -287,7 +287,8 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     apiUrl: 'https://api.minimaxi.com/anthropic',
     models: [
       { id: 'MiniMax-M2.7', name: 'MiniMax M2.7' },
-      { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed' }
+      { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed' },
+      { id: 'DeepSeek-Flash', name: 'DeepSeek Flash' }
     ],
     description: 'MiniMax Token Plan (China mainland, Anthropic compatible)',
     website: 'https://platform.minimaxi.com/subscribe/token-plan',
@@ -303,7 +304,8 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     apiUrl: 'https://api.minimax.io/anthropic',
     models: [
       { id: 'MiniMax-M2.7', name: 'MiniMax M2.7' },
-      { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed' }
+      { id: 'MiniMax-M2.7-highspeed', name: 'MiniMax M2.7 Highspeed' },
+      { id: 'DeepSeek-Flash', name: 'DeepSeek Flash' }
     ],
     description: 'MiniMax Token Plan (Global, Anthropic compatible)',
     website: 'https://platform.minimaxi.com/subscribe/token-plan',

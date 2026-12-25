@@ -40,6 +40,7 @@ export {
   getRouterInfo,
   isRouterRunning,
   createApp,
+  ROUTER_MAX_REQUEST_BYTES,
   setRequestCredentialResolver,
   setGroupPlanResolver,
   onGroupRouteFact,

@@ -45,13 +45,14 @@ vi.mock('../../../../src/main/services/agent/stored-session', async (importOrigi
 }))
 vi.mock('../../../../src/main/openai-compat-router', async () => ({
   ...await import('../../../../src/main/openai-compat-router/utils/config'),
+  ROUTER_MAX_REQUEST_BYTES: 50 * 1024 * 1024,
   ensureOpenAICompatRouter: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:1', port: 1 })),
 }))
 // Source authentication is external; the real helpers still capture pins, epochs and routing descriptors.
 vi.mock('../../../../src/main/services/ai-sources', async () => {
   const { getConfig } = await import('../../../../src/main/foundation/config.service')
   const getSource = (id: string) => getConfig().aiSources?.sources.find(source => source.id === id) ?? null
-  return { ...await import('../../../../src/main/services/ai-sources/subagent-models'), getGroup: () => null, getAISourceManager: () => ({
+  return { ...await import('../../../../src/main/services/ai-sources/subagent-models'), getImageSource: () => undefined, getGroup: () => null, getAISourceManager: () => ({
     ensureInitialized: async () => {},
     getCurrentSourceConfig: () => getSource(getConfig().aiSources!.currentId!),
     getSourceConfig: getSource,

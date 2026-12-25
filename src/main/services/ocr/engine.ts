@@ -40,19 +40,33 @@ function tessdataDir(): string {
 
 async function getWorker(): Promise<Worker | null> {
   if (!workerPromise) {
+    let ready = false
+    let reported = false
+    const reportInitFailure = (err: unknown) => {
+      if (reported) return
+      reported = true
+      console.error('[OCR] Engine initialization failed:', err)
+    }
     workerPromise = (async () => {
       const { createWorker } = await import('tesseract.js')
       // Under Electron the worker reports its env as 'electron', not 'node', so
       // tesseract treats langPath as a URL and fetch()es it — which throws on a
       // local file path. Point it at the bundled language data as a read-only
       // cache instead: cache reads go through fs and skip fetch entirely.
-      return createWorker('eng+chi_sim', 1, {
+      const worker = await createWorker('eng+chi_sim', 1, {
         cachePath: tessdataDir(),
         cacheMethod: 'readOnly',
         logger: () => {},
+        // Tesseract throws without a handler. Language failures may only reach this callback;
+        // after initialization, recognize() rejects and its caller logs the failure.
+        errorHandler: err => {
+          if (!ready) reportInitFailure(err)
+        },
       })
+      ready = true
+      return worker
     })().catch(err => {
-      console.error('[OCR] Engine failed to initialize; images will be skipped:', err)
+      reportInitFailure(err)
       workerPromise = null
       return null
     })

@@ -6,12 +6,14 @@ import type {
   AnthropicMessageResponse,
   AnthropicContentBlock,
   AnthropicStopReason,
-  OpenAIResponsesResponse,
   OpenAIResponsesOutputItem,
   OpenAIResponsesStatus
 } from '../../types'
 
 import { responsesFunctionCallToAnthropicToolUse } from '../content-blocks'
+import { validateToolCalls } from '../tool-input'
+import { providerErrorMessage, type ProviderCredentials } from '../../utils/provider-error'
+import { MODEL_RESPONSE_INTEGRITY } from '../../../../shared/constants/model-response-integrity'
 import { generateMessageId, generateToolUseId } from '../../utils'
 import { createAnthropicErrorResponse } from './openai-chat-to-anthropic'
 import { createEmptyUsage, normalizeOpenAIUsage } from './usage'
@@ -67,23 +69,30 @@ function processMessageOutput(item: OpenAIResponsesOutputItem): AnthropicContent
   return blocks
 }
 
-/**
- * Process function call output item
- */
-function processFunctionCallOutput(item: OpenAIResponsesOutputItem): AnthropicContentBlock | null {
-  if (item.type !== 'function_call') return null
+interface FunctionOutput {
+  id?: string
+  call_id?: string
+  name?: string
+  arguments?: string
+  status?: string
+  function?: { name?: string }
+  function_arguments?: string
+}
 
-  const functionCall = item as {
-    id?: string
-    call_id?: string
-    name: string
-    arguments: string
-  }
+function rememberItem(ids: Set<string>, id: unknown): void {
+  if (id == null) return
+  if (typeof id !== 'string' || !id.trim() || ids.has(id)) throw new Error(MODEL_RESPONSE_INTEGRITY.inconsistent)
+  ids.add(id)
+}
 
+function processFunctionCallOutput(call: FunctionOutput, limited: boolean): AnthropicContentBlock {
+  const name = call.name == null || call.name === '' ? call.function?.name : call.name
+  const args = call.arguments == null || call.arguments === '' ? call.function_arguments : call.arguments
+  if (call.status != null && call.status !== 'completed') throw new Error(MODEL_RESPONSE_INTEGRITY.incomplete)
+  if (limited && (call.status !== 'completed' || args == null || args === '')) throw new Error(MODEL_RESPONSE_INTEGRITY.incomplete)
+  if (call.call_id != null && typeof call.call_id !== 'string') throw new Error(MODEL_RESPONSE_INTEGRITY.inconsistent)
   return responsesFunctionCallToAnthropicToolUse({
-    id: functionCall.id || functionCall.call_id || generateToolUseId(),
-    name: functionCall.name,
-    arguments: functionCall.arguments
+    id: call.call_id || call.id || generateToolUseId(), name: name ?? '', arguments: args ?? '{}'
   })
 }
 
@@ -135,7 +144,7 @@ function extractOutputText(output: unknown): string | null {
 /**
  * Process generic output item (fallback)
  */
-function processGenericOutput(item: unknown): AnthropicContentBlock[] {
+function processGenericOutput(item: unknown, itemIds: Set<string>, limited: boolean): AnthropicContentBlock[] {
   if (!item || typeof item !== 'object') return []
 
   const obj = item as Record<string, unknown>
@@ -149,23 +158,12 @@ function processGenericOutput(item: unknown): AnthropicContentBlock[] {
     }
   }
 
-  // Check for output_tool_call
-  if (obj.output_tool_call && typeof obj.output_tool_call === 'object') {
-    const toolCall = obj.output_tool_call as {
-      id?: string
-      call_id?: string
-      name?: string
-      function?: { name?: string }
-      arguments?: string
-      function_arguments?: string
-    }
-
-    const toolBlock = responsesFunctionCallToAnthropicToolUse({
-      id: toolCall.id || toolCall.call_id,
-      name: toolCall.name || toolCall.function?.name || 'tool',
-      arguments: toolCall.arguments || toolCall.function_arguments || '{}'
-    })
-    blocks.push(toolBlock)
+  if (obj.output_tool_call != null) {
+    if (typeof obj.output_tool_call !== 'object' || Array.isArray(obj.output_tool_call)) throw new Error(MODEL_RESPONSE_INTEGRITY.invalid)
+    if (obj.status != null && obj.status !== 'completed') throw new Error(MODEL_RESPONSE_INTEGRITY.incomplete)
+    const call = obj.output_tool_call as FunctionOutput
+    if (call.id !== obj.id) rememberItem(itemIds, call.id)
+    blocks.push(processFunctionCallOutput(call, limited))
   }
 
   // Check for nested content array
@@ -195,16 +193,22 @@ function processGenericOutput(item: unknown): AnthropicContentBlock[] {
  * Convert OpenAI Responses API response to Anthropic format
  */
 export function convertOpenAIResponsesToAnthropic(
-  openaiResponse: unknown
+  openaiResponse: unknown,
+  credentials?: ProviderCredentials
 ): AnthropicMessageResponse {
   if (!openaiResponse) {
     return createAnthropicErrorResponse('Empty response from provider')
   }
 
   // Handle wrapped response format
-  const resp = (openaiResponse as any).response || openaiResponse
-  const model = resp.model || (openaiResponse as any).model || 'unknown'
+  const envelope = openaiResponse as Record<string, any>
+  const resp = envelope.response || envelope
+  if (envelope.error || envelope.type === 'error' || envelope.type === 'response.failed' || envelope.type === 'response.error' || resp.error || resp.status === 'failed') {
+    throw new Error(providerErrorMessage(resp.error ? resp : envelope, credentials))
+  }
+  const model = resp.model || envelope.model || 'unknown'
   const content: AnthropicContentBlock[] = []
+  const limited = resp.status === 'incomplete' && resp.incomplete_details?.reason === 'max_output_tokens'
 
   // Get output array (try multiple possible field names)
   const output = resp.output ?? resp.outputs ?? resp.output_text ?? resp.output_texts
@@ -215,17 +219,18 @@ export function convertOpenAIResponsesToAnthropic(
       content.push({ type: 'text', text: output })
     }
   } else if (Array.isArray(output)) {
-    // Array of output items
+    // Mapping to call_id loses the original output identity. Check it while both are available.
+    const itemIds = new Set<string>()
     for (const item of output) {
       if (!item) continue
+      rememberItem(itemIds, item.id)
 
       const type = String(item.type || '').toLowerCase()
 
       if (type.includes('message') || type === 'message') {
         content.push(...processMessageOutput(item as OpenAIResponsesOutputItem))
-      } else if (type.includes('function_call') || type === 'function_call') {
-        const block = processFunctionCallOutput(item as OpenAIResponsesOutputItem)
-        if (block) content.push(block)
+      } else if (item.type === 'function_call') {
+        content.push(processFunctionCallOutput(item, limited))
       } else if (type.includes('reasoning') || type === 'reasoning') {
         const block = processReasoningOutput(item as OpenAIResponsesOutputItem)
         if (block) content.push(block)
@@ -235,13 +240,8 @@ export function convertOpenAIResponsesToAnthropic(
         if (text) {
           content.push({ type: 'text', text: String(text) })
         }
-      } else if (type.includes('tool')) {
-        // Generic tool output
-        const block = processFunctionCallOutput(item as OpenAIResponsesOutputItem)
-        if (block) content.push(block)
-      } else {
-        // Fallback processing
-        content.push(...processGenericOutput(item))
+      } else if (!type.includes('tool') && !type.includes('function_call')) {
+        content.push(...processGenericOutput(item, itemIds, limited))
       }
     }
   } else if (output && typeof output === 'object') {
@@ -265,9 +265,14 @@ export function convertOpenAIResponsesToAnthropic(
     }
   }
 
+  validateToolCalls(content)
+  if (!limited && ['incomplete', 'in_progress', 'cancelled', 'canceled', 'queued'].includes(resp.status) && content.some(block => block.type === 'tool_use')) {
+    throw new Error(MODEL_RESPONSE_INTEGRITY.missing)
+  }
+
   // Map stop reason
   const stopReasonRaw = resp.stop_reason || resp.status || 'end_turn'
-  const stopReason = mapStatusToStopReason(stopReasonRaw)
+  const stopReason = limited && content.some(block => block.type === 'tool_use') ? 'max_tokens' : mapStatusToStopReason(stopReasonRaw)
 
   const usage = normalizeOpenAIUsage(resp.usage) ?? createEmptyUsage()
 

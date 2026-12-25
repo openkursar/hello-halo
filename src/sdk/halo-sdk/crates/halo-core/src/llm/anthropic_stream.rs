@@ -76,13 +76,14 @@ impl AnthropicProvider {
         request: Value,
         cancellation: CancellationToken,
     ) -> Result<AnthropicStream> {
-        self.stream_observed(request, cancellation, None).await
+        self.stream_with_harness(request, cancellation, &crate::harness::baseline(), None).await
     }
 
-    pub(super) async fn stream_observed(
+    pub(super) async fn stream_with_harness(
         &self,
         request: Value,
         cancellation: CancellationToken,
+        harness: &crate::harness::ResolvedHarness,
         usage: Option<Arc<RequestUsage>>,
     ) -> Result<AnthropicStream> {
         let mut body =
@@ -102,6 +103,8 @@ impl AnthropicProvider {
             response_started: false,
             refused: false,
             delay_ms: None,
+            image_budget: self.config["anthropicMaxRequestBytes"].as_u64()
+                .map(|bytes| super::anthropic_payload::ImageBudget::new(bytes as usize, harness)),
             body,
             usage,
             receipt: None,
@@ -123,6 +126,7 @@ pub struct AnthropicStream {
     response_started: bool,
     refused: bool,
     delay_ms: Option<f64>,
+    image_budget: Option<super::anthropic_payload::ImageBudget>,
     body: Value,
     usage: Option<Arc<RequestUsage>>,
     receipt: Option<Attempt>,
@@ -232,12 +236,27 @@ impl AnthropicStream {
         )
         .await?;
         let streaming = self.streaming_failures < 1;
-        let mut body = self.body.clone();
-        body["stream"] = json!(streaming);
+        self.body["stream"] = json!(streaming);
+        let encode = || {
+            let encoded = super::transport::serialize_model_request(&self.body);
+            let bytes = encoded.len();
+            let Some(budget) = self.image_budget.as_ref().filter(|budget| bytes > budget.limit) else {
+                return Ok(encoded);
+            };
+            drop(encoded);
+            budget.fit(&mut self.body, bytes, &self.cancellation).ok_or_else(|| {
+                if self.cancellation.is_cancelled() { return Error::cancelled(); }
+                tracing::warn!(bytes, limit = budget.limit, "Anthropic request cannot fit configured byte limit; not sent");
+                provider_template(
+                    crate::harness::TextId::ProvidersHttpPayloadTooLarge,
+                    &[("bytes", budget.limit.to_string().into())], Some(413), false, true,
+                )
+            })
+        };
         let (client, mut request, correlates) = self.provider.http
-            .model_request(&url, &headers, &body, self.usage.as_deref(), &self.cancellation).await?;
+            .model_request(&url, &headers, encode, self.usage.as_deref(), &self.cancellation).await?;
         self.receipt = self.usage.as_ref().map(|usage| {
-            usage.start("anthropic", &body, UsageSchema::Anthropic, correlates.then_some(&mut request), &self.cancellation)
+            usage.start("anthropic", &self.body, UsageSchema::Anthropic, correlates.then_some(&mut request), &self.cancellation)
         });
         let response = tokio::select! {
             biased;
@@ -247,7 +266,9 @@ impl AnthropicStream {
         if let Some(receipt) = &mut self.receipt { receipt.http_response(&response); }
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
-            let delay = retry_delay(response.headers(), status, self.attempt);
+            let mut delay = retry_delay(response.headers(), status, self.attempt);
+            let allow_reduction = status == 413 && !self.response_started && self.image_budget.is_some()
+                && !response.headers().get("x-should-retry").is_some_and(|hint| hint == "false");
             let body = tokio::select! {
                 _ = self.cancellation.cancelled() => return Err(Error::cancelled()),
                 body = response.text() => body.unwrap_or_else(|error| { tracing::warn!(status, error=%error.without_url(), "HTTP error body unavailable"); String::new() }),
@@ -277,6 +298,21 @@ impl AnthropicStream {
                     !self.response_started,
                 )
             };
+            if !self.response_started && super::context_rejection(status, &body) {
+                error.details.as_mut().unwrap()["contextExceeded"] = json!(true);
+            }
+            if allow_reduction && error.details.as_ref().unwrap()["contextExceeded"] != true
+                && !super::context_rejection_message(&error.message)
+            {
+                let reduced = self.attempt < crate::retry::MAX_RETRIES && self.image_budget.as_mut()
+                    .is_some_and(|budget| budget.reduce(&mut self.body, &self.cancellation));
+                if self.cancellation.is_cancelled() { return Err(Error::cancelled()); }
+                error.details.as_mut().unwrap()["retryable"] = json!(reduced);
+                delay = reduced.then_some(delay.unwrap_or(0.0));
+                if !reduced {
+                    tracing::warn!(attempt = self.attempt, "Anthropic HTTP 413; no further image reduction available");
+                }
+            }
             let message = error.message.clone();
             error.details.as_mut().unwrap()["retryDelayMs"] = json!(delay);
             error.details.as_mut().unwrap()["retryReason"] =
@@ -318,6 +354,8 @@ impl AnthropicStream {
         if self.usage.is_none() || self.refused { return self.retry(error, None); }
         let reason = if self.streaming_failures == 1 && self.body["stream"] == true && self.response.is_some() {
             "non_streaming_fallback"
+        } else if self.image_budget.is_some() && error.details.as_ref().is_some_and(|details| details["statusCode"] == 413) {
+            "image_input"
         } else if self.response.is_some() && error.details.as_ref().is_none_or(|details| details["statusCode"].is_null()) {
             "stream_incomplete"
         } else {
@@ -735,6 +773,95 @@ mod tests {
         serde_json::from_slice(&bytes[header_end..header_end + length]).unwrap()
     }
 
+    fn image_request() -> Value {
+        let image = |id: &str| json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":id.repeat(128)}});
+        json!({"model":"fixture", "messages":[
+            {"role":"user","content":[image("a"),image("b"),{"type":"text","text":"look 🔍\n"}]},
+            {"role":"assistant","content":[{"type":"tool_use","name":"Read","id":"x","input":{"sample":image("ignored")}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"x","content":[image("c"),image("d")]}]}
+        ]})
+    }
+
+    #[tokio::test]
+    async fn image_budget_retries_only_smaller_bodies_and_preserves_the_latest_batch() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for _ in 0..4 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                requests.push(request_body(&mut socket).await);
+                socket.write_all(b"HTTP/1.1 413 Too Large\r\nConnection: close\r\nContent-Length: 5\r\n\r\nlarge").await.unwrap();
+            }
+            requests
+        });
+        let provider = AnthropicProvider::new(
+            json!({"apiKey":"fixture","baseUrl":format!("http://{address}"),"anthropicMaxRequestBytes":32768}),
+            Arc::new(NoCallbacks), reqwest::Client::new(),
+        );
+        let mut stream = provider.stream(image_request(), CancellationToken::new()).await.unwrap();
+        for attempt in 1..=3 {
+            let event = stream.next().await.unwrap().unwrap();
+            assert_eq!(event["type"], "retry");
+            assert_eq!(event["status"], 413);
+            assert_eq!(event["message"], "large");
+            assert_eq!(event["attempt"], attempt);
+        }
+        let error = stream.next().await.unwrap_err();
+        assert_eq!(error.details.unwrap()["statusCode"], 413);
+        assert_eq!(stream.request, image_request());
+        let requests = server.await.unwrap();
+        for pair in requests.windows(2) {
+            assert!(stringify(&pair[0]).len() > stringify(&pair[1]).len());
+            assert_eq!(pair[0]["messages"][1], pair[1]["messages"][1]);
+        }
+        assert_eq!(requests[0]["messages"][2], requests[2]["messages"][2]);
+        let result = &requests[3]["messages"][2]["content"][0];
+        assert_eq!(result["tool_use_id"], "x");
+        assert_eq!(result["content"][0]["text"], "[Image omitted to fit the request size limit.]");
+        assert_eq!(result["content"][1]["source"]["data"], "d".repeat(128));
+    }
+
+    #[tokio::test]
+    async fn image_recovery_respects_context_errors_headers_output_and_cancellation() {
+        use tokio::io::AsyncWriteExt;
+        for (reason, header, started, enabled, cancel) in [
+            ("prompt is too long", "", false, true, false),
+            (r#"{"error":{"code":"context_length_exceeded"}}"#, "", false, true, false),
+            ("large", "x-should-retry: false\r\n", false, true, false),
+            ("large", "", true, true, false),
+            ("large", "", false, false, false),
+            ("large", "", false, true, true),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let sent = request_body(&mut socket).await;
+                socket.write_all(format!("HTTP/1.1 413 Too Large\r\n{header}Connection: close\r\nContent-Length: {}\r\n\r\n{reason}", reason.len()).as_bytes()).await.unwrap();
+                sent
+            });
+            let provider = AnthropicProvider::new(
+                json!({"apiKey":"fixture","baseUrl":format!("http://{address}"),"anthropicMaxRequestBytes":enabled.then_some(32768)}),
+                Arc::new(NoCallbacks), reqwest::Client::new(),
+            );
+            let token = CancellationToken::new();
+            let mut stream = provider.stream(image_request(), token.clone()).await.unwrap();
+            stream.response_started = started;
+            if cancel {
+                assert_eq!(stream.next().await.unwrap().unwrap()["type"], "retry");
+                token.cancel();
+                assert_eq!(stream.next().await.unwrap_err().code, "ABORTED");
+                server.await.unwrap();
+            } else {
+                assert_eq!(stream.next().await.unwrap_err().details.unwrap()["statusCode"], 413);
+                assert_eq!(stream.attempt, 0);
+                assert_eq!(server.await.unwrap()["messages"], stream.body["messages"]);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn nonstreaming_fallback_preserves_output_thinking_and_request_body() {
         use tokio::io::AsyncWriteExt;
@@ -828,7 +955,8 @@ mod tests {
             provider, request: json!({}), cancellation: CancellationToken::new(),
             response: None, decoder: Default::default(), events: VecDeque::new(),
             done: false, attempt: 0, consecutive_overloads: 0, streaming_failures: 1,
-            response_started: false, refused: false, delay_ms: None, body: json!({}), usage: None, receipt: None,
+            response_started: false, refused: false, delay_ms: None, image_budget: None, body: json!({}),
+            usage: None, receipt: None,
         };
         let error = stream.retry(provider_error("invalid", Some(400), false, true), None).unwrap_err();
         assert_eq!(error.details.unwrap()["statusCode"], 400);
@@ -847,7 +975,8 @@ mod tests {
             request, cancellation: CancellationToken::new(), response: None,
             decoder: Default::default(), events: VecDeque::new(), done: false,
             attempt: 0, consecutive_overloads: 0, streaming_failures: 0,
-            response_started: false, refused: false, delay_ms: None, body: json!({}), usage: None, receipt: None,
+            response_started: false, refused: false, delay_ms: None, image_budget: None, body: json!({}),
+            usage: None, receipt: None,
         }
     }
 

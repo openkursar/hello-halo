@@ -57,7 +57,11 @@ export function carriesJson(text: string, expected: unknown): boolean {
 }
 
 function matches(actual: string, requested: string): boolean {
-  return actual === requested || actual.endsWith(`__${requested}`)
+  if (actual === requested || actual.endsWith(`__${requested}`)) return true
+  // Long service names can leave the tool name intact but append a disambiguating tag.
+  if (!actual.startsWith('mcp__') || actual.length > 64) return false
+  const tag = /_T[0-9a-f]{24}(?:_[1-9]\d*)?$/.exec(actual)
+  return !!tag && actual.slice(0, tag.index).endsWith(`__${requested}`)
 }
 
 /** A scripted model reads definitions from its search result, never from a private tool registry. */

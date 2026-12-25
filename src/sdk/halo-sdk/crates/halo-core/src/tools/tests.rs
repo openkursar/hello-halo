@@ -368,6 +368,29 @@ async fn direct_tools_preserve_optional_file_state_and_per_call_callbacks() {
 }
 
 #[tokio::test]
+async fn a_direct_read_cancelled_after_dispatch_cannot_start_when_first_polled() {
+    let f = Fixture::new();
+    let owner = DirectToolOwner::new("direct-owner".into());
+    let path = f.path.join("readable.txt");
+    std::fs::write(&path, "available").unwrap();
+    for (name, input, reservation) in [
+        ("Read", json!({"file_path":path}), Some(FileAdmission::admit(&path))),
+        ("Glob", json!({"pattern":"*.txt"}), None),
+    ] {
+        let cancel = CancellationToken::new();
+        let dispatched = owner.execute_admitted(
+            name.into(), input, direct_context(&f), Arc::new(NoHost), Arc::new(NoHost),
+            cancel.clone(), reservation,
+        );
+        cancel.cancel();
+        let result = dispatched.await.unwrap();
+        assert_eq!(result["isError"], true, "{name}: {result}");
+        assert!(!result["content"].as_str().unwrap().contains("available"));
+    }
+    owner.close().await;
+}
+
+#[tokio::test]
 async fn direct_tools_share_shell_state_without_capturing_call_environment() {
     let f = Fixture::new();
     std::fs::create_dir(f.path.join("child")).unwrap();
@@ -478,9 +501,8 @@ impl HostBridge for ExternalTasks {
                     request["args"][0],
                     json!({"entryId":"original-entry","id":"external-task"})
                 );
-                Ok(
-                    json!({"entry":self.task.lock().unwrap().clone(),"preview":{"output":"owned by external registry","truncated":false}}),
-                )
+                let task = self.task.lock().unwrap();
+                Ok(json!({"entry":*task,"preview":{"output":"owned by external registry","truncated":task["outputTruncated"] == true}}))
             }
             method => panic!("unexpected method {method}"),
         }
@@ -813,6 +835,97 @@ fn supplied_builtin(name: &str, implementation: &str) -> Value {
         .unwrap();
     json!({"name":name,"description":definition["description"],"inputSchema":definition["input_schema"],"permissionLevel":"none","__haloSdkNativeTool":{"name":implementation}})
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn background_launch_uses_the_current_session_controls_without_granting_tools() {
+    let fixture = Fixture::new();
+    let mut options = fixture.options();
+    options["tools"] = json!(["Bash", "TaskOutput", "TaskStop"]);
+    options["disallowedTools"] = json!(["TaskStop"]);
+    let mut runtime = ToolRuntime::new(options, Arc::new(NoHost), Arc::new(NoHost));
+    runtime.initialize(&CancellationToken::new()).await.unwrap();
+    let definitions = runtime.definitions();
+    let launch = json!({"command":"printf ready", "run_in_background":true});
+    let started = runtime.execute("Bash", launch, fixture.context()).await.unwrap();
+    let id = started["metadata"]["task_id"].as_str().unwrap();
+    let text = started["content"].as_str().unwrap();
+    assert!(text.contains("TaskOutput") && text.contains(id));
+    assert!(!text.contains("TaskStop") && !text.contains("Read"));
+    let waited = runtime.execute("TaskOutput", json!({"task_id":id}), fixture.context()).await.unwrap();
+    let result: Value = serde_json::from_str(waited["content"].as_str().unwrap()).unwrap();
+    assert_eq!(result["task"]["result"], "ready");
+    assert_eq!(runtime.definitions(), definitions);
+    let notices = runtime.drain_background_notices().await;
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains(id) && notices[0].contains("completed"));
+    assert!(!notices[0].contains("TaskStop") && !notices[0].contains("Read"));
+    runtime.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn background_guidance_respects_replacements_and_absent_output_files() {
+    let f = Fixture::new();
+    let mut options = f.options();
+    options["nativeOwner"] = json!({"externalBackgroundTasks":true,"backgroundTasksPresent":true});
+    options["nativeSuppliedTools"] = json!([supplied_builtin("Bash", "Bash")]);
+    let bridge = Arc::new(ExternalTasks {
+        task: std::sync::Mutex::new(json!({"id":"external-task","status":"running"})),
+        requests: Default::default(),
+        stop: true,
+    });
+    let mut runtime = ToolRuntime::new(options, bridge.clone(), Arc::new(NoHost));
+    runtime.initialize(&CancellationToken::new()).await.unwrap();
+    let input = json!({"command":"external launch","run_in_background":true});
+    let bash = &runtime.definitions()[0];
+    let description = bash.to_string();
+    for name in ["TaskOutput", "TaskStop", "Read"] {
+        assert!(!description.contains(name));
+    }
+    let started = runtime.execute("Bash", input.clone(), f.context()).await.unwrap();
+    let text = started["content"].as_str().unwrap();
+    assert!(text.contains("external-task") && text.contains("No output path"));
+    assert!(!text.contains("undefined") && !text.contains("TaskOutput") && !text.contains("TaskStop"));
+    runtime.replace_supplied_tools(vec![
+        supplied_builtin("Bash", "Bash"), supplied_builtin("Read", "Read"),
+        supplied_builtin("TaskStop", "TaskStop"),
+        json!({"name":"TaskOutput","description":"Unrelated tool","inputSchema":{"type":"object"}}),
+    ]).unwrap();
+    let started = runtime.execute("Bash", input.clone(), f.context()).await.unwrap();
+    let text = started["content"].as_str().unwrap();
+    assert!(text.contains("TaskStop") && !text.contains("TaskOutput") && !text.contains("Read"));
+    bridge.task.lock().unwrap()["outputFile"] = json!("/external/output");
+    let started = runtime.execute("Bash", input.clone(), f.context()).await.unwrap();
+    let text = started["content"].as_str().unwrap();
+    assert!(text.contains("TaskStop") && text.contains("Read") && !text.contains("TaskOutput"));
+    assert!(!text.contains("next active turn") && !text.contains("session is closed"));
+    let mut custom = f.context();
+    custom.harness = Harness::from_config(&json!({"templates":{
+        "tools.shell.background_started":"{warning}{id} at {path} / {deadline}",
+    }})).unwrap().for_model("fixture");
+    let receipt = runtime.execute("Bash", input.clone(), custom).await.unwrap();
+    assert_eq!(receipt["content"], "external-task at /external/output / No execution deadline was set.\n");
+    runtime.attach_read_deny_floor(&[f.path.to_string_lossy().into_owned()]);
+    bridge.task.lock().unwrap()["outputFile"] = json!("relative.log");
+    let restricted = runtime.execute("Bash", input, f.context()).await.unwrap();
+    assert!(!restricted["content"].as_str().unwrap().contains("Read"));
+    assert_eq!(bridge.requests.lock().unwrap().len(), 5);
+
+    runtime.replace_supplied_tools(vec![supplied_builtin("TaskOutput", "TaskOutput")]).unwrap();
+    for path in [Value::Null, json!("/external/output")] {
+        *bridge.task.lock().unwrap() = json!({
+            "id":"external-task", "nativeEntryId":"original-entry", "status":"completed",
+            "startedAt":1000, "completedAt":1001, "outputFile":path, "outputTruncated":true,
+        });
+        let result = runtime.execute("TaskOutput", json!({"task_id":"external-task"}), f.context()).await.unwrap();
+        let output: Value = serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+        let text = output["task"]["result"].as_str().unwrap();
+        assert!(text.contains("incomplete") && !text.contains("8388608"));
+        assert_eq!(text.contains("output file"), path.is_string());
+        assert_eq!(output["task"]["output_file"], path);
+    }
+    runtime.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn supplied_tool_pool_keeps_order_and_state_without_implicit_tools_or_connections() {
     let fixture = Fixture::new();
@@ -1981,6 +2094,47 @@ async fn glob_preserves_depth_first_order_for_equal_millisecond_timestamps() {
 }
 
 #[tokio::test]
+async fn glob_keeps_the_newest_allowed_files_and_stable_ties_across_batches() {
+    let fixture = Fixture::new();
+    let excluded = fixture.path.join("private");
+    std::fs::create_dir(&excluded).unwrap();
+    std::fs::write(excluded.join("secret.ts"), "hidden").unwrap();
+    let mut expected = Vec::new();
+    for n in 0..801 {
+        let path = fixture.path.join(format!("{n:04}.ts"));
+        let seconds = 1_700_000_000 + n % 5;
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        std::fs::File::create(&path).unwrap().set_modified(time).unwrap();
+        expected.push((seconds, path));
+    }
+    expected.sort_by_key(|(seconds, _)| std::cmp::Reverse(*seconds));
+    let result = search::glob(&json!({"pattern":"**/*.ts"}), &fixture.context(), &[file::real_path(&excluded)]).await;
+    assert_eq!(result["isError"], false);
+    let text = result["content"].as_str().unwrap();
+    let lines: Vec<_> = text.lines().take(250).map(PathBuf::from).collect();
+    assert_eq!(lines, expected.into_iter().take(250).map(|(_, path)| path).collect::<Vec<_>>());
+    assert!(text.contains("first 250 of 801"), "{text}");
+    assert!(!text.contains("secret.ts"));
+}
+
+#[tokio::test]
+async fn grep_failure_respects_the_registered_output_filter_name() {
+    let fixture = Fixture::new();
+    let mut options = fixture.options();
+    options["nativeReadDenyRoots"] = json!([fixture.path.join("private")]);
+    options["hooks"] = json!({"PostToolUse":[{"matcher":"FindText","hooks":[{"__haloSdkNativeCallback":"filter"}]}]});
+    let mut runtime = ToolRuntime::new(options, Arc::new(NoHost), Arc::new(NoHost));
+    runtime.initialize(&CancellationToken::new()).await.unwrap();
+    runtime.replace_supplied_tools(vec![supplied_builtin("FindText", "Grep"), supplied_builtin("Grep", "Grep")]).unwrap();
+    let input = json!({"pattern":"["});
+    let filtered = runtime.execute("FindText", input.clone(), fixture.context()).await.unwrap();
+    let ordinary = runtime.execute("Grep", input, fixture.context()).await.unwrap();
+    assert_eq!(filtered, failure(fixture.context().harness.text(TextId::ToolsGrepWithheld)));
+    assert!(ordinary["content"].as_str().unwrap().contains("rg exit code 2"));
+    runtime.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn grep_respects_literal_denied_paths_and_javascript_numeric_pagination() {
     let fixture = Fixture::new();
     std::fs::create_dir(fixture.path.join("private[1]")).unwrap();
@@ -2004,12 +2158,21 @@ async fn grep_respects_literal_denied_paths_and_javascript_numeric_pagination() 
         r#"{"pattern":"needle","output_mode":"content","offset":1.0,"head_limit":1.0}"#,
     )
     .unwrap();
-    let result = runtime.execute("Grep", input, context).await.unwrap();
+    let result = runtime.execute("Grep", input.clone(), context).await.unwrap();
     assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["__haloSdkNativeOutput"], "grep_page");
+    let nested = runtime.execute_builtin("Grep", input, fixture.context()).await.unwrap();
+    assert_eq!(nested["content"], result["content"]);
+    assert!(nested.get("__haloSdkNativeOutput").is_none());
     let text = result["content"].as_str().unwrap();
     assert!(text.contains("visible.txt:2:needle second"));
     assert!(text.contains("[Showing lines 2-2 of 3 matching lines."));
     assert!(!text.contains("hidden"));
+    let absent = runtime.execute(
+        "Grep", json!({"pattern":"needle hidden"}), fixture.context(),
+    ).await.unwrap();
+    assert_eq!(absent["isError"], false, "{absent}");
+    assert!(absent["content"].as_str().unwrap().starts_with("No matches found"));
     let invalid = runtime
         .execute(
             "Grep",
@@ -2018,6 +2181,7 @@ async fn grep_respects_literal_denied_paths_and_javascript_numeric_pagination() 
         )
         .await
         .unwrap();
+    assert!(invalid.get("__haloSdkNativeOutput").is_none());
     assert!(invalid["content"]
         .as_str()
         .unwrap()

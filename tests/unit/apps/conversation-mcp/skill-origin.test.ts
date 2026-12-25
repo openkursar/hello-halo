@@ -25,7 +25,7 @@ vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
 vi.mock('../../../../src/main/services/agent', async () => ({
   ...(await import('../../../../src/main/services/agent/execution')),
   emitHumanRequest: vi.fn(), isCollaborationEnabled: () => false,
-  acquireV2Session: acquireSession, getToolset: () => undefined,
+  acquireV2Session: acquireSession, attachSdkUsage: vi.fn(), getToolset: () => undefined,
   formatTurnAttachments: () => '', workingDirErrorDetail: () => ({}), engineErrorDetail: () => ({}),
   hasPendingSessionInput: () => false, hasLiveTurn: () => false, markMcpServerSettings: (server: unknown) => server,
   resolveCredentialsForSdk: async () => ({ displayModel: 'fixture', capabilities: {} }),
@@ -53,6 +53,7 @@ vi.mock('../../../../src/main/services/agent/reasoning-effort', () => ({ applyRe
 vi.mock('../../../../src/main/services/agent/permission-handler', () => ({ createCanUseTool: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/message-utils', () => ({ buildMessageContent: (text: string) => text, formatCanvasContext: () => '' }))
 vi.mock('../../../../src/main/services/agent/image-attachments', () => ({ prepareNonVisionImageFallback: () => undefined }))
+vi.mock('../../../../src/main/services/ai-sources', () => ({ getImageSource: () => undefined }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({ analytics: { track: vi.fn(async () => {}) } }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({
   getHaloDir: () => '/tmp/halo-test',
@@ -91,10 +92,9 @@ const authority = vi.hoisted(() => ({ current: null as ReturnType<typeof import(
 vi.mock('../../../../src/main/apps/team', async () => {
   const { createScopedParticipantService } = await import('../runtime/fixtures/participant-service')
   authority.current = createScopedParticipantService()
-  return { getTeamStore: () => null, getTeamService: () => ({ participants: authority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null }) }
+  return { reportingTeamName: () => undefined, getTeamStore: () => null, getTeamService: () => ({ participants: authority.current!.service, getCollaborationScope: () => null, getCollabForConversation: () => null }) }
 })
 vi.mock('../../../../src/main/apps/runtime/team', () => ({
-  reportingTeamName: () => undefined,
   getActiveTeamRuntime: () => ({
     buildPromptContext: () => ({ selfIsDisposable: state.disposable, selfIsLead: false, teamName: 'Fixture team', roster: [] }),
     getDelegatedPolicy: () => state.policy,
@@ -135,7 +135,9 @@ vi.mock('../../../../src/main/apps/runtime/app-chat-live-turn', () => ({
   appChatMessageIdentity: () => 'fixture', isAppChatConversationGenerating: () => false, onAppChatConversationChange: vi.fn(),
 }))
 vi.mock('../../../../src/main/apps/runtime/app-chat-delivery', () => ({
-  reportAdmittedCommunication: vi.fn(), createAppChatDelivery: vi.fn(), isPersonRequest: () => false }))
+  reportAdmittedCommunication: vi.fn(), createAppChatDelivery: vi.fn(), isPersonRequest: () => false,
+  teamStartTrigger: vi.fn(), usageInitiator: vi.fn(),
+}))
 vi.mock('../../../../src/main/apps/runtime/im-session-registry', () => ({ getImSessionRegistry: () => null }))
 vi.mock('../../../../src/main/apps/runtime/im-channels', () => ({ getActiveImChannelManager: () => null }))
 vi.mock('../../../../src/main/apps/runtime/dispatch-inbound', () => ({ getPendingSupplementInputIds: () => [], holdSupplementsAfterStop: vi.fn() }))

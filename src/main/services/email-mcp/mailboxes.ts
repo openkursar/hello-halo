@@ -7,10 +7,10 @@
  * identity to read or send as.
  */
 
-import { sameAddress, type EmailAccount, type EmailAccountSource } from './accounts'
+import { addressKey, sameAddress, type EmailAccount, type EmailAccountSource } from './accounts'
 import { CalDavClient } from './caldav-client'
 import { ImapClient } from './imap-client'
-import { parseMessageId, type MessageRef } from './message-id'
+import { matchesMailbox, parseMessageId, type MessageRef } from './message-id'
 import { SmtpClient } from './smtp-client'
 
 /** A refusal the model can act on; its message is shown as the tool result. */
@@ -60,16 +60,19 @@ export class Mailboxes {
 
   /** The mailbox a message id names, and where the message is in it. */
   async locate(id: string): Promise<{ mailbox: Mailbox; ref: MessageRef }> {
-    const ref = parseMessageId(id)
-    if (!ref) {
-      throw new MailboxChoiceError(`"${id}" is not an email id from email_list or email_search. List or search again to get one.`)
+    const parsed = parseMessageId(id)
+    if (!parsed) {
+      console.warn('[EmailMCP] Cannot locate message: malformed email id')
+      throw new MailboxChoiceError('Invalid email id. List or search again with email_list or email_search.')
     }
     const accounts = await this.source.list()
-    const account = accounts.find(candidate => sameAddress(candidate.address, ref.address))
-    if (!account) {
-      throw new MailboxChoiceError(`The mailbox ${ref.address} of email ${id} is no longer set up.`)
+    const matches = accounts.filter(account => matchesMailbox(parsed, account.address))
+    if (matches.length !== 1) {
+      console.warn(`[EmailMCP] Cannot locate message: ${matches.length} matching mailboxes among ${accounts.length} available`)
+      throw new MailboxChoiceError('The mailbox is no longer set up or the email id does not identify one available mailbox. List or search again.')
     }
-    return { mailbox: this.open(account), ref }
+    const [account] = matches
+    return { mailbox: this.open(account), ref: { address: account.address, folder: parsed.folder, uid: parsed.uid } }
   }
 
   /** Several message ids, grouped by the mailbox and folder each names. */
@@ -77,7 +80,7 @@ export class Mailboxes {
     const groups = new Map<string, { mailbox: Mailbox; folder: string; uids: number[] }>()
     for (const id of ids) {
       const { mailbox, ref } = await this.locate(id)
-      const key = `${mailbox.account.address.toLowerCase()}\u0000${ref.folder}`
+      const key = `${addressKey(mailbox.account.address)}\u0000${ref.folder}`
       const group = groups.get(key) ?? { mailbox, folder: ref.folder, uids: [] }
       group.uids.push(ref.uid)
       groups.set(key, group)
@@ -86,7 +89,7 @@ export class Mailboxes {
   }
 
   private open(account: EmailAccount): Mailbox {
-    const key = account.address.toLowerCase()
+    const key = addressKey(account.address)
     let entry = this.imapClients.get(key)
     if (!entry || entry.revision !== account.revision) {
       if (entry) void entry.client.disconnect()

@@ -3,9 +3,9 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { dirname, join, resolve } from 'node:path'
 import type { SkillInstallationState } from '../../../shared/types/skills'
 import {
-  canonicalSkillPath, classifySkillSource, HALO_SKILL_MARK, moveSkillFiles, parseSkillMetadata, prepareSkillRemoval, readSkillPackage,
-  skillFilePath, skillPackageDigest, skillPackageFromBytes, skillRevision, skillSearchRoots, validateSkillName, writeSkillContent,
-  writeSkillPackage,
+  canonicalSkillPath, classifySkillSource, HALO_SKILL_MARK, moveSkillFiles, parseSkillMetadata, prepareSkillRemoval,
+  readMarkedSkillPackage, skillFilePath, skillPackageDigest, skillPackageFromBytes, skillRevision, skillSearchRoots,
+  validateSkillName, writeMarkedSkillPackage, writeSkillContent,
 } from '../../services/skills'
 import type { SkillPackage } from '../../services/skills'
 import type { SkillSpec } from '../spec'
@@ -27,6 +27,7 @@ const STAGING_FOLDER = '.halo-managed-tool-skills'
  */
 const MARKER = HALO_SKILL_MARK
 const MARKER_MAX_BYTES = 64 * 1024
+const GUIDE_STAMP_MAX_LENGTH = 128
 /** Marks already reported as unreadable, so a broken one is logged once per process. */
 const reportedMarks = new Set<string>()
 
@@ -36,6 +37,8 @@ interface SkillMarker {
   toolId: string
   digest: string
   pending?: string
+  /** Identity of a verified guide left for another installation, not authority to mutate any file. */
+  guideStamp?: string
   /** Fingerprint of the content apart from the paths it names; equal content is not rewritten. */
   contentKey: string
   /** Files the written content names (the writer's launchers). */
@@ -95,12 +98,12 @@ function currentPackage(filePath: string, identity: string) {
   const entry = directoryEntry(filePath)
   if (!entry?.isDirectory() || directoryId(entry) !== identity) return undefined
   try {
-    const pkg = readSkillPackage(filePath)
+    const { pkg, markBytes } = readMarkedSkillPackage(filePath)
     const latest = directoryEntry(filePath)
     if (!latest?.isDirectory() || directoryId(latest) !== identity || latest.ctimeNs !== entry.ctimeNs
       || latest.mtimeNs !== entry.mtimeNs) return undefined
     const digest = skillPackageDigest(pkg)
-    return { revision: pkg.revision, digest, attachments: attachmentsDigest(pkg) }
+    return { revision: pkg.revision, digest, attachments: attachmentsDigest(pkg), markBytes, guide: pkg.files['SKILL.md'] }
   } catch (error) {
     console.warn('[SkillLifecycle] Managed CLI skill could not be verified', { code: (error as NodeJS.ErrnoException).code })
     return undefined
@@ -122,9 +125,8 @@ function unreadableMark(path: string, reason: string): undefined {
   return undefined
 }
 
-function readMarker(filePath: string): SkillMarker | undefined {
+function readMarker(filePath: string, entry = entryOf(markerPath(filePath))): SkillMarker | undefined {
   const path = markerPath(filePath)
-  const entry = entryOf(path)
   if (!entry) return undefined
   if (!entry.isFile() || entry.size > BigInt(MARKER_MAX_BYTES)) return unreadableMark(path, 'not a small regular file')
   try {
@@ -140,8 +142,19 @@ function readMarker(filePath: string): SkillMarker | undefined {
   }
 }
 
-function markerText(marker: SkillMarker): string {
-  return `${JSON.stringify(marker, null, 2)}\n`
+function serializeMarker(marker: SkillMarker, stamp: string): string {
+  return `${JSON.stringify({ ...marker, guideStamp: stamp }, null, 2)}\n`
+}
+
+// The replacement guide has no file identity yet. Tight fits use the staged writer's exact check.
+function markerFits(marker: SkillMarker, available: number): boolean {
+  return Buffer.byteLength(serializeMarker(marker, '')) + GUIDE_STAMP_MAX_LENGTH <= Math.min(available, MARKER_MAX_BYTES)
+}
+
+function markerText(marker: SkillMarker, guide: NonNullable<ReturnType<typeof entryOf>>): string {
+  const text = serializeMarker(marker, guideStamp(guide))
+  if (Buffer.byteLength(text) > MARKER_MAX_BYTES) throw new Error('CLI skill mark exceeds 64 KiB')
+  return text
 }
 
 /** What a mark says, independent of how its file is laid out. */
@@ -155,13 +168,17 @@ function markerKey(marker: SkillMarker): string {
  * of it. The new mark is written in the staging folder first: a temporary
  * file left in the skill folder would make its files differ from the mark.
  */
-function writeMarker(filePath: string, marker: SkillMarker): void {
-  const path = markerPath(filePath)
+function writeMarker(filePath: string, marker: SkillMarker, markBytes: number): void {
   const staging = stagingFolder(filePath)
+  const path = markerPath(filePath)
+  const guide = entryOf(filePath)
+  if (!guide?.isFile()) throw new Error('Cannot mark a missing CLI skill')
+  const text = markerText(marker, guide)
+  if (Buffer.byteLength(text) > markBytes) throw new Error('CLI skill mark exceeds the remaining package limit')
   mkdirSync(staging, { recursive: true })
   const temporary = join(staging, `${randomUUID()}.mark`)
   try {
-    writeFileSync(temporary, markerText(marker), { encoding: 'utf-8', flag: 'wx', mode: 0o644 })
+    writeFileSync(temporary, text, { encoding: 'utf-8', flag: 'wx', mode: 0o644 })
     renameSync(temporary, path)
   } finally {
     rmSync(temporary, { force: true })
@@ -190,6 +207,39 @@ function sharedFolder(filePath: string, toolId: string) {
   const current = currentPackage(filePath, identity)
   if (!current || (current.digest !== marker.digest && current.digest !== marker.pending)) return undefined
   return { marker, current, identity }
+}
+
+// Discovery only. Mutations must always verify the current mark and the complete package.
+const sharedGuides = new Map<string, { marker: string; guide?: string }>()
+const MAX_SHARED_GUIDES = 256
+
+/** Unregistered here, but still a generated guide in another installation's shared folder. */
+export function isSharedToolSkill(filePath: string): boolean {
+  try {
+    const mark = entryOf(markerPath(filePath))
+    if (!mark) return false
+    const stamp = guideStamp(mark)
+    let cached = sharedGuides.get(filePath)
+    if (cached?.marker !== stamp) {
+      const marker = readMarker(filePath, mark)
+      if (!marker) return false
+      const guide = Object.keys(marker.users).length && typeof marker.guideStamp === 'string' && marker.guideStamp.length <= GUIDE_STAMP_MAX_LENGTH
+        ? marker.guideStamp : undefined
+      cached = { marker: stamp, guide }
+      if (!sharedGuides.has(filePath) && sharedGuides.size >= MAX_SHARED_GUIDES) sharedGuides.delete(sharedGuides.keys().next().value!)
+      sharedGuides.set(filePath, cached)
+    }
+    if (!cached.guide) return false
+    const entry = entryOf(filePath)
+    return !!entry?.isFile() && cached.guide === guideStamp(entry)
+  } catch (error) {
+    unreadableMark(markerPath(filePath), (error as NodeJS.ErrnoException).code ?? 'cannot inspect shared guide')
+    return false
+  }
+}
+
+function guideStamp(entry: NonNullable<ReturnType<typeof entryOf>>): string {
+  return `${entry.dev}:${entry.ino}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`
 }
 
 function owns(state: SkillInstallationState, toolId: string): boolean {
@@ -250,7 +300,7 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
         const users = liveUsers(shared.marker.users)
         delete users[installation]
         if (Object.keys(users).length > 0 && !protectedReason(app, state, skillFilePath(null, app.spec.name))) {
-          writeMarker(state.filePath, { ...shared.marker, users })
+          writeMarker(state.filePath, { ...shared.marker, users }, shared.current.markBytes)
           store.delete(app.id)
           managedIds?.delete(app.id)
           console.log('[SkillLifecycle] CLI skill left to the other installations that use it', { toolId, remaining: Object.keys(users).length })
@@ -354,12 +404,26 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
   }
 
   /** Records this installation in the folder's mark, and what it wrote when it wrote; an unchanged mark is left as it is. */
-  function register(filePath: string, marker: SkillMarker | undefined, base: Omit<SkillMarker, 'users'>, dependsOn: string[]): void {
+  function register(filePath: string, marker: SkillMarker | undefined, base: Omit<SkillMarker, 'users'>, dependsOn: string[], markBytes: number): void {
     const users = liveUsers(marker?.users ?? {})
     users[installation] = dependsOn
     const next = { ...base, users }
-    if (marker && markerKey(marker) === markerKey(next)) return
-    writeMarker(filePath, next)
+    if (marker?.guideStamp && markerKey(marker) === markerKey(next)) return
+    writeMarker(filePath, next, markBytes)
+  }
+
+  // Replaying this installation's snapshot could undo another installation's newer guide.
+  function repairGuideMark(app: InstalledApp, state: ManagedState): void {
+    const { toolId } = state.managedTool
+    try {
+      const shared = sharedFolder(state.filePath, toolId)
+      if (!shared || shared.marker.guideStamp || !Object.hasOwn(shared.marker.users, installation)) return
+      const verified = { ...state, managedTool: { ...state.managedTool, directoryId: shared.identity } }
+      if (protectedReason(app, verified, skillFilePath(null, app.spec.name))) return
+      writeMarker(state.filePath, shared.marker, shared.current.markBytes)
+    } catch (error) {
+      console.warn('[SkillLifecycle] Could not repair a shared CLI guide mark; will retry at next sync', { toolId, error })
+    }
   }
 
   function hasPersonalNamesake(name: string, state: ManagedState): boolean {
@@ -388,7 +452,15 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
   function protectedReason(app: InstalledApp, state: ManagedState, expected: string): string | undefined {
     if (app.spaceId !== null || resolve(state.filePath) !== resolve(expected)) return 'skill moved or renamed'
     if (state.owners?.length !== 1) return 'skill is shared with another owner'
-    if (hasPersonalNamesake(app.spec.name, state)) return 'a personal skill has the same name'
+    // A withdrawn record owns only its staged copy. Another installation may now own the visible folder.
+    let visible = state
+    if (state.deleted && state.managedTool.removalId && app.status === 'uninstalled' && directoryEntry(expected)) {
+      const shared = sharedFolder(expected, state.managedTool.toolId)
+      if (shared && Object.keys(shared.marker.users).some(id => id !== installation)) {
+        visible = { ...state, managedTool: { ...state.managedTool, directoryId: shared.identity } }
+      }
+    }
+    if (hasPersonalNamesake(app.spec.name, visible)) return 'a personal skill has the same name'
     if (!state.managedTool.stagingId && !state.managedTool.removalId && state.digest !== state.managedTool.writtenDigest) {
       return 'skill metadata no longer matches the managed baseline'
     }
@@ -433,13 +505,18 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
     if (existing?.digest === writtenDigest && !directoryEntry(staged)) moveSkillFiles(filePath, staged, existing.revision)
     const candidate = currentPackage(staged, directoryId)
     if (candidate?.digest === writtenDigest) {
+      // Withdrawal has succeeded. The journal now owns only the isolated copy.
+      if (!state.deleted || app.status !== 'uninstalled') {
+        commit(app, { ...state, deleted: true }, { status: 'uninstalled', uninstalledAt: Date.now() })
+      }
+      const target = prepareSkillRemoval(staged, candidate.revision)
       try {
-        await trash(prepareSkillRemoval(staged, candidate.revision))
+        await trash(target)
       } catch (error) {
-        if (!directoryEntry(filePath) && currentPackage(staged, directoryId)?.digest === writtenDigest) {
-          moveSkillFiles(staged, filePath, candidate.revision)
-        }
-        throw error
+        console.warn('[SkillLifecycle] Withdrawn CLI skill kept in staging because trash is unavailable', {
+          toolId: state.managedTool.toolId, message: error instanceof Error ? error.message : String(error),
+        })
+        return
       }
     } else if (directoryEntry(staged) || directoryEntry(filePath)) {
       relinquish(app, state, 'removal destination or source changed')
@@ -459,9 +536,7 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
    * folder (checked to be what Halo wrote just before) goes to the trash.
    * Returns the new folder's identity.
    */
-  async function replaceFolder(filePath: string, toolId: string, pkg: Pick<SkillPackage, 'files' | 'assets'>, marker: SkillMarker): Promise<string> {
-    const replacement = stagingPath(filePath, randomUUID())
-    writeSkillPackage(replacement, { ...pkg.files, [MARKER]: markerText(marker) }, pkg.assets)
+  async function replaceFolder(filePath: string, toolId: string, replacement: string): Promise<string> {
     const previous = stagingPath(filePath, randomUUID())
     moveSkillFiles(filePath, previous, skillRevision(filePath))
     try {
@@ -516,7 +591,7 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
     }
     const stagingId = randomUUID()
     const staged = stagingPath(filePath, stagingId)
-    writeSkillPackage(staged, { ...pkg.files, [MARKER]: markerText({ ...mark, users: { [installation]: dependsOn } }) }, pkg.assets)
+    writeMarkedSkillPackage(staged, pkg, guide => markerText({ ...mark, users: { [installation]: dependsOn } }, guide))
     const entry = directoryEntry(staged)
     if (!entry?.isDirectory()) throw new Error('Managed CLI skill staging directory could not be verified')
     const state: ManagedState = {
@@ -601,9 +676,25 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
       return false
     }
     if (state.managedTool.removalId) {
-      await finishRemoval(app, state)
-      if (store.getById(id)) return false
-      return update(id, spec, toolId, installId, filePath, content, pkg, digest, mark)
+      const { removalId, directoryId, writtenDigest } = state.managedTool
+      const staged = stagingPath(filePath, removalId)
+      if (!directoryEntry(filePath) && digest === writtenDigest && currentPackage(staged, directoryId)?.digest === digest) {
+        state = { ...state, managedTool: { ...state.managedTool, stagingId: removalId, removalId: undefined } }
+        commit(app, state, { spec })
+        app = store.getById(id)!
+      } else {
+        await finishRemoval(app, state)
+        const remaining = store.getById(id)
+        if (remaining) {
+          const retired = stateOf(remaining, toolId)
+          if (!retired?.deleted || retired.managedTool.removalId !== removalId || !owns(retired, toolId)
+            || remaining.status !== 'uninstalled' || protectedReason(remaining, retired, filePath)) return false
+          // As with a replaced package, a failed trash operation must not prevent publishing its successor.
+          store.delete(id)
+          managedIds?.delete(id)
+        }
+        return update(id, spec, toolId, installId, filePath, content, pkg, digest, mark)
+      }
     }
     if (state.managedTool.stagingId) {
       if (!finishInstall(app, state)) return false
@@ -641,16 +732,28 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
       if (current.digest === managedTool.pendingDigest) {
         state = { ...state, digest: current.digest, managedTool: { ...managedTool, writtenDigest: current.digest, pendingDigest: undefined } }
       }
-      const writing = { ...state, managedTool: { ...state.managedTool, pendingDigest: digest } }
-      commit(app, writing)
-      state = writing
-      if (current.attachments !== attachmentsDigest(pkg)) {
-        state = { ...state, managedTool: { ...state.managedTool, directoryId: await replaceFolder(filePath, toolId, pkg, { ...mark, users: { ...liveUsers(marker?.users ?? {}), [installation]: mark.dependsOn } }) } }
+      const users = liveUsers(marker?.users ?? {})
+      const finalMark = { ...mark, users: { ...users, [installation]: mark.dependsOn } }
+      const interim = {
+        ...(marker ?? { ...mark, digest: current.digest }), pending: digest,
+        users: { ...users, [installation]: marker?.users[installation] ?? mark.dependsOn },
+      }
+      const finalRoom = current.markBytes + Buffer.byteLength(current.guide) - Buffer.byteLength(content)
+      // The interim mark must fit alongside both the old and the new guide.
+      const inPlace = current.attachments === attachmentsDigest(pkg)
+        && markerFits(interim, Math.min(current.markBytes, finalRoom)) && markerFits(finalMark, finalRoom)
+      const replacement = inPlace ? undefined : stagingPath(filePath, randomUUID())
+      if (replacement) writeMarkedSkillPackage(replacement, pkg, guide => markerText(finalMark, guide))
+      state = { ...state, managedTool: { ...state.managedTool, pendingDigest: digest } }
+      commit(app, state)
+      if (replacement) {
+        const directoryId = await replaceFolder(filePath, toolId, replacement)
+        state = { ...state, managedTool: { ...state.managedTool, directoryId } }
       } else {
-        register(filePath, marker, { ...(marker ? withoutUsers(marker) : { ...mark, digest: current.digest }), pending: digest },
-          marker?.users[installation] ?? mark.dependsOn)
-        writeSkillContent(filePath, content, readSkillPackage(filePath).revision)
-        register(filePath, readMarker(filePath), mark, mark.dependsOn)
+        writeMarker(filePath, interim, current.markBytes)
+        const previous = readMarkedSkillPackage(filePath)
+        writeSkillContent(filePath, content, previous.pkg.revision)
+        register(filePath, readMarker(filePath), mark, mark.dependsOn, finalRoom)
       }
       written = digest
     } else {
@@ -658,7 +761,7 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
       // installation's content takes its own mark, naming the files it depends on now (its runtime may have moved).
       const ownContent = current.digest === digest || !marker
       register(filePath, marker, ownContent ? { ...mark, digest: current.digest } : { ...withoutUsers(marker), digest: current.digest, pending: undefined },
-        mark.dependsOn)
+        mark.dependsOn, current.markBytes)
     }
     if (state.managedTool.pendingDigest !== undefined || state.managedTool.writtenDigest !== written || state.digest !== written) {
       commit(app, { ...state, digest: written, managedTool: { ...state.managedTool, writtenDigest: written, pendingDigest: undefined } }, { spec })
@@ -714,9 +817,8 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
     },
 
     /**
-     * Tools whose shared skill folder names files that are gone (the
-     * installation that wrote it removed the tool or was uninstalled), so this
-     * installation writes its own content there. Reads only the managed folders.
+     * Reconcile older marks without a guide identity and shared guides whose
+     * launchers disappeared. Reads only the managed folders.
      */
     listStaleToolSkills(): string[] {
       // Runs at every start: without tool skills the skill table is not read.
@@ -729,9 +831,14 @@ export function createManagedToolSkillLifecycle(store: AppManagerDeps['store'], 
         if (!app || !toolId || !managed || !owns(managed, toolId) || managed.deleted || managed.customized || pending.has(toolId)) continue
         if (managed.managedTool.stagingId || managed.managedTool.removalId) continue
         const marker = readMarker(managed.filePath)
-        if (marker && marker.dependsOn.some(path => !entryOf(path)) && sharedFolder(managed.filePath, toolId)) stale.add(toolId)
+        if (marker?.toolId !== toolId) continue
+        if (marker.dependsOn.some(path => !entryOf(path))) {
+          if (sharedFolder(managed.filePath, toolId)) stale.add(toolId)
+        } else if (!marker.guideStamp && Object.hasOwn(marker.users, installation)) {
+          repairGuideMark(app, managed)
+        }
       }
-      if (stale.size) console.log('[SkillLifecycle] CLI skills name launchers that are gone; writing this installation\'s', { tools: [...stale] })
+      if (stale.size) console.log('[SkillLifecycle] CLI skills need updated launcher paths', { tools: [...stale] })
       return [...stale]
     },
   }

@@ -118,6 +118,37 @@ impl Execution {
         ));
     }
 
+    fn defer_before_dispatch(&self, prepared: &Prepared) -> Option<Value> {
+        if !self.tools.has_live_input() {
+            return None;
+        }
+        // An authorized host answer is already an outcome; the built-in only renders it.
+        if prepared.definition.as_ref().is_some_and(|tool| {
+            self.tools.is_answered_question(tool, &prepared.call["input"])
+        }) {
+            return None;
+        }
+        Some(self.deferred_result(&prepared.call))
+    }
+    fn deferred_result(&self, call: &Value) -> Value {
+        tracing::warn!(session_id=%self.session_id, tool_use_id=%call["id"], "Tool not dispatched because live input is pending");
+        let mut result = denied(call, self.truncate(self.harness.text(TextId::ToolsMcpStaleNotExecuted)));
+        result["deferredForInput"] = json!(true);
+        self.completed.lock().unwrap().insert(
+            call["id"].as_str().unwrap_or("").into(), result.clone(),
+        );
+        result
+    }
+
+    pub(super) fn is_unhooked_read(&self, call: &Value) -> bool {
+        call["name"].as_str().is_some_and(|name| {
+            !name.is_empty()
+                && self.tools.permission_level(name) == "readonly"
+                && !self.tools.requires_user_interaction(name)
+                && !hooks::has_tool_hooks(&self.options, Some(name))
+        })
+    }
+
     pub async fn concurrency_safe(&self, call: &Value) -> bool {
         if call["name"] == "ToolSearch"
             && self
@@ -161,6 +192,14 @@ impl Execution {
             reject_stage: None,
             decision_source: None,
         };
+        if let Err(error) = check(&self.cancellation) {
+            self.cancel_unstarted(&prepared).await;
+            return Err(error);
+        }
+        if self.tools.has_live_input() {
+            prepared.rejected = Some(self.deferred_result(&prepared.call));
+            return Ok(prepared);
+        }
         let outcome = self.prepare_inner(&mut prepared, unreadable).await;
         if let Err(error) = outcome {
             if self.cancellation.is_cancelled() || error.is_abort() {
@@ -182,7 +221,6 @@ impl Execution {
         Ok(prepared)
     }
     async fn prepare_inner(&self, prepared: &mut Prepared, unreadable: Option<&str>) -> Result<()> {
-        check(&self.cancellation)?;
         let name = prepared.call["name"].as_str().unwrap_or("").to_owned();
         let tool_id = prepared.call["id"].as_str().unwrap_or("").to_owned();
         if let Some(unreadable) = unreadable {
@@ -318,6 +356,10 @@ impl Execution {
             return Ok(());
         }
         if !skip && can_use_tool {
+            if self.tools.has_live_input() {
+                prepared.rejected = Some(self.deferred_result(&prepared.call));
+                return Ok(());
+            }
             let waiting = self.usage_events.as_ref().map(|_| Instant::now());
             let decision = self.bridge.call("permissions.call", json!({"callbackId":self.options["canUseTool"]["__haloSdkNativeCallback"],"name":name,"input":prepared.call["input"],"toolUseId":tool_id,"sessionId":self.session_id}), &self.cancellation).await;
             prepared.wait_ms = waiting.map(|start| start.elapsed().as_millis() as u64);
@@ -418,17 +460,19 @@ impl Execution {
         };
         if let Some(problem) = problem {
             prepared.reject_stage = Some("post_validate");
-            prepared.rejected = Some(denied(
+            let mut result = denied(
                 &prepared.call,
                 prepared
                     .note
                     .as_ref()
                     .map(|note| format!("{note}\n\n{problem}"))
                     .unwrap_or(problem),
-            ));
+            );
+            result["invalidArguments"] = json!(true);
             if deferred {
-                prepared.rejected.as_mut().unwrap()["formatRecovery"] = json!(true);
+                result["formatRecovery"] = json!(true);
             }
+            prepared.rejected = Some(result);
         }
         Ok(())
     }
@@ -468,6 +512,15 @@ impl Execution {
             self.cancel_unstarted(&prepared).await;
             return Err(error);
         }
+        if let Some(result) = &prepared.rejected {
+            if result["deferredForInput"] == true {
+                self.cancel_unstarted(&prepared).await;
+                return Ok(result.clone());
+            }
+        } else if let Some(result) = self.defer_before_dispatch(&prepared) {
+            self.cancel_unstarted(&prepared).await;
+            return Ok(result);
+        }
         let started = Instant::now();
         if let Err(error) = self.progress(&prepared.call, None).await {
             self.record_outcome(&prepared, None, if error.is_abort() { "cancelled" } else { "failed" }, Some(if error.is_abort() { "aborted" } else { "internal" }), None).await;
@@ -477,6 +530,7 @@ impl Execution {
         let result = self.run_inner(&prepared, &mut recorded).await;
         if !recorded {
             match &result {
+                Ok(result) if result["deferredForInput"] == true => self.cancel_unstarted(&prepared).await,
                 Ok(_) if prepared.reject_stage.is_some() => self.record_outcome(&prepared, None, "rejected", None, None).await,
                 Err(error) if self.cancellation.is_cancelled() || error.is_abort() => self.cancel_unstarted(&prepared).await,
                 _ => self.record_outcome(&prepared, None, "failed", Some("internal"), None).await,
@@ -558,6 +612,9 @@ impl Execution {
         check(&self.cancellation)?;
         if let Some(result) = &prepared.rejected {
             return Ok(result.clone());
+        }
+        if let Some(result) = self.defer_before_dispatch(prepared) {
+            return Ok(result);
         }
         let call = &prepared.call;
         let name = call["name"].as_str().unwrap_or("");
@@ -656,10 +713,13 @@ impl Execution {
         if !budgeted(&result) {
             result["content"] = json!(self.truncate(result["content"].as_str().unwrap_or("")));
         }
-        self.completed
-            .lock()
-            .unwrap()
-            .insert(tool_id.into(), result.clone());
+        // Cancellation recovers completed effects from this map. A search page is not
+        // deliverable until its output hooks have had a chance to remove closed paths.
+        let grep_page = result["__haloSdkNativeOutput"] == "grep_page";
+        let filtered_search = grep_page && hooks::has_output_hook(&self.options, name);
+        if !filtered_search {
+            self.completed.lock().unwrap().insert(tool_id.into(), result.clone());
+        }
         let post = hooks::post_tool_with_harness(
             &self.options,
             name,
@@ -673,8 +733,17 @@ impl Execution {
             &self.harness,
         )
         .await;
+        if filtered_search && post.hook_failed {
+            check(&self.cancellation)?;
+            tracing::warn!(session_id=%self.session_id, tool_use_id=tool_id, "Search page withheld after output hook failure");
+            return Ok(denied(call, self.harness.text(TextId::ToolsGrepWithheld).into()));
+        }
         if let Some(output) = post.output {
-            if result["__haloSdkNativeOutput"].as_str() != Some("skill_instructions") {
+            // A filter may remove rows and replace the footer. Never exempt a larger replacement.
+            let reduced_page = grep_page && output.as_str().is_some_and(|text| {
+                utf16_len(text) <= utf16_len(result["content"].as_str().unwrap_or(""))
+            });
+            if !reduced_page && result["__haloSdkNativeOutput"].as_str() != Some("skill_instructions") {
                 result
                     .as_object_mut()
                     .unwrap()
@@ -699,7 +768,10 @@ impl Execution {
         }
         let mut prefix = String::new();
         let mut suffix = String::new();
+        // Bound host context separately so adding it cannot cut a hole in a paged result.
+        let page_context = grep_page && budgeted(&result);
         if let Some(context) = post.context.filter(|context| !context.is_empty()) {
+            let context = if page_context { self.truncate(&context) } else { context };
             suffix = format!("\n\n{context}");
             result["content"] = json!(format!(
                 "{}{suffix}",
@@ -713,7 +785,11 @@ impl Execution {
             .as_ref()
             .filter(|context| !context.is_empty())
         {
-            prefix = format!("{context}\n\n");
+            prefix = if page_context {
+                format!("{}\n\n", self.truncate(context))
+            } else {
+                format!("{context}\n\n")
+            };
             result["content"] = json!(format!(
                 "{prefix}{}",
                 result["content"].as_str().unwrap_or("")
@@ -770,7 +846,7 @@ pub(super) mod tests {
         options["permissionMode"] = options.get("permissionMode").cloned().unwrap_or(json!("bypassPermissions"));
         options["tools"] = json!([]);
         options["customTools"] = json!([
-            {"name":"Safe","description":"safe","inputSchema":{"type":"object","properties":{"value":{"type":"string"}}},"isConcurrencySafe":{"__haloSdkNativeCallback":"safe"}},
+            {"name":"Safe","description":"safe","permissionLevel":"readonly","inputSchema":{"type":"object","properties":{"value":{"type":"string"}}},"isConcurrencySafe":{"__haloSdkNativeCallback":"safe"}},
             {"name":"Exclusive","description":"exclusive","inputSchema":{"type":"object"}}
         ]);
         let (sender, receiver) = mpsc::unbounded_channel();

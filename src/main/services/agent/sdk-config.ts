@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'fs'
 import { resolveClaudeConfigDir, getConfig } from '../../foundation/config.service'
 import {
   ensureOpenAICompatRouter,
+  ROUTER_MAX_REQUEST_BYTES,
   encodeBackendConfig,
   decodeBackendConfig,
   DELEGATED_ROUTING_HEADER
@@ -1123,6 +1124,9 @@ async function assembleSdkOptions(
   // Request identity — host-injected headers, system prefix and metadata
   // (halo engine only).
   if (engineId === 'halo') {
+    if (PROXY_ANTHROPIC || credentials.apiCredentials?.provider !== 'anthropic') {
+      sdkOptions.anthropicMaxRequestBytes = ROUTER_MAX_REQUEST_BYTES
+    }
     try {
       sdkOptions.haloRequestIdentity = {
         deviceId: getDeviceIdentity().deviceId,

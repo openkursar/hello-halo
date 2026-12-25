@@ -674,7 +674,9 @@ async fn send(
     if stream {
         headers["Accept"] = json!("text/event-stream");
     }
-    let (client, mut request, correlates) = http.model_request(&url, &headers, body, usage, cancellation).await?;
+    let (client, mut request, correlates) = http.model_request(
+        &url, &headers, || Ok(super::transport::serialize_model_request(body)), usage, cancellation,
+    ).await?;
     *receipt = usage.map(|usage| {
         usage.start(config["id"].as_str().unwrap_or("openai-compat"), body, UsageSchema::OpenAi, correlates.then_some(&mut request), cancellation)
     });
@@ -714,6 +716,9 @@ async fn send(
             !started,
         )
     };
+    if !started && super::context_rejection(status, &text) {
+        error.details.as_mut().unwrap()["contextExceeded"] = json!(true);
+    }
     let message = error.message.clone();
     error.details.as_mut().unwrap()["retryDelayMs"] = json!(delay);
     error.details.as_mut().unwrap()["retryReason"] = json!(reason.unwrap_or(message));

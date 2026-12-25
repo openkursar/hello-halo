@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { deflateSync } from 'node:zlib'
 import { join } from 'node:path'
 import { test, expect, acceptance, sendAcceptanceMessage, waitForAcceptanceIdle, readAcceptanceConversation } from '../fixtures/acceptance-app'
-import { createModelGate, modelTool, type ModelRequest } from '../fixtures/acceptance-model'
+import { createModelGate, modelTool, startAcceptanceModel, type ModelRequest } from '../fixtures/acceptance-model'
 import type { HaloAPI } from '../../../src/preload'
 import { navigateToChat } from '../fixtures/helpers'
 
@@ -206,79 +206,138 @@ function imageBudgetPng(seed: number): Buffer {
   header[8] = 8
   header[9] = 2
   const pixels = Buffer.alloc((width * 3 + 1) * height)
-  for (let offset = 0; offset < pixels.length; offset += 32) {
-    const block = createHash('sha256').update(`image-budget-${seed}-${offset}`).digest()
-    block.copy(pixels, offset, 0, Math.min(block.length, pixels.length - offset))
-  }
+  createHash('shake256', { outputLength: pixels.length }).update(`image-budget-${seed}`).digest().copy(pixels)
   for (let row = 0; row < height; row++) pixels[row * (width * 3 + 1)] = 0
   return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))])
 }
 
-function storedImageData(value: unknown): string[] {
-  if (!value || typeof value !== 'object') return []
-  const part = value as Record<string, any>
-  if (part.type === 'image' && part.source?.type === 'base64') return [part.source.data]
-  if (part.type === 'image_url' && typeof part.image_url?.url === 'string') return [part.image_url.url.split(';base64,')[1]].filter(Boolean)
-  return Object.values(part).flatMap(storedImageData)
+function imageDigest(data: string) {
+  return createHash('sha256').update(data).digest('hex')
 }
 
-test('large multi-turn Read image history reaches the router without blocking the conversation', acceptance('chat.attachments.image-history-budget'), async ({ acceptanceApp, model, window }, info) => {
-  const images = Array.from({ length: 12 }, (_, index) => {
+function imageParts(value: unknown): Array<Record<string, any>> {
+  if (!value || typeof value !== 'object') return []
+  const part = value as Record<string, any>
+  if (part.type === 'image' && part.source?.type === 'base64') return [part]
+  if (part.type === 'image_url' && typeof part.image_url?.url === 'string') return [part]
+  return Object.values(part).flatMap(imageParts)
+}
+
+const imageHistoryTest = test.extend({
+  model: async ({}, use) => {
+    const endpoint = await startAcceptanceModel(52)
+    try { await use(endpoint) } finally { await endpoint.close() }
+  },
+})
+
+imageHistoryTest('large multi-turn Read image history reaches the router without blocking the conversation', acceptance('chat.attachments.image-history-budget'), async ({ acceptanceApp, model, window }, info) => {
+  info.setTimeout(180000)
+  const limit = 50 * 1024 * 1024
+  const batchSize = 6
+  const batches = 5
+  const images = Array.from({ length: batches * batchSize }, (_, index) => {
     const file = join(acceptanceApp.profile, '.halo/temp/artifacts', `budget-${index}.png`)
     const png = imageBudgetPng(index)
     expect(png.length).toBeLessThan(5 * 1024 * 1024)
-    expect(png.toString('base64').length).toBeGreaterThan(1.8 * 1024 * 1024)
     writeFileSync(file, png)
-    return { file, data: png.toString('base64') }
+    const data = png.toString('base64')
+    return { file, digest: imageDigest(data), bytes: data.length, id: `budget-read-${index}` }
   })
   const decoded = await acceptanceApp.app.evaluate(({ nativeImage }, files) => files.map(file => {
     const image = nativeImage.createFromPath(file)
     return { empty: image.isEmpty(), ...image.getSize() }
   }), images.map(image => image.file))
   expect(decoded).toEqual(images.map(() => ({ empty: false, width: 768, height: 640 })))
-  const total = images.reduce((sum, image) => sum + image.data.length, 0)
-  expect(total).toBeGreaterThan(20 * 1024 * 1024)
-  expect(images.every(image => image.data.length < 3.5 * 1024 * 1024)).toBe(true)
-  const observations: Array<{ batch: number; images: string[]; placeholders: number }> = []
-  model.respond(request => {
-    if (request.lastUserText.includes('Continue after the large image history.')) return { text: 'The same conversation is still usable.' }
-    const batch = request.text.includes('Read image batch two.') ? 1 : 0
-    const lastId = `budget-read-${batch * 6 + 5}`
-    if (request.toolResults.some(result => result.id === lastId)) {
-      const received = storedImageData(request.messages)
-      observations.push({ batch, images: received, placeholders: request.text.split('[Screenshot removed — exceeded image budget for API request]').length - 1 })
-      return { text: `Image batch ${batch + 1} completed.` }
-    }
-    return { tools: images.slice(batch * 6, batch * 6 + 6).map((image, offset) => modelTool(request, 'Read', { file_path: image.file }, `budget-read-${batch * 6 + offset}`)) }
+  const total = images.reduce((sum, image) => sum + image.bytes, 0)
+  expect(total).toBeGreaterThan(limit)
+  const followUp = 'Continue after the large image history.'
+  const checkpoint = `The review checkpoint is ${randomUUID()}.`
+  const resume = 'Resume the review after restart.'
+  const answer = 'The review resumed.'
+  const completed = (batch: number) => `Image batch ${batch} completed.`
+  const requestSizes = new Map<number, number>()
+  model.respond((request, bytes) => {
+    requestSizes.set(request.sequence, bytes)
+    if (request.lastUserText.includes(resume)) return { text: answer }
+    if (request.lastUserText.includes(followUp)) return { text: checkpoint }
+    const batch = Number([...request.text.matchAll(/Read image batch (\d+)\./g)].at(-1)?.[1])
+    if (!batch || !request.tools.includes('Read')) return { text: 'Auxiliary reply.' }
+    const current = images.slice((batch - 1) * batchSize, batch * batchSize)
+    if (request.toolResults.some(result => result.id === current.at(-1)?.id)) return { text: completed(batch) }
+    return { tools: current.map(image => modelTool(request, 'Read', { file_path: image.file }, image.id)) }
   })
-  await navigateToChat(window)
-  const first = await sendAcceptanceMessage(window, 'Read image batch one.')
-  await expect(window.locator('.message-assistant').last()).toContainText('Image batch 1 completed.', { timeout: 30000 })
-  await waitForAcceptanceIdle(window, first.conversationId)
-  const second = await sendAcceptanceMessage(window, 'Read image batch two.')
-  expect(second.conversationId).toBe(first.conversationId)
-  await expect(window.locator('.message-assistant').last()).toContainText('Image batch 2 completed.', { timeout: 30000 })
-  await waitForAcceptanceIdle(window, first.conversationId)
-  expect(observations).toHaveLength(2)
-  for (const observation of observations) {
-    expect(observation.images).toEqual([images[observation.batch * 6 + 5].data])
-    expect(observation.images.reduce((sum, data) => sum + data.length, 0)).toBeLessThanOrEqual(3.5 * 1024 * 1024)
-    expect(observation.placeholders).toBe((observation.batch + 1) * 6 - 1)
+
+  const observations: Array<{ bytes: number; digests: string[]; omitted: number }> = []
+  function checkRequest(request: ModelRequest, count?: number) {
+    const bytes = requestSizes.get(request.sequence)!
+    const parts = imageParts(request.messages)
+    const digests = parts.map(part => imageDigest(part.source?.data ?? part.image_url.url.split(';base64,')[1]))
+    const omitted = request.text.split('[Image omitted to fit the request size limit.]').length - 1
+    observations.push({ bytes, digests, omitted })
+    expect(bytes).toBeLessThanOrEqual(limit)
+    if (count !== undefined) {
+      expect(omitted + digests.length).toBe(count)
+      expect(digests).toEqual(images.slice(omitted, count).map(image => image.digest))
+      if (count < images.length) expect(omitted).toBe(0)
+      else {
+        expect(omitted).toBeGreaterThan(0)
+        expect(digests.length).toBeGreaterThanOrEqual(batchSize)
+        expect(bytes + images[omitted - 1].bytes).toBeGreaterThan(limit)
+      }
+    }
+    // Replayed PNGs alone would exceed the evidence export limit. Keep their identities after verification.
+    parts.forEach((part, index) => {
+      if (part.source) part.source.data = `sha256:${digests[index]}`
+      else part.image_url.url = `sha256:${digests[index]}`
+    })
   }
-  const next = await sendAcceptanceMessage(window, 'Continue after the large image history.')
-  expect(next.conversationId).toBe(first.conversationId)
-  await expect(window.locator('.message-assistant').last()).toContainText('The same conversation is still usable.')
+
+  await navigateToChat(window)
+  let first: Awaited<ReturnType<typeof sendAcceptanceMessage>> | undefined
+  for (let batch = 1; batch <= batches; batch++) {
+    const start = model.exchanges.length
+    const turn = await sendAcceptanceMessage(window, `Read image batch ${batch}.`, { expectedTarget: first })
+    first ??= turn
+    await expect(window.locator('.message-assistant').last()).toContainText(completed(batch), { timeout: 30000 })
+    await waitForAcceptanceIdle(window, first.conversationId)
+    const requests = model.exchanges.slice(start).filter(exchange => exchange.request.tools.includes('Read'))
+    expect(requests.length).toBe(2)
+    checkRequest(requests[0].request, (batch - 1) * batchSize)
+    checkRequest(requests[1].request, batch * batchSize)
+  }
+  if (!first) throw new Error('No image batch was submitted')
+  const next = await sendAcceptanceMessage(window, followUp, { expectedTarget: first })
+  await expect(window.locator('.message-assistant').last()).toContainText(checkpoint, { timeout: 30000 })
   await waitForAcceptanceIdle(window, next.conversationId)
-  const history = await readAcceptanceConversation(window, next.spaceId, next.conversationId)
-  expect(history.messages.filter(message => message.role === 'user')).toHaveLength(3)
-  const files = (directory: string): string[] => readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(join(directory, entry.name)) : [join(directory, entry.name)])
-  const histories = files(acceptanceApp.profile).filter(file => file.endsWith('.jsonl') && !file.includes('/artifacts/'))
-  const retained = new Set(histories.flatMap(file => {
-    const contents = readFileSync(file, 'utf8')
-    return images.filter(image => contents.includes(image.data)).map(image => image.file)
-  }))
-  expect(retained.size, 'Actual persisted execution history must retain every original tool image').toBe(images.length)
-  await info.attach('image-history-budget', { body: JSON.stringify({ originalBase64Bytes: total, retainedOriginalImages: retained.size, requests: model.exchanges.length, observations: observations.map(observation => ({ batch: observation.batch, retainedImages: observation.images.length, base64Bytes: observation.images.reduce((sum, data) => sum + data.length, 0), placeholders: observation.placeholders })) }), contentType: 'application/json' })
+  const continued = model.exchanges.find(exchange => exchange.reply?.text === checkpoint)!.request
+  expect(continued.text.includes(completed(batches))).toBe(true)
+  checkRequest(continued, images.length)
+  const saved = await readAcceptanceConversation(window, first.spaceId, first.conversationId)
+  const sessionId = (saved as { sessionId?: string }).sessionId
+  expect(sessionId).toBeTruthy()
+  const reopened = await acceptanceApp.restart()
+  await navigateToChat(reopened)
+  await reopened.getByText(saved.title, { exact: true }).first().click()
+  await expect(reopened.locator('.message-assistant').last()).toContainText(checkpoint)
+  const resumed = await sendAcceptanceMessage(reopened, resume, { expectedTarget: first })
+  await expect(reopened.locator('.message-assistant').last()).toContainText(answer, { timeout: 30000 })
+  await waitForAcceptanceIdle(reopened, resumed.conversationId)
+  const afterRestart = model.exchanges.find(exchange => exchange.reply?.text === answer)!.request
+  expect(afterRestart.text.includes(checkpoint)).toBe(true)
+  checkRequest(afterRestart)
+  const history = await readAcceptanceConversation(reopened, first.spaceId, first.conversationId)
+  expect(history.messages.filter(message => message.role === 'user')).toHaveLength(batches + 2)
+
+  const projects = join(acceptanceApp.profile, 'sdk-state', 'projects')
+  const journals = readdirSync(projects, { recursive: true, encoding: 'utf8' }).filter(path => path.endsWith(`${sessionId}.jsonl`))
+  expect(journals).toHaveLength(1)
+  const journal = readFileSync(join(projects, journals[0]), 'utf8')
+  for (const image of images) {
+    const data = readFileSync(image.file, 'base64')
+    expect(imageDigest(data)).toBe(image.digest)
+    expect(journal.includes(data), `Missing original image for ${image.id}`).toBe(true)
+  }
+  await info.attach('image-history-budget', { body: JSON.stringify({ originalBase64Bytes: total, retainedOriginalImages: images.length, observations }), contentType: 'application/json' })
 })
 
 test('stopping a streaming answer cancels its request and permits another turn', acceptance('chat.execution.stop-resume'), async ({ model, window }) => {

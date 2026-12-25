@@ -295,7 +295,7 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
       for (const message of messages) {
         noteInput(message.request, 'merged')
         const observation = sink.observeLiveTurn({
-          onReply: message.request.onReply, onResult: message.request.onResult,
+          onReply: message.request.onReply, onResult: message.request.onResult, replyOnEmpty: message.request.replyOnEmpty,
           onProgress: message.request.onProgress, onWorkProgress: message.request.onWorkProgress,
         })
         observations.push(observation)
@@ -365,10 +365,11 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
         onProgress: event => notify(item => item.onProgress?.(event)),
         onWorkProgress: requests.find(item => item.onWorkProgress)?.onWorkProgress,
         onResult: (content, ending) => notify(item => item.onResult?.(content, ending)),
+        replyOnEmpty: requests.some(item => item.replyOnEmpty),
         // Every merged item shares this conversation's chat: push the one reply once.
         onReply: (content, ending, deliveryKey) => {
           for (const target of requests) {
-            if (!target.onReply) continue
+            if (!target.onReply || (!content && !ending && !target.replyOnEmpty)) continue
             try {
               const accepted = deliveryKey === undefined
                 ? target.onReply(content, ending)
