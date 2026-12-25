@@ -15,6 +15,7 @@
  * between were not delivered) is raised locally as a resync of that space.
  */
 
+import { v4 as uuidv4 } from 'uuid'
 import { api } from '../api'
 
 const RELEASE_GRACE_MS = 5_000
@@ -22,7 +23,7 @@ const RELEASE_GRACE_MS = 5_000
 const RENEW_INTERVAL_MS = 60_000
 
 /** Identifies this renderer instance (or remote tab) to the main process. */
-const clientId = globalThis.crypto.randomUUID()
+const clientId = uuidv4()
 
 const holdCounts = new Map<string, number>()
 const pendingReleases = new Map<string, ReturnType<typeof setTimeout>>()
