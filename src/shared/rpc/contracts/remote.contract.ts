@@ -5,7 +5,17 @@
  */
 import { rawRpcMethod } from '../define'
 
+export interface RemoteConnection {
+  id: string
+  connectedAt: number
+  account?: string
+  source: 'relay' | 'local' | 'direct'
+  address?: string
+  device: string
+}
+
 export const remoteRpc = {
+  getRemoteConnections: rawRpcMethod('remote:connections'),
   enableRemoteAccess: rawRpcMethod('remote:enable'),
   disableRemoteAccess: rawRpcMethod('remote:disable'),
   enableTunnel: rawRpcMethod('remote:tunnel:enable'),

@@ -112,7 +112,7 @@ export interface RemoteDesktop {
   login(): Promise<void>
 }
 
-async function freePort() {
+export async function freePort() {
   const server = createServer()
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
   const port = (server.address() as { port: number }).port

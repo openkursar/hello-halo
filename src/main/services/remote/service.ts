@@ -1,3 +1,5 @@
+import { cloudflare, configuredProvider, halo, persistNamedTunnel, relayState, browserEntryUrl, type TunnelFallbackReason, type TunnelProvider } from './providers'
+export type { TunnelFallbackReason } from './providers'
 /**
  * Remote Access Service - Coordinates HTTP server and tunnel
  * Provides a unified interface for remote access functionality
@@ -11,24 +13,11 @@ import {
   isServerRunning,
   getServerInfo
 } from '../../http/server'
-import {
-  startTunnel,
-  startNamedTunnel,
-  stopTunnel,
-  getTunnelStatus,
-  onTunnelStatusChange,
-  TunnelDisabledByPolicyError,
-  NamedTunnelAuthError,
-  type TunnelMode,
-} from './tunnel'
-import {
-  issueNamedTunnel,
-  revokeNamedTunnel,
-  TunnelIssueError,
-  type NamedTunnelGrant,
-} from './issuer-client'
+import { TunnelDisabledByPolicyError, type TunnelMode } from './tunnel'
+import { revokeNamedTunnel } from './issuer-client'
 import { getDeviceIdentity } from '../../foundation/device-identity'
 import { getLocalIp } from '../../foundation/host-identity'
+import { randomBytes } from 'node:crypto'
 import { getConfig, saveConfig } from '../../foundation/config.service'
 import {
   setCustomAccessToken,
@@ -38,6 +27,68 @@ import {
   logAuthEvent,
 } from '../../http/auth/index'
 import { isTunnelSafe } from '../security-policy'
+import {
+  readTunnelConfig,
+  revokeRelayBrowsers,
+  getRelayPairingState,
+  type RelayPairingState
+} from './relay-client'
+
+export type { RelayPairingState } from './relay-client'
+
+let active: { provider: TunnelProvider; controller: AbortController } | undefined
+let stopping: Promise<void> | undefined
+// In-flight enableTunnel() promise. A duplicate start is rejected while this
+// is set, so a second call can never abort the first call's controller and
+// replace the owner mid-start (which used to leave a spawned connector with
+// no provider left to stop it). External stops wait for it to settle first.
+let starting: Promise<string> | undefined
+
+/**
+ * Only the selected provider is ever stopped or subscribed. Stopping the
+ * other implementation would tear down state it never owned; a switch must
+ * wait for the old instance to exit instead of stopping both at once.
+ */
+function stopActive(): Promise<void> {
+  if (stopping) return stopping
+  const current = active
+  current?.controller.abort()
+  assignActive(undefined)
+  stopping = (current ? current.provider.stop() : Promise.resolve()).finally(() => { stopping = undefined })
+  return stopping
+}
+
+async function stopProviders(): Promise<void> {
+  // Let an in-flight start settle before taking the provider away from it:
+  // the start may still spawn its connector, and aborting without waiting
+  // would orphan it. Waiting also keeps the original start stoppable,
+  // because only that start releases or keeps `active`.
+  while (starting) await starting.catch(() => {})
+  return stopActive()
+}
+
+// A relay owns the tunnel even when stopped. Never offer a destructive
+// hostname reset on an unreadable config (getConfig falls back to defaults).
+function usesRelay(): boolean {
+  if (active?.provider === halo && !['stopped', 'error'].includes(halo.snapshot().status)) return true
+  try {
+    return configuredProvider() === halo
+  } catch {
+    return true
+  }
+}
+
+type StatusCallback = (status: RemoteAccessStatus) => void
+let statusCallback: StatusCallback | null = null
+let unsubscribe: (() => void) | undefined
+
+/** Track the active provider and keep the status subscription on it alone. */
+function assignActive(entry: { provider: TunnelProvider; controller: AbortController } | undefined): void {
+  active = entry
+  if (!statusCallback) return
+  unsubscribe?.()
+  unsubscribe = entry ? entry.provider.subscribe(() => statusCallback?.(getRemoteAccessStatus())) : undefined
+}
 
 /**
  * Persist the access token to config so it survives restarts. The token
@@ -45,15 +96,25 @@ import { isTunnelSafe } from '../security-policy'
  * source default is in effect, SM4-CBC + HMAC-SM3 wrapped when
  * `credentialAtRestSafe` is on.
  */
-function persistRemotePassword(token: string): void {
-  const config = getConfig()
-  saveConfig({
-    ...config,
-    remoteAccess: {
-      ...config.remoteAccess,
-      password: encodeForStorage(token)
+function persistRemotePassword(token: string, config: ReturnType<typeof readTunnelConfig>): void {
+  try {
+    const password = encodeForStorage(token)
+    const grantEpoch = config.relay?.deviceToken ? randomBytes(32).toString('hex') : null
+    saveConfig({
+      ...config,
+      ...(grantEpoch ? { relay: { ...config.relay, grantEpoch } } : {}),
+      remoteAccess: { ...config.remoteAccess, password }
+    })
+    // Compare the exact stored envelope, not a second randomized encryption.
+    const saved = readTunnelConfig()
+    if (saved.remoteAccess.password !== password || (grantEpoch && saved.relay?.grantEpoch !== grantEpoch)) {
+      throw Error('Failed to set password')
     }
-  })
+  } catch (error) {
+    // Never reconnect with the previous epoch after a failed password write.
+    if (active?.provider === halo) active.controller.abort()
+    throw error
+  }
 }
 
 export interface RemoteAccessStatus {
@@ -79,19 +140,13 @@ export interface RemoteAccessStatus {
     fallbackReason: TunnelFallbackReason | null
   }
   clients: number
+  /** Non-null only while a pairing code is on display. */
+  relayPairing: RelayPairingState | null
+  relay: {
+    connected: boolean
+    name: string | null
+  }
 }
-
-export type TunnelFallbackReason =
-  | 'issuer_unreachable'
-  | 'issuer_rate_limited'
-  | 'issuer_rejected'
-
-// In-memory only: meaningful just while a quick fallback tunnel is running.
-let tunnelFallbackReason: TunnelFallbackReason | null = null
-
-// Callback for status updates
-type StatusCallback = (status: RemoteAccessStatus) => void
-let statusCallback: StatusCallback | null = null
 
 /**
  * Enable remote access (start HTTP server)
@@ -154,6 +209,8 @@ export async function enableRemoteAccess(
     }
   })
 
+  // Enabling LAN access must not start an outbound tunnel.
+
   // Push status so the renderer reflects the running server even when the
   // service starts outside a user-initiated IPC call (e.g. idle auto-restore).
   if (statusCallback) {
@@ -170,7 +227,7 @@ export async function enableRemoteAccess(
  * auto-restore on next start. For app shutdown use shutdownRemoteAccess().
  */
 export async function disableRemoteAccess(): Promise<void> {
-  await stopTunnel()
+  await stopProviders()
   stopHttpServer()
 
   // Update config — tunnelEnabled is cleared too: a user-initiated full
@@ -194,20 +251,8 @@ export async function disableRemoteAccess(): Promise<void> {
  * auto-restore the service for paired devices.
  */
 export async function shutdownRemoteAccess(): Promise<void> {
-  await stopTunnel()
+  await stopProviders()
   stopHttpServer()
-}
-
-/** Persist (or clear) the named-tunnel grant inside remoteAccess. */
-function persistNamedTunnel(grant: NamedTunnelGrant | null): void {
-  const config = getConfig()
-  const remoteAccess = { ...config.remoteAccess }
-  if (grant) {
-    remoteAccess.namedTunnel = grant
-  } else {
-    delete remoteAccess.namedTunnel
-  }
-  saveConfig({ ...config, remoteAccess })
 }
 
 /** Persist the user's tunnel on/off intent so it survives restarts. */
@@ -221,6 +266,9 @@ function persistTunnelEnabled(enabled: boolean): void {
 
 /**
  * Start tunnel for external access.
+ *
+ * Product policy takes precedence over the profile's relay URL.
+ * Halo returns an empty string on acceptance; the following applies to Cloudflare.
  *
  * Named-tunnel first: uses the persisted grant (offline), requesting one
  * from the issuer only when absent. When the edge rejects the credentials
@@ -245,60 +293,65 @@ export async function enableTunnel(): Promise<string> {
     throw new Error('HTTP server is not running. Enable remote access first.')
   }
 
-  let url: string
-  tunnelFallbackReason = null
+  if (stopping) throw Error('Tunnel is stopping')
+  // Reject a duplicate start before it can abort the first call's
+  // controller and replace the owner mid-start.
+  if (starting) throw Error('Tunnel is starting')
+  const provider = configuredProvider()
+  if (active && active.provider !== provider) throw Error('Stop the current tunnel before switching providers')
+  const controller = new AbortController()
+  if (active?.provider === halo && halo.snapshot().status !== 'error' && halo.snapshot().status !== 'stopped') return ''
+  active?.controller.abort()
+  assignActive({ provider, controller })
+  const run = async (): Promise<string> => {
+    try {
+      // Commit synchronous acceptance before a pairing task can write credentials.
+      const accepted = provider.start({ localPort: serverInfo.port, signal: controller.signal })
+      const url = typeof accepted === 'string' ? accepted : await accepted
+      controller.signal.throwIfAborted()
+      try {
+        persistTunnelEnabled(true)
+      } catch (error) {
+        await stopActive()
+        throw error
+      }
+      statusCallback?.(getRemoteAccessStatus())
+      return url
+    } catch (error) {
+      if (active?.controller === controller) assignActive(undefined)
+      throw error
+    }
+  }
+  const startPromise = run()
+  starting = startPromise
   try {
-    let grant = getConfig().remoteAccess.namedTunnel
-    if (!grant) {
-      grant = await issueNamedTunnel(getDeviceIdentity())
-      persistNamedTunnel(grant)
-    }
-    try {
-      url = await startNamedTunnel(serverInfo.port, grant)
-    } catch (err) {
-      if (!(err instanceof NamedTunnelAuthError)) throw err
-      console.warn('[Remote] Named tunnel credentials rejected, re-issuing:', err.message)
-      grant = await issueNamedTunnel(getDeviceIdentity())
-      persistNamedTunnel(grant)
-      url = await startNamedTunnel(serverInfo.port, grant)
-    }
-  } catch (err) {
-    if (!(err instanceof TunnelIssueError)) throw err
-    tunnelFallbackReason =
-      err.code === 'ISSUER_RATE_LIMITED'
-        ? 'issuer_rate_limited'
-        : err.code === 'ISSUER_REJECTED'
-          ? 'issuer_rejected'
-          : 'issuer_unreachable'
-    console.warn(
-      `[Remote] Falling back to quick tunnel (${tunnelFallbackReason}):`,
-      err.message,
-    )
-    try {
-      url = await startTunnel(serverInfo.port)
-    } catch (quickErr) {
-      tunnelFallbackReason = null
-      throw quickErr
-    }
+    return await startPromise
+  } finally {
+    if (starting === startPromise) starting = undefined
   }
+}
 
-  persistTunnelEnabled(true)
-  // Push so the settings page reflects mode + fallback reason immediately.
-  if (statusCallback) {
-    statusCallback(getRemoteAccessStatus())
+/** Snapshot of the provider that would start next, for idle display. */
+function idleProvider(): TunnelProvider {
+  try {
+    return configuredProvider()
+  } catch {
+    return cloudflare
   }
-  return url
 }
 
 /**
- * Stop tunnel. Always allowed — even when `tunnelSafe` is on we want
- * the service to clean up any tunnel state that might have been
- * persisted before the policy flag was flipped on.
+ * Even under `tunnelSafe`, allow cleanup of tunnels enabled before the policy changed.
  */
 export async function disableTunnel(): Promise<void> {
-  await stopTunnel()
-  tunnelFallbackReason = null
-  persistTunnelEnabled(false)
+  await stopProviders()
+  try {
+    persistTunnelEnabled(false)
+  } finally {
+    // We unsubscribed before stopping. Report the actual tunnel state
+    // even if saving the preference for the next launch failed.
+    statusCallback?.(getRemoteAccessStatus())
+  }
 }
 
 /**
@@ -319,9 +372,13 @@ export async function resetTunnelAddress(): Promise<string | null> {
     throw new TunnelDisabledByPolicyError()
   }
 
-  const wasOn = getTunnelStatus().status === 'running' || getTunnelStatus().status === 'starting'
+  if (usesRelay()) {
+    throw new Error('Cannot change the public address in relay mode')
+  }
 
-  await stopTunnel()
+  const wasOn = ['running', 'starting'].includes(cloudflare.snapshot().status)
+
+  await stopProviders()
   await revokeNamedTunnel(getDeviceIdentity())
   persistNamedTunnel(null)
   console.log('[Remote] Tunnel address reset, old hostname released')
@@ -341,7 +398,7 @@ export async function resetTunnelAddress(): Promise<string | null> {
  */
 export function getRemoteAccessStatus(): RemoteAccessStatus {
   const serverInfo = getServerInfo()
-  const tunnelStatus = getTunnelStatus()
+  const provider = active?.provider ?? idleProvider()
   const localIp = getLocalIp()
 
   return {
@@ -353,51 +410,57 @@ export function getRemoteAccessStatus(): RemoteAccessStatus {
       localUrl: serverInfo.running ? `http://localhost:${serverInfo.port}` : null,
       lanUrl: serverInfo.running && localIp ? `http://${localIp}:${serverInfo.port}` : null
     },
-    tunnel: {
-      status: tunnelStatus.status,
-      url: tunnelStatus.url,
-      error: tunnelStatus.error,
-      mode: tunnelStatus.mode,
-      fallbackReason: tunnelStatus.mode === 'quick' ? tunnelFallbackReason : null
-    },
-    clients: serverInfo.clients
+    // The client stays active through pairing and reconnect backoff. Only
+    // an authenticated socket is 'running'; 'starting' is still stoppable.
+    tunnel: provider.snapshot(),
+    clients: serverInfo.clients,
+    relayPairing: getRelayPairingState(),
+    relay: { ...relayState }
   }
 }
 
 /**
- * Set status callback for real-time updates
+ * Set status callback for real-time updates. Events come from the single
+ * active provider; a provider switch re-subscribes through assignActive.
  */
 export function onRemoteAccessStatusChange(callback: StatusCallback): void {
   statusCallback = callback
 
-  // Also listen to tunnel status changes
-  onTunnelStatusChange(() => {
-    if (statusCallback) {
-      statusCallback(getRemoteAccessStatus())
-    }
-  })
+  unsubscribe?.()
+  const notify = () => statusCallback?.(getRemoteAccessStatus())
+  unsubscribe = (active?.provider ?? idleProvider()).subscribe(notify)
 }
 
 /**
  * Generate QR code data for easy mobile access.
  *
- * Only the public tunnel URL is encoded — a LAN URL in a QR code fails
- * silently whenever the phone is not on the same Wi-Fi, which reads as a
- * bug. No tunnel, no QR.
+ * Cloudflare: only the public tunnel URL is encoded — a LAN URL in a QR
+ * code fails silently whenever the phone is not on the same Wi-Fi. No
+ * tunnel, no QR.
+ *
+ * Relay: the QR encodes the browser entry, not the dial endpoint. The
+ * entry exists from the moment the client is accepted, so a phone can
+ * scan during the pairing stage instead of typing the address. It never
+ * carries the access password, device credentials or a long-term grant;
+ * pairing and login still gate access.
  */
 export async function generateQRCode(includeToken: boolean = false): Promise<string | null> {
   const status = getRemoteAccessStatus()
 
-  if (!status.enabled || status.tunnel.status !== 'running' || !status.tunnel.url) {
-    return null
-  }
+  if (!status.enabled) return null
 
-  let url = status.tunnel.url
-
-  // Optionally include token in URL for auto-login
-  if (includeToken && status.server.token) {
-    url = `${url}?token=${status.server.token}`
+  let url: string | null = null
+  if (status.tunnel.mode === 'relay') {
+    if (status.tunnel.status !== 'running' && status.tunnel.status !== 'starting') return null
+    url = browserEntryUrl()
+  } else if (status.tunnel.status === 'running' && status.tunnel.url) {
+    url = status.tunnel.url
+    // Optionally include token in URL for auto-login
+    if (includeToken && status.server.token) {
+      url = `${url}?token=${status.server.token}`
+    }
   }
+  if (!url) return null
 
   try {
     const QRCode = await import('qrcode')
@@ -425,11 +488,13 @@ export function setCustomPassword(password: string): { success: boolean; error?:
     return { success: false, error: 'Remote access is not enabled' }
   }
 
+  const config = readTunnelConfig()
   const result = setCustomAccessToken(password)
   if (result.ok) {
+    revokeRelayBrowsers()
     disconnectRemoteControlClients()
     // Persist so the password survives restarts.
-    persistRemotePassword(password)
+    persistRemotePassword(password, config)
     console.log('[Remote] Custom password set successfully')
     // Notify status change
     if (statusCallback) {
@@ -449,9 +514,11 @@ export function regeneratePassword(): void {
     return
   }
 
+  const config = readTunnelConfig()
   const newToken = generateAccessToken()
+  revokeRelayBrowsers()
   disconnectRemoteControlClients()
-  persistRemotePassword(newToken)
+  persistRemotePassword(newToken, config)
   console.log('[Remote] Password regenerated')
 
   // Notify status change

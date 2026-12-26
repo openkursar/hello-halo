@@ -41,7 +41,8 @@ import { useTaskPanelStore } from './stores/taskPanel.store'
 import { useNotificationStore } from './stores/notification.store'
 import { api } from './api'
 import { syncStatusBarStyle } from './api/safe-area'
-import { isCapacitor, isElectron, onEvent } from './api/transport'
+import { getDeviceDirectory } from './api/device-directory.api'
+import { isCapacitor, isElectron, isRelayAppShell, onEvent } from './api/transport'
 import { useTelemetry } from './hooks/useTelemetry'
 import { useWsRecovery } from './hooks/useWsRecovery'
 import type { WsConnectionState } from './api/transport'
@@ -58,6 +59,7 @@ import { canvasLifecycle } from './services/canvas-lifecycle'
 import { mountBrowserHost } from './browser-host'
 import { dismissBootSplash } from './lib/boot-splash'
 import { trackNavigate } from './services/home-telemetry'
+import { RelayWatermark } from './components/common/RelayWatermark'
 import type { TeamUpdatedEvent, TeamBlackboardEvent, TeamMessageEvent, TeamPresenceEvent, TeamOfficeStatusEvent } from '../shared/apps/team-types'
 
 // Lazy load heavy page components for better initial load performance
@@ -257,6 +259,26 @@ export default function App() {
       return
     }
 
+    // The relay owns device management; serverList only handles the handoff.
+    if (isRelayAppShell()) {
+      if (api.isAuthenticated()) {
+        if (window.location.hash === '#connect') {
+          window.history.replaceState(null, '', window.location.pathname + window.location.search)
+        }
+        let disposed = false
+        void getDeviceDirectory().then(dir => {
+          if (disposed) return
+          if (!dir?.devices.some(d => d.id === dir.currentDeviceId && d.online)) return navigate('serverList')
+          return initialize().then(() => initializeOnboarding())
+        })
+        return () => { disposed = true }
+      } else {
+        navigate('serverList')
+      }
+      // Do not also run desktop bootstrap while waiting for authorization.
+      return
+    }
+
     let initialized = false
     const startTime = Date.now()
     console.log('[App] Mounted, initializing with Pull+Push pattern...')
@@ -378,7 +400,7 @@ export default function App() {
 
   // (Capacitor auto-connect logic is merged into the main init useEffect above)
 
-  // Capacitor: listen for auth-expired DOM events (from transport.ts 401 handler)
+  // Native clients stay in the SPA; relay sessions return to the provider.
   useEffect(() => {
     if (!isCapacitor()) return
 
@@ -1091,6 +1113,7 @@ export default function App() {
   return (
     <div className="h-full w-full overflow-hidden bg-background flex flex-col">
       <div ref={browserHostRef} className="contents" />
+      <RelayWatermark />
       {/* WebSocket reconnection banner */}
       {showReconnectBanner && (
         <div className="fixed top-0 inset-x-0 z-50 flex items-center justify-center gap-2 py-1.5 bg-halo-warning/90 text-sm font-medium animate-slide-down safe-area-top"

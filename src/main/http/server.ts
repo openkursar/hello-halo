@@ -6,7 +6,7 @@
 import express, { Express, Request, Response, Router, NextFunction } from 'express'
 import { createServer, Server, request as httpRequest, IncomingMessage } from 'http'
 import { join } from 'path'
-import { readFileSync } from 'fs'
+import { readFileSync, existsSync } from 'fs'
 import { BrowserWindow } from 'electron'
 import { is } from '@electron-toolkit/utils'
 import { createConnection, createServer as createNetServer } from 'net'

@@ -990,6 +990,16 @@ interface HaloConfig {
      */
     gatewayUrl?: string
   }
+  relay?: {
+    /** A distribution can supply the initial endpoint through relayTrust. */
+    serverUrl?: string
+    /** Stable per-profile UUID v4, independent of pairing and computer name. */
+    deviceId?: string
+    /** Issued at pairing, encrypted at rest and masked on output. */
+    deviceToken?: string
+    /** Rotated atomically with the remote password, including while offline. */
+    grantEpoch?: string
+  }
 }
 
 // MCP server configuration types
@@ -1122,6 +1132,7 @@ const DEFAULT_CONFIG: HaloConfig = {
     enabled: false,
     port: 3456
   },
+  relay: {},
   onboarding: {
     completed: false
   },
@@ -1643,6 +1654,11 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   // federation: shallow merge (gatewayUrl, future fields)
   if (config.federation !== undefined) {
     newConfig.federation = { ...currentConfig.federation, ...config.federation }
+  }
+  // A device ID supersedes the legacy routing slug.
+  if (config.relay !== undefined) {
+    newConfig.relay = { ...currentConfig.relay, ...config.relay }
+    if (config.relay.deviceId) Reflect.deleteProperty(newConfig.relay, 'slug')
   }
 
   const configPath = getConfigPath()

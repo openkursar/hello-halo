@@ -25,7 +25,8 @@
 import { ReactNode, CSSProperties, createContext, useContext, useLayoutEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Monitor } from 'lucide-react'
-import { isElectron, isCapacitor } from '../../api/transport'
+import { isElectron, isCapacitor, isRelayAppShell, hasDeviceDirectory } from '../../api/transport'
+import { relayManageUrl } from '../../api/device-directory.api'
 import { useAppStore } from '../../stores/app.store'
 import { useServerStore } from '../../stores/server.store'
 import { useIsNarrowShell } from '../../hooks/useIsMobile'
@@ -122,6 +123,8 @@ export function HeaderShell({ children }: HeaderShellProps) {
   const platform = getPlatform()
   const isInElectron = isElectron()
   const isInCapacitor = isCapacitor()
+  // Relay navigation leaves the SPA; Capacitor uses the local server list.
+  const showServerSwitcher = isInCapacitor || hasDeviceDirectory()
   const isNarrow = useIsNarrowShell()
 
   const navigate = useAppStore(s => s.navigate)
@@ -210,10 +213,16 @@ export function HeaderShell({ children }: HeaderShellProps) {
             {isInElectron && !platform.isMac && (
               <div className="w-px h-5 bg-border flex-shrink-0" />
             )}
-            {isInCapacitor && (
+            {showServerSwitcher && (
               <div className="no-drag">
                 <button
-                  onClick={() => navigate('serverList')}
+                  onClick={() => {
+                    if (isRelayAppShell() && !isInCapacitor) {
+                      window.location.href = relayManageUrl()
+                      return
+                    }
+                    navigate('serverList')
+                  }}
                   className="flex items-center gap-1.5 px-2 py-1 rounded-lg hover:bg-secondary transition-colors max-w-[120px]"
                   title={activeServer?.name}
                 >

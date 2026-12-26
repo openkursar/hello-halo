@@ -1,0 +1,177 @@
+version: 1
+id: remote.relay-browser
+module: remote
+title:
+  en: Reach the desktop through the hosted relay from a browser
+  zh: 通过托管中继从浏览器接入桌面
+story:
+  en: As a Halo owner, I can pair my desktop to the hosted relay, sign in from a phone-sized browser, keep working across relay restarts and switch between two desktops without stale access.
+  zh: 作为 Halo 所有者，我能把桌面配对到托管中继，从手机尺寸的浏览器登录，在中继重启后继续使用，并在两台桌面之间切换而不残留过期访问。
+basis: observed
+references:
+  - relay/PROTOCOL.md
+  - tests/e2e/specs/acceptance-relay.spec.ts
+  - tests/e2e/fixtures/acceptance-relay.ts
+promises:
+  pairing:
+    en: Pairing shows a code, completes claim over the reverse transport and never exposes business APIs before login.
+    zh: 配对展示验证码，经反向传输完成认领，登录前不触达业务 API。
+  session:
+    en: Browser sessions are cookie-free tokens bound to the paired grant; lockout, expired downloads and late 401s never leak upstream details.
+    zh: 浏览器会话是与配对授权绑定的无 Cookie 令牌；锁定、过期下载与延迟 401 不泄露上游细节。
+  directory:
+    en: The device directory renders duplicates readably, recovers from 409/503, and third parties may embed the minimal directory from a non-root path using GET devices and JSON POST select.
+    zh: 设备目录可读地展示重名设备，能从 409/503 恢复；第三方可在非根路径以 GET devices 与 JSON POST select 嵌入最小目录。
+  resilience:
+    en: Relay restarts, grant revocation and rebinding invalidate prior browser access and allow a clean re-pair.
+    zh: 中继重启、授权吊销与重新绑定会使既有浏览器访问失效，并允许重新配对。
+  switching:
+    en: Selecting another desktop invalidates the previous document token and foreign passwords are rejected.
+    zh: 切换到另一台桌面后原会话令牌失效，他机密码被拒绝。
+scenarios:
+  - id: relay.browser.offline
+    title:
+      en: Open the relay web before any device is paired
+      zh: 未配对任何设备时打开中继 Web
+    verifies: [pairing]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: scripted
+    automation: automated
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
+    preconditions:
+      - en: A local relayd serves the built relay web and no desktop is enrolled yet.
+        zh: 本地 relayd 提供构建后的中继 Web，尚无桌面登记。
+    steps:
+      - en: Load the manager on a phone-sized viewport without a paired desktop.
+        zh: 在手机尺寸视口加载管理页，未配对桌面。
+    expected:
+      - en: The page fits the viewport and issues no business API request before login.
+        zh: 页面不溢出视口，登录前不发出业务 API 请求。
+  - id: relay.browser.directory
+    title:
+      en: Read duplicate device names and recover from selection failures
+      zh: 读取重名设备并从选择失败中恢复
+    verifies: [directory]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: scripted
+    automation: automated
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
+    preconditions:
+      - en: The relay web is loaded with a routed device list containing two identically named devices.
+        zh: 中继 Web 已加载，设备列表通过路由提供两台同名设备。
+    steps:
+      - en: Inspect truncation at two widths, validate pair-code input rules, cancel an unbind and retry selection across a 409 and a 503.
+        zh: 在两种宽度检查截断，验证配对码输入规则，取消一次解绑，并在 409 与 503 后重试选择。
+    expected:
+      - en: Names stay readable without horizontal overflow, the code input enforces its format, the unbind dialog names the right device, and selection recovers with exactly one retry per failure while controls disable during recovery.
+        zh: 名称可读且无横向溢出，配对码输入强制格式，解绑对话框指向正确设备，选择在每次失败后恰重试一次并恢复，恢复期间控件禁用。
+  - id: relay.browser.directory-third-party
+    title:
+      en: Embed the minimal directory from a non-root path
+      zh: 从非根路径嵌入最小目录
+    verifies: [directory]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: scripted
+    automation: automated
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
+    preconditions:
+      - en: The same relayd is mounted behind a prefix proxy sending X-Forwarded-Prefix.
+        zh: 同一 relayd 挂在发送 X-Forwarded-Prefix 的前缀代理之后。
+    steps:
+      - en: Open the manager under the prefixed path, GET devices and POST select as JSON with an unknown device.
+        zh: 打开前缀路径下的管理页，GET devices，并以 JSON 对未知设备 POST select。
+    expected:
+      - en: The manager loads under the prefix, the device list is readable JSON and the select call is answered with a selection error, not a routing failure.
+        zh: 管理页在前缀下加载，设备列表为可读 JSON，select 返回选择错误而非路由失败。
+  - id: relay.browser.pair-login
+    title:
+      en: Pair, sign in and keep the session tight
+      zh: 配对、登录并保持会话收紧
+    verifies: [pairing, session]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: scripted
+    automation: automated
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
+    preconditions:
+      - en: A desktop instance enrolls to the local relayd with real enrollment, reverse transport, login and WebSocket authentication modules.
+        zh: 桌面实例使用真实的登记、反向传输、登录与 WebSocket 认证模块接入本地 relayd。
+    steps:
+      - en: Trigger lockout, sign in, request an expired download, force a late 401 with renewal and stream a 12 MiB echo.
+        zh: 触发锁定后登录，请求过期下载，制造延迟 401 并续期，再流式回传 12 MiB。
+    expected:
+      - en: Lockout shows sanitized feedback without upstream cookies, downloads keep the login, renewal rotates the token and invalidates the late request, and the large body round-trips intact.
+        zh: 锁定展示净化后的反馈且不带上游 Cookie，过期下载保留登录，续期轮换令牌并使延迟请求失效，大体积数据完整往返。
+  - id: relay.browser.resilience
+    title:
+      en: Restart the relay, revoke grants and rebind
+      zh: 重启中继、吊销授权并重新绑定
+    verifies: [resilience, session]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: scripted
+    automation: automated
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
+    preconditions:
+      - en: Two browsers hold valid sessions to one desktop behind the local relayd.
+        zh: 两个浏览器持有同一桌面在本地 relayd 后的有效会话。
+    steps:
+      - en: Restart relayd, rotate the password and grant epoch, then unbind and re-pair the desktop.
+        zh: 重启 relayd，轮换密码与授权纪元，再解绑并重新配对桌面。
+    expected:
+      - en: Sessions reconnect after restart, revocation invalidates both browsers, rebind changes the binding id and the stale unbind is rejected.
+        zh: 重启后会话重连，吊销使两个浏览器同时失效，重绑更换绑定 id，过期解绑被拒绝。
+  - id: relay.browser.switch
+    title:
+      en: Switch between two desktops A→B→A
+      zh: 在两台桌面间 A→B→A 切换
+    verifies: [switching]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: scripted
+    automation: automated
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
+    preconditions:
+      - en: Two isolated desktop instances are paired to the same relay.
+        zh: 两个隔离的桌面实例配对到同一中继。
+    steps:
+      - en: Reopen a saved browser state, try the first desktop's password against the second, then select A, B and assert the earlier document token.
+        zh: 恢复已保存的浏览器状态，向第二台桌面尝试第一台的密码，再依次选择 A、B 并校验先前的会话令牌。
+    expected:
+      - en: The restored state gains no access, the foreign password is rejected with 401, and after switching back the pre-switch document token is dead.
+        zh: 恢复的状态无法访问，他机密码返回 401，切回后切换前的会话令牌失效。
+    notes:
+      en: Selection, auth and transport are the real modules with two isolated instances, but per-instance business routes are deterministic fixtures, so this is ui evidence; a real-chat A/B switch with full application handlers remains tracked as relay.browser.chat-switch.
+      zh: 选择、认证与传输为真实模块且使用两个隔离实例，但各实例业务路由为确定性替身，因此属 ui 证据；使用完整应用处理器的真实聊天 A/B 切换另由 relay.browser.chat-switch 跟踪。
+  - id: relay.browser.chat-switch
+    title:
+      en: Continue a real chat while switching desktops A→B→A
+      zh: 真实聊天中在两台桌面间 A→B→A 切换
+    verifies: [switching]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls, relay-ca, halo-sdk]
+    preconditions:
+      - en: Two isolated full Halo desktops with real business handlers, storage, HTTP and WebSocket are paired to one relay; only the model endpoint is scripted.
+        zh: 两个使用真实业务处理器、存储、HTTP 与 WebSocket 的隔离 Halo 桌面配对到同一中继；仅模型端点为脚本。
+    steps:
+      - en: Chat with A, switch the directory selection to B, chat there, switch back to A and read the first conversation.
+        zh: 与 A 聊天，目录选择切到 B 并聊天，再切回 A 读取首个对话。
+    expected:
+      - en: Each desktop serves its own authoritative conversation, prior document tokens are rejected after each switch and no history crosses instances.
+        zh: 每台桌面提供各自的权威对话，每次切换后先前会话令牌被拒绝，历史不跨实例串扰。
+    notes:
+      en: Two local Electron processes use native TLS (TEST_CA). The follow-up omits the project name and requires the original conversation context.
+      zh: 两个本地 Electron 进程使用原生 TLS（TEST_CA）。追问不含项目名，须从原对话上下文恢复。

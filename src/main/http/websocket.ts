@@ -7,13 +7,15 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { IncomingMessage } from 'http'
 import { randomBytes } from 'crypto'
 import { v4 as uuidv4 } from 'uuid'
-import { authenticateWebSocket, parseCredentialType, verifyOfficeCredential, type CredentialType } from './auth/index'
+import { webSocketAuthResult, parseCredentialType, verifyOfficeCredential, type CredentialType } from './auth/index'
 import { resolveIdentity, type AuthProof } from './identity/index'
 import { getFederationStore, DEFAULT_OFFICE_SCOPE, type OfficeScope } from '../apps/federation/index'
 import { getTeamStore } from '../apps/team'
 import { parseTeamSessionKey } from '../../shared/apps/im-keys'
 import { shouldDeliverAgentEvent } from '../../shared/agent-event-visibility'
 import { clearDetailConversations, setDetailConversations } from '../services/conversation-detail'
+import { takeRelayViewer } from './relay-viewer-port'
+import type { RemoteConnection } from '../../shared/rpc/contracts/remote.contract'
 import { isServerMode } from '../foundation/runtime-mode'
 
 // The credential a client authenticated with. Drives per-credential event
@@ -57,6 +59,9 @@ interface WebSocketClient {
   browserAttachments?: Map<string, { viewerId: string; detach?: () => void }>
   /** Socket address captured at upgrade time — feeds the auth lockout counters */
   ip: string
+  /** Selects the relay credential verifier; not an end-user identity. */
+  fromRelay: boolean
+  display: RemoteConnection
   subscriptions: Set<string> // conversationIds this client is subscribed to
   credential: ClientCredential | null
   /** Outstanding federation-auth challenge, if any (one-shot, TTL-bound). */
@@ -77,6 +82,21 @@ function isOfficeConversation(conversationId: string, officeId: string | undefin
 
 // Store all connected clients
 const clients = new Map<string, WebSocketClient>()
+let countHandler: ((count: number) => void) | null = null
+let countQueued = false
+
+export function setClientCountHandler(handler: typeof countHandler): void {
+  countHandler = handler
+}
+
+function notifyClientCount(): void {
+  if (!countHandler || countQueued) return
+  countQueued = true
+  queueMicrotask(() => {
+    countQueued = false
+    countHandler?.(clients.size)
+  })
+}
 
 // WebSocket server instance
 let wss: WebSocketServer | null = null
@@ -199,6 +219,11 @@ export function listOfficeClientIds(officeId: string): string[] {
   return ids
 }
 
+// Dual-stack listeners may report IPv4 loopback as ::ffff:127.0.0.1.
+function isLoopbackAddr(addr: string): boolean {
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1'
+}
+
 /**
  * Initialize WebSocket server
  */
@@ -207,11 +232,25 @@ export function initWebSocket(server: any): WebSocketServer {
 
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const clientId = uuidv4()
+    // Only the local bridge can select relay authentication. Never trust LAN headers.
+    const peerAddr = req.socket.remoteAddress || 'unknown'
+    const fromRelay = isLoopbackAddr(peerAddr)
+    const header = (name: string): string | undefined =>
+      (req.headers?.[name] as string) || undefined
+    const ref = header('x-halo-viewer-ref')
+    const viewer = fromRelay && ref && header('x-halo-remote-user') === 'relay' ? takeRelayViewer(ref) : undefined
     const client: WebSocketClient = {
+      display: {
+        id: clientId, connectedAt: Date.now(), account: viewer?.account,
+        source: viewer ? 'relay' : fromRelay ? 'local' : 'direct',
+        address: fromRelay ? undefined : peerAddr,
+        device: describeAgent(viewer?.agent ?? header('user-agent')?.slice(0, 512) ?? '')
+      },
       id: clientId,
       ws,
       authenticated: false,
-      ip: req.socket.remoteAddress || 'unknown',
+      ip: fromRelay ? (header('x-halo-client-ip') || peerAddr) : peerAddr,
+      fromRelay: fromRelay && !!header('x-halo-remote-user'),
       subscriptions: new Set(),
       credential: null,
       pendingChallenge: null,
@@ -219,6 +258,7 @@ export function initWebSocket(server: any): WebSocketServer {
     }
 
     clients.set(clientId, client)
+    notifyClientCount()
     console.log(`[WS] Client connected: ${clientId}`)
 
     // Keepalive: the peer (browser or the federation ws client) auto-replies to
@@ -231,7 +271,10 @@ export function initWebSocket(server: any): WebSocketServer {
     ws.on('message', (data: Buffer) => {
       try {
         const message = JSON.parse(data.toString())
+        const wasRemote = client.credential?.type === 'remote-control'
         handleClientMessage(client, message)
+        // A successful auth can change the roster without changing socket count.
+        if (wasRemote !== (client.credential?.type === 'remote-control')) notifyClientCount()
       } catch (error) {
         console.error('[WS] Invalid message:', error)
       }
@@ -240,7 +283,7 @@ export function initWebSocket(server: any): WebSocketServer {
     // Handle disconnection. Log the close code + reason so federation drops are
     // diagnosable (1006 = abnormal/no close frame → transport-level drop).
     ws.on('close', (code: number, reason: Buffer) => {
-      clients.delete(clientId)
+      if (clients.delete(clientId)) notifyClientCount()
       clearDetailConversations(`ws:${clientId}`)
       releaseViewerAttachments(client)
       const why = reason?.length ? reason.toString() : ''
@@ -250,7 +293,7 @@ export function initWebSocket(server: any): WebSocketServer {
     // Handle errors
     ws.on('error', (error) => {
       console.error(`[WS] Client error ${clientId}:`, error)
-      clients.delete(clientId)
+      if (clients.delete(clientId)) notifyClientCount()
       clearDetailConversations(`ws:${clientId}`)
       releaseViewerAttachments(client)
     })
@@ -264,7 +307,7 @@ export function initWebSocket(server: any): WebSocketServer {
       if (!client.isAlive) {
         console.warn(`[WS] Keepalive timeout; terminating client: ${client.id}`)
         try { client.ws.terminate() } catch { /* already gone */ }
-        clients.delete(client.id)
+        if (clients.delete(client.id)) notifyClientCount()
         clearDetailConversations(`ws:${client.id}`)
         continue
       }
@@ -415,12 +458,19 @@ function handleClientMessage(
           console.log(`[WS] Client ${client.id} authenticated (office viewer)`)
           break
         }
-      } else if (!wantsFederation && typeof token === 'string' && authenticateWebSocket(token, client.ip)) {
-        client.authenticated = true
-        client.credential = { type: 'remote-control' }
-        sendToClient(client, { type: 'auth:success', payload: { browserLive: true, browserCredentials: isServerMode() } })
-        console.log(`[WS] Client ${client.id} authenticated successfully`)
-        break
+      } else if (!wantsFederation && typeof token === 'string') {
+        const result = webSocketAuthResult(token, client.ip, !!client.fromRelay)
+        if (result === 'locked' && client.fromRelay) {
+          client.ws.close(1013, 'Try again later')
+          break
+        }
+        if (result === 'accepted') {
+          client.authenticated = true
+          client.credential = { type: 'remote-control' }
+          sendToClient(client, { type: 'auth:success', payload: { browserLive: true, browserCredentials: isServerMode() } })
+          console.log(`[WS] Client ${client.id} authenticated successfully`)
+          break
+        }
       }
       // Roster re-entry (federation only). A node whose invite token can no
       // longer be verified HERE — it was signed by a lost creator's key, e.g. a
@@ -463,6 +513,10 @@ function handleClientMessage(
         }
         sendToClient(client, { type: 'auth:success' })
         console.log(`[WS] Client ${client.id} re-admitted (office node ${identity.id})`)
+        break
+      }
+      if (client.fromRelay) {
+        client.ws.close(4001, 'Relay session expired')
         break
       }
       sendToClient(client, { type: 'auth:failed', error: 'Invalid token' })
@@ -807,14 +861,32 @@ export function getClientCount(): number {
   return clients.size
 }
 
-/**
- * Get authenticated client count
- */
+// Browser hints are descriptive only. Never expose raw headers to the UI.
+function describeAgent(agent: string): string {
+  const os = /iPhone|iPad|iPod/i.test(agent) ? 'iOS' : /Android/i.test(agent) ? 'Android'
+    : /Windows/i.test(agent) ? 'Windows' : /Mac OS/i.test(agent) ? 'macOS' : /Linux/i.test(agent) ? 'Linux' : ''
+  const browser = /Edg\//.test(agent) ? 'Edge' : /Firefox\/|FxiOS\//.test(agent) ? 'Firefox'
+    : /Chrome\/|CriOS\//.test(agent) ? 'Chrome' : /Version\/.+Safari\//.test(agent) ? 'Safari' : ''
+  return [browser, os].filter(Boolean).join(' · ')
+}
+
+// Desktop IPC only. No office peers, credential objects or pending handshakes.
+export function getRemoteConnections(): RemoteConnection[] {
+  const rows: RemoteConnection[] = []
+  for (const client of clients.values()) {
+    if (client.authenticated && client.credential?.type === 'remote-control' && client.ws.readyState === WebSocket.OPEN) {
+      rows.push({ ...client.display })
+    }
+  }
+  return rows
+}
+
 export function disconnectRemoteControlClients(): void {
   for (const client of clients.values()) {
     if (client.credential?.type !== 'remote-control') continue
     client.authenticated = false
-    client.ws.close(1008, 'Access code changed')
+    notifyClientCount()
+    client.ws.close(client.fromRelay ? 4001 : 1008, 'Access code changed')
   }
 }
 
@@ -839,7 +911,10 @@ export function shutdownWebSocket(): void {
       releaseBrowserAttachments(client)
       client.ws.close()
     }
-    clients.clear()
+    if (clients.size) {
+      clients.clear()
+      notifyClientCount()
+    }
     wss.close()
     wss = null
     console.log('[WS] WebSocket server shutdown')

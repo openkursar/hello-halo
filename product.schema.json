@@ -18,6 +18,40 @@
       "pattern": "^[a-zA-Z][a-zA-Z0-9-]*(\\.[a-zA-Z][a-zA-Z0-9-]*)+$",
       "examples": ["com.halo.app", "com.halo.enterprise"]
     },
+    "relayDisplayName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "description": "Edition label for paired devices. Defaults to the packaged product name."
+    },
+    "tunnelProvider": {
+      "type": "string",
+      "enum": ["halo", "cloudflare"],
+      "description": "Pins the remote-access tunnel backend. 'halo' uses the Halo Relay and never falls back to Cloudflare; a missing relay endpoint then surfaces an error instead of a fallback. 'cloudflare' keeps the existing Cloudflare tunnel behavior. Omit for the community default: Cloudflare, unless relayTrust is present (a distribution that ships its relay trust anchor runs the relay)."
+    },
+    "relayTrust": {
+      "type": "object",
+      "description": "Trust anchor for a deployment's Halo Relay: the HTTPS control endpoint desktops dial, optionally a dedicated public CA and a separate browser entry. When present without an explicit tunnelProvider, the relay backend is selected by default.",
+      "properties": {
+        "serverUrl": {
+          "type": "string",
+          "pattern": "^https://[^/]+.*[^/]$",
+          "description": "Base URL (scheme, host, optional sub-path, no trailing slash, no credentials, query or fragment) the desktop dials for pairing and the reverse HTTP/2 control connection."
+        },
+        "caPem": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One self-signed PEM root CA, replacing all other roots for relay control and tunnel connections. Omit to use runtime and operating-system trust stores."
+        },
+        "browserUrl": {
+          "type": "string",
+          "pattern": "^https://[^/?#]+(/[^?#/]+)*$",
+          "description": "Browser entry the pairing QR code encodes when it differs from the dial endpoint, e.g. behind a login gateway or on another host. Keeps its own sub-path. No trailing slash, credentials, query or fragment. Omit to derive '/relay/manage' from serverUrl."
+        }
+      },
+      "required": ["serverUrl"],
+      "additionalProperties": false
+    },
     "dataFolderName": {
       "type": "string",
       "description": "Data folder name for per-variant isolation. Controls both the Halo config directory (~/.{dataFolderName}/) and Electron userData directory. Defaults to 'halo' when omitted.",

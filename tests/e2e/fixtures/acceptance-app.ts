@@ -205,6 +205,17 @@ export const test = base.extend<Fixtures>({
     await use({ provider: 'openai', apiKey: 'local-scripted-endpoint', apiUrl: model.url, model: scriptedModel })
   },
   acceptanceApp: async ({ model, aiSource, firstLaunch, selectedModel, sdkEngine, diagnoseShutdown, startupObserver, isolatedPath, productConfigPath, cliPresetDirectory, electronEnvironment }, use, testInfo) => {
+    await withAcceptanceApp({ model, aiSource, firstLaunch, selectedModel, sdkEngine, diagnoseShutdown, startupObserver, isolatedPath, productConfigPath, cliPresetDirectory, electronEnvironment }, use, testInfo)
+  },
+  window: async ({ acceptanceApp }, use) => { await use(acceptanceApp.window) },
+})
+
+// Multi-desktop scenarios nest independently owned sessions under the same lifecycle checks.
+export async function withAcceptanceApp(
+  { model, aiSource, firstLaunch, selectedModel, sdkEngine, diagnoseShutdown, startupObserver, isolatedPath = false, productConfigPath, cliPresetDirectory, electronEnvironment }:
+    Pick<Fixtures, 'model' | 'aiSource' | 'sdkEngine'> & Partial<Omit<Fixtures, 'window' | 'acceptanceApp'>>,
+  use: (session: AcceptanceApp) => Promise<void>, testInfo: TestInfo,
+) {
     const entry = getAppEntryPath({ copyProductConfig: !productConfigPath })
     const selectedCli = sdkEngine === 'anthropic' ? process.env.HALO_ACCEPTANCE_CLAUDE_CLI : sdkEngine === 'codex' ? process.env.HALO_ACCEPTANCE_CODEX_CLI : undefined
     if (sdkEngine === 'anthropic' || sdkEngine === 'codex') {
@@ -336,9 +347,7 @@ export const test = base.extend<Fixtures>({
     }
     if (failures.length === 1) throw failures[0]
     if (failures.length > 1) throw new AggregateError(failures, `Acceptance fixture lifecycle failed: ${failures.map(error => error instanceof Error ? error.message : String(error)).join('; ')}`)
-  },
-  window: async ({ acceptanceApp }, use) => { await use(acceptanceApp.window) },
-})
+}
 
 export async function sendAcceptanceMessage(
   window: Page,

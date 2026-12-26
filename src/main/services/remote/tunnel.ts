@@ -50,7 +50,8 @@ export class NamedTunnelAuthError extends Error {
   }
 }
 
-export type TunnelMode = 'named' | 'quick'
+/** Only the Halo provider reports 'relay'; this module manages cloudflared. */
+export type TunnelMode = 'named' | 'quick' | 'relay'
 
 // Tunnel state
 interface TunnelState {

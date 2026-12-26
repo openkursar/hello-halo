@@ -87,8 +87,9 @@ scripts/deploy_local_*.sh
 # Website (landing page, managed separately)
 website/
 
-# Capacitor mobile build output
+# Remote renderer build outputs
 dist-mobile/
+dist-web/
 
 # Android build artifacts (Gradle caches, APKs)
 android/app/src/main/assets/public/*
@@ -132,3 +133,9 @@ win-update-helper/bin/
 
 # Python bytecode from the perf fixture generator
 __pycache__/
+
+# Relay server runtime artifacts
+relay/relayd
+relay/relayd.exe
+relay/data/
+relay/logs/

@@ -1,5 +1,15 @@
 # Halo Architecture
 
+## Remote access boundaries
+
+- Optional distribution `relayTrust` binds one HTTPS control URL to runtime and system roots, or exclusively to one public root when `caPem` is supplied. `providers.ts` selects the product policy; `relay-tls.ts` validates it and scopes trust to control requests and the same host’s reverse TLS connection. Never change global trust or move saved credentials to a new endpoint. Relay can terminate control TLS directly using its tunnel key pair.
+
+- Desktop-only `remote:client-count` carries the current WebSocket count, not identities or a full status snapshot. It counts connections, not distinct authenticated users, and invalidates the local roster on authentication changes. Only the desktop settings panel reads `remote:connections` over IPC; never include its authenticated remote-control rows in HTTP status or WS broadcasts. The bridge passes display-only Relay identity through a one-use, process-local reference.
+
+- The Desktop Remote Server owns HTTP and `/ws` application behavior. `src/main/services/remote/providers.ts` selects Cloudflare or Halo under the tunnel policy. A tunnel failure must not stop LAN access or switch providers silently.
+- `relay-client.ts` handles enrollment and reconnect; `reverse-http2.ts` accepts only Halo API streams and fixed WebSocket upgrades over outbound TLS. The matching Go module is `relay/`: `tunnel` owns transport, `binding` owns durable grants, `device` composes directory snapshots, `web` verifies local assets and `relay` wires the reference handlers. See [wire contract](../../../relay/PROTOCOL.md).
+- `npm run build:web` produces `dist-web/` independently of Desktop and Capacitor. `DeviceManagerPage` uses the [same-origin directory](../../../src/shared/remote-device-directory/PROTOCOL.md). Official browser sessions require separate metadata. Do not copy native server credentials into the browser or fetch renderer bundles from connected desktops.
+
 > For AI developers: Read this file to understand the project's complete technical architecture.
 > Primary source of truth for structure, conventions, and contracts.
 
