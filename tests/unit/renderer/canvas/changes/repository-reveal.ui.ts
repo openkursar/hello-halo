@@ -146,7 +146,9 @@ describe('cross-repository reveal (real view/controller, stubbed API and diff ed
     await page.waitForFunction(() => (window as any).calls.some(([kind]: string[]) => kind === 'fallback'))
     await drain()
     expect((await calls()).filter(([kind]: string[]) => kind === 'consume')).toEqual([['consume', 1]])
-    expect((await calls()).filter(([kind]: string[]) => kind === 'fallback')).toHaveLength(1)
+    expect((await calls()).filter(([kind]: string[]) => kind === 'fallback')).toEqual([
+      ['fallback', '/b/target.ts', expect.objectContaining({ range: { startLine: 7, endLine: 7 } })],
+    ])
     expect((await calls()).filter(([kind]: string[]) => kind === 'editor')).toEqual([])
   })
 
@@ -158,7 +160,11 @@ describe('cross-repository reveal (real view/controller, stubbed API and diff ed
     await drain()
     expect((await calls()).filter(([kind]: string[]) => kind === 'consume')).toEqual([['consume', 2]])
     expect((await calls()).filter(([kind]: string[]) => kind === 'fallback')).toEqual([])
-    expect((await calls()).filter(([kind]: string[]) => kind === 'editor').every(([, key]: string[]) => key.includes('/a/'))).toBe(true)
+    const shown = (await calls()).filter(([kind]: string[]) => kind === 'editor' || kind === 'diff')
+    expect(shown).toEqual([
+      ['editor', '/a/target.ts'],
+      ['diff', expect.objectContaining({ range: { startLine: 7, endLine: 7 } })],
+    ])
   })
 
   it('ignores a target load finishing after unmount', async () => {

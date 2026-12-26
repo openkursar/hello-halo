@@ -80,7 +80,9 @@ describe('live transcript rendering', () => {
 
   it('still splits the reply where a person’s message arrived', () => {
     const html = markup('person')
-    expect(html).toContain('<article>Arrived report</article>')
+    expect(html.match(/<p>[^<]*<\/p>|<article>[^<]*<\/article>/g)).toEqual([
+      '<p>Checking</p>', '<article>Arrived report</article>', '<p> finished</p>',
+    ])
     expect(html.match(/data-process/g)).toHaveLength(2)
   })
 
@@ -88,6 +90,7 @@ describe('live transcript rendering', () => {
     const html = markupWith([], ['team-message'])
     expect(html).toContain('<div data-process="true" data-thinking="true"></div>')
     expect(html).toContain('<section data-arrival="card">Arrived report</section>')
+    expect(html).toContain('<p>Checking finished</p>')
     expect(html.indexOf('data-arrival')).toBeGreaterThan(html.indexOf('<p>Checking finished</p>'))
   })
 
@@ -107,7 +110,7 @@ describe('live transcript rendering', () => {
       expect(html).toContain('t1,t2')
       expect(html).not.toMatch(/data-process[^>]*>[^<]*Teammate report/)
       expect(html).toContain('<section data-arrival="card">Teammate report</section>')
-      expect(html.indexOf('data-arrival')).toBeGreaterThan(html.indexOf('<p> finished</p>'))
+      expect(html).toMatch(/<p>Checking<\/p>[\s\S]*<article data-source="push">On it<\/article>[\s\S]*<p> finished<\/p>[\s\S]*data-arrival/)
     }
     expect(render([1, 2], false).match(/data-process/g)).toHaveLength(1)
 

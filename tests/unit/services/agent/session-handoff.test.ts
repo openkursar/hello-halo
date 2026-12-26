@@ -368,6 +368,12 @@ const entries = [
 ]
 type Entry = typeof entries[number]
 
+// Space sends settle on dispatch; digital-human sends also wait for the reply.
+function expectRetiredSend(entry: Entry, failure: Error | null) {
+  if (entry.name === 'space chat') expect(failure).toBeNull()
+  else expect(failure?.message).toMatch(/chat session ended before/i)
+}
+
 function expectRoute(session: FakeSession, sourceId: string, token = `fixture-token-${sourceId}`) {
   expect(session.options.env.HALO_AI_SOURCE_ID).toBe(sourceId)
   expect(session.options.apiCredentials.sourceId).toBe(sourceId)
@@ -480,7 +486,7 @@ describe('session handoff through real chat entries', () => {
       const listener = onAgentEvent(event => {
         if (event.conversationId === entry.id) events.push(event.channel)
       })
-      const pending = entry.send().catch(() => {})
+      const pending = entry.send().then(() => null, failure => failure as Error)
       let layout: MemoryLayout | undefined
       try {
         if (preparation) await preparation.entered
@@ -493,9 +499,13 @@ describe('session handoff through real chat entries', () => {
         if (entry.name === 'space chat') expect(entry.error()).toMatch(/session ended|process exited/i)
         else expect(m.writeEvent.mock.calls.some(([event]) => event.type === 'turn_snapshot' && event.error)).toBe(true)
         preparation?.done.resolve()
-        acceptance?.reject(new Error('Delayed dispatch rejection'))
+        const delayedError = new Error('Delayed dispatch rejection')
+        acceptance?.reject(delayedError)
         if (layout) snapshot.resolve(memorySnapshot(layout))
-        await pending
+        const failure = await pending
+        if (entry.name === 'space chat' || stage === 'accepted') expectRetiredSend(entry, failure)
+        else if (stage === 'accepting') expect(failure).toBe(delayedError)
+        else expect(failure?.message).toBe('The acquired session is no longer available')
         await flush()
         expect(events.filter(channel => channel === 'agent:error')).toHaveLength(1)
         expect(events.filter(channel => channel === 'agent:complete')).toHaveLength(1)
@@ -513,14 +523,14 @@ describe('session handoff through real chat entries', () => {
   it.each(entries)('$name settles a stream-first pre-init failure without publishing it again on process exit', async entry => {
     const original = fakeSession('stream-first-exit')
     queueSession(original)
-    const pending = entry.send().catch(() => {})
+    const pending = entry.send().then(() => null, failure => failure as Error)
     await vi.waitFor(() => expect(original.send).toHaveBeenCalledTimes(1))
     const events: string[] = []
     const listener = onAgentEvent(event => { if (event.conversationId === entry.id) events.push(event.channel) })
     try {
       original.emit(new Error('Fixture process exited before init'))
       await vi.waitFor(() => expect(events.filter(channel => channel === 'agent:complete')).toHaveLength(1))
-      await pending
+      expectRetiredSend(entry, await pending)
       original.exit()
       await flush()
       expect(events.filter(channel => channel === 'agent:error')).toHaveLength(1)
@@ -858,7 +868,7 @@ describe('session handoff through real chat entries', () => {
         await stopped.promise
       }
       queueSession(original)
-      const pending = entry.send().catch(() => {})
+      const pending = entry.send().then(() => null, failure => failure as Error)
       await entered.promise
       await vi.waitFor(() => expect(original.send).toHaveBeenCalledTimes(1))
       const predecessor = getConsumerHandle(entry.id)!
@@ -872,7 +882,7 @@ describe('session handoff through real chat entries', () => {
         expect(predecessor.isRunning).toBe(true)
         predecessor.stop()
         expect(completions).toHaveLength(1)
-        await pending
+        expectRetiredSend(entry, await pending)
         stopped.resolve()
         await vi.waitFor(() => expect(predecessor.isRunning).toBe(false))
         expect(completions).toHaveLength(1)
@@ -904,14 +914,12 @@ describe('session handoff through real chat entries', () => {
       }
       queueSession(original)
       queueSession(replacement)
-      let oldSettled = false
-      const pending = entry.send().catch(() => {}).finally(() => { oldSettled = true })
+      const pending = entry.send().then(() => null, failure => failure as Error)
       await entered.promise
       await vi.waitFor(() => expect(original.send).toHaveBeenCalledTimes(1))
       const predecessor = getConsumerHandle(entry.id)!
       closeV2Session(entry.id)
-      await pending
-      expect(oldSettled).toBe(true)
+      expectRetiredSend(entry, await pending)
       expect(hasActiveAppChatRound(entry.id)).toBe(false)
       expect(predecessor.isRunning).toBe(true)
 
@@ -993,7 +1001,7 @@ describe('session handoff through real chat entries', () => {
       const listener = onAgentEvent(event => {
         if (event.conversationId === entry.id) events.push(event)
       })
-      const pending = entry.send().catch(() => {})
+      const pending = entry.send().then(() => null, failure => failure as Error)
       try {
         await vi.waitFor(() => expect(events.some(event => fallback
           ? event.channel === 'agent:thought' && event.data.thought?.type === 'text' && event.data.thought.content === partial
@@ -1018,7 +1026,7 @@ describe('session handoff through real chat entries', () => {
           expect(m.writeEvent.mock.calls.filter(([frame]) => frame.type === 'turn_snapshot')).toHaveLength(1)
           expect(m.writeEvent.mock.calls.some(([frame]) => frame.type === 'stream_event')).toBe(false)
         }
-        await pending
+        expectRetiredSend(entry, await pending)
         entry.pin('account-b')
         const next = entry.send('Successor on B')
         await vi.waitFor(() => expect(replacement.send).toHaveBeenCalledTimes(1))
@@ -1331,11 +1339,14 @@ describe('session handoff through real chat entries', () => {
       original.send.mockReturnValueOnce(acceptance.promise)
       queueSession(original)
       queueSession(replacement)
-      const pending = entry.send().catch(() => undefined)
+      const pending = entry.send().then(() => null, failure => failure as Error)
       await vi.waitFor(() => expect(original.send).toHaveBeenCalledTimes(1))
       const predecessor = getConsumerHandle(entry.id)
-      acceptance.reject(Object.assign(new Error('Fixture SDK rejected send'), { name }))
-      await pending
+      const rejection = Object.assign(new Error('Fixture SDK rejected send'), { name })
+      acceptance.reject(rejection)
+      const failure = await pending
+      if (entry.name === 'digital-human chat') expect(failure).toBe(rejection)
+      else expect(entry.error()).toBe(name === 'AbortError' ? undefined : rejection.message)
       expect(original.close).toHaveBeenCalledTimes(1)
       entry.pin('account-b')
       let successorFailure: Error | undefined

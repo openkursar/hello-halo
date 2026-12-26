@@ -90,6 +90,7 @@ describe('cache-stable context management', () => {
     const events = await collect(queryLoop(config({ contextWindow: 200_000, maxOutputTokens: 128_000 }), provider, [work], 'Inspect evidence.'));
     expect(events.at(-1)).toMatchObject({ is_error: false });
     expect(summaries).toHaveLength(0);
+    expect(requests).toHaveLength(8);
     for (let i = 1; i < requests.length; i++) {
       const previous = requests[i - 1].messages;
       expect(withoutCache(requests[i].messages.slice(0, previous.length))).toEqual(withoutCache(previous));
@@ -119,6 +120,12 @@ describe('cache-stable context management', () => {
     expect(JSON.stringify(summaries[0].messages)).toContain('Record 0:');
     expect(JSON.stringify(requests[0].messages)).not.toContain('Record 0:');
     expect(compacted).toHaveBeenCalledOnce();
+    const boundaries = events.filter(event => event.type === 'system' && event.subtype === 'compact_boundary');
+    expect(boundaries).toMatchObject([{
+      summary: 'The user requested a report. Evidence is in the transcript.',
+      compact_metadata: { trigger: 'auto', pre_tokens: expect.any(Number) },
+      session_id: events.at(-1)?.session_id, uuid: expect.any(String),
+    }]);
     expect(events.at(-1)).toMatchObject({ is_error: false, usage: { input_tokens: 21,
       output_tokens: 17, cache_read_input_tokens: 300 } });
   });

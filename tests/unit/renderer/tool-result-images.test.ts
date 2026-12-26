@@ -39,6 +39,8 @@ describe('tool result images', () => {
   it('keeps the text of a result that has a caption', () => {
     const html = render(JSON.stringify([{ type: 'text', text: 'Page captured' }, JSON.parse(saved)[0]]))
     expect(html).toContain('Page captured')
+    expect(html).toContain('1.5 KB')
+    expect(html).not.toContain('image_file')
   })
 
   it('keeps text and images in the order the tool returned them', () => {
@@ -48,7 +50,11 @@ describe('tool result images', () => {
       { type: 'text', text: 'Caption A' }, image('aaaaaaaaaaaaaaaa'),
       { type: 'text', text: 'Caption B' }, image('bbbbbbbbbbbbbbbb'),
     ]))
-    const order = ['Caption A', 'aaaaaaaaaaaaaaaa', 'Caption B', 'bbbbbbbbbbbbbbbb'].map(marker => html.indexOf(marker))
+    expect(html.match(/<img\b/g)).toHaveLength(2)
+    const order = [
+      'Caption A', 'src="halo-file:///data/space/conv.images/aaaaaaaaaaaaaaaa.png"',
+      'Caption B', 'src="halo-file:///data/space/conv.images/bbbbbbbbbbbbbbbb.png"',
+    ].map(marker => html.indexOf(marker))
     expect(order.every(at => at >= 0)).toBe(true)
     expect([...order].sort((a, b) => a - b)).toEqual(order)
   })
@@ -89,9 +95,12 @@ describe('tool result images', () => {
   })
 
   it('reads as text a reference outside the folders Halo saves images in', () => {
+    (globalThis as { window?: unknown }).window = { halo: {} }
     const elsewhere = JSON.stringify([{ type: 'image_file', path: '/Users/me/0123456789abcdef.png', media_type: 'image/png', bytes: 10 }])
     const html = render(elsewhere)
+    expect(html).toContain('/Users/me/0123456789abcdef.png')
     expect(html).not.toContain('data-testid="tool-result-images"')
+    expect(html).not.toMatch(/<img\b|halo-file:/)
   })
 
   it('renders an older base64 output as it always did', () => {

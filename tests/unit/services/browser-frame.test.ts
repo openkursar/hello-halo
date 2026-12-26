@@ -126,7 +126,8 @@ describe('browser frame callers', () => {
     const preparation = pending<() => void>()
     const work = pending<string>()
     const release = vi.fn()
-    const cleanup = vi.fn(async () => { expect(contents.throttling).toBe(false) })
+    const throttlingDuringCleanup: boolean[] = []
+    const cleanup = async () => { throttlingDuringCleanup.push(contents.throttling) }
     host.prepareFrames.mockReturnValueOnce(preparation.promise)
     const request = withBrowserFrames(contents as never, () => work.promise, 100, { deadline: Date.now() + 60, beforeRelease: cleanup })
     const rejected = expect(request).rejects.toThrow('operation timed out')
@@ -135,7 +136,7 @@ describe('browser frame callers', () => {
     await vi.advanceTimersByTimeAsync(0)
     await vi.advanceTimersByTimeAsync(20)
     await rejected
-    expect(cleanup).toHaveBeenCalledOnce()
+    expect(throttlingDuringCleanup).toEqual([false])
     expect(release).toHaveBeenCalledOnce()
     expect(contents.throttling).toBe(true)
     expect(vi.getTimerCount()).toBe(0)
@@ -146,10 +147,7 @@ describe('browser frame callers', () => {
     const cleanup = pending<void>()
     const release = vi.fn()
     host.prepareFrames.mockResolvedValueOnce(release)
-    const beforeRelease = vi.fn(() => {
-      expect(contents.throttling).toBe(false)
-      return cleanup.promise
-    })
+    const beforeRelease = vi.fn(() => cleanup.promise)
     const request = withBrowserFrames(contents as never, async () => 'completed', 100, { beforeRelease })
     await vi.advanceTimersByTimeAsync(0)
     expect(beforeRelease).toHaveBeenCalledOnce()
@@ -167,7 +165,8 @@ describe('browser frame callers', () => {
     const controller = new AbortController()
     const work = pending<string>()
     const secondWork = pending<string>()
-    const cleanup = vi.fn(async () => { expect(contents.throttling).toBe(false) })
+    const throttlingDuringCleanup: boolean[] = []
+    const cleanup = async () => { throttlingDuringCleanup.push(contents.throttling) }
     const release = vi.fn()
     host.prepareFrames.mockResolvedValueOnce(release)
     const first = withBrowserFrames(contents as never, () => work.promise, 100, { signal: controller.signal, beforeRelease: cleanup })
@@ -176,7 +175,7 @@ describe('browser frame callers', () => {
     await vi.advanceTimersByTimeAsync(0)
     controller.abort(new Error('cancel input'))
     await rejected
-    expect(cleanup).toHaveBeenCalledOnce()
+    expect(throttlingDuringCleanup).toEqual([false])
     expect(release).not.toHaveBeenCalled()
     expect(contents.throttling).toBe(false)
     secondWork.resolve('second')

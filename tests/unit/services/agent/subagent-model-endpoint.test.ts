@@ -95,7 +95,7 @@ describe('delegated model endpoint', () => {
   })
 
   it.each(['raw-model-id', 'https://model.invalid', accountId])('rejects invalid profile %s before metadata preparation', async model_profile => {
-    await expect(endpoint().prepare(spawn({ model_profile }), parent, vi.fn())).rejects.toThrow()
+    await expect(endpoint().prepare(spawn({ model_profile }), parent, vi.fn())).rejects.toMatchObject({ code: 'model_profile_stale' })
     expect(mocks.metadata).not.toHaveBeenCalled()
   })
 
@@ -103,7 +103,7 @@ describe('delegated model endpoint', () => {
     const target = endpoint()
     const controller = new AbortController()
     controller.abort()
-    await expect(target.prepare(spawn(), parent, vi.fn(), controller.signal)).rejects.toThrow()
+    await expect(target.prepare(spawn(), parent, vi.fn(), controller.signal)).rejects.toBe(controller.signal.reason)
     expect(mocks.snapshot).not.toHaveBeenCalled()
     expect(mocks.metadata).not.toHaveBeenCalled()
   })
@@ -112,7 +112,7 @@ describe('delegated model endpoint', () => {
     const target = endpoint()
     const ref = await profileId(target)
     mocks.profile.mockReturnValue({ ...settings.profiles[0], revision: 2 })
-    await expect(target.prepare(spawn({ model_profile: ref }), parent, vi.fn())).rejects.toThrow()
+    await expect(target.prepare(spawn({ model_profile: ref }), parent, vi.fn())).rejects.toMatchObject({ code: 'model_profile_stale' })
     expect(mocks.metadata).not.toHaveBeenCalled()
   })
 
@@ -121,7 +121,7 @@ describe('delegated model endpoint', () => {
     const ref = await profileId(target)
     settings.profiles[0] = { ...settings.profiles[0], revision: 2 }
     revision++
-    await expect(target.prepare(spawn({ model_profile: ref }), parent, vi.fn())).rejects.toThrow()
+    await expect(target.prepare(spawn({ model_profile: ref }), parent, vi.fn())).rejects.toMatchObject({ code: 'model_profile_stale' })
     expect(mocks.metadata).not.toHaveBeenCalled()
   })
 
@@ -130,9 +130,9 @@ describe('delegated model endpoint', () => {
     const ref = await profileId(target)
     settings = { ...settings, selectionMode: 'inherit', policyRevision: 2 }
     revision++
-    await expect(query(target)).rejects.toThrow()
-    await expect(target.prepare(spawn({ model_profile: ref }), parent, vi.fn())).rejects.toThrow()
-    await expect(target.prepare(spawn({ reasoning_effort: 'high' }), parent, vi.fn())).rejects.toThrow()
+    await expect(query(target)).rejects.toThrow(/model selection settings changed/i)
+    await expect(target.prepare(spawn({ model_profile: ref }), parent, vi.fn())).rejects.toMatchObject({ code: 'model_profile_stale' })
+    await expect(target.prepare(spawn({ reasoning_effort: 'high' }), parent, vi.fn())).rejects.toMatchObject({ code: 'reasoning_override_removed' })
     expect(mocks.metadata).not.toHaveBeenCalled()
     const inherited = await target.prepare(spawn(), parent, vi.fn())
     expect(inherited.inheritedReasoning).toEqual(parent.reasoning)
@@ -205,7 +205,9 @@ describe('delegated model endpoint', () => {
     if (race === 'profile') settings.profiles[0] = { ...settings.profiles[0], revision: 2 }
     if (race === 'identity') sources = [{ ...sources[0], createdAt: 'replacement-identity' }]
     pending.resolve({ metadata: metadata() })
-    await expect(preparation).rejects.toThrow()
+    if (race === 'abort') await expect(preparation).rejects.toBe(controller.signal.reason)
+    else if (race === 'stop') await expect(preparation).rejects.toThrow('stopped')
+    else await expect(preparation).rejects.toMatchObject({ code: 'model_selection_stale' })
     expect(check).toHaveBeenCalledTimes(race === 'abort' ? 1 : 2)
   })
 
@@ -255,6 +257,6 @@ describe('delegated model endpoint', () => {
 
   it('rejects metadata for a different inherited binding even when the model string matches', async () => {
     mocks.metadata.mockResolvedValue({ metadata: metadata('different-account') })
-    await expect(endpoint().prepare(spawn(), parent, vi.fn())).rejects.toThrow()
+    await expect(endpoint().prepare(spawn(), parent, vi.fn())).rejects.toThrow(/inherited binding differs from its direct parent/i)
   })
 })

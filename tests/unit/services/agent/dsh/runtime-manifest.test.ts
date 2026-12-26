@@ -12,9 +12,8 @@
  */
 
 import { createRequire } from 'module'
-import { mkdtempSync } from 'fs'
-import { tmpdir } from 'os'
-import path from 'path'
+import { readFileSync } from 'fs'
+import { cordisPlugins } from './cordis-plugins'
 import { describe, expect, it } from 'vitest'
 import { materializeCordisConfig } from '../../../../../src/main/services/agent/dsh/runtime/cordis-config'
 import type { ExternalMcpServer } from '../../../../../src/main/services/agent/mcp/types'
@@ -38,14 +37,14 @@ function widestComposition(): string {
     } as ExternalMcpServer,
   }
 
-  const dir = mkdtempSync(path.join(tmpdir(), 'dsh-manifest-'))
+  const dir = globalThis.__HALO_TEST_DIR__
   const { path: configPath } = materializeCordisConfig(dir, { mcpServers, workDir: dir })
-  return require('fs').readFileSync(configPath, 'utf-8')
+  return readFileSync(configPath, 'utf-8')
 }
 
 function composedPluginIds(): string[] {
-  const ids = [...widestComposition().matchAll(/^\s*name:\s*'([^']+)'/gm)].map(m => m[1])
-  expect(ids.length, 'composition produced no plugin rows').toBeGreaterThan(0)
+  const ids = cordisPlugins(widestComposition()).map(row => row.name)
+  expect(ids).toContain('cordis:dsh-mcp-client')
   return ids
 }
 

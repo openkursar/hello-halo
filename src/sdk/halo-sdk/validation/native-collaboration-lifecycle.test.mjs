@@ -101,7 +101,10 @@ test('standalone collaboration environment teardown kills only its owned child p
     for (let attempt = 0; attempt < 200 && JSON.parse(loadBinding().runtimeDiagnostics()).activeSessions !== 1; attempt++) await delay(5);
     assert.equal(JSON.parse(loadBinding().runtimeDiagnostics()).activeSessions, 1);
     await main.send('Write survivor.txt after the other environment closes.');
-    for await (const event of main.stream()) if (event.type === 'result') assert.equal(event.subtype, 'success', event.result);
+    const results = [];
+    for await (const event of main.stream()) if (event.type === 'result') results.push(event);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].subtype, 'success', results[0].result);
     assert.equal(await readFile(evidence, 'utf8'), 'another environment survived');
   } finally {
     await worker?.terminate();

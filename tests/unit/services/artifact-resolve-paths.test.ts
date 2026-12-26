@@ -76,19 +76,15 @@ describe('resolveArtifactPaths', () => {
 
   it('never answers for a path that leaves the space, by `..`, by an absolute path or through a link', async () => {
     fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(env.workDir, 'link.txt'))
-    const results = await resolveArtifactPaths('space-a', [
-      '../elsewhere/secret.txt',
-      path.join(outside, 'secret.txt'),
-      'link.txt',
-      'src/../../elsewhere/secret.txt',
-    ])
-    expect(results.every(r => r.absolutePath === null)).toBe(true)
+    const paths = ['../elsewhere/secret.txt', path.join(outside, 'secret.txt'), 'link.txt', 'src/../../elsewhere/secret.txt']
+    const results = await resolveArtifactPaths('space-a', paths)
+    expect(results).toEqual(paths.map(path => ({ path, absolutePath: null, isDirectory: false })))
   })
 
   it('does not touch the filesystem for a path that is outside the space as written', async () => {
     const realpath = vi.spyOn(fs.promises, 'realpath')
     const stat = vi.spyOn(fs.promises, 'stat')
-    const results = await resolveArtifactPaths('space-a', [
+    const paths = [
       '../elsewhere/secret.txt',
       path.join(outside, 'secret.txt'),
       '\\\\attacker.example\\share\\x.ts',
@@ -96,8 +92,9 @@ describe('resolveArtifactPaths', () => {
       '\\\\?\\C:\\Windows\\win.ini',
       '\\\\.\\PhysicalDrive0',
       'C:relative.ts',
-    ])
-    expect(results.every(r => r.absolutePath === null)).toBe(true)
+    ]
+    const results = await resolveArtifactPaths('space-a', paths)
+    expect(results).toEqual(paths.map(path => ({ path, absolutePath: null, isDirectory: false })))
     // Only the space root itself is resolved once; no asked path reaches the filesystem.
     expect(realpath.mock.calls.map(([p]) => String(p))).toEqual([path.resolve(env.workDir)])
     expect(stat).not.toHaveBeenCalled()
@@ -112,8 +109,9 @@ describe('resolveArtifactPaths', () => {
 
   it('answers nothing for an unknown space, without falling back to another directory', async () => {
     const stat = vi.spyOn(fs.promises, 'stat')
-    const results = await resolveArtifactPaths('space-b', [path.join(env.workDir, 'README.md'), 'README.md'])
-    expect(results.every(r => r.absolutePath === null)).toBe(true)
+    const paths = [path.join(env.workDir, 'README.md'), 'README.md']
+    const results = await resolveArtifactPaths('space-b', paths)
+    expect(results).toEqual(paths.map(path => ({ path, absolutePath: null, isDirectory: false })))
     expect(stat).not.toHaveBeenCalled()
   })
 

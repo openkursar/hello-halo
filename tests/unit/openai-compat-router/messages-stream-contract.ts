@@ -7,6 +7,23 @@
 
 type SSEEvent = { event: string; data: any }
 
+/** Inspect the router's output, not the provider input that the router may have repaired. */
+export function parseSSEEvents(chunks: string[]): SSEEvent[] {
+  const frames = chunks.join('').split(/\r?\n\r?\n/)
+  if (frames.pop() !== '') throw new Error('Unterminated SSE event')
+  return frames.flatMap((frame, index) => {
+    const lines = frame.split(/\r?\n/).filter(line => line && !line.startsWith(':'))
+    if (!lines.length) return []
+    const names = lines.filter(line => line.startsWith('event:'))
+    const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5))
+    if (names.length !== 1 || !data.length) throw new Error(`Invalid SSE frame ${index}`)
+    const event = names[0].slice(6).trim()
+    const payload = JSON.parse(data.join('\n'))
+    if (!event || event !== payload.type) throw new Error(`Mismatched SSE event type at frame ${index}`)
+    return [{ event, data: payload }]
+  })
+}
+
 const DELTA_BLOCK_TYPE: Record<string, string> = {
   text_delta: 'text',
   thinking_delta: 'thinking',
@@ -31,8 +48,12 @@ export function blockLifecycleViolations(events: SSEEvent[]): string[] {
   let nextIndex = 0
   let open: { index: number; type: string } | null = null
   let settled = false
+  let terminal = false
 
-  for (const { event, data } of events) {
+  if (events[0]?.event !== 'message_start') violations.push('missing initial message_start')
+  for (const [position, { event, data }] of events.entries()) {
+    if (terminal) violations.push(`${event} after terminal event`)
+    if (event === 'message_start' && position !== 0) violations.push('repeated message_start')
     if (event === 'content_block_start') {
       if (settled) violations.push(`block ${data.index} starts after message_delta`)
       if (open) violations.push(`block ${data.index} starts while block ${open.index} is open`)
@@ -55,8 +76,13 @@ export function blockLifecycleViolations(events: SSEEvent[]): string[] {
     } else if (event === 'message_delta') {
       if (open) violations.push(`message_delta while block ${open.index} is open`)
       settled = true
+    } else if (event === 'message_stop' || event === 'error') {
+      if (event === 'message_stop' && !settled) violations.push('message_stop without message_delta')
+      terminal = true
     }
   }
+  if (open) violations.push(`block ${open.index} never stopped`)
+  if (!terminal) violations.push('missing terminal event')
   return violations
 }
 

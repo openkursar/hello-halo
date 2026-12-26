@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { streamOpenAIChatToAnthropic } from '../../../src/main/openai-compat-router/stream/openai-chat-stream'
 import { streamOpenAIResponsesToAnthropic } from '../../../src/main/openai-compat-router/stream/openai-responses-stream'
+import { blockLifecycleViolations, parseSSEEvents } from './messages-stream-contract'
 
 type Event = { type: string; index?: number; content_block?: Record<string, any>; delta?: Record<string, any> }
 
@@ -14,10 +15,9 @@ async function convert(protocol: 'chat' | 'responses', input: unknown[]) {
   } })
   const handler = protocol === 'chat' ? streamOpenAIChatToAnthropic : streamOpenAIResponsesToAnthropic
   await handler(stream, response as any, 'local-model')
-  return chunks.join('').split('\n\n').flatMap(part => {
-    const data = part.split('\n').find(line => line.startsWith('data: '))
-    return data ? [JSON.parse(data.slice(6)) as Event] : []
-  })
+  const events = parseSSEEvents(chunks)
+  expect(blockLifecycleViolations(events)).toEqual([])
+  return events.map(event => event.data as Event)
 }
 
 function content(events: Event[]) {

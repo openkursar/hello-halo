@@ -134,7 +134,8 @@ describe('building a group from the accounts already set up', () => {
     expect(statuses(draw()).join(' ')).toContain('Every account’s current model is already in the group.')
   })
 
-  it('adds the models chosen in the panel after the ones already there, and closes the panel', () => {
+  it('adds the models chosen in the panel after the ones already there, and closes the panel', async () => {
+    env.update.mockResolvedValue({ success: true, data: { aiSources: config(), groupId: 'g1' } })
     const { draw } = open({ group: stored })
     button(draw(), 'Add model').props.onClick()
     nodes(draw())
@@ -148,6 +149,13 @@ describe('building a group from the accounts already set up', () => {
     expect(rows(after)).toHaveLength(3)
     nodes(after)
     expect(env.picker).toBeNull()
+    submit(after)
+    await settle()
+    expect(env.update).toHaveBeenCalledWith('g1', expect.objectContaining({ members: [
+      { sourceId: 'main', modelId: 'main-m1' },
+      { sourceId: 'backup', modelId: 'backup-m2' },
+      { sourceId: 'main', modelId: 'main-m2' },
+    ] }))
   })
 })
 

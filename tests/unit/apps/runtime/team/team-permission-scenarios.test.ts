@@ -15,8 +15,8 @@
  *   - the owner's own digital humans working among themselves run with the
  *     owner's reach, whatever was chosen for anyone else;
  *   - a request from another machine runs, for that one turn only, under what
- *     the owner set for it — nothing set means everything, and everything is
- *     exactly the owner's own reach, still on the owner's record;
+ *     the owner set for it — the default grants all delegable capabilities,
+ *     still on the owner's record;
  *   - a stranger in an IM chat reached through the team gets only what was
  *     switched on, exactly as before;
  *   - a turn held back is told whose request it is, what is off, and where the
@@ -886,8 +886,8 @@ async function expectTheOwnersOwn(turn: TurnCapture): Promise<void> {
 }
 
 /**
- * The owner's reach for a teammate on another machine: everything the owner
- * has, yet on the owner's record and never merged into the owner's own turn.
+ * A fully authorized teammate still runs on the owner's record and never
+ * joins the owner's own turn.
  */
 async function expectEverythingOnTheRecord(turn: TurnCapture): Promise<void> {
   // The skill gate keeps the owner's organization sign-in out of it; it allows every other skill.
@@ -936,11 +936,11 @@ function expectNothingGranted(turn: TurnCapture): void {
 
 /** Every server a turn on this machine assembles when nothing narrows it. */
 const OWNER_SERVERS = [
-  'ai-browser', 'halo-api-ref', 'halo-docs', 'halo-email', 'halo-notify', 'halo-report', 'halo-team', 'ocr', 'user-jira', 'web-search',
+  'ai-browser', 'halo-api-ref', 'halo-docs', 'halo-email', 'halo-notify', 'halo-report', 'halo-team', 'media', 'ocr', 'user-jira', 'web-search',
 ]
 
-/** A teammate elsewhere with everything saved: the owner's servers, never operating Halo. */
-const COLLEAGUE_FULL_SERVERS = OWNER_SERVERS.filter((server) => server !== 'halo-api-ref')
+// Delegated turns never mount the owner's Halo control or local media servers.
+const COLLEAGUE_FULL_SERVERS = OWNER_SERVERS.filter(server => server !== 'halo-api-ref' && server !== 'media')
 
 /** Effective capabilities for each saved permission policy. */
 const BEFORE = {

@@ -289,25 +289,21 @@ test.describe('Real Chat Flow', () => {
     await expect(window.locator('.message-working')).toHaveCount(0, { timeout: 45000 })
     await expect(window.locator('.streaming-cursor')).toHaveCount(0)
 
-    // Verify first response
-    let assistantMessages = await window.$$('.message-assistant')
-    let firstResponse = await assistantMessages[0].textContent()
-    expect(firstResponse?.toLowerCase()).toContain('first')
+    const replies = window.locator('.message-assistant [data-message-content]')
+    await expect(replies).toHaveCount(1)
+    await expect(replies.first()).toBeVisible()
+    await expect(replies.first()).toContainText(/\bfirst\b/i)
 
     // Send second message
     await chatInput.fill('Say "Second" and nothing else.')
     await sendButton.click()
 
-    // Wait for second AI response (should now have 2 assistant messages)
-    await window.waitForFunction(() => document.querySelectorAll('.message-assistant').length >= 2, { timeout: 30000 })
+    await expect(replies.nth(1)).toBeVisible({ timeout: 30000 })
     await expect(window.locator('.message-working')).toHaveCount(0, { timeout: 45000 })
     await expect(window.locator('.streaming-cursor')).toHaveCount(0)
-
-    // Verify second response
-    assistantMessages = await window.$$('.message-assistant')
-    expect(assistantMessages.length).toBeGreaterThanOrEqual(2)
-    const secondResponse = await assistantMessages[1].textContent()
-    expect(secondResponse?.toLowerCase()).toContain('second')
+    await expect(replies).toHaveCount(2)
+    await expect(replies.first()).toBeVisible()
+    await expect(replies).toContainText([/\bfirst\b/i, /\bsecond\b/i])
 
     await window.screenshot({ path: 'tests/e2e/results/chat-multiple-messages.png' })
   })

@@ -113,11 +113,16 @@ describe('listConversationsForInterop', () => {
     expect(page1.page.total).toBe(5)
     expect(page1.page.nextCursor).toBe('2')
 
-    const page3 = listConversationsForInterop(SPACE, self.id, '4', 2)
-    expect(page3.ok).toBe(true)
-    if (!page3.ok) return
+    const page2 = listConversationsForInterop(SPACE, self.id, page1.page.nextCursor, 2)
+    if (!page2.ok) throw new Error(page2.reason)
+    expect(page2.page.items).toHaveLength(2)
+    expect(page2.page.nextCursor).toBe('4')
+    const page3 = listConversationsForInterop(SPACE, self.id, page2.page.nextCursor, 2)
+    if (!page3.ok) throw new Error(page3.reason)
     expect(page3.page.items).toHaveLength(1)
     expect(page3.page.nextCursor).toBeUndefined()
+    const listed = [page1, page2, page3].flatMap(result => result.page.items.map(item => item.id))
+    expect(listed.sort()).toEqual(ids.sort())
   })
 
   it('rejects a malformed cursor', () => {
@@ -129,12 +134,14 @@ describe('listConversationsForInterop', () => {
   it('projects the running flag from isNativeConversationBusy per row', () => {
     const self = createConversation(SPACE, 'Self')
     const busy = createConversation(SPACE, 'Busy one')
+    const idle = createConversation(SPACE, 'Idle one')
     isNativeConversationBusy.mockImplementation((id: string) => id === busy.id)
 
     const result = listConversationsForInterop(SPACE, self.id)
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.page.items.find((i) => i.id === busy.id)?.running).toBe(true)
+    expect(result.page.items.find((i) => i.id === idle.id)?.running).toBe(false)
   })
 })
 
@@ -191,7 +198,8 @@ describe('readConversationForInterop', () => {
     const result = readConversationForInterop(SPACE, conv.id, undefined, 10)
     expect(result.ok).toBe(true)
     if (!result.ok) return
-    expect(result.page.lines).toHaveLength(1)
+    expect(result.page.lines.map(line => line.content)).toEqual(['x'.repeat(500)])
+    expect(result.page.nextCursor).toBeUndefined()
   })
 
   it('pages backwards with a cursor, continuing from just before what was already shown', () => {

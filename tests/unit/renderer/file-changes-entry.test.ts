@@ -4,8 +4,13 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
+const openChanges = vi.hoisted(() => vi.fn())
+vi.mock('react', async original => ({
+  ...await original<typeof import('react')>(),
+  useMemo: (compute: () => unknown) => compute(),
+}))
 vi.mock('../../../src/renderer/hooks/useCanvasLifecycle', () => ({
-  useCanvasActions: () => ({ openChanges: vi.fn() }),
+  useCanvasActions: () => ({ openChanges }),
 }))
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({
@@ -39,6 +44,18 @@ describe('reply changes entry', () => {
     }))
     expect(html).toContain('View changes')
     expect(html).not.toContain('disabled=""')
+  })
+
+  it('opens the recorded reply on click, not the current working tree', () => {
+    const reply = { spaceId: 'space', conversationId: 'conversation', messageId: 'reply', timestamp: '2026-10-10T11:32:00Z' }
+    const button = FileChangesFooter({ fileChangesSummary: summary, reply })!
+    expect(openChanges).not.toHaveBeenCalled()
+    button.props.onClick()
+    expect(openChanges).toHaveBeenCalledOnce()
+    expect(openChanges).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'message', spaceId: 'space', conversationId: 'conversation', messageId: 'reply',
+      replyAt: Date.UTC(2026, 9, 10, 11, 32),
+    }))
   })
 
   it('requires explicit surface opt-in even when the space store has an active conversation', () => {

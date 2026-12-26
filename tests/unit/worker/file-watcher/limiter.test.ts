@@ -18,17 +18,23 @@ describe('createConcurrencyLimiter', () => {
     const limiter = createConcurrencyLimiter(4)
     let running = 0
     let peak = 0
-    const task = async (): Promise<number> => {
+    const gate = deferred()
+    const ids = Array.from({ length: 100 }, (_, id) => id)
+    const started: number[] = []
+    const results = ids.map(id => limiter.run(async () => {
+      started.push(id)
       running++
       peak = Math.max(peak, running)
-      await new Promise(r => setTimeout(r, 1))
+      await gate.promise
       running--
-      return 1
-    }
+      return id
+    }))
 
-    const results = await Promise.all(Array.from({ length: 100 }, () => limiter.run(task)))
-
-    expect(results).toHaveLength(100)
+    expect(limiter.active).toBe(4)
+    expect(limiter.queued).toBe(96)
+    gate.resolve()
+    expect(await Promise.all(results)).toEqual(ids)
+    expect(started.sort((a, b) => a - b)).toEqual(ids)
     expect(peak).toBe(4)
     expect(limiter.active).toBe(0)
     expect(limiter.queued).toBe(0)
@@ -39,7 +45,9 @@ describe('createConcurrencyLimiter', () => {
     const gate = deferred()
     let running = 0
     let peak = 0
-    const tracked = (wait?: Promise<void>) => async (): Promise<void> => {
+    const order: string[] = []
+    const tracked = (name: string, wait?: Promise<void>) => async (): Promise<void> => {
+      order.push(name)
       running++
       peak = Math.max(peak, running)
       if (wait) await wait
@@ -47,13 +55,13 @@ describe('createConcurrencyLimiter', () => {
       running--
     }
 
-    const first = limiter.run(tracked(gate.promise))
-    const second = limiter.run(tracked())
+    const first = limiter.run(tracked('first', gate.promise))
+    const second = limiter.run(tracked('waiting'))
     gate.resolve()
-    // Arrives in the same tick the first slot is released.
-    const third = limiter.run(tracked())
+    const third = limiter.run(tracked('newcomer'))
 
     await Promise.all([first, second, third])
+    expect(order).toEqual(['first', 'waiting', 'newcomer'])
     expect(peak).toBe(1)
   })
 

@@ -30,6 +30,7 @@ import {
 } from '../../../src/main/openai-compat-router/server/codex-responses-handler'
 
 import { accountReason, gatewayRefusal, privateDiagnostics } from './gateway-refusal.fixture'
+import { parseSSEEvents } from './messages-stream-contract'
 
 describe('Codex Responses compatibility', () => {
   it('returns the gateway account reason without credentials or stack frames', async () => {
@@ -801,19 +802,7 @@ describe('Codex Responses compatibility', () => {
     bridge.write('event: message_stop\ndata: {"type":"message_stop"}\n\n')
     bridge.end()
 
-    const body = chunks.join('')
-
-    // Parse the SSE stream into individual events for structural assertions.
-    const events: Array<{ event: string; data: any }> = []
-    for (const part of body.split('\n\n')) {
-      const lines = part.split('\n')
-      const eventLine = lines.find((l) => l.startsWith('event:'))
-      const dataLine = lines.find((l) => l.startsWith('data:'))
-      if (!eventLine || !dataLine) continue
-      try {
-        events.push({ event: eventLine.slice(7).trim(), data: JSON.parse(dataLine.slice(5).trim()) })
-      } catch { /* skip malformed */ }
-    }
+    const events = parseSSEEvents(chunks)
 
     const added = events.filter((e) => e.event === 'response.output_item.added')
     const deltas = events.filter((e) => e.event === 'response.output_text.delta')
@@ -822,7 +811,12 @@ describe('Codex Responses compatibility', () => {
     // Exactly one message item should be opened and closed.
     expect(added).toHaveLength(1)
     expect(done).toHaveLength(1)
-    expect(deltas.length).toBeGreaterThan(0)
+    expect(deltas.map(e => e.data.delta).join('')).toBe('你好')
+    expect(done[0].data.item.content).toEqual([{ type: 'output_text', text: '你好' }])
+    expect(events.indexOf(added[0])).toBeLessThan(events.indexOf(deltas[0]))
+    expect(events.indexOf(deltas.at(-1)!)).toBeLessThan(events.indexOf(done[0]))
+    expect(events.filter(e => e.event === 'response.completed')).toHaveLength(1)
+    expect(events.at(-1)?.event).toBe('response.completed')
 
     // The id field must be present on the item in added/done — Codex CLI
     // requires this to correlate the events.
@@ -870,16 +864,7 @@ describe('Codex Responses compatibility', () => {
     bridge.write('event: message_stop\ndata: {"type":"message_stop"}\n\n')
     bridge.end()
 
-    const events: Array<{ event: string; data: any }> = []
-    for (const part of chunks.join('').split('\n\n')) {
-      const lines = part.split('\n')
-      const eventLine = lines.find((l) => l.startsWith('event:'))
-      const dataLine = lines.find((l) => l.startsWith('data:'))
-      if (!eventLine || !dataLine) continue
-      try {
-        events.push({ event: eventLine.slice(7).trim(), data: JSON.parse(dataLine.slice(5).trim()) })
-      } catch { /* skip */ }
-    }
+    const events = parseSSEEvents(chunks)
 
     const reasoningAdded = events.find(
       (e) => e.event === 'response.output_item.added' && e.data.item?.type === 'reasoning'
@@ -890,7 +875,7 @@ describe('Codex Responses compatibility', () => {
     )
 
     expect(reasoningAdded).toBeDefined()
-    expect(reasoningDeltas.length).toBe(2)
+    expect(reasoningDeltas.map(e => e.data.delta)).toEqual(['step ', 'one'])
     expect(reasoningDone).toBeDefined()
 
     const reasoningId = reasoningAdded!.data.item.id
@@ -942,17 +927,7 @@ describe('Codex Responses compatibility', () => {
     bridge.write('event: message_stop\ndata: {"type":"message_stop"}\n\n')
     bridge.end()
 
-    const body = chunks.join('')
-    const events: Array<{ event: string; data: any }> = []
-    for (const part of body.split('\n\n')) {
-      const lines = part.split('\n')
-      const eventLine = lines.find((l) => l.startsWith('event:'))
-      const dataLine = lines.find((l) => l.startsWith('data:'))
-      if (!eventLine || !dataLine) continue
-      try {
-        events.push({ event: eventLine.slice(7).trim(), data: JSON.parse(dataLine.slice(5).trim()) })
-      } catch { /* skip */ }
-    }
+    const events = parseSSEEvents(chunks)
 
     const order = events.map((e) => `${e.event}:${e.data.item?.type ?? e.data.item_id ?? ''}`)
     // output_item.added MUST appear before the first reasoning_summary_text.delta.

@@ -20,10 +20,14 @@ describe('CodeViewer', () => {
   it('reopens a tab with unsaved edits in edit mode', () => {
     const html = renderToStaticMarkup(createElement(CodeViewer, { tab: { ...base, isDirty: true } }))
     expect(html).toContain('Editing')
+    expect(html).toContain('title="Save (⌘S)"')
+    expect(html).not.toContain('title="Edit file"')
   })
 
   it('opens a clean tab read-only', () => {
     const html = renderToStaticMarkup(createElement(CodeViewer, { tab: { ...base, isDirty: false } }))
+    expect(html).toContain('title="Edit file"')
+    expect(html).not.toContain('title="Save (⌘S)"')
     expect(html).not.toContain('Editing')
   })
 

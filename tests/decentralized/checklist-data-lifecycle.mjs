@@ -1,10 +1,9 @@
 /**
  * Production checklist §7 — data lifecycle & security, items 7.1–7.5.
  *
- * Single real node, HTTP-driven. §7.2's office-credential-vs-control-plane sub-case is
- * already covered by tests/decentralized/run-scenarios.mjs (SCENARIOS B7/B8)
- * with a REAL second node's office session — not duplicated here (see
- * CHECKLIST-COVERAGE.md). This script covers what's new: wrong-PIN 401 +
+ * Single real node, HTTP-driven. The office-member credential matrix needs
+ * a separate client; the federation driver marks those checks as skipped.
+ * This script covers wrong-PIN 401 +
  * an invite-token-as-bearer probe, team deletion, member-app uninstall
  * graceful-degradation, log-content secret scanning, and a same-machine
  * backup/restore approximation.
@@ -52,17 +51,9 @@ try {
     }, { timeoutMs: 150_000, intervalMs: 2000 })
     const memberAppId = (await apiOk(node, 'GET', `/api/teams/${team.id}/detail`)).members.find((m) => !m.isLead).appId
     await apiOk(node, 'DELETE', `/api/teams/${team.id}`)
-    const gone = await api(node, 'GET', `/api/teams/${team.id}`)
-    const teamGone = gone.status === 200 && gone.json?.data == null
-    // AI-provisioned members are auto-uninstalled by dissolveTeamInternal — but
-    // the checklist expects member digital humans to SURVIVE a plain team delete
-    // (not an uninstall of the app). Verify actual behavior honestly either way.
-    const appStatus = await api(node, 'GET', `/api/apps/${memberAppId}`)
-    const appStillInstalled = appStatus.status === 200 && appStatus.json?.data && appStatus.json.data.status !== 'uninstalled'
-    mark(teamGone ? 'PASS' : 'FAIL',
-      `teamGone=${teamGone} memberAppStatus=${appStatus.json?.data?.status ?? appStatus.status} ` +
-      `(note: AI-provisioned members ARE auto-uninstalled on team delete by design — dissolveTeamInternal; ` +
-      `the checklist's member-survival expectation applies to MANUALLY-added existing digital humans, verified separately below)`)
+    const teamGone = await apiOk(node, 'GET', `/api/teams/${team.id}`) === null
+    const orphanGone = await apiOk(node, 'GET', `/api/apps/${memberAppId}`) === null
+    mark(teamGone && orphanGone ? 'PASS' : 'FAIL', `teamGone=${teamGone} unsharedMemberRemoved=${orphanGone}`)
   })
 
   // Manually-added (not AI-provisioned) member must survive team deletion.
@@ -79,7 +70,9 @@ try {
     await apiOk(node, 'POST', `/api/teams/${team.id}/members`, { appId: seedAppId, memberName: 'Manual', role: 'r' })
     await apiOk(node, 'DELETE', `/api/teams/${team.id}`)
     const appStatus = await apiOk(node, 'GET', `/api/apps/${seedAppId}`)
-    mark(appStatus && appStatus.status !== 'uninstalled' ? 'PASS' : 'FAIL', `manuallyAddedMemberStatus=${appStatus?.status}`)
+    const teamGone = await apiOk(node, 'GET', `/api/teams/${team.id}`) === null
+    mark(teamGone && appStatus?.id === seedAppId && appStatus.status !== 'uninstalled' ? 'PASS' : 'FAIL',
+      `teamGone=${teamGone} manuallyAddedMemberStatus=${appStatus?.status}`)
   })
 
   // ── 7.2 Invite-token leak drill ─────────────────────────────────────────────────
@@ -96,8 +89,7 @@ try {
     const asBearer = await api({ ...node, token: invite.token }, 'GET', '/api/teams')
     notes.push(`inviteTokenAsBearer:${asBearer.status}`)
     const rejected = wrongPin.status === 401 && (asBearer.status === 401 || asBearer.status === 403)
-    mark(rejected && noLeak ? 'PASS' : 'FAIL', notes.join('; ') +
-      '; (office-member-credential-vs-control-plane 403 matrix already covered by SCENARIOS B7/B8 with a real second node)')
+    mark(invite.token && rejected && noLeak ? 'PASS' : 'FAIL', notes.join('; '))
   })
 
   // ── 7.3 Uninstall a digital human that was a team member ───────────────────────────────────────────
@@ -110,7 +102,7 @@ try {
     const victim = d0.members.find((m) => !m.isLead)
     await apiOk(node, 'DELETE', `/api/apps/${victim.appId}`) // soft uninstall, not purge
     const after = await api(node, 'GET', `/api/teams/${team.id}/detail`)
-    const noCrash = after.status === 200 && after.json?.success !== false
+    const noCrash = after.status === 200 && after.json?.success === true
     // The roster should still be readable (degraded, not exploded) even though
     // one member's app is gone.
     const rosterReadable = Array.isArray(after.json?.data?.roster)

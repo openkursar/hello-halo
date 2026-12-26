@@ -15,7 +15,7 @@ export function declareClusterCases(suite, url, rows) {
   const cases = rows.map(({ nativeId, caseId, title, mode = 'none', requires = [], nodes = 3, variant = {} }) => ({
     id: `cluster:${suite}:${nativeId}`, title, titlePath: [suite, title],
     file: path.relative(root, filename).split(path.sep).join('/'),
-    line: source.slice(0, source.indexOf(`'${caseId}'`)).split('\n').length,
+    line: source.slice(0, source.indexOf(`nativeId: '${nativeId}'`)).split('\n').length,
     project: `cluster:${suite}`, executor: 'cluster', expectedStatus: 'passed',
     bindings: [{ caseId, evidence: 'integration', mode, variant }],
     cluster: { suite, nativeId, requires, nodes },
@@ -50,6 +50,8 @@ export function checkedRunPath(root, filename) {
   const relative = path.relative(fs.realpathSync(root), absolute)
   if (!relative || absolute === path.parse(absolute).root) throw new Error('Cluster output must be a dedicated run directory')
   if (!relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+    const prefix = spawnSync('git', ['rev-parse', '--show-prefix'], { cwd: root, encoding: 'utf8' })
+    if (prefix.status !== 0 || prefix.stdout.trim()) throw new Error(`Cluster output is not ignored by a verified project checkout: ${relative}`)
     const tracked = spawnSync('git', ['ls-files', '--error-unmatch', relative], { cwd: root, stdio: 'ignore' })
     if (tracked.status === 0) throw new Error(`Cluster output is tracked, not ignored run data: ${relative}`)
     const check = spawnSync('git', ['check-ignore', '--quiet', '--no-index', relative], { cwd: root })
@@ -97,9 +99,9 @@ export function startAcceptanceRun({ root, cases, selectionFile, eventFile, envi
       for (const test of tests) {
         const ids = requiredNativeIds(cases, [test.cluster.nativeId])
         const checks = records.filter(record => ids.includes(record.id))
-        if (ids.some(id => !checks.some(record => record.id === id))) {
+        if (ids.some(id => checks.filter(record => record.id === id).length !== 1)) {
           failed = true
-          emit({ type: 'error', message: `Cluster scenario did not produce every required result: ${test.id}` })
+          emit({ type: 'error', message: `Cluster scenario requires exactly one result for each required check: ${test.id}` })
           continue
         }
         const status = checks.some(record => ['FAIL', 'PARTIAL'].includes(record.status)) ? 'failed'

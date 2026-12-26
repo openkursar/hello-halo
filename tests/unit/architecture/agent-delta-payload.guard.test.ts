@@ -1,39 +1,52 @@
 /**
- * A delta event carries the increment, never the accumulated content as well:
- * every event is cloned over IPC and serialized per WebSocket client, so a
- * payload that grows with the block makes a stream quadratic in bytes. The
- * accumulated text may go out once, on the event that completes the block.
+ * Shipping the accumulated content with every increment makes IPC and WebSocket
+ * traffic quadratic. A separate completion event can carry the full text.
  */
 
+import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import { listSourceFiles, readSource } from './lib/source-scan'
 
-const DELTA_EVENT = /emitAgentEvent\(\s*'agent:(?:thought-delta|message)'/g
+const channels = ['agent:thought-delta', 'agent:message']
 
-/** The object literal passed with each delta event, up to its closing `})`. */
-function deltaPayloads(file: string): Array<{ line: number; payload: string }> {
+function deltaPayloads(file: string) {
   const source = readSource(file)
-  const payloads: Array<{ line: number; payload: string }> = []
-  for (const match of source.matchAll(DELTA_EVENT)) {
-    const start = match.index ?? 0
-    const end = source.indexOf('})', start)
-    payloads.push({ line: source.slice(0, start).split('\n').length, payload: source.slice(start, end) })
+  const payloads: Array<{ location: string; channel: string; keys: Set<string> }> = []
+  if (!source.includes('emitAgentEvent')) return payloads
+
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest)
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'emitAgentEvent') {
+      const [channel, , , payload] = node.arguments
+      if (channel && ts.isStringLiteralLike(channel) && channels.includes(channel.text)) {
+        const location = `${file}:${tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1}`
+        if (!payload || !ts.isObjectLiteralExpression(payload)) throw new Error(`Cannot inspect event payload at ${location}`)
+        const keys = new Set<string>()
+        for (const property of payload.properties) {
+          const name = property.name
+          if (!name || !(ts.isIdentifier(name) || ts.isStringLiteralLike(name))) {
+            throw new Error(`Cannot inspect event property at ${location}: ${property.getText(tree)}`)
+          }
+          keys.add(name.text)
+        }
+        payloads.push({ location, channel: channel.text, keys })
+      }
+    }
+    ts.forEachChild(node, visit)
   }
+  visit(tree)
   return payloads
 }
 
 describe('agent delta payload guard', () => {
+  const events = listSourceFiles('src/main').flatMap(deltaPayloads)
+  const increments = events.filter(event => event.keys.has('delta'))
+
   it('no delta event also sends accumulated content', () => {
-    const offenders = listSourceFiles('src/main').flatMap(file =>
-      deltaPayloads(file)
-        .filter(({ payload }) => /\bdelta\b\s*[,:}\n]/.test(payload) && /\bcontent\s*:/.test(payload))
-        .map(({ line }) => `${file}:${line}`),
-    )
-    expect(offenders).toEqual([])
+    expect(increments.filter(event => event.keys.has('content')).map(event => event.location)).toEqual([])
   })
 
-  it('finds the delta events it guards', () => {
-    const count = listSourceFiles('src/main/services/agent').reduce((n, file) => n + deltaPayloads(file).length, 0)
-    expect(count).toBeGreaterThan(5)
+  it('finds actual increments on both channels', () => {
+    expect(new Set(increments.map(event => event.channel))).toEqual(new Set(channels))
   })
 })

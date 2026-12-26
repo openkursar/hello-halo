@@ -195,6 +195,9 @@ test('build identity requires older actual application source, not just a protoc
 })
 
 const user = content => ({ role: 'user', content })
+const assistantCall = (protocol, { id, name, input }) => protocol === 'openai'
+  ? { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(input) } }] }
+  : { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] }
 const receipt = (protocol, id, text, error = false) => protocol === 'openai'
   ? { role: 'tool', tool_call_id: id, content: text }
   : user([{ type: 'tool_result', tool_use_id: id, content: text, is_error: error }])
@@ -231,7 +234,7 @@ for (const protocol of ['openai', 'anthropic']) {
       const reply = await request(model, protocol, messages, ['mcp__halo-team__team_send'])
       assert.deepEqual(reply.calls, [{ id: 'send-DISPATCH_TEST', name: 'mcp__halo-team__team_send',
         input: { to: 'remote-member', message: 'DELIVERY_TEST' } }])
-      const completed = await request(model, protocol, [...messages, receipt(protocol, 'send-DISPATCH_TEST', 'Message delivered to "remote-member".')])
+      const completed = await request(model, protocol, [...messages, assistantCall(protocol, reply.calls[0]), receipt(protocol, 'send-DISPATCH_TEST', 'Message delivered to "remote-member".')])
       assert.equal(completed.text, 'SENT_DISPATCH_TEST')
       assert.equal((await request(model, protocol, [user('[Team message from sender]\nDELIVERY_TEST')])).text, 'RECEIVED_DELIVERY_TEST')
       assert.equal(model.exchangesFor('OLD_INPUT').length, 0)
@@ -251,16 +254,19 @@ for (const protocol of ['openai', 'anthropic']) {
       const names = ['ToolSearch', 'CallTool']
       const first = await request(model, protocol, messages, names)
       assert.deepEqual(first.calls, [{ id: 'send-SEARCH_TEST-search', name: 'ToolSearch', input: { query: 'team_send', max_results: 10 } }])
-      messages.push(receipt(protocol, first.calls[0].id, JSON.stringify({ tools: [{ name: 'mcp__halo-team__team_send', already_loaded: true }] })))
+      messages.push(assistantCall(protocol, first.calls[0]), receipt(protocol, first.calls[0].id, JSON.stringify({
+        tools: [{ name: 'mcp__halo-team__team_send', version: '1', already_loaded: true }],
+      })))
       const definition = await request(model, protocol, messages, names)
       assert.deepEqual(definition.calls, [{ id: 'send-SEARCH_TEST-definition', name: 'ToolSearch', input: { query: 'select:mcp__halo-team__team_send' } }])
-      messages.push(receipt(protocol, definition.calls[0].id, JSON.stringify({ tools: [{ name: 'mcp__halo-team__team_send',
-        version: '1', description: 'Send a directed message.', input_schema: { type: 'object' } }] })))
+      messages.push(assistantCall(protocol, definition.calls[0]), receipt(protocol, definition.calls[0].id, JSON.stringify({
+        tools: [{ name: 'mcp__halo-team__team_send', version: '1', description: 'Send a directed message.', input_schema: { type: 'object' } }],
+      })))
       const called = await request(model, protocol, messages, names)
       assert.deepEqual(called.calls, [{ id: 'send-SEARCH_TEST', name: 'CallTool', input: {
         tool: 'mcp__halo-team__team_send', arguments: JSON.stringify({ to: 'remote-member', message: 'DELIVERY' }),
       } }])
-      messages.push(receipt(protocol, called.calls[0].id, 'Message delivered to "remote-member".'))
+      messages.push(assistantCall(protocol, called.calls[0]), receipt(protocol, called.calls[0].id, 'Message delivered to "remote-member".'))
       assert.equal((await request(model, protocol, messages, names)).text, 'SENT_SEARCH_TEST')
       assert.deepEqual(model.errors, [])
       assert.deepEqual(model.issues, [])

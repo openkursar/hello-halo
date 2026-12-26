@@ -92,6 +92,7 @@ async function main() {
   if (acceptance) checkedRunPath(PROJECT_ROOT, clusterDir)
   const requested = value('--only')?.split(',').filter(Boolean)
     ?? (process.argv.includes('--protocol-only') ? acceptanceCases.map(test => test.cluster.nativeId) : null)
+  if (process.argv.includes('--only') && !requested?.length) throw new Error('Select at least one scenario with --only')
   const selected = acceptance?.nativeIds ?? (requested ? requiredNativeIds(acceptanceCases, requested) : null)
   if (acceptance && (!requested || JSON.stringify([...requested].sort()) !== JSON.stringify([...selected].sort()))) throw new Error('Native cluster selection differs from its acceptance declaration')
   if (selected) {
@@ -116,8 +117,9 @@ async function main() {
     t111 = team
     const list = await apiOk(node, 'GET', '/api/teams')
     const found = list.find((x) => x.id === team.id)
-    mark(found && team.leadAppId ? 'PASS' : 'FAIL',
-      `team in list=${!!found}, leadAppId=${team.leadAppId}`)
+    const assigned = team.leadAppId && found?.leadAppId === team.leadAppId &&
+      found.localMembers.some(member => member.appId === team.leadAppId)
+    mark(assigned ? 'PASS' : 'FAIL', `team in list=${!!found}, leadAppId=${team.leadAppId} assigned=${!!assigned}`)
   })
 
   let t112, reusedAppId
@@ -143,8 +145,11 @@ async function main() {
 
   await report.run('1.1.3', async (mark) => {
     const d = await detail(t111.id)
-    const leadOk = !!d.team.leadAppId && d.members.some((m) => m.appId === d.team.leadAppId && m.isLead)
-    const rolesOk = d.members.every((m) => m.memberName && m.role)
+    const leads = d.members.filter(member => member.isLead)
+    const leadOk = leads.length === 1 && !!d.team.leadAppId && leads[0].appId === d.team.leadAppId
+    const rolesOk = d.members.every(member => member.memberName?.trim() && member.role?.trim()) &&
+      d.members.some(member => member.memberName === 'Writer' && member.role === 'copywriter') &&
+      d.members.some(member => member.memberName === 'Reviewer' && member.role === 'editor')
     mark(leadOk && rolesOk ? 'PASS' : 'FAIL', `leadOk=${leadOk} rolesOk=${rolesOk} members=${d.members.length}`)
   })
 
@@ -174,17 +179,18 @@ async function main() {
         { memberName: 'Same', role: 'r2', responsibility: 'r2' },
       ],
     })
-    let ghostFree = true
-    if (r3.json?.success && r3.json.data?.id) {
-      const d3 = await detail(r3.json.data.id)
-      const names = d3.members.map((m) => m.memberName)
-      ghostFree = new Set(names).size === names.length
-      notes.push(`dupNames:${r3.status} finalMembers=${JSON.stringify(names)}`)
-    } else {
-      notes.push(`dupNames:${r3.status}/${r3.json?.success} rejected-cleanly`)
+    const replied = [r1, r2, r3].every(({ status, json }) =>
+      (status === 200 && json?.success === true && json.data?.id) ||
+      ((status === 200 || status === 400) && json?.success === false && json.error?.trim()))
+    const created = await apiOk(node, 'GET', `/api/teams?spaceId=${dupSpace.id}`)
+    let ghostFree = created.length === 0 && r3.json?.success === false
+    if (r3.json?.success && created.length === 1 && created[0].id === r3.json.data?.id) {
+      const d3 = await detail(created[0].id)
+      const names = d3.members.map(member => member.memberName)
+      ghostFree = names.length > 0 && new Set(names).size === names.length
     }
-    const noCrash = [r1, r2, r3].every((r) => r.status !== 0 && r.status < 500)
-    mark(noCrash && ghostFree ? 'PASS' : 'FAIL', notes.join('; '))
+    notes.push(`dupNames:${r3.status}/${r3.json?.success} teams=${created.length} ghostFree=${ghostFree}`)
+    mark(replied && ghostFree ? 'PASS' : 'FAIL', notes.join('; '))
   })
 
   await report.run('1.1.5', async (mark) => {
@@ -204,10 +210,12 @@ async function main() {
     // one Lead app in addition to the confirmed proposal — see service.ts
     // createTeam/provisionLead), never another team's members.
     const details = await Promise.all(ids.map((id) => detail(id)))
-    const isolated = details.every((d, i) => {
-      const names = d.members.map((m) => m.memberName)
-      return d.members.length === 2 && names.includes(`M${i}`) && names.every((n) => !/^M\d+$/.test(n) || n === `M${i}`)
-    })
+    const memberIds = details.flatMap(d => d.members.map(member => member.appId))
+    const isolated = new Set(ids).size === ids.length && memberIds.every(Boolean) && new Set(memberIds).size === memberIds.length &&
+      details.every((d, i) => d.team.id === ids[i] && d.members.length === 2 &&
+        d.members.some(member => member.isLead && member.appId === d.team.leadAppId) &&
+        d.members.some(member => !member.isLead && member.memberName === `M${i}`) &&
+        d.members.every(member => !/^M\d+$/.test(member.memberName) || member.memberName === `M${i}`))
     mark(allPresent && isolated ? 'PASS' : 'FAIL', `allPresent=${allPresent} isolated=${isolated}`)
   })
 
@@ -252,13 +260,14 @@ async function main() {
       goal: 'Work slowly: think for a bit, write a short note, then continue working on refinements indefinitely.' + NO_ASK_SUFFIX,
       proposal: [{ memberName: 'Slow', role: 'worker', responsibility: 'Keep refining a short note until the person pauses the work.' }],
     })
-    await apiOk(node, 'POST', `/api/teams/${team.id}/run`, {})
-    await waitRunning(team.id, 20_000)
+    const run = await apiOk(node, 'POST', `/api/teams/${team.id}/run`, {})
+    const running = await waitRunning(team.id, 20_000)
     await sleep(3000)
     await apiOk(node, 'POST', `/api/teams/${team.id}/pause`, {})
     await sleep(1500)
     const d = await detail(team.id)
-    const sealed = d.team.status !== 'running' && d.team.currentEpochId == null
+    const board = await apiOk(node, 'GET', `/api/teams/${team.id}/epochs/${run.epochId}/board`)
+    const sealed = running && d.team.status === 'idle' && d.team.currentEpochId == null && board?.epoch.endReason === 'stopped'
     const noneWorking = d.roster.every((m) => m.status !== 'working')
     mark(sealed && noneWorking ? 'PASS' : 'FAIL', `status=${d.team.status} currentEpochId=${d.team.currentEpochId} noneWorking=${noneWorking}`)
     Object.assign(t123ref, { team })
@@ -273,8 +282,8 @@ async function main() {
     await apiOk(node, 'POST', `/api/teams/${team.id}/pause`, {})
     await sleep(1000)
     const after = await apiOk(node, 'GET', `/api/teams/${team.id}/epochs`)
-    const newEpoch = running && after.length === before.length + 1
-    const historyKept = after.some((e) => before.some((b) => b.id === e.id))
+    const newEpoch = running && after.length === before.length + 1 && new Set(after.map(epoch => epoch.id)).size === after.length
+    const historyKept = before.length > 0 && before.every(previous => after.some(epoch => epoch.id === previous.id))
     mark(newEpoch && historyKept ? 'PASS' : 'FAIL', `before=${before.length} after=${after.length}`)
   })
 
@@ -294,7 +303,7 @@ async function main() {
     const noEdges = (await detail(team.id)).edges.length === 0
     await apiOk(node, 'POST', `/api/teams/${team.id}/run`, {})
     const rested = await waitIdle(team.id, 180_000)
-    mark(noEdges && rested ? 'PASS' : 'FAIL', `noEdgesInFreeMode=${noEdges} rested=${rested?.team?.status}`)
+    mark(noEdges && rested?.team.status === 'idle' ? 'PASS' : 'FAIL', `noEdgesInFreeMode=${noEdges} rested=${rested?.team?.status}`)
   })
 
   await report.run('1.2.6', async (mark) => {
@@ -314,7 +323,8 @@ async function main() {
     })
     await apiOk(node, 'POST', `/api/teams/${team.id}/run`, {})
     const rested = await waitIdle(team.id, 180_000)
-    mark(rested ? 'PASS' : 'FAIL', `restedWithAsyncEdge=${rested?.team?.status ?? 'timeout'}`)
+    const asynchronous = rested?.edges.some(edge => edge.fromAppId === d0.team.leadAppId && edge.toAppId === member.appId && edge.sync === false)
+    mark(asynchronous && rested.team.status === 'idle' ? 'PASS' : 'FAIL', `asyncEdge=${asynchronous} rested=${rested?.team?.status ?? 'timeout'}`)
   })
 
   await report.run('1.2.7', async (mark) => {
@@ -328,10 +338,12 @@ async function main() {
     ])
     const [ra, rb] = await Promise.all([waitIdle(a.team.id, 180_000), waitIdle(b.team.id, 180_000)])
     const [da, db] = await Promise.all([detail(a.team.id), detail(b.team.id)])
+    const hasBoth = da.findings.some(f => f.body.includes('PARALLEL-A-OK')) && db.findings.some(f => f.body.includes('PARALLEL-B-OK'))
     const noCross =
       da.findings.every((f) => !String(f.body).includes('PARALLEL-B-OK')) &&
       db.findings.every((f) => !String(f.body).includes('PARALLEL-A-OK'))
-    mark(ra && rb && noCross ? 'PASS' : 'FAIL', `restedA=${!!ra} restedB=${!!rb} noCross=${noCross}`)
+    mark(ra?.team.status === 'idle' && rb?.team.status === 'idle' && hasBoth && noCross ? 'PASS' : 'FAIL',
+      `statusA=${ra?.team.status} statusB=${rb?.team.status} hasBoth=${hasBoth} noCross=${noCross}`)
   })
 
   // ── 1.3 Member collaboration & chat ─────────────────────────────────────────────────────
@@ -394,8 +406,8 @@ async function main() {
       'GET',
       `/api/teams/${team.id}/chat-messages?appId=${bob.appId}&epochId=${runEpoch?.id ?? ''}`,
     )
-    const received = JSON.stringify(bobHistory).includes('HELLO-FROM-ALICE')
-    mark(rested && received ? 'PASS' : 'FAIL', `rested=${!!rested} received=${received}`)
+    const received = bobHistory.some(message => message.metadata?.fromMemberName === 'Alice' && message.content.includes('HELLO-FROM-ALICE'))
+    mark(rested?.team.status === 'idle' && received ? 'PASS' : 'FAIL', `status=${rested?.team.status} received=${received}`)
   })
 
   await report.run('1.3.4', async (mark) => {
@@ -431,7 +443,9 @@ async function main() {
     const artifacts = await apiOk(node, 'GET', `/api/teams/${runTeam.id}/artifacts`)
     // Not every scenario produces a file artifact — assert the endpoint itself
     // works and returns member-attributable shape when non-empty.
-    const shapeOk = Array.isArray(artifacts) && artifacts.every((a) => 'appId' in a || 'memberName' in a || true)
+    const shapeOk = Array.isArray(artifacts) && artifacts.every(group =>
+      group.appId?.trim() && group.memberName?.trim() && group.epochId?.trim() &&
+      Array.isArray(group.artifacts) && group.artifacts.length > 0 && group.artifacts.every(item => item.path?.trim()))
     mark(shapeOk ? 'PASS' : 'FAIL', `count=${artifacts.length}`)
   })
 
@@ -455,7 +469,8 @@ async function main() {
 
   await report.run('1.4.4', async (mark) => {
     const d = await detail(runTeam.id)
-    const detailOk = d.members.every((m) => m.memberName && m.role) && d.roster.every((m) => m.memberName)
+    const detailOk = d.members.length > 0 && d.members.length === d.roster.length && d.members.every(member =>
+      member.memberName && member.role && d.roster.some(row => row.appId === member.appId && row.memberName === member.memberName))
     mark(detailOk ? 'PASS' : 'FAIL', `members=${d.members.length}`)
   })
 
@@ -514,8 +529,9 @@ async function main() {
     await apiOk(node, 'POST', `/api/teams/${team.id}/run`, {})
     const rested = await waitIdle(team.id, 200_000)
     const d = await detail(team.id)
-    const goodDone = d.tasks.some((t) => t.status === 'done')
-    mark(rested && goodDone ? 'PASS' : 'PARTIAL', `rested=${!!rested} goodTaskDone=${goodDone} (isolation of a failing tool call is not force-crashable via HTTP alone; this checks the team still converges)`)
+    const good = d.members.find(member => member.memberName === 'Good')
+    const goodDone = !!good && d.tasks.some(task => task.assigneeAppId === good.appId && task.status === 'done')
+    mark(rested?.team.status === 'idle' && goodDone ? 'PASS' : 'PARTIAL', `rested=${!!rested} goodTaskDone=${goodDone} (isolation of a failing tool call is not force-crashable via HTTP alone; this checks the team still converges)`)
   })
 
   // ── 1.6 History / triggers / IM ───────────────────────────────────────────────────
@@ -525,7 +541,7 @@ async function main() {
     const board = await apiOk(node, 'GET', `/api/teams/${runTeam.id}/epochs/${first.id}/board`)
     const member = (await detail(runTeam.id)).members.find((m) => !m.isLead)
     const transcript = await apiOk(node, 'GET', `/api/teams/${runTeam.id}/chat-messages?appId=${member.appId}&epochId=${first.id}`)
-    mark(epochs.length > 0 && board && Array.isArray(transcript) ? 'PASS' : 'FAIL',
+    mark(epochs.length > 0 && board?.epoch?.id === first.id && board.tasks.length > 0 && Array.isArray(transcript) && transcript.length > 0 ? 'PASS' : 'FAIL',
       `epochs=${epochs.length} boardTasks=${board?.tasks?.length} transcriptLen=${transcript?.length}`)
   })
 
@@ -541,18 +557,18 @@ async function main() {
       const d = await detail(team.id)
       return (d.team.currentEpochId || d.findings.some((f) => String(f.body).includes('SCHEDULED-RUN-FIRED'))) ? d : null
     }, { timeoutMs: 90_000, intervalMs: 3000 })
+    // Stop later schedule ticks before waiting on this run's model work.
+    await apiOk(node, 'DELETE', `/api/teams/${team.id}/triggers/${trigger.id}`)
     const rested = fired ? await waitIdle(team.id, 120_000) : null
-    // Disable the trigger immediately once it has fired once, so it doesn't
-    // keep re-firing (every 15s) and burning model turns for the rest of the suite.
-    await apiOk(node, 'DELETE', `/api/teams/${team.id}/triggers/${trigger.id}`).catch(() => {})
     // Team runs record "activity" in their own epoch/board history, NOT in the
     // generic app_runtime activity_entries table (that table is populated by
     // execute.ts for standalone runs and report-tool.ts for report_to_user —
     // a team turn that only publishes shared findings writes
     // neither). The correct proxy for "activity recorded" here is a new epoch.
     const afterEpochs = rested ? await apiOk(node, 'GET', `/api/teams/${team.id}/epochs`) : null
-    const epochRecorded = afterEpochs ? afterEpochs.length > beforeEpochs.length : false
-    mark(fired && rested && epochRecorded ? 'PASS' : 'FAIL', `fired=${!!fired} rested=${!!rested} epochRecorded=${epochRecorded} (before=${beforeEpochs.length} after=${afterEpochs?.length})`)
+    const epochRecorded = afterEpochs?.length > beforeEpochs.length && afterEpochs.some(epoch =>
+      epoch.triggerType === 'schedule' && !beforeEpochs.some(previous => previous.id === epoch.id))
+    mark(fired && rested?.team.status === 'idle' && epochRecorded ? 'PASS' : 'FAIL', `fired=${!!fired} rested=${!!rested} epochRecorded=${epochRecorded} (before=${beforeEpochs.length} after=${afterEpochs?.length})`)
   })
 
   await report.run('1.6.3', async (mark) => {
@@ -577,7 +593,7 @@ async function main() {
     const leadChanged = d1.team.leadAppId === newLead.appId
     await apiOk(node, 'POST', `/api/teams/${team.id}/run`, {})
     const rested = await waitIdle(team.id, 180_000)
-    mark(renameOk && leadChanged && rested ? 'PASS' : 'FAIL', `renameOk=${renameOk} leadChanged=${leadChanged} restedAfterLeadChange=${!!rested}`)
+    mark(renameOk && leadChanged && rested?.team.status === 'idle' ? 'PASS' : 'FAIL', `renameOk=${renameOk} leadChanged=${leadChanged} restedAfterLeadChange=${!!rested}`)
   })
 
   await report.run('1.6.5', async (mark) => {
@@ -598,13 +614,14 @@ async function main() {
     const rested = await waitIdle(team.id, 150_000)
     const d2 = rested ? await detail(team.id) : null
     const noGhostDispatch = d2 ? d2.tasks.every((t) => t.assigneeAppId !== toRemove.appId) : false
-    mark(edgesClean && rested && noGhostDispatch ? 'PASS' : 'FAIL',
+    const removed = !d1.members.some(member => member.appId === toRemove.appId) && d1.members.length === d0.members.length - 1
+    mark(removed && edgesClean && rested?.team.status === 'idle' && noGhostDispatch ? 'PASS' : 'FAIL',
       `edgesClean=${edgesClean} rested=${!!rested} noGhostDispatch=${noGhostDispatch}`)
   })
 
   const tally = report.tally()
   log(`\n=== §1 single-machine: ${tally.PASS}/${tally.total} PASS, ${tally.FAIL} FAIL, ${tally.PARTIAL} PARTIAL, ${tally.SKIP} SKIP ===`)
-  if (tally.FAIL > 0) process.exitCode = 1
+  if (tally.FAIL > 0 || tally.PARTIAL > 0 || tally.PASS === 0) process.exitCode = 1
   } catch (error) { failure = error; throw error }
   finally {
     try { clusterStop(clusterDir) }

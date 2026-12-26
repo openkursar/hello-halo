@@ -23,7 +23,8 @@ async function report(body: unknown): Promise<{ status: number; json: Record<str
   const app = express()
   app.use(express.json())
   registerSystemRoutes(app)
-  const server = app.listen(0)
+  const server = app.listen(0, '127.0.0.1')
+  await new Promise<void>(resolve => server.once('listening', resolve))
   try {
     const { port } = server.address() as AddressInfo
     const response = await fetch(`http://127.0.0.1:${port}/api/analytics/report`, {
@@ -33,7 +34,7 @@ async function report(body: unknown): Promise<{ status: number; json: Record<str
     })
     return { status: response.status, json: await response.json() }
   } finally {
-    server.close()
+    await new Promise<void>(resolve => server.close(() => resolve()))
   }
 }
 
@@ -72,8 +73,9 @@ describe('POST /api/analytics/report', () => {
   })
 
   it('caps how many reports one request can carry', async () => {
-    const events = Array.from({ length: 150 }, () => ({ event: 'home.view' }))
+    const events = Array.from({ length: 150 }, (_, index) => ({ event: 'home.view', properties: { index } }))
     const res = await report({ events })
     expect(res.json).toEqual({ success: true, data: { accepted: 100, rejected: 50 } })
+    expect(track.mock.calls).toEqual(events.slice(0, 100).map(({ event, properties }) => [event, properties]))
   })
 })

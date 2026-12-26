@@ -175,10 +175,15 @@ describe('changeSpaceWorkingDir', () => {
     finishCopy()
     expect((await first).success).toBe(true)
     expect((await second).success).toBe(true)
-    expect(calls.indexOf('copy /work/old -> /work/other')).toBeGreaterThan(calls.indexOf('files space-1 /work/new'))
+    const firstFiles = calls.indexOf('files space-1 /work/new')
+    expect(firstFiles).toBeGreaterThanOrEqual(0)
+    expect(calls.indexOf('copy /work/old -> /work/other')).toBeGreaterThan(firstFiles)
 
+    calls.length = 0
     m.copy.mockRejectedValueOnce(new Error('EACCES'))
-    expect((await changeSpaceWorkingDir('space-1', '/work/other')).success).toBe(false)
+    expect(await changeSpaceWorkingDir('space-1', '/work/other')).toEqual({ success: false, error: 'EACCES' })
+    expect(calls).toEqual(['copy /work/old -> /work/other'])
     expect((await changeSpaceWorkingDir('space-1', '/work/other')).success).toBe(true)
+    expect(calls).toContain('files space-1 /work/other')
   })
 })

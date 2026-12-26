@@ -121,7 +121,7 @@ describe('incremental repository discovery', () => {
     await loading
     expect(controller.store.getState().repoRoot).toBe(second.root)
     expect(memory.scope).toEqual({ kind: 'commit', revision: 'target-commit' })
-    expect(memory.detail).not.toBeNull()
+    expect(memory.detail).toEqual({ kind: 'file', items: ['target.ts'], index: 0 })
   })
 
   it('waits for shallow discovery before selecting the first path when no root is known', async () => {

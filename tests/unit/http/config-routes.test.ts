@@ -64,11 +64,10 @@ describe('POST /api/config', () => {
     expect(setConfig).toHaveBeenLastCalledWith({ imChannels: { instances: [] } }, -1)
   })
 
-  it('treats a missing or malformed stamp as none', async () => {
-    await postConfig({})
-    await postConfig({ snapshotEpoch: 'latest' })
-    await postConfig({ snapshotEpoch: ['1', '2'] })
-
-    for (const call of setConfig.mock.calls) expect(call[1]).toBeUndefined()
-  })
+  it.each([{}, { snapshotEpoch: 'latest' }, { snapshotEpoch: ['1', '2'] }])(
+    'passes the save through without a stamp for %j', async query => {
+      expect(await postConfig(query)).toEqual({ success: true })
+      expect(setConfig.mock.calls).toEqual([[{ imChannels: { instances: [] } }, undefined]])
+    },
+  )
 })

@@ -77,7 +77,8 @@ describe('resolveSdkRuntimeLimits', () => {
   })
 
   it('does NOT warn for values at or above the recommended floor', () => {
-    resolveSdkRuntimeLimits({ maxOutputTokens: 20_000, contextWindow: 200_000 })
+    expect(resolveSdkRuntimeLimits({ maxOutputTokens: 20_000, contextWindow: 200_000 }))
+      .toEqual({ maxOutputTokens: 20_000, autoCompactWindow: 200_000 })
     expect(warnSpy).not.toHaveBeenCalled()
   })
 

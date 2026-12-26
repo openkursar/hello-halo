@@ -164,6 +164,10 @@ impl Fixture {
     }
 
     async fn drain(&mut self) -> Turn {
+        self.drain_until_idle(false).await
+    }
+
+    async fn drain_until_idle(&mut self, mut interrupt_on_search: bool) -> Turn {
         let mut events = Vec::new();
         loop {
             let envelope = tokio::time::timeout(Duration::from_secs(30), self.session.next()).await.expect("session stalled").unwrap().expect("session closed");
@@ -205,12 +209,20 @@ impl Fixture {
                     self.session.callback_response(id, value, None).unwrap();
                 }
                 "event" => {
-                    if let Some(id) = envelope["eventId"].as_str() { self.session.event_consumed(id, None); }
                     let event = envelope["event"].clone();
+                    if interrupt_on_search && event["type"] == "user" && event["message"]["content"][0]["tool_use_id"] == "search" {
+                        // The result acknowledgement holds the next model request until we interrupt.
+                        assert!(envelope["eventId"].is_string());
+                        assert_eq!(self.discoveries()[0]["callId"], "search");
+                        self.session.interrupt();
+                        interrupt_on_search = false;
+                    }
+                    if let Some(id) = envelope["eventId"].as_str() { self.session.event_consumed(id, None); }
                     let idle = event["type"] == "system" && event["subtype"] == "session_state_changed" && event["state"] == "idle";
                     events.push(event);
                     if idle {
-                        let _ = self.iterations.recv().await;
+                        assert!(!interrupt_on_search, "missing post-append result boundary");
+                        self.iterations.recv().await.expect("missing settled iteration");
                         return Turn { events };
                     }
                 }
@@ -227,7 +239,7 @@ impl Fixture {
     }
 
     fn journal_records(&self) -> Vec<Value> {
-        std::fs::read_to_string(&self.path).unwrap_or_default().lines().filter(|line| !line.is_empty())
+        std::fs::read_to_string(&self.path).expect("expected a readable session journal").lines().filter(|line| !line.is_empty())
             .map(|line| serde_json::from_str(line).unwrap()).collect()
     }
 
@@ -348,14 +360,14 @@ async fn run(stage: &str) {
     if stage == "before-write" {
         fixture.session.interrupt();
     }
-    release.notify_waiters();
-    if stage == "after-write" {
-        tokio::task::yield_now().await;
-        fixture.session.interrupt();
-    }
-    let interrupted = fixture.drain().await;
+    release.notify_one();
+    let interrupted = fixture.drain_until_idle(stage == "after-write").await;
     interrupted.assert_result(true);
-    assert!(interrupted.tool_results().iter().any(|block| block["tool_use_id"] == "search"), "{:?}", interrupted.tool_results());
+    assert_eq!(fixture.requests.len(), 1, "no follow-up request before interruption");
+    let results = interrupted.tool_results();
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0]["tool_use_id"], "search");
+    assert_ne!(results[0]["is_error"], true, "{results:?}");
     assert_eq!(fixture.effect_count(), 0, "discovery search must not execute the deferred tool");
     let discoveries = fixture.discoveries();
     assert_eq!(discoveries.len(), 1, "the search result append is committed before cancellation is observed: {:?}", fixture.journal_records());
@@ -381,8 +393,6 @@ async fn run(stage: &str) {
         "toolDiscovery":{"services":{"records":{"identity":"records-installation","loading":"deferred","summary":"Read records."}}}
     });
     let session = NativeSession::new(options.clone()).unwrap();
-    let (sender, mut iterations) = mpsc::unbounded_channel();
-    *session.iteration_observer.lock().unwrap() = Some(sender);
     loop {
         let envelope = tokio::time::timeout(Duration::from_secs(30), session.next()).await.unwrap().unwrap().unwrap();
         match envelope["kind"].as_str().unwrap() {
@@ -396,6 +406,7 @@ async fn run(stage: &str) {
     let mut stream: VecDeque<Value> = VecDeque::new();
     let mut replies: VecDeque<Vec<Value>> = vec![invoke_call("resumed"), text("Done.")].into();
     let mut requests = 0;
+    let mut events = Vec::new();
     loop {
         let envelope = tokio::time::timeout(Duration::from_secs(30), session.next()).await.unwrap().unwrap().unwrap();
         match envelope["kind"].as_str().unwrap() {
@@ -426,20 +437,24 @@ async fn run(stage: &str) {
             "event" => {
                 if let Some(id) = envelope["eventId"].as_str() { session.event_consumed(id, None); }
                 let event = envelope["event"].clone();
-                if event["type"] == "result" {
-                    assert_eq!(event["is_error"], false, "{event}");
+                if event["type"] == "system" && event["subtype"] == "session_state_changed" && event["state"] == "idle" {
                     break;
                 }
-                if event["type"] == "system" && event["subtype"] == "session_state_changed" && event["state"] == "idle" {
-                    if let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(100), iterations.recv()).await {}
-                }
+                events.push(event);
             }
             "log" | "inputConsumed" | "callbackCancelled" | "streamEnd" => {}
             kind => panic!("unexpected resumed envelope {kind}"),
         }
     }
+    let resumed = Turn { events };
+    resumed.assert_result(false);
+    let results = resumed.tool_results();
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0]["tool_use_id"], "resumed");
+    assert_ne!(results[0]["is_error"], true);
+    assert!(results[0]["content"].to_string().contains("Record read."), "{results:?}");
     let records: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&effects).unwrap()).unwrap();
-    assert_eq!(records.iter().filter(|value| value.as_str() == Some("lookup")).count(), 1, "the committed discovery executes exactly once after resume");
+    assert_eq!(records, [json!("lookup")], "the committed discovery executes exactly once after resume");
     assert_eq!(requests, 2);
     session.close();
     tokio::time::timeout(Duration::from_secs(20), session.wait_closed()).await.unwrap().unwrap();

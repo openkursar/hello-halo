@@ -25,6 +25,7 @@ vi.mock('../../../src/main/controllers/config.controller', () => ({ notSavedWhil
 vi.mock('../../../src/main/services/health', () => ({ emitConfigChange: vi.fn() }))
 
 import { registerAiGroupsRoutes } from '../../../src/main/http/routes/ai-groups.routes'
+import { GroupError } from '../../../src/main/services/ai-sources'
 
 const aiSources = {
   version: 2,
@@ -63,7 +64,10 @@ describe('group changes over HTTP', () => {
     const answer = routes()(route, request) as { success: boolean; data: { aiSources: typeof aiSources } }
     expect(answer.success).toBe(true)
     expect(JSON.stringify(answer)).not.toContain('private-')
-    expect(answer.data.aiSources.sources.map(source => source.id)).toEqual(['a', 'o'])
+    expect(answer.data.aiSources.sources).toMatchObject([
+      { id: 'a', apiKey: '***' },
+      { id: 'o', accessToken: '***', refreshToken: '***' },
+    ])
     expect(answer.data.aiSources.groups).toEqual([{ id: 'g', name: 'Daily' }])
   })
 
@@ -73,9 +77,9 @@ describe('group changes over HTTP', () => {
   })
 
   it('passes a refusal through without a configuration to mask', () => {
-    service.createGroup.mockImplementation(() => { throw new (class extends Error { code = 'name-empty' })('rejected') })
-    const answer = routes()('post /api/ai-groups', { body: {} }) as { success: boolean; data?: unknown }
-    expect(answer.success).toBe(false)
-    expect(answer.data).toBeUndefined()
+    service.createGroup.mockImplementationOnce(() => { throw new GroupError('unknown-model', 1) })
+    const answer = routes()('post /api/ai-groups', { body: {} })
+    expect(answer).toEqual({ success: false, error: 'rejected: unknown-model', code: 'unknown-model', memberIndex: 1 })
+    expect(answer).not.toHaveProperty('data')
   })
 })

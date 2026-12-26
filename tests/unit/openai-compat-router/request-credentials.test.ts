@@ -49,11 +49,13 @@ describe('withCurrentCredentials', () => {
   })
 
   it('swaps only the credential fields and asks for the session\'s own model', async () => {
+    const before = structuredClone(encoded)
     const resolver = vi.fn(async () => ({ key: 'test-new-token', headers: { Authorization: 'Bearer test-new-token' } }))
     setRequestCredentialResolver(resolver)
     const { config } = await withCurrentCredentials(encoded) as { config: BackendConfig }
     expect(resolver).toHaveBeenCalledWith('account-a', 'model-a')
-    expect(config).toEqual({ ...encoded, key: 'test-new-token', headers: { Authorization: 'Bearer test-new-token' } })
+    expect(config).toEqual({ ...before, key: 'test-new-token', headers: { Authorization: 'Bearer test-new-token' } })
+    expect(encoded).toEqual(before)
   })
 
   it('keeps the encoded credential when the resolver has nothing newer', async () => {
@@ -106,6 +108,12 @@ describe('router endpoints', () => {
     expect(refused.statusCode).toBe(401)
     expect(refused.body).toEqual({ type: 'error', error: { type: 'authentication_error', message: 'This account was removed.' } })
     expect(handlers.messages).toHaveBeenCalledTimes(1)
+
+    const refusedResponses = response()
+    await table.get('/v1/responses')!({ headers: { authorization: `Bearer ${key}` }, body: {}, url: '/v1/responses', method: 'POST', socket: {} }, refusedResponses)
+    expect(refusedResponses.statusCode).toBe(401)
+    expect(refusedResponses.body).toEqual({ error: { type: 'authentication_error', message: 'This account was removed.' } })
+    expect(handlers.responses).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the router-local routing header away from the upstream on both paths', async () => {

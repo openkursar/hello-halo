@@ -16,7 +16,7 @@ vi.mock('electron', () => ({
 const { createSession } = vi.hoisted(() => ({ createSession: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
   createSession,
-  getActiveEngine: vi.fn(() => 'claude'),
+  getActiveEngine: vi.fn(() => 'anthropic'),
 }))
 const { startConsumer } = vi.hoisted(() => ({ startConsumer: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/session-consumer', () => ({ startConsumer }))
@@ -75,12 +75,13 @@ async function withSession(spaceId: string, conversationId: string, pid: number,
   return session
 }
 
-vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
+const kill = vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
   if (!alive.has(pid)) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
   return true
 }) as typeof process.kill)
 
 afterEach(() => {
+  vi.useRealTimers()
   closeAllV2Sessions()
   alive.clear()
   createSession.mockReset()
@@ -88,6 +89,7 @@ afterEach(() => {
 })
 
 afterAll(() => {
+  kill.mockRestore()
   stopSessionCleanup()
 })
 
@@ -96,10 +98,13 @@ describe('closeSpaceSessions', () => {
     const session = await withSession('space-a', 'conv-worker', 401)
     session.pid = undefined as unknown as number
     let release!: () => void
-    Object.assign(session, { flush: () => new Promise<void>(resolve => { release = resolve }) })
+    const persistence = new Promise<void>(resolve => { release = resolve })
+    const flush = vi.fn(() => persistence)
+    Object.assign(session, { flush })
     let settled = false
     const closing = closeSpaceSessions('space-a', 'space deleted').then(() => { settled = true })
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await new Promise(resolve => setImmediate(resolve))
+    expect(flush).toHaveBeenCalledOnce()
     expect(settled).toBe(false)
     release()
     await closing
@@ -115,16 +120,18 @@ describe('closeSpaceSessions', () => {
 
   it('closes the space’s idle sessions and returns only after their processes are gone', async () => {
     const session = await withSession('space-a', 'conv-a', 101)
-    session.close.mockImplementation(() => setTimeout(() => alive.delete(101), 120))
-
+    vi.useFakeTimers()
     let settled = false
     const closing = closeSpaceSessions('space-a', 'space deleted').then(() => { settled = true })
-    await new Promise(resolve => setTimeout(resolve, 60))
-    expect(session.close).toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(120)
+    expect(session.close).toHaveBeenCalledOnce()
+    expect(kill).toHaveBeenCalledWith(101, 0)
     expect(settled).toBe(false)
 
+    alive.delete(101)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(settled).toBe(true)
     await closing
-    expect(alive.has(101)).toBe(false)
   })
 
   it('leaves busy sessions and other spaces alone', async () => {
@@ -142,8 +149,14 @@ describe('closeSpaceSessions', () => {
     await withSession('space-a', 'conv-stuck', 301)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
-    await closeSpaceSessions('space-a', 'space deleted', 100)
-
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('301'))
+    try {
+      vi.useFakeTimers()
+      const closing = closeSpaceSessions('space-a', 'space deleted', 100)
+      await vi.advanceTimersByTimeAsync(99)
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('301'))
+      await vi.advanceTimersByTimeAsync(1)
+      await closing
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('301'))
+    } finally { warn.mockRestore() }
   })
 })

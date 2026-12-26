@@ -23,8 +23,10 @@ vi.mock('electron', () => ({
 vi.mock('../../../src/main/foundation/window.service', () => ({
   getMainWindow: () => (env.window ? { isDestroyed: () => false, webContents: { send } } : null),
 }))
+const broadcast = vi.fn()
 vi.mock('../../../src/main/http/websocket', () => ({
-  broadcastToAll: () => {
+  broadcastToAll: (...args: unknown[]) => {
+    broadcast(...args)
     if (env.wsThrows) throw new Error('WS not initialized')
     return env.remoteClients
   },
@@ -45,6 +47,7 @@ beforeEach(() => {
   expectReplies.mockClear()
   receive.mockClear()
   cleanupCanvasShowHandlers()
+  unsubscribe.mockClear()
   registerCanvasShowHandlers()
 })
 
@@ -53,6 +56,7 @@ describe('forwarding a show request', () => {
     env.remoteClients = 2
     forward!(request)
     expect(send).toHaveBeenCalledWith('canvas:show-request', request)
+    expect(broadcast.mock.calls).toEqual([['canvas:show-request', request]])
     expect(expectReplies).toHaveBeenCalledWith('r1', 3)
   })
 
@@ -61,6 +65,7 @@ describe('forwarding a show request', () => {
     env.wsThrows = true
     forward!(request)
     expect(send).not.toHaveBeenCalled()
+    expect(broadcast).toHaveBeenCalledWith('canvas:show-request', request)
     expect(expectReplies).toHaveBeenCalledWith('r1', 0)
   })
 })
@@ -76,6 +81,8 @@ describe('receiving an answer', () => {
   it('stops listening when cleaned up', () => {
     cleanupCanvasShowHandlers()
     expect(handlers.has('canvas:show-reply')).toBe(false)
-    expect(unsubscribe).toHaveBeenCalled()
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    cleanupCanvasShowHandlers()
+    expect(unsubscribe).toHaveBeenCalledOnce()
   })
 })

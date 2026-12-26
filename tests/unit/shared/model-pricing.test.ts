@@ -12,6 +12,11 @@ import {
   buildModelPricingTable
 } from '../../../src/shared/constants/model-pricing'
 
+function priceOf(id: keyof typeof pricingData.models) {
+  const { inputPerMtk, outputPerMtk, cacheCreationPerMtk, cacheReadPerMtk } = pricingData.models[id]
+  return { inputPerMtk, outputPerMtk, cacheCreationPerMtk, cacheReadPerMtk }
+}
+
 describe('findModelPrice', () => {
   it('resolves a canonical id', () => {
     expect(findModelPrice('claude-opus-4-6')).toEqual({
@@ -23,12 +28,12 @@ describe('findModelPrice', () => {
   })
 
   it('ignores the [1m] marker', () => {
-    expect(findModelPrice('claude-opus-4-6[1m]')).toEqual(findModelPrice('claude-opus-4-6'))
+    expect(findModelPrice('claude-opus-4-6[1m]')).toEqual(priceOf('claude-opus-4-6'))
   })
 
   it('strips routing prefixes and case', () => {
-    expect(findModelPrice('Pro/zai-org/GLM-4.7')).toEqual(findModelPrice('glm-4.7'))
-    expect(findModelPrice('minimax/minimax-m2.7')).toEqual(findModelPrice('MiniMax-M2.7'))
+    expect(findModelPrice('Pro/zai-org/GLM-4.7')).toEqual(priceOf('glm-4.7'))
+    expect(findModelPrice('minimax/minimax-m2.7')).toEqual(priceOf('MiniMax-M2.7'))
     expect(findModelPrice('openai/gpt-5.5')?.inputPerMtk).toBe(5)
   })
 
@@ -42,8 +47,8 @@ describe('findModelPrice', () => {
   })
 
   it('reads dots as dashes for gateway spellings', () => {
-    expect(findModelPrice('anthropic/claude-opus-4.8')).toEqual(findModelPrice('claude-opus-4-8'))
-    expect(findModelPrice('claude-sonnet-4.5')).toEqual(findModelPrice('claude-sonnet-4-5'))
+    expect(findModelPrice('anthropic/claude-opus-4.8')).toEqual(priceOf('claude-opus-4-8'))
+    expect(findModelPrice('claude-sonnet-4.5')).toEqual(priceOf('claude-sonnet-4-5'))
   })
 
   it('does not guess a price from a model family', () => {
@@ -58,18 +63,26 @@ describe('findModelPrice', () => {
 describe('buildModelPricingTable', () => {
   it('keys the session model under its exact spelling', () => {
     const table: ModelPricingTable = buildModelPricingTable(['claude-opus-4-6[1m]'])
-    expect(table['claude-opus-4-6[1m]']).toEqual(findModelPrice('claude-opus-4-6'))
+    expect(table['claude-opus-4-6[1m]']).toEqual(priceOf('claude-opus-4-6'))
   })
 
   it('carries every canonical id for models named by sub-agents', () => {
     const table = buildModelPricingTable([])
-    expect(table['claude-haiku-4-5']).toBeDefined()
-    expect(table['minimax-m2.7']).toBeDefined()
+    const ids = Object.keys(pricingData.models) as Array<keyof typeof pricingData.models>
+    expect(ids).toContain('claude-haiku-4-5')
+    expect(ids).toContain('MiniMax-M2.7')
+    for (const id of ids) {
+      const price = priceOf(id)
+      expect(findModelPrice(id), id).toEqual(price)
+      expect(table[id], id).toEqual(price)
+      expect(table[id.toLowerCase()], id).toEqual(price)
+    }
   })
 
   it('carries the vendor spelling too, for a sub-agent that names a model that way', () => {
     const table = buildModelPricingTable([])
-    expect(table['MiniMax-M2.7']).toEqual(findModelPrice('minimax-m2.7'))
+    expect(table['MiniMax-M2.7']).toEqual(priceOf('MiniMax-M2.7'))
+    expect(findModelPrice('minimax-m2.7')).toEqual(priceOf('MiniMax-M2.7'))
   })
 
   it('omits an unknown session model', () => {

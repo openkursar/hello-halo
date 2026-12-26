@@ -659,8 +659,9 @@ describe('createMessageStream()', () => {
     expect(thinkStart.index).toBe(0);
     expect(textStart.index).toBe(1);
 
-    const reasoningDeltas = events.filter(e => e.type === 'reasoning_delta') as any[];
-    expect(reasoningDeltas.every((e: any) => e.index === 0)).toBe(true);
+    const reasoningDeltas = events.filter(e => e.type === 'reasoning_delta');
+    expect(reasoningDeltas.map(e => e.reasoning).join('')).toBe('step-by-step...');
+    expect(reasoningDeltas.every(e => e.index === 0)).toBe(true);
 
     const textDeltas = events.filter(e => e.type === 'text_delta') as any[];
     expect(textDeltas.every((e: any) => e.index === 1)).toBe(true);

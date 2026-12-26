@@ -53,6 +53,8 @@ describe('watchListedSources', () => {
     save(sources([account('fly', { accessToken: 'new', refreshToken: 'new', tokenExpires: 2, updatedAt: 'later' })]))
     save(sources([account('fly', { accessToken: 'newer' })]))
     expect(onChange).not.toHaveBeenCalled()
+    save(sources([account('fly', { accessToken: 'newer', model: 'opus' })]))
+    expect(onChange.mock.calls).toEqual([[{ sourceIds: ['fly'] }]])
   })
 
   it('announces an account signing in or out', () => {
@@ -77,8 +79,11 @@ describe('watchListedSources', () => {
   it('stops announcing once unsubscribed', () => {
     const onChange = vi.fn()
     const stop = watchListedSources(onChange)
-    stop()
     save(sources([account('fly'), account('bell')]))
+    expect(onChange).toHaveBeenCalledWith({ sourceIds: ['bell'] })
+    onChange.mockClear()
+    stop()
+    save(sources([account('fly')]))
     expect(onChange).not.toHaveBeenCalled()
   })
 })

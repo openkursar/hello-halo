@@ -21,8 +21,8 @@ describe('model-fetch error translations', () => {
 
     for (const message of messages) {
       expect(catalog[message]).toBeTypeOf('string')
-      expect(catalog[message]).not.toBe('')
-      if (locale !== 'en') expect(catalog[message]).not.toBe(message)
+      expect(catalog[message].trim()).not.toBe('')
+      if (locale !== 'en') expect(catalog[message].trim()).not.toBe(message)
     }
   })
 })

@@ -13,7 +13,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
-import { mkdirSync, writeFileSync, symlinkSync, rmSync, existsSync } from 'fs'
+import { mkdirSync, writeFileSync, symlinkSync, rmSync, realpathSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { randomUUID } from 'crypto'
@@ -28,7 +28,7 @@ import {
 
 const TEST_DIR = join(tmpdir(), `halo-gate-test-${randomUUID().slice(0, 8)}`)
 const SPACE_DIR = join(TEST_DIR, 'space')
-const OUTSIDE_DIR = join(TEST_DIR, 'outside')
+const OUTSIDE_DIR = join(TEST_DIR, 'space-private')
 const NESTED_DIR = join(SPACE_DIR, 'subdir', 'deep')
 
 beforeAll(() => {
@@ -41,11 +41,8 @@ beforeAll(() => {
   writeFileSync(join(NESTED_DIR, 'data.csv'), 'col1,col2\n1,2')
   writeFileSync(join(OUTSIDE_DIR, 'secret.key'), 'sensitive data')
 
-  // Create a symlink inside space pointing outside
-  const symlinkPath = join(SPACE_DIR, 'escape-link')
-  if (!existsSync(symlinkPath)) {
-    symlinkSync(join(OUTSIDE_DIR, 'secret.key'), symlinkPath)
-  }
+  symlinkSync(join(OUTSIDE_DIR, 'secret.key'), join(SPACE_DIR, 'escape-link'))
+  symlinkSync(join(NESTED_DIR, 'data.csv'), join(SPACE_DIR, 'summary.csv'))
 })
 
 afterAll(() => {
@@ -62,7 +59,7 @@ describe('FileExportGate', () => {
       const gate = new FileExportGate([SPACE_DIR])
       const result = gate.sanction(join(SPACE_DIR, 'report.pdf'))
 
-      expect(result.resolvedPath).toContain('report.pdf')
+      expect(result.resolvedPath).toBe(realpathSync(join(SPACE_DIR, 'report.pdf')))
       expect(result.displayName).toBe('report.pdf')
     })
 
@@ -70,7 +67,7 @@ describe('FileExportGate', () => {
       const gate = new FileExportGate([SPACE_DIR])
       const result = gate.sanction(join(NESTED_DIR, 'data.csv'))
 
-      expect(result.resolvedPath).toContain('data.csv')
+      expect(result.resolvedPath).toBe(realpathSync(join(NESTED_DIR, 'data.csv')))
       expect(result.displayName).toBe('data.csv')
     })
 
@@ -118,7 +115,7 @@ describe('FileExportGate', () => {
         const denied = err as FileExportDeniedError
         expect(denied.code).toBe('FILE_EXPORT_DENIED')
         expect(denied.requestedPath).toBe(targetPath)
-        expect(denied.allowedRoots.length).toBeGreaterThan(0)
+        expect(denied.allowedRoots).toEqual([realpathSync(SPACE_DIR)])
       }
     })
 
@@ -138,21 +135,31 @@ describe('FileExportGate', () => {
         .toThrow('File not found')
     })
 
-    it('should reject paths like /etc/passwd', () => {
-      const gate = new FileExportGate([SPACE_DIR, tmpdir()])
+    it('refuses an existing file outside both roots even when its directory shares the space prefix', () => {
+      const temp = join(TEST_DIR, 'temp')
+      mkdirSync(temp)
+      const gate = new FileExportGate([SPACE_DIR, temp])
+      expect(() => gate.sanction(join(OUTSIDE_DIR, 'secret.key'))).toThrow(FileExportDeniedError)
+    })
 
-      // /etc/passwd exists on macOS/Linux
-      if (existsSync('/etc/passwd')) {
-        expect(() => gate.sanction('/etc/passwd'))
-          .toThrow(FileExportDeniedError)
-      }
+    it('rechecks the current file policy against the resolved target on each send', () => {
+      const target = realpathSync(join(NESTED_DIR, 'data.csv'))
+      const link = join(SPACE_DIR, 'summary.csv')
+      let closed = false
+      const gate = new FileExportGate([SPACE_DIR], path => closed && path === target ? 'Sharing disabled' : null)
+
+      expect(gate.sanction(link)).toEqual({ resolvedPath: target, displayName: 'data.csv' })
+      closed = true
+      expect(() => gate.sanction(link)).toThrow(expect.objectContaining({
+        code: 'FILE_EXPORT_DENIED', requestedPath: link, reason: 'Sharing disabled',
+      }))
     })
   })
 
   describe('constructor — edge cases', () => {
     it('should filter out empty root strings', () => {
       const gate = new FileExportGate(['', SPACE_DIR, ''])
-      // Should still work with SPACE_DIR
+      expect(gate.roots).toEqual([realpathSync(SPACE_DIR)])
       const result = gate.sanction(join(SPACE_DIR, 'report.pdf'))
       expect(result.displayName).toBe('report.pdf')
     })

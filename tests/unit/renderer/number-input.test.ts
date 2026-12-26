@@ -8,12 +8,19 @@
 
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+const fieldState = vi.hoisted(() => ({
+  draft: undefined as string | null | undefined,
+  ref: undefined as { current: number } | undefined,
+}))
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
-  useState: (initial: unknown) => [initial, vi.fn()],
-  useRef: (initial: unknown) => ({ current: initial }),
+  useState: (initial: string | null) => {
+    if (fieldState.draft === undefined) fieldState.draft = initial
+    return [fieldState.draft, (next: string | null) => { fieldState.draft = next }]
+  },
+  useRef: (initial: number) => fieldState.ref ??= { current: initial },
 }))
 
 import { readWholeNumber, settleWholeNumber } from '../../../src/renderer/components/ui/number-draft'
@@ -59,6 +66,42 @@ describe('settleWholeNumber', () => {
 })
 
 describe('NumberInput wiring', () => {
+  beforeEach(() => {
+    fieldState.draft = undefined
+    fieldState.ref = undefined
+  })
+
+  it('allows deleting the last digit and restores the pre-edit value without saving on blur', () => {
+    let value = 200_000
+    const onValueChange = vi.fn((next: number) => { value = next })
+    const onValueCommit = vi.fn()
+    const field = () => NumberInput({ value, min: 40_000, onValueChange, onValueCommit }).props
+    field().onChange({ target: { value: '60000' } })
+    expect(onValueChange).toHaveBeenCalledWith(60_000)
+    field().onChange({ target: { value: '6' } })
+    expect(field().value).toBe('6')
+    field().onChange({ target: { value: '' } })
+    expect(field().value).toBe('')
+    expect(onValueChange).toHaveBeenCalledOnce()
+    field().onBlur({})
+    expect(field().value).toBe('200000')
+    expect(onValueChange.mock.calls).toEqual([[60_000], [200_000]])
+    expect(onValueCommit).not.toHaveBeenCalled()
+  })
+
+  it('commits a bounded value once on blur, not while the draft is out of range', () => {
+    let value = 60
+    const onValueCommit = vi.fn((next: number) => { value = next })
+    const field = () => NumberInput({ value, min: 1, max: 90, onValueCommit }).props
+    field().onChange({ target: { value: '100' } })
+    expect(field().value).toBe('100')
+    expect(onValueCommit).not.toHaveBeenCalled()
+    field().onBlur({})
+    expect(field().value).toBe('90')
+    field().onBlur({})
+    expect(onValueCommit.mock.calls).toEqual([[90]])
+  })
+
   it('shows the draft while editing and settles it when editing ends', () => {
     const input = source('src/renderer/components/ui/NumberInput.tsx')
     expect(input).toContain('value={draft ?? String(value)}')

@@ -82,13 +82,17 @@ describe('addServer', () => {
     expect(mgr.serverNames()).toContain('s1');
   });
 
-  it('is idempotent — second call with same name is a no-op', () => {
+  it('keeps the original endpoint when the same name is added twice', async () => {
     const mgr = new McpConnectionManager();
-  managers.push(mgr);
-    mgr.addServer('s1', { type: 'stdio', command: 'cmd-a' });
-    mgr.addServer('s1', { type: 'stdio', command: 'cmd-b' });
-    // The config from the second call must not override the first
-    expect(mgr.serverNames()).toHaveLength(1);
+    managers.push(mgr);
+    const original = await endpoint();
+    const replacement = await endpoint();
+    mgr.addServer('s1', original.config);
+    mgr.addServer('s1', replacement.config);
+    expect(mgr.serverNames()).toEqual(['s1']);
+    await mgr.connect('s1');
+    expect(original.initializations()).toBe(1);
+    expect(replacement.initializations()).toBe(0);
   });
 
   it('starts with disconnected status', () => {
@@ -355,9 +359,9 @@ describe('disconnectAll', () => {
 
   it('post-disconnectAll: all servers are disconnected', () => {
     const mgr = makeManager();
+    expect(mgr.serverNames().sort()).toEqual(['alpha', 'beta']);
     mgr.disconnectAll();
-    for (const name of mgr.serverNames()) {
-      expect(mgr.isConnected(name)).toBe(false);
-    }
+    expect(mgr.isConnected('alpha')).toBe(false);
+    expect(mgr.isConnected('beta')).toBe(false);
   });
 });

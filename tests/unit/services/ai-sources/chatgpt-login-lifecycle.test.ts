@@ -20,7 +20,10 @@ vi.mock('../../../../src/main/services/proxy-fetch', () => ({
   isProxyRequiredError: (error: unknown) => (error as { name?: string })?.name === 'ProxyRequiredError',
 }))
 
+import open from 'open'
 import { ChatGPTProvider } from '../../../../src/main/services/ai-sources/providers/chatgpt.provider'
+
+const originalSystemVersion = process.getSystemVersion
 
 const jwt = (payload: object) => `header.${Buffer.from(JSON.stringify(payload)).toString('base64url')}.signature`
 const tokens = (userId = 'user-a', accountId = 'account-a') => ({
@@ -39,6 +42,7 @@ beforeEach(() => {
   process.getSystemVersion = () => '15.1'
 })
 afterEach(async () => {
+  process.getSystemVersion = originalSystemVersion
   await new ChatGPTProvider().cancelLogin()
 })
 
@@ -67,7 +71,10 @@ describe('ChatGPT authorization ownership', () => {
     const first = await authorize('same-user', 'workspace-a')
     const second = await authorize('same-user', 'workspace-b')
     const unknown = await authorize('', 'workspace-a')
-    expect(first.data?.user?.uid).not.toBe(second.data?.user?.uid)
+    expect(first.data?.user?.uid).toBe(JSON.stringify(['same-user', 'workspace-a']))
+    expect(second.data?.user?.uid).toBe(JSON.stringify(['same-user', 'workspace-b']))
+    expect(proxyFetch.mock.calls[1][1].headers['ChatGPT-Account-ID']).toBe('workspace-a')
+    expect(proxyFetch.mock.calls[3][1].headers['ChatGPT-Account-ID']).toBe('workspace-b')
     expect(unknown.success).toBe(true)
     expect(unknown.data?.user?.uid).toBe('')
     expect((unknown.data as any)._accountId).toBe('workspace-a')
@@ -94,6 +101,7 @@ describe('ChatGPT authorization ownership', () => {
     proxyFetch.mockResolvedValueOnce(new Response('{}'))
     await provider.logout({ chatgpt: { refreshToken: 'other-account-refresh' } } as any)
     expect(servers[0].close).not.toHaveBeenCalled()
+    expect(open).toHaveBeenCalledOnce()
     proxyFetch.mockResolvedValueOnce(new Response(JSON.stringify(tokens())))
       .mockResolvedValueOnce(new Response(JSON.stringify({ models: [{ slug: 'account-model' }] })))
     callback(servers[0], start.data!.state)
@@ -142,6 +150,8 @@ describe('ChatGPT proxy requirement', () => {
     const result = await new ChatGPTProvider().startLogin()
     expect(result).toEqual({ success: false, error: refusal.message })
     expect(servers).toHaveLength(0)
+    expect(open).not.toHaveBeenCalled()
+    expect(proxyFetch).not.toHaveBeenCalled()
   })
 
   it('marks its backend config as one that must not connect directly', () => {

@@ -52,10 +52,20 @@ async function pidAt(file:string):Promise<number>{
 }
 function running(pid:number):boolean{
   try {
-    if(process.platform==='win32'){process.kill(pid,0);return true;}
+    process.kill(pid,0);
+    if(process.platform==='win32')return true;
     const state=execFileSync('ps',['-o','stat=','-p',String(pid)],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).trim();
-    return state.length>0&&!state.startsWith('Z');
-  } catch {return false;}
+    if(!state)throw new Error(`Missing process state for ${pid}`);
+    return !state.startsWith('Z');
+  } catch(error) {
+    if((error as NodeJS.ErrnoException).code==='ESRCH')return false;
+    // The process may have exited between the existence check and ps.
+    try {process.kill(pid,0);} catch(probe) {
+      if((probe as NodeJS.ErrnoException).code==='ESRCH')return false;
+      throw probe;
+    }
+    throw error;
+  }
 }
 
 describe('search supervisor process ownership',()=>{
@@ -66,6 +76,8 @@ describe('search supervisor process ownership',()=>{
     try {
       guardian=await pidAt(join(input.root,'supervisor.pid'));
       backend=await pidAt(join(input.root,'backend.pid'));
+      expect(guardian).not.toBe(backend);
+      expect(running(guardian)).toBe(true);
       expect(running(backend)).toBe(true);
       const closed=new Promise<void>(resolve=>host.once('close',()=>resolve()));
       host.kill('SIGKILL');await closed;
@@ -85,6 +97,7 @@ describe('search supervisor process ownership',()=>{
     let backend=0;
     try {
       backend=await pidAt(join(input.root,'backend.pid'));
+      expect(running(backend)).toBe(true);
       controller.abort();
       expect((await result).message).toMatch(/cancelled/);
       await search.dispose();

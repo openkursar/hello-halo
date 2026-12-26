@@ -188,13 +188,17 @@ describe('skills controller', () => {
   it('does not copy invalid submitted values into errors consumed by transport logging', () => {
     const secret = 'private instruction body'
     expect(() => controller.listSkills({ spaceId: null, source: secret })).toThrow('Invalid skill request field: source')
+    let failure: unknown
     try {
       controller.importSkill({ ...IMPORT, spec: { ...SPEC, skill_assets: { 'asset.bin': { encoding: secret, content: 'AA==' } } } })
-      expect.fail('The malformed asset should be rejected')
     } catch (error) {
-      expect(String(error)).not.toContain(secret)
-      expect(error).not.toHaveProperty('issues')
+      failure = error
     }
+    expect(failure).toBeInstanceOf(Error)
+    expect(failure).toMatchObject({ message: expect.stringContaining('skill_assets.asset.bin.encoding') })
+    expect(String(failure)).not.toContain(secret)
+    expect(failure).not.toHaveProperty('issues')
+    expect(getLibrary).not.toHaveBeenCalled()
   })
 
   it('leaves service resolution and revision failures intact for the transport to report once', () => {

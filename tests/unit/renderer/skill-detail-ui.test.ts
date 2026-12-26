@@ -81,6 +81,7 @@ async function openSkillRow(render: () => any) {
   const tree = child.render()
   const content = nodes(tree)
   const link = button(tree, 'Open skill detail')
+  expect(instructions(tree)).toBe('Original')
   expect(content.findIndex(node => node.type === MarkdownRenderer)).toBeLessThan(content.indexOf(link))
   link.props.onClick()
 }
@@ -229,6 +230,8 @@ it('clears old digital-human selection and pagination on a workspace change', as
   const { render, props } = setup(AppSkillsSection, { appId: 'person-a', spaceId: 'a' })
   button(render(), 'Next').props.onClick()
   await openSkillRow(render)
+  expect(nodes(render()).find(node => node.type === SkillInfoCard)?.props.skillRef).toEqual({ spaceId: 'a', id: 'copy-a' })
+  expect(env.inventory).toHaveBeenCalledWith({ spaceId: 'a', q: '', offset: 50, limit: 50 })
   props.appId = 'person-b'; props.spaceId = 'b'
   expect(nodes(render()).some(node => node.type === SkillInfoCard)).toBe(false)
   render()
@@ -660,7 +663,9 @@ it('does not publish a save callback after the detail unmounts', async () => {
   const { render, run, props } = await card()
   button(render(), 'Edit').props.onClick(); editor(render()).props.onChange('Pending draft')
   const pending = deferred(); env.api.skillsSave.mockReturnValueOnce(pending.promise)
-  button(render(), 'Save').props.onClick(); await settle(); run.unmount()
+  button(render(), 'Save').props.onClick(); await settle()
+  expect(env.api.skillsSave).toHaveBeenCalledWith({ ref: { spaceId: 'a', id: 'copy-a' }, content: 'Pending draft', revision: 'rev-1' })
+  run.unmount()
   pending.resolve({ success: true, data: detail() }); await settle()
   expect(props.onChanged).not.toHaveBeenCalled()
   expect(props.onDeleted).not.toHaveBeenCalled()
@@ -686,6 +691,7 @@ it.each([false, true])('ignores a stale Use check after switching details (new c
   const pending = deferred(); env.api.skillsList.mockReturnValueOnce(pending.promise)
   if (newConversation) more(render, 'Use in a new conversation').props.onClick()
   else button(render(), 'Use').props.onClick()
+  expect(env.api.skillsList).toHaveBeenCalledWith({ spaceId: 'a', q: 'review', limit: 100 })
   props.skillRef = { spaceId: 'b', id: 'copy-b' }
   env.api.skillsRead.mockResolvedValue({ success: true, data: { ...detail('copy-b'), content: 'Current instructions', copy: { ...detail('copy-b').copy, spaceId: 'b' } } })
   render(); run.flush(); render(); run.flush(); await settle()
@@ -700,7 +706,9 @@ it.each([false, true])('ignores a stale Use check after switching details (new c
 it('does not open a composer after unmounting during a Use check', async () => {
   const { render, run } = await card()
   const pending = deferred(); env.api.skillsList.mockReturnValueOnce(pending.promise)
-  button(render(), 'Use').props.onClick(); run.unmount()
+  button(render(), 'Use').props.onClick()
+  expect(env.api.skillsList).toHaveBeenCalledWith({ spaceId: 'a', q: 'review', limit: 100 })
+  run.unmount()
   pending.resolve({ success: true, data: { groups: [{ name: 'review', effectiveId: 'copy-a', copies: [detail().copy] }], warnings: [], truncated: false } }); await settle()
   expect(env.composer).not.toHaveBeenCalled()
   expect(env.api.sendMessage).not.toHaveBeenCalled()

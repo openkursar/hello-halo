@@ -48,7 +48,8 @@ describe('image account isolation', () => {
     expect(refresh).toHaveBeenCalledWith('second', expect.any(String))
     config = { ...config, sources: [account('first')] }
     expect(getImageSource()).toBeUndefined()
-    await expect(resolveImageSource('first')).rejects.toThrow()
+    await expect(resolveImageSource('first')).rejects.toThrow('Image source unavailable')
+    expect(refresh).toHaveBeenCalledOnce()
   })
 
   it('keeps explicitly selecting the same account a masked no-op', () => {
@@ -65,7 +66,8 @@ describe('image account isolation', () => {
     'never auto-bills ChatGPT when image settings are corrupt: %j', images => {
       config = { ...config, images: images as AISourcesConfig['images'] }
       expect(getImageSource()).toBeUndefined()
-      expect(() => changeImageSettings({ action: 'select', revision: 0, id: 'first' })).toThrow()
+      expect(() => changeImageSettings({ action: 'select', revision: 0, id: 'first' })).toThrow('Invalid image settings')
+      expect(config.images).toBe(images)
       for (const mask of [maskConfigFields, maskDesktopConfigFields, maskOAuthFields]) {
         const result = mask({ aiSources: config }).aiSources as AISourcesConfig
         expect(imageChoices(result)).toEqual([])
@@ -101,17 +103,21 @@ describe('image account isolation', () => {
     } else {
       changeImageSettings({ action: 'save', id: endpoint.id, revision: 1, name: 'Art', model: 'draw', apiUrl: source.apiUrl, apiKey: source.apiKey })
     }
-    expect(await request).toMatchObject({ isError: true })
+    expect(await request).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('Image source unavailable or changed') }] })
     expect(send).not.toHaveBeenCalled()
-    expect(getImageSource()).toEqual(selected)
-    expect(getImageSource()).not.toBe(selected)
+    const current = getImageSource()
+    expect(current).toEqual(selected)
+    expect(current).not.toBe(selected)
+    const retry = await runImageRequest({ workDir: '.' }, { prompt: 'retry' }, new AbortController().signal, current)
+    expect(retry).toMatchObject({ content: [{ text: expect.stringContaining('result.png') }] })
+    expect(send).toHaveBeenCalledOnce()
   })
 
   it('does not start credential renewal when a pending read is cancelled', async () => {
     const controller = new AbortController()
     const request = runImageRequest({ workDir: '.' }, { prompt: 'test' }, controller.signal, getImageSource())
     controller.abort()
-    expect(await request).toMatchObject({ isError: true })
+    expect(await request).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('cancelled or timed out') }] })
     expect(refresh).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
   })
@@ -132,12 +138,13 @@ describe('image account isolation', () => {
 
   it('does not proceed after removal or a failed token refresh', async () => {
     refresh.mockResolvedValueOnce({ success: false })
-    await expect(resolveImageSource('first')).rejects.toThrow()
+    await expect(resolveImageSource('first')).rejects.toThrow('Sign in to the selected ChatGPT account again')
     refresh.mockImplementationOnce(async () => {
       config = { ...config, sources: [account('replacement')] }
       return { success: true }
     })
-    await expect(resolveImageSource('first')).rejects.toThrow()
+    await expect(resolveImageSource('first')).rejects.toThrow('Image source unavailable')
+    expect(refresh).toHaveBeenCalledTimes(2)
     expect(backend).not.toHaveBeenCalled()
   })
 
@@ -150,8 +157,10 @@ describe('image account isolation', () => {
     for (const mask of [maskConfigFields, maskDesktopConfigFields, maskOAuthFields]) {
       expect(JSON.stringify(mask({ aiSources: config }))).not.toContain('fixture')
     }
-    expect(() => changeImageSettings(input)).toThrow()
-    expect(() => changeImageSettings({ ...input, revision: 1, id, apiUrl: 'https://other.example', apiKey: '' })).toThrow()
+    const before = structuredClone(config)
+    expect(() => changeImageSettings(input)).toThrow('Image settings have changed')
+    expect(() => changeImageSettings({ ...input, revision: 1, id, apiUrl: 'https://other.example', apiKey: '' })).toThrow('Invalid image endpoint')
+    expect(config).toEqual(before)
     changeImageSettings({ action: 'select', id, revision: 1 })
     expect(await resolveImageSource(id)).toMatchObject({ baseUrl: 'https://images.example/v1', headers: { Authorization: 'Bearer fixture' } })
     changeImageSettings({ action: 'remove', id, revision: 2 })
@@ -160,7 +169,8 @@ describe('image account isolation', () => {
 
   it('shares a live key by reference and never borrows an OAuth token for a custom endpoint', async () => {
     const input = { action: 'save' as const, revision: 0, sourceId: 'first', model: 'draw' }
-    expect(() => changeImageSettings(input)).toThrow()
+    expect(() => changeImageSettings(input)).toThrow('Unknown API account')
+    expect(config.images).toBeUndefined()
     const source = createSource({ name: 'Gateway', authType: 'api-key', provider: 'openai', apiUrl: 'https://api.example/v1/chat/completions', apiKey: 'old', model: 'chat', availableModels: [] })
     config = { ...config, sources: [source] }
     const { endpoints: [endpoint] } = changeImageSettings({ ...input, sourceId: source.id })

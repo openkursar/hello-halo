@@ -364,7 +364,9 @@ describe('GitHubCopilotProvider account isolation', () => {
     expect(second.data?.user?.uid).toBe('12345')
     expect((second.data as LoginData)._tokenData.uid).toBe('12345')
     expect(second.data?.user?.name).toBe('Renamed User')
-    expect(proxyFetch.mock.calls.filter(([url]) => url === USER_URL).every(([, options]) => options.signal instanceof AbortSignal)).toBe(true)
+    const profiles = proxyFetch.mock.calls.filter(([url]) => url === USER_URL)
+    expect(profiles).toHaveLength(2)
+    for (const [, options] of profiles) expect(options.signal).toBeInstanceOf(AbortSignal)
   })
 
   it('does not treat a username or invalid numeric uid as a verified identity', async () => {

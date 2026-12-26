@@ -7,7 +7,7 @@
  * boundary in batchInsert.
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import Database from 'better-sqlite3'
 
 const { getAdapterMock } = vi.hoisted(() => ({ getAdapterMock: vi.fn() }))
@@ -43,18 +43,19 @@ function entry(slug: string): RegistryEntry {
     name: slug,
     description: 'd',
     author: 'a',
+    category: 'productivity',
     tags: [],
     type: 'automation',
     version: '1.0.0',
     format: 'bundle',
     path: `pkg/${slug}`,
-  } as RegistryEntry
+  }
 }
 
 /** An entry whose canonical name is an identifier and whose authored name
  * lives in display_name — the shape a romanized skill takes. */
 function skillEntry(slug: string, displayName: string): RegistryEntry {
-  return { ...entry(slug), type: 'skill', display_name: displayName } as RegistryEntry
+  return { ...entry(slug), type: 'skill', display_name: displayName }
 }
 
 describe('SyncService', () => {
@@ -65,6 +66,11 @@ describe('SyncService', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
     db = makeDb()
+  })
+
+  afterEach(() => {
+    db.close()
+    vi.restoreAllMocks()
   })
 
   it('skips a fetch when last_synced_at is within the TTL', async () => {
@@ -120,10 +126,9 @@ describe('SyncService', () => {
     const svc = new SyncService(makeManager(db))
     await svc.syncOne(reg, 0, true)
 
-    const count = db
-      .prepare(`SELECT COUNT(*) AS n FROM registry_items WHERE registry_id = ?`)
-      .get(reg.id) as { n: number }
-    expect(count.n).toBe(501)
+    const slugs = db.prepare('SELECT slug FROM registry_items WHERE registry_id = ?').pluck().all(reg.id)
+    expect(slugs.sort()).toEqual(entries.map(item => item.slug).sort())
+    expect(slugs).toHaveLength(501)
 
     const state = db
       .prepare(`SELECT status, app_count FROM registry_sync_state WHERE registry_id = ?`)
@@ -196,9 +201,10 @@ describe('SyncService', () => {
       getAdapterMock.mockReturnValue({ strategy: 'mirror', fetchIndex })
 
       const svc = new SyncService(makeManager(db))
-      await svc.syncAll([reg], 0)
+      expect(await svc.syncAll([reg], 0)).toBe(true)
 
-      expect(fetchIndex).toHaveBeenCalled()
+      expect(fetchIndex).toHaveBeenCalledTimes(1)
+      expect(db.prepare('SELECT slug FROM registry_items WHERE registry_id = ?').all(reg.id)).toEqual([{ slug: 'a' }])
     })
   })
 

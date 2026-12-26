@@ -68,12 +68,12 @@ async function startWatchingWorker(root: string): Promise<Worker> {
 }
 
 async function exitWithin(child: ChildProcess, trigger: () => void) {
-  const exited = once(child, 'exit')
+  // The exit event can precede the last stderr bytes that distinguish a crash.
+  const deadline = AbortSignal.timeout(5000)
+  const exited = once(child, 'exit', { signal: deadline })
+  const drained = once(child.stderr!, 'end', { signal: deadline })
   trigger()
-  const [code, signal] = await Promise.race([
-    exited,
-    new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('Worker outlived its host channel')), 5000)),
-  ])
+  const [[code, signal]] = await Promise.all([exited, drained])
   return { code, signal }
 }
 

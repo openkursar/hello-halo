@@ -133,15 +133,23 @@ describe('a turn sent from this window', () => {
 
   it('releases the hold when the turn fails', async () => {
     const store = makeStore()
-    await store.getState().sendMessage('hello')
+    expect(await store.getState().sendMessage('hello')).toBe(true)
+    expect(holders.get(ON_SCREEN)).toBe(1)
     store.getState().handleAgentError({ spaceId: SPACE, conversationId: ON_SCREEN, error: 'boom' })
     expect(holders.has(ON_SCREEN)).toBe(false)
   })
 
   it('releases the hold when main refuses the message', async () => {
-    apiMock.sendMessage.mockResolvedValue({ success: false, error: 'refused' })
+    let refuse!: () => void
+    apiMock.sendMessage.mockReturnValueOnce(new Promise(resolve => {
+      refuse = () => resolve({ success: false, error: 'refused' })
+    }))
     const store = makeStore()
-    expect(await store.getState().sendMessage('hello')).toBe(false)
+    const pending = store.getState().sendMessage('hello')
+    expect(holders.get(ON_SCREEN)).toBe(1)
+    refuse()
+    expect(await pending).toBe(false)
+    expect(apiMock.sendMessage).toHaveBeenCalledOnce()
     expect(holders.has(ON_SCREEN)).toBe(false)
   })
 
@@ -154,7 +162,9 @@ describe('a turn sent from this window', () => {
     await store.getState().sendMessage('second')
     finishRead({ success: true, data: { id: ON_SCREEN, spaceId: SPACE, title: 'Chat', messages: [] } })
     await completing
-    expect(holders.has(ON_SCREEN)).toBe(true)
+    expect(holders.get(ON_SCREEN)).toBe(1)
+    await store.getState().handleAgentComplete({ spaceId: SPACE, conversationId: ON_SCREEN })
+    expect(holders.has(ON_SCREEN)).toBe(false)
   })
 })
 

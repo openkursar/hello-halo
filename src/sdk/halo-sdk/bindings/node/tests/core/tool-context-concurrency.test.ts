@@ -180,7 +180,11 @@ describe('wrapped calls use the real tool scheduler', () => {
     });
     await reached(both.promise); expect(active).toBe(2); finish.release();
     expect((await current.task).at(-1)).toMatchObject({ is_error: false });
-    expect(modelCalls(current.requests[2]).filter(call => call.name === 'CallTool').every(call => String(call.input.arguments).includes('write'))).toBe(true);
+    const wrappers = modelCalls(current.requests[2]).filter(call => call.name === 'CallTool');
+    expect(wrappers.map(call => [call.id, call.input.arguments])).toEqual([
+      ['one', JSON.stringify({ label: 'one', mode: 'write' })],
+      ['two', JSON.stringify({ label: 'two', mode: 'write' })],
+    ]);
   });
 
   it('keeps hook preparation serialized and checks the real hook-adjusted input', async () => {

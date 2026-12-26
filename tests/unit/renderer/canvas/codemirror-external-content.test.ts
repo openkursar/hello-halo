@@ -91,6 +91,8 @@ describe('setContent', () => {
     for (let i = 0; i < 60; i++) {
       setContent(view as unknown as EditorView, String(i).repeat(1 << 20))
     }
+    expect(view.state.doc.length).toBe(2 * (1 << 20))
+    expect(view.state.sliceDoc(0, 6)).toBe('595959')
     expect(undoDepth(view.state)).toBe(0)
   })
 
@@ -100,6 +102,6 @@ describe('setContent', () => {
     setContent(view as unknown as EditorView, 'new disk text')
 
     undo({ state: view.state, dispatch: (tr) => { view.state = tr.state } })
-    expect(view.state.doc.toString()).not.toContain('old disk text')
+    expect(view.state.doc.toString()).toBe('new disk text')
   })
 })

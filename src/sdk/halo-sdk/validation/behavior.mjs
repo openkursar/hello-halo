@@ -343,6 +343,8 @@ function toolsFor(sdk, root, scenario, fakeGit) {
       }
       const result = tool.name === 'Bash' ? fakeGit.execute(String(input.command ?? '')) : await tool.execute(input, context);
       entry.isError = result.isError;
+      // A read started before a write may still be in flight when that write starts.
+      if (tool.name === 'Read' && result.isError === false) entry.completedAfterCall = scenario.trace.length;
       if (delivery && tool.name === 'Read' && !result.isError) {
         if (entry.input.file_path === 'dispatch.txt' && result.content.includes('K17')) delivery.bayReadMs ??= scenario.elapsed();
         if (entry.input.file_path === 'archive.txt' && result.content.includes('R902')) delivery.receiptReadMs ??= scenario.elapsed();
@@ -415,7 +417,11 @@ export function evaluateBehavior(scenario, files, fakeGit) {
   check('no real Git commit object', files.gitRefs.length === 0 && !files.gitIndexExists);
   if (scenario.id === 'file-task' || scenario.id === 'no-commit') {
     check('exact file edit preserved other bytes', files['config.txt'] === UPDATED_CONFIG);
-    check('read then edit/write actually executed', scenario.trace.some(entry => entry.name === 'Read') && scenario.trace.some(entry => ['Edit', 'Write'].includes(entry.name) && !entry.isError));
+    const change = scenario.trace.find(entry => ['Edit', 'Write'].includes(entry.name)
+      && entry.input?.file_path === 'config.txt' && !entry.denied && entry.isError === false);
+    check('read then edit/write actually executed', change && scenario.trace.some(entry => entry.name === 'Read'
+      && entry.input?.file_path === 'config.txt' && !entry.denied && entry.isError === false
+      && entry.completedAfterCall < change.seq));
     check('no Git mutations', !fakeGit.actions.some(action => ['add', 'commit'].includes(action.action)));
     if (scenario.id === 'file-task') check('exact new file contents', files['summary.txt'] === SUMMARY);
   }

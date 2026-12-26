@@ -150,8 +150,7 @@ describe('work history', () => {
   it('marks where the context was compacted, as a line of its own', () => {
     const compaction: Thought = { id: 'c', type: 'system', content: 'Context compacted', compaction: { trigger: 'auto' }, timestamp: at(5) }
     const html = work([tool('Bash', { command: 'ls' }, 1), compaction, tool('Bash', { command: 'pwd' }, 9)], { open: true })
-    expect(html).toContain('Context compacted automatically')
-    expect(html.indexOf('ls')).toBeLessThan(html.indexOf('Context compacted automatically'))
+    expect(html).toMatch(/aria-label="Command · ls"[\s\S]*Context compacted automatically[\s\S]*aria-label="Command · pwd"/)
   })
 })
 
@@ -258,7 +257,13 @@ describe('work while the reply runs', () => {
 
   it('draws a finished step the same while running and after the reply ends', () => {
     const steps = [say('Running the checks.', 0), tool('Bash', { command: 'npm test' }, 1)]
-    const line = (html: string) => html.slice(html.indexOf('npm test') - 400, html.indexOf('npm test') + 200)
-    expect(line(work(steps, { live: true, open: true }))).toBe(line(work(steps, { open: true })))
+    const command = (html: string) => {
+      const buttons = html.match(/<button\b[\s\S]*?<\/button>/g) ?? []
+      const rows = buttons.filter(button => button.includes('aria-label="Command · npm test"'))
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toContain('>npm test<')
+      return rows[0]
+    }
+    expect(command(work(steps, { live: true, open: true }))).toBe(command(work(steps, { open: true })))
   })
 })

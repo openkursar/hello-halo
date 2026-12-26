@@ -116,8 +116,7 @@ describe('createSdkMcpServer', () => {
 
       expect(result.content).toEqual([{ type: 'text', text: 'stored halo' }])
     } finally {
-      await client.close().catch(() => {})
-      await bridge.close()
+      try { await client.close() } finally { await bridge.close() }
     }
   })
 

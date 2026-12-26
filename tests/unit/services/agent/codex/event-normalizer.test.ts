@@ -528,18 +528,16 @@ describe('CodexEventNormalizer (app-server protocol)', () => {
       threadId: 't', turnId: 'r1', itemId: 'msg-1',
       item: { id: 'msg-1', type: 'agentMessage' },
     })
-    n.handle(ServerNotifications.AgentMessageDelta, { threadId: 't', turnId: 'r1', itemId: 'msg-1', delta: '你好！有什么我可以帮你的吗？😊' })
+    const live = n.handle(ServerNotifications.AgentMessageDelta, { threadId: 't', turnId: 'r1', itemId: 'msg-1', delta: '你好！有什么我可以帮你的吗？😊' })
     const itemDone = n.handle(ServerNotifications.ItemCompleted, {
       threadId: 't', turnId: 'r1', itemId: 'msg-1',
       item: { id: 'msg-1', type: 'agentMessage', text: '你好！有什么我可以帮你的吗？😊' },
     })
-    // stream_event content_block_stop still fires (drives live UI)…
-    const streamStop = streamEvents(itemDone).find((e) => e.type === 'content_block_stop')
-    expect(streamStop).toBeDefined()
-    // …but NO aggregate `type:'assistant'` text envelope is emitted, so
-    // stream-processor.ts:711-726 has nothing to append on top of the
-    // already-streamed lastTextContent — no doubled bubble.
-    expect(itemDone.find((m) => m?.type === 'assistant')).toBeUndefined()
+    expect(streamEvents([...live, ...itemDone])).toEqual([
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '你好！有什么我可以帮你的吗？😊' } },
+      { type: 'content_block_stop', index: 0 },
+    ])
+    expect([...live, ...itemDone].find(m => m?.type === 'assistant')).toBeUndefined()
   })
 
   it('suppresses aggregate thinking content when includePartialMessages=true', () => {
@@ -549,12 +547,16 @@ describe('CodexEventNormalizer (app-server protocol)', () => {
       threadId: 't', turnId: 'r1', itemId: 'r-1',
       item: { id: 'r-1', type: 'reasoning' },
     })
-    n.handle(ServerNotifications.ReasoningTextDelta, { threadId: 't', turnId: 'r1', itemId: 'r-1', delta: 'Pondering' })
+    const live = n.handle(ServerNotifications.ReasoningTextDelta, { threadId: 't', turnId: 'r1', itemId: 'r-1', delta: 'Pondering' })
     const itemDone = n.handle(ServerNotifications.ItemCompleted, {
       threadId: 't', turnId: 'r1', itemId: 'r-1',
       item: { id: 'r-1', type: 'reasoning', content: ['Pondering'] },
     })
-    expect(itemDone.find((m) => m?.type === 'assistant')).toBeUndefined()
+    expect(streamEvents([...live, ...itemDone])).toEqual([
+      { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Pondering' } },
+      { type: 'content_block_stop', index: 0 },
+    ])
+    expect([...live, ...itemDone].find(m => m?.type === 'assistant')).toBeUndefined()
   })
 
   it('still emits aggregate tool_use envelope when includePartialMessages=true (ordering for JSONL linking is mandatory)', () => {

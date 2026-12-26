@@ -72,10 +72,10 @@ import type { InstalledApp } from '../../../../src/main/apps/manager/types'
 const ENV_KEYS = ['HALO_OPENAI_API_TYPE', 'HALO_OPENAI_WIRE_API'] as const
 
 beforeEach(() => {
-  for (const k of ENV_KEYS) delete process.env[k]
+  for (const key of ENV_KEYS) vi.stubEnv(key, '')
 })
 afterEach(() => {
-  for (const k of ENV_KEYS) delete process.env[k]
+  vi.unstubAllEnvs()
 })
 
 describe('inferOpenAIWireApi — env override', () => {

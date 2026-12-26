@@ -117,6 +117,8 @@ describe('createTeamTriggerScheduler', () => {
     // Second rehydrate (e.g. another boot path) must reuse, not re-insert.
     h.ts.rehydrate()
     expect(h.jobs.size).toBe(1)
+    expect(h.scheduler.addJob).toHaveBeenCalledOnce()
+    expect(h.scheduler.removeJob).not.toHaveBeenCalled()
     expect(h.scheduler.resumeJob).toHaveBeenCalledWith('team:team-1:t1')
   })
 
@@ -172,11 +174,13 @@ describe('createTeamTriggerScheduler', () => {
     expect(h.jobs.has('team:team-1:t2')).toBe(true)
   })
 
-  it('removeTeam removes all of the team jobs', () => {
-    h.triggers.push(trigger({ id: 't1' }), trigger({ id: 't2' }))
+  it('removeTeam removes its own scheduled triggers without removing another team’s', () => {
+    h.triggers.push(trigger({ id: 't1' }), trigger({ id: 't2' }), trigger({ teamId: 'team-2' }))
     h.ts.rehydrate()
+    expect([...h.jobs.keys()].sort()).toEqual(['team:team-1:t1', 'team:team-1:t2', 'team:team-2:t1'])
+
     h.ts.removeTeam('team-1')
-    expect(h.jobs.size).toBe(0)
+    expect([...h.jobs.keys()]).toEqual(['team:team-2:t1'])
   })
 
   // ── Event-kind triggers (webhook / file / wecom) ──
@@ -242,11 +246,17 @@ describe('createTeamTriggerScheduler', () => {
     expect(h.eventSubs[1].active).toBe(true)  // e2 live
   })
 
-  it('removeTeam unsubscribes all event subscriptions', () => {
-    h.triggers.push(eventTrigger({ id: 'e1' }), eventTrigger({ id: 'e2', config: { path: 'other' } }))
+  it('removeTeam unsubscribes all and only that team’s event subscriptions', () => {
+    h.triggers.push(
+      eventTrigger({ id: 'e1' }),
+      eventTrigger({ id: 'e2', config: { path: 'other' } }),
+      eventTrigger({ id: 'e3', teamId: 'team-2', config: { path: 'keep' } }),
+    )
     h.ts.rehydrate()
+    expect(h.eventSubs.map(sub => sub.active)).toEqual([true, true, true])
+
     h.ts.removeTeam('team-1')
-    expect(h.eventSubs.every(s => !s.active)).toBe(true)
+    expect(h.eventSubs.map(sub => sub.active)).toEqual([false, false, true])
   })
 
   it('disabled event triggers are not subscribed on syncTeam', () => {

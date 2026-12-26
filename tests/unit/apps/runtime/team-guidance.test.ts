@@ -29,7 +29,10 @@ describe('the standing teams a digital human is given', () => {
     const forward = buildTeamGuidance({ teams: [team('Ops', { role: 'Tester', isLead: true }), team('Dev')] })!
     const backward = buildTeamGuidance({ teams: [team('Dev'), team('Ops', { role: 'Tester', isLead: true })] })!
     expect(forward).toBe(backward)
-    expect(forward.indexOf('- Dev (teamId id-Dev)')).toBeLessThan(forward.indexOf('- Ops (teamId id-Ops) — role: Tester (lead)'))
+    expect(forward.split('\n').filter(line => line.includes('(teamId '))).toEqual([
+      '- Dev (teamId id-Dev) — role: Member',
+      '- Ops (teamId id-Ops) — role: Tester (lead)',
+    ])
   })
 
   it('says a team hosted on another computer may be read from a synced copy', () => {

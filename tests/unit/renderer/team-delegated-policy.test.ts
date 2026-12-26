@@ -79,7 +79,12 @@ describe('the page shows what a request from another computer gets', () => {
   })
 
   it('shows everything on for the "everything" answer, whose lists are unset', () => {
-    expect([...switches(fullCapabilityPolicy()).values()].every(Boolean)).toBe(true)
+    const shown = switches(fullCapabilityPolicy())
+    expect(shown.size).toBeGreaterThan(10)
+    expect(shown).toEqual(switches(null))
+    expect([...shown.values()].every(Boolean)).toBe(true)
+    expect(shown.get('Spreadsheets')).toBe(true)
+    expect(shown.get('GitHub')).toBe(true)
   })
 
   it('reads anything less strictly: an unlisted skill, server or capability is off', () => {
@@ -93,7 +98,9 @@ describe('the page shows what a request from another computer gets', () => {
   })
 
   it('offers only the servers its own sessions get, not every installed one', () => {
-    expect(switches(null).has('Elsewhere')).toBe(false)
+    const shown = switches(null)
+    expect(shown.has('GitHub')).toBe(true)
+    expect(shown.has('Elsewhere')).toBe(false)
   })
 
   it('names the reach of a request from another computer with the note the page passes', () => {

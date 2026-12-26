@@ -24,8 +24,13 @@ const bridges: SdkMcpBridge[] = []
 const clients: Client[] = []
 
 afterEach(async () => {
-  for (const client of clients.splice(0)) await client.close().catch(() => {})
-  for (const bridge of bridges.splice(0)) await bridge.close().catch(() => {})
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  try {
+    await Promise.all(clients.splice(0).map(client => client.close()))
+  } finally {
+    await Promise.all(bridges.splice(0).map(bridge => bridge.close()))
+  }
 })
 
 function stubInstance(overrides: Partial<SdkMcpServerInstance> = {}): SdkMcpServerInstance {
@@ -161,13 +166,16 @@ describe('SdkMcpBridge', () => {
     const client = await connect(bridges[0], urls.team)
     const controller = new AbortController()
     const pending = client.callTool({ name: 'echo', arguments: {} }, undefined, { signal: controller.signal })
-    const rejected = expect(pending).rejects.toThrow()
+    const rejected = expect(pending).rejects.toThrow('cancel delayed tool')
     try {
       await started
       expect(received).toBeInstanceOf(AbortSignal)
-      controller.abort()
+      expect(received?.aborted).toBe(false)
+      expect(bridges[0].diagnostics().activeCalls).toBe(1)
+      controller.abort(new Error('cancel delayed tool'))
       await rejected
       await vi.waitFor(() => expect(received?.aborted).toBe(true))
+      await vi.waitFor(() => expect(bridges[0].diagnostics().activeCalls).toBe(0))
       expect(changed).toBe(false)
     } finally { controller.abort(); finish?.() }
   })
@@ -219,9 +227,10 @@ describe('SdkMcpBridge', () => {
 
   it('stops listening once closed', async () => {
     const urls = await start({ memory: stubInstance() })
+    expect((await connect(bridges[0], urls.memory)).getServerVersion()?.name).toBe('memory')
     await bridges[0].close()
-
-    await expect(fetch(urls.memory, { method: 'POST' })).rejects.toThrow()
+    expect(bridges[0].diagnostics()).toEqual({ sessions: 0, activeCalls: 0 })
+    await expect(fetch(urls.memory, { method: 'POST' })).rejects.toMatchObject({ cause: { code: 'ECONNREFUSED' } })
   })
 
   it('is idempotent on start so a retried session does not leak a second listener', async () => {
@@ -245,7 +254,9 @@ describe('SdkMcpBridge.whenDialled', () => {
     bridges.push(bridge)
     await bridge.start()
 
+    vi.useFakeTimers()
     await expect(bridge.whenDialled(50)).resolves.toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('waits for the catalogue to be read, not merely for a connection', async () => {
@@ -254,42 +265,49 @@ describe('SdkMcpBridge.whenDialled', () => {
     clients.push(client)
 
     let settled = false
-    void bridges[0].whenDialled(5000).then(() => { settled = true })
+    const dialled = bridges[0].whenDialled(5000).then(() => { settled = true })
 
     // Connecting performs the MCP handshake but reads no tools.
     await client.connect(new StreamableHTTPClientTransport(new URL(urls.memory)))
-    await new Promise((resolve) => setTimeout(resolve, 50))
     expect(settled, 'settled on connection alone').toBe(false)
 
-    await client.listTools()
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    expect(settled).toBe(true)
+    expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['echo'])
+    expect(settled, 'catalogue arrived but the wait still needs its timeout').toBe(true)
+    await dialled
   })
 
   it('waits for every server, not just the first', async () => {
     const urls = await start({ memory: stubInstance(), 'web-search': stubInstance() })
 
     let settled = false
-    void bridges[0].whenDialled(5000).then(() => { settled = true })
+    const dialled = bridges[0].whenDialled(5000).then(() => { settled = true })
 
     const first = await connect(bridges[0], urls.memory)
     await first.listTools()
-    await new Promise((resolve) => setTimeout(resolve, 50))
     expect(settled).toBe(false)
+    await first.listTools()
+    expect(settled, 'listing one server twice is not discovery of both').toBe(false)
 
     const second = await connect(bridges[0], urls['web-search'])
+    expect(settled).toBe(false)
     await second.listTools()
-    await new Promise((resolve) => setTimeout(resolve, 50))
     expect(settled).toBe(true)
+    await dialled
   })
 
   it('gives up after the timeout rather than stranding the session', async () => {
     // A runtime that never dials must cost one bounded wait, not the session.
     await start({ memory: stubInstance() })
 
-    const startedAt = Date.now()
-    await bridges[0].whenDialled(100)
-
-    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(90)
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.useFakeTimers()
+    const finished = vi.fn()
+    const dialled = bridges[0].whenDialled(100).then(finished)
+    await vi.advanceTimersByTimeAsync(99)
+    expect(finished).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(finished).toHaveBeenCalledOnce()
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining('memory'))
+    await dialled
   })
 })

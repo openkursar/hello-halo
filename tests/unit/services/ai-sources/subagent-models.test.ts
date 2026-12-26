@@ -37,11 +37,15 @@ describe('model assignment persistence', () => {
     expect(store.saves).toBe(0)
   })
   it('creates a custom assignment without changing selection and rejects stale profile writes', () => {
+    const { currentId, sources } = structuredClone(store.value.aiSources)
     const settings = createSubagentModel(input)
+    expect(store.value.aiSources).toMatchObject({ currentId, sources })
     const profile = settings.profiles.find(profile => profile.kind === 'custom')!
     expect(settings).toMatchObject({ revision: 1, policyRevision: 1, selectionMode: 'inherit' })
-    expect(() => updateSubagentModel({ ...input, id: profile.id, expectedRevision: 0 })).toThrow('revision-conflict')
+    expect(() => updateSubagentModel({ ...input, description: 'Stale edit', id: profile.id, expectedRevision: 0 })).toThrow('revision-conflict')
     expect(store.saves).toBe(1)
+    expect(listSubagentModels()).toEqual(settings)
+    expect(store.value.aiSources).toMatchObject({ currentId, sources })
   })
   it('keeps builtin identity and revisions across clear and reconfiguration', () => {
     const id = 'builtin:small'
@@ -87,8 +91,12 @@ describe('model assignment persistence', () => {
     expect(() => createSubagentModel({ ...input, name })).toThrow('name-duplicate')
   })
   it('validates codepoints rather than UTF-16 length', () => {
-    expect(() => createSubagentModel({ ...input, name: '😀'.repeat(80) })).not.toThrow()
+    const name = '😀'.repeat(80)
+    const saved = createSubagentModel({ ...input, name })
+    expect(saved.profiles.at(-1)).toMatchObject({ name, target })
     expect(() => createSubagentModel({ ...input, name: '😀'.repeat(81) })).toThrow('invalid-name')
+    expect(store.saves).toBe(1)
+    expect(listSubagentModels()).toEqual(saved)
   })
   it('rejects retired profile effort inputs and target credential fields', () => {
     const retiredInput = { ...input, reasoningEffort: 'high' }

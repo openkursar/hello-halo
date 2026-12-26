@@ -43,7 +43,7 @@ function card(activities: TeamActivity[], roster = detail.roster, taskCompleted 
 describe('a team message that did not arrive', () => {
   it('reads as the message it was, sender to recipient, with actions and expandable delivery evidence', () => {
     const html = card([fate])
-    expect(html.indexOf('Requirements')).toBeLessThan(html.indexOf('Solution Design'))
+    expect(html).toMatch(/>Requirements<\/span>[\s\S]*>Solution Design<\/span>[\s\S]*>Message</)
     expect(html).toContain('>Message<')
     expect(html).not.toContain('>Reply<')
     expect(html).toContain('Not delivered')
@@ -66,7 +66,7 @@ describe('a team message that did not arrive', () => {
   it('asks for nothing once the task is closed', () => {
     const html = card([fate], detail.roster, true)
     expect(html).toContain('Solution Design did not receive this message.<')
-    expect(html).not.toContain('sent again')
+    expect(html).not.toMatch(/sent again|send it again|assign the work to another member/i)
   })
 })
 

@@ -174,10 +174,17 @@ describe('hidden content', () => {
     const big = 'a'.repeat(HIDDEN_CONTENT_BUDGET_BYTES)
     const a = await openFile('/w/a.txt', big)
     await openFile('/w/b.txt', 'small')
+    expect(canvasLifecycle.getTab(a)).toMatchObject({ contentUnloaded: true, content: undefined })
+    disk.set('/w/a.txt', 'updated on disk')
     readArtifactContent.mockClear()
     canvasLifecycle.handleArtifactChanges({ spaceId: 's', changes: [{ type: 'change', path: '/w/a.txt', relativePath: 'a.txt' }] })
     await flush()
     expect(readArtifactContent).not.toHaveBeenCalled()
+
+    await canvasLifecycle.switchTab(a)
+    await flush()
+    expect(readArtifactContent.mock.calls).toEqual([['/w/a.txt']])
+    expect(canvasLifecycle.getActiveTab()).toMatchObject({ id: a, content: 'updated on disk', contentUnloaded: false, isLoading: false })
   })
 })
 

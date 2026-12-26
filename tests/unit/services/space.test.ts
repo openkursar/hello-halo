@@ -5,16 +5,16 @@
  * Covers space creation, listing, and stats calculation.
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { afterEach, describe, it, expect, beforeEach, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
 
-// Lets a test make the index rename fail, the way a file held open by another
-// process (an antivirus scan on Windows) fails it.
+const deleteAppsInSpace = vi.hoisted(() => vi.fn(async (_spaceId: string) => {}))
 vi.mock('../../../src/main/services/app-bridge', () => ({
-  getAppManager: () => ({ listApps: () => [], deleteAppsInSpace: async () => {} }),
+  getAppManager: () => ({ listApps: () => [], deleteAppsInSpace }),
 }))
 
+// A file held open by another process can prevent the index rename on Windows.
 const renameFault = vi.hoisted(() => ({ failures: 0, code: 'EPERM' }))
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>()
@@ -51,10 +51,14 @@ describe('Space Service', () => {
   beforeEach(async () => {
     // Reset the module-level registry so each test gets a fresh load from the new testDir
     _resetSpaceRegistry()
-    _resetActivityState()
     renameFault.failures = 0
     renameFault.code = 'EPERM'
     await initializeApp()
+  })
+
+  afterEach(() => {
+    _resetActivityState()
+    vi.useRealTimers()
   })
 
   describe('getHaloSpace', () => {
@@ -169,9 +173,8 @@ describe('Space Service', () => {
       expect(space?.name).toBe('Get Test')
     })
 
-    it('should return null/undefined for non-existent id', async () => {
-      const space = getSpace('non-existent-id')
-      expect(space).toBeFalsy() // null or undefined
+    it('returns null for an unknown id', () => {
+      expect(getSpace('non-existent-id')).toBeNull()
     })
 
     it('should return Halo space for halo-temp id', async () => {
@@ -193,22 +196,34 @@ describe('Space Service', () => {
       const haloDir = path.join(space.path, '.halo')
       expect(fs.existsSync(haloDir)).toBe(true)
 
-      await deleteSpace(space.id)
-
-      // .halo should be deleted, but space directory may remain (for custom paths)
+      expect(await deleteSpace(space.id)).toBe(true)
+      expect(deleteAppsInSpace).toHaveBeenCalledWith(space.id)
+      expect(getSpace(space.id)).toBeNull()
       expect(fs.existsSync(haloDir)).toBe(false)
     })
 
-    it('should not allow deleting Halo temp space', async () => {
-      // deleteSpace may return false or throw for temp space
-      try {
-        const result = await deleteSpace('halo-temp')
-        // If it returns without throwing, result should be false
-        expect(result).toBeFalsy()
-      } catch {
-        // Expected to throw for temp space
-        expect(true).toBe(true)
-      }
+    it('refuses to delete the Halo workspace without removing its files or apps', async () => {
+      const file = path.join(getTempSpacePath(), 'artifacts', 'work.txt')
+      fs.writeFileSync(file, 'Work in progress')
+
+      expect(await deleteSpace('halo-temp')).toBe(false)
+      expect(deleteAppsInSpace).not.toHaveBeenCalled()
+      expect(getSpace('halo-temp')).toMatchObject({ id: 'halo-temp', isTemp: true })
+      expect(fs.readFileSync(file, 'utf8')).toBe('Work in progress')
+    })
+
+    it('restores the registry on disk and keeps the files if app cleanup fails', async () => {
+      const space = await createSpace({ name: 'Retained', icon: 'folder' })
+      const file = path.join(space.path, 'work.txt')
+      fs.writeFileSync(file, 'Not removed')
+      const failure = new Error('Cannot remove app records')
+      deleteAppsInSpace.mockRejectedValueOnce(failure)
+
+      await expect(deleteSpace(space.id)).rejects.toBe(failure)
+      expect(getSpace(space.id)?.name).toBe('Retained')
+      _resetSpaceRegistry()
+      expect(getSpace(space.id)?.path).toBe(space.path)
+      expect(fs.readFileSync(file, 'utf8')).toBe('Not removed')
     })
 
     it('fails and keeps the space when the index cannot be written, also after a restart', async () => {
@@ -216,6 +231,7 @@ describe('Space Service', () => {
       renameFault.failures = Infinity
 
       expect(await deleteSpace(space.id)).toBe(false)
+      expect(deleteAppsInSpace).not.toHaveBeenCalled()
       expect(listSpaces().map(s => s.id)).toContain(space.id)
       expect(fs.existsSync(path.join(space.path, '.halo'))).toBe(true)
 
@@ -337,7 +353,7 @@ describe('Space Service', () => {
     it('a space whose creation cannot be recorded is not created', async () => {
       expect(listSpaces()).toHaveLength(0) // registry loaded, as at app start
       renameFault.failures = Infinity
-      await expect(createSpace({ name: 'Unrecorded', icon: 'folder' })).rejects.toThrow()
+      await expect(createSpace({ name: 'Unrecorded', icon: 'folder' })).rejects.toMatchObject({ code: 'EPERM' })
       expect(listSpaces()).toHaveLength(0)
       expect(fs.readdirSync(getSpacesDir())).toHaveLength(0)
     })
@@ -402,17 +418,22 @@ describe('Space Service', () => {
       expect(new Date(updated!.lastActiveAt!).getTime()).toBeGreaterThanOrEqual(new Date(before).getTime())
     })
 
-    it('should update lastActiveAt on subsequent calls', async () => {
+    it('updates activity immediately in memory and persists the latest touch on the trailing timer', async () => {
       const space = await createSpace({ name: 'Multi Touch', icon: 'folder' })
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      const index = path.join(getHaloDir(), 'spaces-index.json')
+      const persisted = () => JSON.parse(fs.readFileSync(index, 'utf8')).spaces[space.id].lastActiveAt
 
       touchSpaceActivity(space.id)
-      const first = getSpace(space.id)!.lastActiveAt!
-
-      // Second touch within throttle window — memory should still update
+      const first = new Date().toISOString()
+      expect(persisted()).toBe(first)
+      vi.advanceTimersByTime(1000)
       touchSpaceActivity(space.id)
-      const second = getSpace(space.id)!.lastActiveAt!
-
-      expect(new Date(second).getTime()).toBeGreaterThanOrEqual(new Date(first).getTime())
+      const second = new Date().toISOString()
+      expect(getSpace(space.id)?.lastActiveAt).toBe(second)
+      expect(persisted()).toBe(first)
+      vi.advanceTimersByTime(60_000)
+      expect(persisted()).toBe(second)
     })
 
     it('should be a no-op for non-existent space', async () => {
@@ -500,21 +521,16 @@ describe('Space Service', () => {
     it('should persist dirty activity to disk', async () => {
       const space = await createSpace({ name: 'Flush Test', icon: 'folder' })
 
-      // First touch persists immediately + starts throttle timer
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
       touchSpaceActivity(space.id)
-      // Second touch within throttle window marks dirty but doesn't persist
+      vi.advanceTimersByTime(1000)
       touchSpaceActivity(space.id)
+      const latest = new Date().toISOString()
 
-      // Flush forces persist of dirty state
       flushSpaceActivity()
-
-      // Reload from disk to verify persistence
+      expect(vi.getTimerCount()).toBe(0)
       _resetSpaceRegistry()
-      _resetActivityState()
-
-      const reloaded = getSpace(space.id)
-      expect(reloaded).toBeDefined()
-      expect(reloaded!.lastActiveAt).toBeDefined()
+      expect(getSpace(space.id)?.lastActiveAt).toBe(latest)
     })
 
     it('should be safe to call with no pending activity', async () => {
@@ -578,37 +594,31 @@ describe('Space Service', () => {
       const b = await createSpace({ name: 'B', icon: 'folder' })
       const c = await createSpace({ name: 'C', icon: 'folder' })
 
-      // Reverse the order via reorderSpaces
-      await reorderSpaces([c.id, b.id, a.id])
-
-      const spaces = listSpaces()
-      expect(spaces.map(s => s.name)).toEqual(['C', 'B', 'A'])
+      expect(listSpaces().map(s => s.name)).toEqual(['C', 'B', 'A'])
+      const reordered = await reorderSpaces([b.id, a.id, c.id])
+      expect(reordered.map(s => s.name)).toEqual(['B', 'A', 'C'])
+      expect(listSpaces().map(s => s.name)).toEqual(['B', 'A', 'C'])
     })
 
     it('persisted sortOrder survives a registry reload', async () => {
       const a = await createSpace({ name: 'A', icon: 'folder' })
       const b = await createSpace({ name: 'B', icon: 'folder' })
 
-      await reorderSpaces([b.id, a.id])
-
-      _resetSpaceRegistry()
-      const spaces = listSpaces()
-      expect(spaces.map(s => s.name)).toEqual(['B', 'A'])
-    })
-
-    it('rejects partial lists and preserves existing order', async () => {
-      const a = await createSpace({ name: 'A', icon: 'folder' })
-      const b = await createSpace({ name: 'B', icon: 'folder' })
-
-      // Establish a known order first
       await reorderSpaces([a.id, b.id])
 
-      // Partial list (3 ids for 2 spaces, with an unknown id) — must be rejected
-      await reorderSpaces([b.id, 'unknown-id', a.id])
+      _resetSpaceRegistry()
+      expect(listSpaces().map(s => s.name)).toEqual(['A', 'B'])
+    })
 
-      // Order unchanged from the successful reorder above
-      const spaces = listSpaces()
-      expect(spaces.map(s => s.name)).toEqual(['A', 'B'])
+    it('rejects unknown ids even when the list length matches, without changing saved positions', async () => {
+      const a = await createSpace({ name: 'A', icon: 'folder' })
+      const b = await createSpace({ name: 'B', icon: 'folder' })
+      const before = await reorderSpaces([a.id, b.id])
+
+      expect(await reorderSpaces([b.id, 'unknown-id'])).toEqual(before)
+      expect(await reorderSpaces([b.id, 'unknown-id', a.id])).toEqual(before)
+      _resetSpaceRegistry()
+      expect(listSpaces()).toEqual(before)
     })
 
     it('rejects incomplete lists (fewer ids than spaces)', async () => {
@@ -616,24 +626,20 @@ describe('Space Service', () => {
       const b = await createSpace({ name: 'B', icon: 'folder' })
       const c = await createSpace({ name: 'C', icon: 'folder' })
 
-      await reorderSpaces([c.id, b.id, a.id])
-
-      // Only send 2 of 3 ids — must be rejected, order preserved
-      await reorderSpaces([a.id, b.id])
-
-      const spaces = listSpaces()
-      expect(spaces.map(s => s.name)).toEqual(['C', 'B', 'A'])
+      const before = await reorderSpaces([b.id, c.id, a.id])
+      expect(await reorderSpaces([a.id, b.id])).toEqual(before)
+      _resetSpaceRegistry()
+      expect(listSpaces()).toEqual(before)
     })
 
     it('new space created after reorder sorts first', async () => {
       const a = await createSpace({ name: 'A', icon: 'folder' })
       const b = await createSpace({ name: 'B', icon: 'folder' })
 
-      await reorderSpaces([b.id, a.id])
+      await reorderSpaces([a.id, b.id])
 
       const c = await createSpace({ name: 'C', icon: 'folder' })
-      const spaces = listSpaces()
-      expect(spaces.map(s => s.name)).toEqual(['C', 'B', 'A'])
+      expect(listSpaces().map(s => s.id)).toEqual([c.id, a.id, b.id])
     })
 
     // Regression: legacy index (no sortOrder) + new space. backfill assigns

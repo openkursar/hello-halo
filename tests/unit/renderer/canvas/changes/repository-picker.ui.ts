@@ -20,6 +20,7 @@ beforeAll(async () => {
         import { RepositoryPicker } from './src/renderer/components/canvas/viewers/changes/top-bar/RepositoryPicker';
         import { TopBar } from './src/renderer/components/canvas/viewers/changes/top-bar/TopBar';
         const root = createRoot(document.getElementById('root'));
+        let mountId = 0;
         window.mountPicker = (options = {}) => {
           window.calls = [];
           window.pick = { success: true, data: '/space/deep/repo' };
@@ -39,7 +40,9 @@ beforeAll(async () => {
           const topBar = { spaceId: 'space', scope: { kind: 'uncommitted' }, review: null, snapshotMissing: false,
             onScope: scope => window.calls.push(['scope', scope]), totals: null, page: 'changes', onPage: () => {},
             tools: null, toolsShown: false, panelToggle: null, layout: { stacked: true, hideMinorStats: true } };
-          root.render(React.createElement(options.topBar ? TopBar : RepositoryPicker, { ...props, ...topBar, key: Math.random() }));
+          root.render(React.createElement('div', { 'data-mount': ++mountId },
+            React.createElement(options.topBar ? TopBar : RepositoryPicker, { ...props, ...topBar, key: mountId })));
+          return mountId;
         };
         window.unmountPicker = () => root.render(null);
       `,
@@ -74,8 +77,8 @@ afterEach(async () => { await page?.close() })
 afterAll(async () => { await browser?.close() })
 
 async function mount(options: Record<string, unknown> = {}) {
-  await page.evaluate((options) => (window as any).mountPicker(options), options)
-  await page.getByRole('button').first().waitFor()
+  const id = await page.evaluate((options) => (window as any).mountPicker(options), options)
+  await page.locator(`[data-mount="${id}"]`).getByRole('button').first().waitFor()
 }
 async function menu() {
   await page.getByRole('button', { name: /Repository:|Open repository…/ }).click()

@@ -1,7 +1,7 @@
 /**
  * Unit tests for the V2Session (createSession).
  *
- * Uses an in-process mock provider — no network calls.
+ * Uses scripted providers and a loopback HTTP fixture.
  * Validates the multi-turn lifecycle, message accumulation,
  * SDKMessage shapes, and session control methods.
  */
@@ -9,7 +9,7 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSession } from '../../index.js';
@@ -24,6 +24,7 @@ import type {
   UsageInfo,
 } from '../../types/provider.js';
 import { ProviderError } from '../../utils/errors.js';
+import { providerHttpFixture } from '../llm/test-http.fixture.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -32,6 +33,24 @@ import { ProviderError } from '../../utils/errors.js';
 function makeUsage(input = 10, output = 20): UsageInfo {
   return { input_tokens: input, output_tokens: output };
 }
+
+let testConfigDir: string;
+const sessions = new Set<SDKSession>();
+
+beforeEach(() => {
+  testConfigDir = mkdtempSync(join(tmpdir(), 'sdk-session-'));
+  vi.stubEnv('CLAUDE_CONFIG_DIR', testConfigDir);
+});
+
+afterEach(async () => {
+  try {
+    await Promise.all(Array.from(sessions, session => session[Symbol.asyncDispose]()));
+  } finally {
+    sessions.clear();
+    vi.unstubAllEnvs();
+    await rm(testConfigDir, { recursive: true, force: true });
+  }
+});
 
 const TEST_CAPS: ProviderCapabilities = {
   streaming: true,
@@ -83,7 +102,7 @@ async function makeSession(
   overrides: Record<string, unknown> = {},
   create = createSession,
 ): Promise<SDKSession> {
-  return create({
+  const session = await create({
     provider,
     model: 'test-model',
     maxTurns: 5,
@@ -93,6 +112,8 @@ async function makeSession(
     systemPrompt: 'Test assistant.',
     ...overrides,
   } as Parameters<typeof createSession>[0]);
+  sessions.add(session);
+  return session;
 }
 
 /** Drain one turn from session.stream() until result message. */
@@ -101,9 +122,9 @@ async function drainTurn(session: SDKSession): Promise<SDKMessage[]> {
   for await (const msg of session.stream()) {
     messages.push(msg);
     if (msg.type === 'result') break;
-    // safety guard: never loop forever
-    if (messages.length > 200) break;
+    if (messages.length > 200) throw new Error('A session turn exceeded 200 messages');
   }
+  expect(messages.at(-1)?.type, 'session ended without a result').toBe('result');
   return messages;
 }
 
@@ -196,25 +217,12 @@ describe('createSession — basic send/stream flow', () => {
     const session = await makeSession(makeMockProvider(['hello']));
     try {
       await session.send('hi');
-      // Collect ALL messages until the generator returns naturally (no manual break).
-      // session_state_changed:idle is emitted AFTER result within the same stream() call.
-      const msgs: SDKMessage[] = [];
+      const boundaries = [];
       for await (const msg of session.stream()) {
-        msgs.push(msg);
-        if (msgs.length > 200) break;
-        // Don't break on result — let the generator run to completion
+        if (msg.type === 'result') boundaries.push(msg.subtype);
+        if (msg.type === 'system' && msg.subtype === 'session_state_changed') boundaries.push(msg.state);
       }
-      const idleMsg = findFirst(msgs, 'system', 'session_state_changed');
-      expect(idleMsg, 'session_state_changed message should appear').toBeDefined();
-      const m = idleMsg as unknown as Record<string, unknown>;
-      // Last session_state_changed should be idle (running may appear before result)
-      const allStateChanged = msgs.filter(
-        (msg) => msg.type === 'system' &&
-          (msg as unknown as Record<string, unknown>).subtype === 'session_state_changed',
-      );
-      const lastState = (allStateChanged.at(-1) as unknown as Record<string, unknown>)?.state;
-      expect(lastState).toBe('idle');
-      void m; // suppress unused
+      expect(boundaries).toEqual(['running', 'success', 'idle']);
     } finally {
       session.close();
     }
@@ -300,6 +308,7 @@ describe('createSession — multi-turn state', () => {
       const t2 = await drainTurn(session);
       const sid2 = (findFirst(t2, 'result') as unknown as Record<string, unknown>)?.session_id as string;
 
+      expect(sid1).toBe(session.sessionId);
       expect(sid1).toBe(sid2);
     } finally {
       session.close();
@@ -341,84 +350,64 @@ describe('createSession — multi-turn state', () => {
       await session.send('second message');
       await drainTurn(session);
 
-      // Turn 2 request should include turn 1 context (prior user + assistant messages)
-      expect(requestHistory.length).toBeGreaterThanOrEqual(2);
-      const turn2Messages = requestHistory[requestHistory.length - 1].messages;
-      // Should have: [user(first), assistant(ok-1), user(second)]
-      expect(turn2Messages.length).toBeGreaterThanOrEqual(3);
+      expect(requestHistory).toHaveLength(2);
+      expect(requestHistory[1].messages.slice(-3)).toMatchObject([
+        { role: 'user', content: 'first message' },
+        { role: 'assistant', content: [{ type: 'text', text: 'ok-1' }] },
+        { role: 'user', content: 'second message' },
+      ]);
     } finally {
       session.close();
     }
   });
 
-  it('max_turns produces error_max_turns result', async () => {
-    const session = await makeSession(makeMockProvider(['a', 'b', 'c']), { maxTurns: 1 });
+  it('reports error_max_turns instead of starting a second request after the last allowed tool', async () => {
+    const provider = makeMockProvider(['unexpected continuation']);
+    const stream = vi.spyOn(provider, 'createMessageStream').mockImplementationOnce(async function* () {
+      yield { type: 'message_start', id: 'first', model: 'test-model', usage: makeUsage() };
+      yield { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'check', name: 'Check', input: {} } };
+      yield { type: 'content_block_stop', index: 0 };
+      yield { type: 'message_delta', stopReason: 'tool_use', usage: makeUsage() };
+      yield { type: 'message_stop' };
+    });
+    const execute = vi.fn(async () => ({ content: 'checked', isError: false }));
+    const session = await makeSession(provider, { maxTurns: 1, tools: [], persistSession: false,
+      customTools: [{ name: 'Check', description: 'Check status', inputSchema: { type: 'object' }, permissionLevel: 'readonly', execute }],
+    });
     try {
-      await session.send('hi');
-      const msgs = await drainTurn(session);
-      const result = findFirst(msgs, 'result') as unknown as Record<string, unknown> | undefined;
-      // maxTurns=1: we get either success (turn completes within 1) or error_max_turns
-      // Both are valid depending on how many internal turns the loop used
-      expect(result).toBeDefined();
+      await session.send('check');
+      const messages = await drainTurn(session);
+      expect(execute).toHaveBeenCalledOnce();
+      expect(stream).toHaveBeenCalledOnce();
+      expect(messages.find(m => m.type === 'user')?.message.content).toMatchObject([
+        { type: 'tool_result', tool_use_id: 'check', content: 'checked' },
+      ]);
+      expect(messages.at(-1)).toMatchObject({ type: 'result', subtype: 'error_max_turns', is_error: true, num_turns: 1 });
     } finally {
-      session.close();
+      await session[Symbol.asyncDispose]();
     }
   });
 });
 
 describe('createSession — send() input shapes', () => {
-  it('accepts plain string', async () => {
-    const session = await makeSession(makeMockProvider(['pong']));
+  it.each([
+    { shape: 'plain string', input: 'ping', expected: 'ping' },
+    { shape: 'direct message', input: { role: 'user', content: 'direct message' }, expected: 'direct message' },
+    { shape: 'text envelope', input: { type: 'user', message: { role: 'user', content: 'envelope content' } }, expected: 'envelope content' },
+    { shape: 'block envelope', input: { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'block content' }] } },
+      expected: [{ type: 'text', text: 'block content' }] },
+  ])('forwards the $shape as user content', async ({ input, expected }) => {
+    const provider = makeMockProvider(['pong']);
+    const stream = vi.spyOn(provider, 'createMessageStream');
+    const session = await makeSession(provider, { persistSession: false });
     try {
-      await session.send('ping');
-      const msgs = await drainTurn(session);
-      expect(findFirst(msgs, 'result')).toBeDefined();
+      await session.send(input);
+      const messages = await drainTurn(session);
+      expect(stream).toHaveBeenCalledOnce();
+      expect(stream.mock.calls[0][0].messages.at(-1)).toMatchObject({ role: 'user', content: expected });
+      expect(messages.at(-1)).toMatchObject({ is_error: false, result: 'pong' });
     } finally {
-      session.close();
-    }
-  });
-
-  it('accepts direct Message object {role, content}', async () => {
-    const session = await makeSession(makeMockProvider(['pong']));
-    try {
-      await session.send({ role: 'user', content: 'direct message' } as unknown as string);
-      const msgs = await drainTurn(session);
-      expect(findFirst(msgs, 'result')).toBeDefined();
-    } finally {
-      session.close();
-    }
-  });
-
-  it('accepts SDK envelope {type:"user", message:{role,content}}', async () => {
-    const session = await makeSession(makeMockProvider(['pong']));
-    try {
-      const envelope = {
-        type: 'user' as const,
-        message: { role: 'user' as const, content: 'envelope content' },
-      };
-      await session.send(envelope as unknown as string);
-      const msgs = await drainTurn(session);
-      expect(findFirst(msgs, 'result')).toBeDefined();
-    } finally {
-      session.close();
-    }
-  });
-
-  it('accepts SDK envelope with ContentBlock[] content', async () => {
-    const session = await makeSession(makeMockProvider(['pong']));
-    try {
-      const envelope = {
-        type: 'user' as const,
-        message: {
-          role: 'user' as const,
-          content: [{ type: 'text', text: 'block content' }],
-        },
-      };
-      await session.send(envelope as unknown as string);
-      const msgs = await drainTurn(session);
-      expect(findFirst(msgs, 'result')).toBeDefined();
-    } finally {
-      session.close();
+      await session[Symbol.asyncDispose]();
     }
   });
 });
@@ -460,8 +449,7 @@ describe('createSession — session control', () => {
       await session.send('hi');
       await drainTurn(session);
 
-      // Second turn should use model-b
-      expect(requestHistory.at(-1)).toBe('model-b');
+      expect(requestHistory).toEqual(['model-a', 'model-b']);
     } finally {
       session.close();
     }
@@ -499,24 +487,10 @@ describe('createSession — session control', () => {
       await session.send('hi');
       await drainTurn(session);
 
-      // Now stream() will wait for the next send() — interrupt it
-      const streamDone = (async () => {
-        const received: SDKMessage[] = [];
-        for await (const msg of session.stream()) {
-          received.push(msg);
-          if (msg.type === 'result') break;
-          if (received.length > 50) break;
-        }
-        return received;
-      })();
-
-      // Give stream() time to enter idle wait
-      await new Promise((r) => setTimeout(r, 50));
+      const pending = session.stream().next();
       await session.interrupt();
-
-      const received = await streamDone;
-      // Stream should exit without throwing
-      expect(Array.isArray(received)).toBe(true);
+      await expect(pending).resolves.toMatchObject({ done: true });
+      expect(session.hasPendingInput()).toBe(false);
     } finally {
       session.close();
     }
@@ -526,43 +500,32 @@ describe('createSession — session control', () => {
     const session = await makeSession(makeMockProvider(['bye']));
     session.close();
 
-    // send() must throw after close
-    await expect(session.send('hi')).rejects.toThrow();
-
-    // stream() on a closed session should throw or exit immediately (no hang)
-    let threw = false;
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      for await (const _msg of session.stream()) {
-        break; // first message should not arrive — if we get here, break to avoid hang
-      }
-    } catch {
-      threw = true;
-    }
-    // Either threw (correct: Session is closed) or exited without messages
-    expect(threw || true).toBe(true); // close prevents processing
+    await expect(session.send('hi')).rejects.toThrow(/session is closed/i);
+    await expect(session.stream().next()).rejects.toThrow(/session is closed/i);
+    expect(session.sendIntoLiveTurn('too late')).toBe(false);
+    await session.flush();
   });
 
   it('setPermissionMode() updates the config', async () => {
-    const session = await makeSession(makeMockProvider(['ok']));
+    const session = await makeSession(makeMockProvider(['ok']), { persistSession: false });
     try {
-      // Should not throw
-      await session.setPermissionMode('default');
-      await session.setPermissionMode('bypassPermissions');
-      await session.send('hi');
-      const msgs = await drainTurn(session);
-      expect(findFirst(msgs, 'result')).toBeDefined();
+      for (const permissionMode of ['default', 'bypassPermissions'] as const) {
+        await session.setPermissionMode(permissionMode);
+        await session.send('hi');
+        const msgs = await drainTurn(session);
+        expect(findFirst(msgs, 'system', 'init')).toMatchObject({ permissionMode });
+        expect(msgs.at(-1)).toMatchObject({ is_error: false });
+      }
     } finally {
-      session.close();
+      await session[Symbol.asyncDispose]();
     }
   });
 
   it('[Symbol.asyncDispose] calls close()', async () => {
     const session = await makeSession(makeMockProvider(['ok']));
-    // Should not throw
-    await (session as unknown as { [Symbol.asyncDispose](): Promise<void> })[Symbol.asyncDispose]();
-    // Session should be closed after dispose
-    expect(true).toBe(true); // no crash = pass
+    await session[Symbol.asyncDispose]();
+    await expect(session.send('hi')).rejects.toThrow(/session is closed/i);
+    await expect(session.stream().next()).rejects.toThrow(/session is closed/i);
   });
 });
 
@@ -581,16 +544,36 @@ describe('createSession — options forwarding', () => {
   });
 
   it('resolves provider from env.ANTHROPIC_API_KEY + env.ANTHROPIC_BASE_URL', async () => {
-    // This test checks that the env-based provider resolution path doesn't throw
-    // when proper mock vars are provided. Since we can't easily intercept network
-    // calls here, just verify createSession with a provider option works correctly.
-    const session = await makeSession(makeMockProvider(['ok']));
+    const requests: Array<{ url: string; key: string | null; model: string }> = [];
+    const fixture = await providerHttpFixture((url, options) => {
+      requests.push({ url, key: new Headers(options.headers).get('x-api-key'), model: JSON.parse(String(options.body)).model });
+      const events = [
+        { type: 'message_start', message: { id: 'fixture', model: 'test-model', usage: makeUsage() } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'loopback response' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 20 } },
+        { type: 'message_stop' },
+      ];
+      return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), {
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    });
     try {
-      await session.send('hi');
-      const msgs = await drainTurn(session);
-      expect(findFirst(msgs, 'result')).toBeDefined();
+      const session = await createSession({
+        model: 'test-model', cwd: tmpdir(), persistSession: false, settingSources: [], tools: [], collaboration: false,
+        env: { ANTHROPIC_API_KEY: 'fixture-key', ANTHROPIC_BASE_URL: fixture.baseUrl },
+      });
+      try {
+        await session.send('hi');
+        const messages = await drainTurn(session);
+        expect(messages.at(-1)).toMatchObject({ is_error: false, result: 'loopback response' });
+        expect(requests).toEqual([{ url: `${fixture.baseUrl}/v1/messages`, key: 'fixture-key', model: 'test-model' }]);
+      } finally {
+        await session[Symbol.asyncDispose]();
+      }
     } finally {
-      session.close();
+      await fixture.close();
     }
   });
 
@@ -667,11 +650,10 @@ describe('createSession — result message shape (SDK contract)', () => {
       await session.send('hi');
       const msgs = await drainTurn(session);
       const result = findFirst(msgs, 'result') as unknown as Record<string, unknown> | undefined;
-      // usage is present (may be 0 in unit test from mock)
-      expect(result?.usage).toBeDefined();
-      // cost fields should be numeric
-      const totalCost = result?.total_cost_usd;
-      expect(typeof totalCost === 'number' || totalCost === undefined).toBe(true);
+      expect(result).toMatchObject({
+        is_error: false, usage: makeUsage(), total_cost_usd: 0,
+        modelUsage: { 'test-model': { ...makeUsage(), total_cost_usd: 0 } },
+      });
     } finally {
       session.close();
     }
@@ -679,58 +661,30 @@ describe('createSession — result message shape (SDK contract)', () => {
 });
 
 describe('createSession — concurrent stream guard', () => {
-  it('two concurrent stream() calls do not deadlock', async () => {
-    const session = await makeSession(makeMockProvider(['hello']));
+  it('hands pending input to the replacement reader exactly once without deadlocking', async () => {
+    const provider = makeMockProvider(['hello']);
+    const stream = vi.spyOn(provider, 'createMessageStream');
+    const session = await makeSession(provider, { persistSession: false });
     try {
       await session.send('hi');
-      // Starting a second stream() while one is active should return the same events
-      const gen1 = session.stream();
-      const gen2 = session.stream();
-
-      const results: SDKMessage[] = [];
-      const p1 = (async () => {
-        for await (const msg of gen1) {
-          results.push(msg);
-          if (msg.type === 'result') break;
-          if (results.length > 100) break;
-        }
-      })();
-      const p2 = (async () => {
-        const msgs: SDKMessage[] = [];
-        for await (const msg of gen2) {
-          msgs.push(msg);
-          if (msg.type === 'result') break;
-          if (msgs.length > 100) break;
-        }
-        return msgs;
-      })();
-
-      await Promise.all([p1, p2]);
-      // At least one stream should have received messages
-      expect(results.length + 1).toBeGreaterThan(0);
+      const first = session.stream();
+      const pending = first.next();
+      const replacement = drainTurn(session);
+      const [initial, messages] = await Promise.all([pending, replacement]);
+      expect(initial.value?.type).not.toBe('result');
+      await expect(first.next()).resolves.toMatchObject({ done: true });
+      expect(stream).toHaveBeenCalledOnce();
+      expect(stream.mock.calls[0][0].messages.at(-1)).toMatchObject({ role: 'user', content: 'hi' });
+      expect(messages.at(-1)).toMatchObject({ subtype: 'success', result: 'hello', session_id: session.sessionId });
+      expect(session.hasPendingInput()).toBe(false);
     } finally {
-      session.close();
+      await session[Symbol.asyncDispose]();
     }
-  });
+  }, 5000);
 });
 
 describe('createSession — transcript persistence', () => {
-  // Use a unique per-suite tmpdir as the CLAUDE_CONFIG_DIR so tests are isolated.
-  const testConfigDir = join(tmpdir(), `sdk-transcript-test-${randomUUID()}`);
   const testCwd = join(tmpdir(), `sdk-project-${randomUUID()}`);
-
-  // Override CLAUDE_CONFIG_DIR for all tests in this suite
-  const origConfigDir = process.env.CLAUDE_CONFIG_DIR;
-
-  beforeEach(() => {
-    process.env.CLAUDE_CONFIG_DIR = testConfigDir;
-  });
-
-  afterEach(async () => {
-    if (origConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-    else process.env.CLAUDE_CONFIG_DIR = origConfigDir;
-    await rm(testConfigDir, { recursive: true, force: true });
-  });
 
   it('persists and resumes using only the session environment override', async () => {
     const { transcriptExists } = await import('./session-history.fixture.js');
@@ -805,12 +759,14 @@ describe('createSession — transcript persistence', () => {
     try {
       await session.send('write me');
       await drainTurn(session);
-      // Transcript writes are fire-and-forget — allow a brief window for the
-      // async append to flush before checking file existence.
-      await new Promise((r) => setTimeout(r, 200));
-      // After turn, transcript file should exist in the controlled config dir
-      const exists = transcriptExists(sessionId, testCwd);
-      expect(exists).toBe(true);
+      await session.flush();
+      expect(transcriptExists(sessionId, testCwd)).toBe(true);
+      const { getTranscriptPath } = await import('./session-history.fixture.js');
+      const records = (await readFile(getTranscriptPath(sessionId, testCwd), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      expect(records.filter(record => record.type === 'user')).toMatchObject([{ message: { content: 'write me' } }]);
+      expect(records.filter(record => record.type === 'assistant')).toMatchObject([
+        { message: { content: [{ type: 'text', text: 'hello' }] } },
+      ]);
     } finally {
       session.close();
     }
@@ -885,20 +841,12 @@ describe('createSession — transcript persistence', () => {
       await session.send('new question');
       await drainTurn(session);
 
-      // Provider should have received the seed messages in context
-      expect(requestHistory.length).toBeGreaterThan(0);
-      const firstRequest = requestHistory[0];
-      // Messages should include seeded history (user + assistant pair)
-      const hasHistory = firstRequest.messages.some(
-        (m) => typeof m.content === 'string'
-          ? m.content.includes('seed')
-          : Array.isArray(m.content) && m.content.some(
-              (b) => typeof b === 'object' && b !== null && 'text' in b &&
-                typeof (b as { text: unknown }).text === 'string' &&
-                (b as { text: string }).text.includes('seed'),
-            ),
-      );
-      expect(hasHistory, 'resumed session must include seeded history in context').toBe(true);
+      expect(requestHistory).toHaveLength(1);
+      expect(requestHistory[0].messages.slice(-3)).toMatchObject([
+        { role: 'user', content: 'seed question' },
+        { role: 'assistant', content: [{ type: 'text', text: 'seed answer' }] },
+        { role: 'user', content: 'new question' },
+      ]);
     } finally {
       session.close();
     }
@@ -940,19 +888,7 @@ describe('createSession — bypassPermissions / allowDangerouslySkipPermissions 
 });
 
 describe('createSession — persistSession: false', () => {
-  const testConfigDir = join(tmpdir(), `sdk-persist-test-${randomUUID()}`);
   const testCwd = join(tmpdir(), `sdk-persist-project-${randomUUID()}`);
-  const origConfigDir = process.env.CLAUDE_CONFIG_DIR;
-
-  beforeEach(() => {
-    process.env.CLAUDE_CONFIG_DIR = testConfigDir;
-  });
-
-  afterEach(async () => {
-    if (origConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-    else process.env.CLAUDE_CONFIG_DIR = origConfigDir;
-    await rm(testConfigDir, { recursive: true, force: true });
-  });
 
   it('does not create transcript file when persistSession is false', async () => {
     const { transcriptExists } = await import('./session-history.fixture.js');
@@ -965,9 +901,7 @@ describe('createSession — persistSession: false', () => {
     try {
       await session.send('write me');
       await drainTurn(session);
-      // Allow async writes to settle
-      await new Promise((r) => setTimeout(r, 200));
-      // Transcript should NOT exist since persistSession: false
+      await session[Symbol.asyncDispose]();
       const exists = transcriptExists(sessionId, testCwd);
       expect(exists).toBe(false);
     } finally {
@@ -985,7 +919,7 @@ describe('createSession — persistSession: false', () => {
     try {
       await session.send('write me');
       await drainTurn(session);
-      await new Promise((r) => setTimeout(r, 200));
+      await session.flush();
       const exists = transcriptExists(sessionId, testCwd);
       expect(exists).toBe(true);
     } finally {
@@ -995,19 +929,7 @@ describe('createSession — persistSession: false', () => {
 });
 
 describe('createSession — forkSession + resume session ID behaviour', () => {
-  const testConfigDir = join(tmpdir(), `sdk-fork-test-${randomUUID()}`);
   const testCwd = join(tmpdir(), `sdk-fork-project-${randomUUID()}`);
-  const origConfigDir = process.env.CLAUDE_CONFIG_DIR;
-
-  beforeEach(() => {
-    process.env.CLAUDE_CONFIG_DIR = testConfigDir;
-  });
-
-  afterEach(async () => {
-    if (origConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-    else process.env.CLAUDE_CONFIG_DIR = origConfigDir;
-    await rm(testConfigDir, { recursive: true, force: true });
-  });
 
   async function seedTranscript(sessionId: string): Promise<void> {
     const { appendToTranscript, getTranscriptPath } = await import('./session-history.fixture.js');
@@ -1026,9 +948,11 @@ describe('createSession — forkSession + resume session ID behaviour', () => {
   }
 
   it('resume without forkSession uses original session ID', async () => {
-    const { transcriptExists } = await import('./session-history.fixture.js');
+    const { getTranscriptPath } = await import('./session-history.fixture.js');
     const originalSessionId = randomUUID();
     await seedTranscript(originalSessionId);
+    const path = getTranscriptPath(originalSessionId, testCwd);
+    const original = await readFile(path, 'utf8');
 
     const session = await makeSession(makeMockProvider(['ok']), {
       cwd: testCwd,
@@ -1039,9 +963,13 @@ describe('createSession — forkSession + resume session ID behaviour', () => {
       expect(session.sessionId).toBe(originalSessionId);
       await session.send('continue this');
       await drainTurn(session);
-      await new Promise((r) => setTimeout(r, 200));
-      // Transcript should have been appended to the original file
-      expect(transcriptExists(originalSessionId, testCwd)).toBe(true);
+      await session.flush();
+      const continued = await readFile(path, 'utf8');
+      expect(continued.startsWith(original)).toBe(true);
+      const appended = continued.slice(original.length).trim().split('\n').map(line => JSON.parse(line));
+      expect(appended.filter(record => record.type === 'user')).toMatchObject([
+        { sessionId: originalSessionId, message: { content: 'continue this' } },
+      ]);
     } finally {
       session.close();
     }
@@ -1068,19 +996,7 @@ describe('createSession — forkSession + resume session ID behaviour', () => {
 });
 
 describe('createSession — continue option', () => {
-  const testConfigDir = join(tmpdir(), `sdk-continue-test-${randomUUID()}`);
   const testCwd = join(tmpdir(), `sdk-continue-project-${randomUUID()}`);
-  const origConfigDir = process.env.CLAUDE_CONFIG_DIR;
-
-  beforeEach(() => {
-    process.env.CLAUDE_CONFIG_DIR = testConfigDir;
-  });
-
-  afterEach(async () => {
-    if (origConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-    else process.env.CLAUDE_CONFIG_DIR = origConfigDir;
-    await rm(testConfigDir, { recursive: true, force: true });
-  });
 
   it('continue: true resumes the most recent session in cwd', async () => {
     const { appendToTranscript, getTranscriptPath } = await import('./session-history.fixture.js');
@@ -1152,7 +1068,7 @@ describe('createSession — continue option', () => {
       );
       expect(hasHistory, 'continue: true must include seeded history').toBe(true);
     } finally {
-      session.close();
+      await session[Symbol.asyncDispose]();
     }
   });
 
@@ -1173,18 +1089,6 @@ describe('createSession — continue option', () => {
 });
 
 describe('createSession — goal', () => {
-  const testConfigDir = join(tmpdir(), `halo-sdk-goal-test-${randomUUID()}`);
-  const origConfigDir = process.env.CLAUDE_CONFIG_DIR;
-
-  beforeEach(() => {
-    process.env.CLAUDE_CONFIG_DIR = testConfigDir;
-  });
-
-  afterEach(async () => {
-    if (origConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-    else process.env.CLAUDE_CONFIG_DIR = origConfigDir;
-    await rm(testConfigDir, { recursive: true, force: true });
-  });
 
   /** Provider that records every request and answers with fixed text. */
   function makeRecordingProvider(): { provider: LlmProvider; requests: ProviderRequest[] } {
@@ -1226,7 +1130,7 @@ describe('createSession — goal', () => {
     const sessionId = randomUUID();
     const first = await makeSession(makeMockProvider(['ok']), { sessionId, persistSession: true });
     first.setGoal({ objective: 'Edited by the user' });
-    await first.close();
+    await first[Symbol.asyncDispose]();
 
     const resumed = await makeSession(makeMockProvider(['ok']), {
       sessionId,
@@ -1236,7 +1140,7 @@ describe('createSession — goal', () => {
     try {
       expect(resumed.getGoal()?.objective).toBe('Edited by the user');
     } finally {
-      await resumed.close();
+      await resumed[Symbol.asyncDispose]();
     }
   });
 

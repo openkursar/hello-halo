@@ -5,7 +5,7 @@
  * state holder, the way the repo's other interactive screens are tested.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const env = vi.hoisted(() => ({
   runner: null as any,
@@ -20,7 +20,7 @@ vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState: (value: any) => env.runner.state(value),
   useCallback: (fn: any) => fn,
-  useEffect: (effect: () => void | (() => void)) => { env.effects.push(effect) },
+  useEffect: (effect: () => void | (() => void), deps?: unknown[]) => env.runner.effect(effect, deps),
 }))
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')) }),
@@ -46,6 +46,15 @@ class ComponentRunner {
     const index = this.index++
     if (!(index in this.values)) this.values[index] = typeof initial === 'function' ? initial() : initial
     return [this.values[index], (update: any) => { this.values[index] = typeof update === 'function' ? update(this.values[index]) : update }]
+  }
+  effect(effect: () => void | (() => void), deps?: unknown[]) {
+    const index = this.index++
+    const previous: unknown[] | undefined = this.values[index]
+    if (deps && previous && deps.length === previous.length && deps.every((value, i) => Object.is(value, previous[i]))) return
+    env.effects.push(() => {
+      this.values[index] = deps
+      return effect()
+    })
   }
   render(component: () => any) { this.index = 0; env.runner = this; return component() }
 }
@@ -85,6 +94,8 @@ beforeEach(() => {
   env.remove.mockReset()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
+
+afterEach(() => { vi.restoreAllMocks() })
 
 describe('deleting a group from the list', () => {
   const aiSources: AISourcesConfig = { version: 2, currentId: 'main', sources, groups: [group] }
@@ -201,6 +212,9 @@ describe('how an opened card shows its models', () => {
     draw()
     commit()
     expect(env.health).toHaveBeenCalledWith('g1')
+    draw()
+    commit()
+    expect(env.health).toHaveBeenCalledOnce()
   })
 
   it('says why a model is resting and when it will be tried again, and says nothing of one that is ready', async () => {
@@ -222,7 +236,9 @@ describe('how an opened card shows its models', () => {
     commit()
     await settle()
     const tree = draw()
-    expect(textIn(tree)).not.toContain('trying again')
+    expect(env.health).toHaveBeenCalledWith('g1')
+    expect(textIn(tree)).toContain('main one')
+    expect(textIn(tree)).not.toMatch(/trying again|not found/)
     expect(buttonWith(tree, 'Try again now')).toHaveLength(0)
   })
 
@@ -232,7 +248,10 @@ describe('how an opened card shows its models', () => {
     draw()
     commit()
     await settle()
-    expect(buttonWith(draw(), 'Try again now')).toHaveLength(0)
+    expect(env.health).toHaveBeenCalledWith('g1')
+    const tree = draw()
+    expect(textIn(tree)).toContain('main one')
+    expect(buttonWith(tree, 'Try again now')).toHaveLength(0)
   })
 
   it('ignores an answer that arrives after the card was closed', async () => {
@@ -276,10 +295,17 @@ describe('how an opened card shows its models', () => {
     commit()
     await settle()
 
+    env.health.mockResolvedValueOnce({ success: true, data: { groupId: 'g1', members: [{ sourceId: 'main', modelId: 'main-m1', state: 'ready' }] } })
     buttonWith(draw(), 'Try again now')[0].props.onClick()
     await settle()
+    expect(env.release).toHaveBeenCalledWith('g1', mainKey)
     draw()
     commit()
+    await settle()
     expect(env.health).toHaveBeenCalledTimes(2)
+    const tree = draw()
+    expect(textIn(tree)).toContain('main one')
+    expect(textIn(tree)).not.toContain('trying again')
+    expect(buttonWith(tree, 'Try again now')).toHaveLength(0)
   })
 })

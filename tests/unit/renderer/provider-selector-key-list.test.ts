@@ -348,12 +348,18 @@ describe('saving after the gateway answered', () => {
     })
   })
 
-  it('lets a saved account take a key the gateway refuses: its card then says so', () => {
+  it('lets a saved account take a key the gateway refuses without losing its saved models', async () => {
     const form = open({ presetProvider: preset, editing: savedAccount() })
     form.typeKey('new-key')
     gatewayAnswers(REFUSED)
     expect(form.save().disabled).toBe(false)
     expect(form.key().failureNote).toBeFalsy()
+    form.save().onClick()
+    await settle()
+    expect(form.onSave).toHaveBeenCalledOnce()
+    expect(form.onSave.mock.calls[0][0]).toMatchObject({
+      id: 'saved', apiKey: 'new-key', model: 'saved-model', availableModels: models('saved-model', 'other-model'),
+    })
   })
 })
 
@@ -372,15 +378,16 @@ describe('Add pressed while the list is loading', () => {
     expect(form.onSave.mock.calls[0][0]).toMatchObject({ model: 'pref-a', availableModels: models('pref-a', 'x-model') })
   })
 
-  it('does not save when the key is then refused, and gives the reason by the button once', () => {
+  it('does not save when the key is then refused, and gives the reason by the button once', async () => {
     const form = open({ presetProvider: preset })
     form.typeKey('refused-key')
     env.list.fetching = true
     form.save().onClick()
     env.list.fetching = false
     gatewayAnswers(REFUSED)
-    expect(form.onSave).not.toHaveBeenCalled()
     expect(form.notices()).toEqual([WAIT_NOTE])
+    await settle()
+    expect(form.onSave).not.toHaveBeenCalled()
     expect(form.key().failureNote).toBeNull()
 
     // Retrying is an action at the key: the reason goes back there.

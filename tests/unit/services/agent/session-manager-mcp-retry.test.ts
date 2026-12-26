@@ -19,7 +19,7 @@ vi.mock('electron', () => ({
 const { createSession } = vi.hoisted(() => ({ createSession: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
   createSession,
-  getActiveEngine: vi.fn(() => 'claude'),
+  getActiveEngine: vi.fn(() => 'anthropic'),
 }))
 const { startConsumer } = vi.hoisted(() => ({ startConsumer: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/session-consumer', () => ({ startConsumer }))
@@ -105,7 +105,8 @@ async function open(conversationId: string, consumer: ConsumerState = { isRunnin
     getTeamLifecycleThoughts: () => [],
     stop: vi.fn(),
   })
-  await getOrCreateV2Session(spaceId, conversationId, { ...options, systemPrompt: 'p', model: 'm', ...(engineId ? { engineId } : {}) }, undefined, undefined, {} as never)
+  const acquired = await getOrCreateV2Session(spaceId, conversationId, { ...options, systemPrompt: 'p', model: 'm', ...(engineId ? { engineId } : {}) }, undefined, undefined, {} as never)
+  expect(acquired, `Expected a fresh session for ${conversationId}`).toBe(session)
   return session
 }
 
@@ -122,6 +123,7 @@ afterEach(() => {
   activeSessions.clear()
   createSession.mockReset()
   startConsumer.mockReset()
+  vi.restoreAllMocks()
   handleMcpAppsChange(null)
 })
 
@@ -577,7 +579,7 @@ describe('rebuild after a tool call found an MCP server gone mid-session', () =>
   })
 
   it('recognizes the halo engine wording and text-block content', async () => {
-    const session = await open('conv')
+    const session = await open('conv', undefined, 'halo')
     noteSessionMcpStatus('conv', session as never, init(['local', 'connected']))
 
     noteSessionMcpStatus('conv', session as never,
@@ -608,6 +610,9 @@ describe('rebuild after a tool call found an MCP server gone mid-session', () =>
     const second = await open('conv')
     noteSessionMcpStatus('conv', second as never, init(['local', 'connected']))
 
+    now.mockReturnValue(1_000_000 + 5 * 60_000 - 1)
+    noteSessionMcpStatus('conv', second as never, toolResults(notConnected('local')))
+    expect(second.close).not.toHaveBeenCalled()
     now.mockReturnValue(1_000_000 + 5 * 60_000)
     noteSessionMcpStatus('conv', second as never, toolResults(notConnected('local')))
 

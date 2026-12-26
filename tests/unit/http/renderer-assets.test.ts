@@ -75,13 +75,13 @@ beforeAll(async () => {
   })
   app.use(serveRendererAssets(root))
   app.use((_req, res) => { res.type('html').send('spa shell') })
-  server = await new Promise<Server>((resolve) => { const s = app.listen(0, () => resolve(s)) })
+  server = await new Promise<Server>((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)) })
   const address = server.address()
   base = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`
 })
 
-afterAll(() => {
-  server.close()
+afterAll(async () => {
+  await new Promise<void>(resolve => server.close(() => resolve()))
   rmSync(root, { recursive: true, force: true })
 })
 

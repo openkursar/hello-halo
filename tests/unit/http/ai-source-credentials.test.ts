@@ -15,41 +15,53 @@ const config = { version: 2, currentId: 'a', sources: [
   { id: 'b', apiKey: 'private-api-key', name: 'Account B' }
 ] }
 
+const addition = { name: 'New account', provider: 'openai', model: 'model-1' }
+const edit = { name: 'Renamed' }
+const writes = [
+  ['post', '/api/ai-sources/switch-source', 'switchCurrentSource', { body: { sourceId: 'a' } }, ['a']],
+  ['post', '/api/ai-sources/set-model', 'switchCurrentModel', { body: { modelId: 'model-1' } }, ['model-1']],
+  ['post', '/api/ai-sources/sources', 'addSource', { body: addition }, [addition]],
+  ['put', '/api/ai-sources/sources/:sourceId', 'updateSource', { body: edit, params: { sourceId: 'b' } }, ['b', edit]],
+  ['delete', '/api/ai-sources/sources/:sourceId', 'deleteSource', { params: { sourceId: 'b' } }, ['b']],
+] as const
+
+type Handler = (request: unknown, response: unknown) => unknown
+const routes = new Map<string, Handler>()
+const app = Object.fromEntries(['get', 'post', 'put', 'delete'].map(verb => [verb, (url: string, handler: Handler) => routes.set(`${verb} ${url}`, handler)]))
+registerAiSourcesRoutes(app as never)
+
+async function invoke(route: string, request: unknown) {
+  const res = { json: vi.fn(), status: vi.fn() }
+  res.status.mockReturnValue(res)
+  await routes.get(route)!(request, res)
+  expect(res.json).toHaveBeenCalledOnce()
+  return res.json.mock.calls[0][0]
+}
+
 describe('AI source HTTP credential boundary', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     for (const method of Object.values(manager)) method.mockReturnValue(config)
   })
 
-  it.each([
-    ['post', '/api/ai-sources/switch-source'],
-    ['post', '/api/ai-sources/set-model'],
-    ['post', '/api/ai-sources/sources'],
-    ['put', '/api/ai-sources/sources/:sourceId'],
-    ['delete', '/api/ai-sources/sources/:sourceId']
-  ])('masks credentials in %s %s responses without changing manager state', async (method, path) => {
-    const routes = new Map<string, any>()
-    const app = Object.fromEntries(['get', 'post', 'put', 'delete'].map(verb => [verb, (url: string, handler: any) => routes.set(`${verb} ${url}`, handler)]))
-    registerAiSourcesRoutes(app as any)
-    const res = { json: vi.fn() }
-    await routes.get(`${method} ${path}`)({ body: { sourceId: 'a' }, params: { sourceId: 'a' } }, res)
-    const result = res.json.mock.calls[0][0]
+  it.each(writes)('masks credentials in %s %s responses without changing manager state', async (method, path, operation, request, args) => {
+    const original = structuredClone(config)
+    const result = await invoke(`${method} ${path}`, request)
+    expect(manager[operation].mock.calls).toEqual([args])
+    expect(Object.values(manager).flatMap(action => action.mock.calls)).toHaveLength(1)
     expect(result).toMatchObject({ success: true, data: { sources: [
       { id: 'a', accessToken: '***', refreshToken: '***' }, { id: 'b', apiKey: '***' }
     ] } })
     expect(JSON.stringify(result)).not.toContain('private-')
-    expect(config.sources[0].accessToken).toBe('private-access')
+    expect(config).toEqual(original)
   })
 
   describe('choosing a load-balancing group', () => {
     const answer = async (selected: Record<string, unknown>, sourceId: string) => {
       manager.switchCurrentSource.mockReturnValue({ ...config, groups: [{ id: 'g1' }], ...selected })
-      const routes = new Map<string, any>()
-      const app = Object.fromEntries(['get', 'post', 'put', 'delete'].map(verb => [verb, (url: string, handler: any) => routes.set(`${verb} ${url}`, handler)]))
-      registerAiSourcesRoutes(app as any)
-      const res = { json: vi.fn() }
-      await routes.get('post /api/ai-sources/switch-source')({ body: { sourceId } }, res)
-      return res.json.mock.calls[0][0]
+      const result = await invoke('post /api/ai-sources/switch-source', { body: { sourceId } })
+      expect(manager.switchCurrentSource).toHaveBeenLastCalledWith(sourceId)
+      return result
     }
 
     it('takes a group as the choice while the account in use stays', async () => {
@@ -62,37 +74,18 @@ describe('AI source HTTP credential boundary', () => {
     })
   })
 
-  it.each([
-    ['post', '/api/ai-sources/switch-source'],
-    ['post', '/api/ai-sources/set-model'],
-    ['post', '/api/ai-sources/sources'],
-    ['put', '/api/ai-sources/sources/:sourceId'],
-    ['delete', '/api/ai-sources/sources/:sourceId']
-  ])('reports %s %s as not saved while the config file cannot be read', async (method, path) => {
+  it.each(writes)('reports %s %s as not saved while the config file cannot be read', async (method, path, _operation, request) => {
     const notSaved = { success: false, code: 'CONFIG_UNREADABLE', error: 'Not saved' }
     writeOutcome.notSaved = notSaved
     try {
-      const routes = new Map<string, any>()
-      const app = Object.fromEntries(['get', 'post', 'put', 'delete'].map(verb => [verb, (url: string, handler: any) => routes.set(`${verb} ${url}`, handler)]))
-      registerAiSourcesRoutes(app as any)
-      const res = { json: vi.fn() }
-      await routes.get(`${method} ${path}`)({ body: { sourceId: 'a' }, params: { sourceId: 'a' } }, res)
-      expect(res.json).toHaveBeenCalledWith(notSaved)
+      expect(await invoke(`${method} ${path}`, request)).toEqual(notSaved)
     } finally {
       writeOutcome.notSaved = null
     }
   })
 
   describe('connecting the organization model account', () => {
-    const connect = async () => {
-      const routes = new Map<string, any>()
-      const app = Object.fromEntries(['get', 'post', 'put', 'delete'].map(verb => [verb, (url: string, handler: any) => routes.set(`${verb} ${url}`, handler)]))
-      registerAiSourcesRoutes(app as any)
-      const res = { json: vi.fn(), status: vi.fn() }
-      res.status.mockReturnValue(res)
-      await routes.get('post /api/ai-sources/connect-organization-account')({ body: { providerType: 'cloud' } }, res)
-      return res.json.mock.calls[0][0]
-    }
+    const connect = () => invoke('post /api/ai-sources/connect-organization-account', { body: { providerType: 'cloud' } })
     const notSaved = { success: false, code: 'CONFIG_UNREADABLE', error: 'Not saved' }
 
     it('reports success only once the account is saved, and the manager\'s reason otherwise', async () => {

@@ -6,6 +6,7 @@
  */
 
 import { test, expect, hasApiKey } from '../fixtures/electron'
+import { test as firstUseTest, completeFirstPreferences, firstUseState } from '../fixtures/acceptance-first-use'
 import type { HaloAPI } from '../../../src/preload'
 import {
   navigateToChat,
@@ -112,18 +113,11 @@ test.describe('Smoke Tests', () => {
   })
 })
 
-test.describe('First Launch Flow', () => {
-  test('shows API setup on first launch', async ({ window }) => {
-    // First launch should show API setup or main content
-    // Wait for the app to fully render
-    await window.waitForSelector('#root', { timeout: 10000 })
-
-    // Check that some meaningful content is displayed
-    // Could be API setup, main chat, or settings
-    const bodyText = await window.evaluate(() => document.body.innerText)
-
-    // App should have rendered some text content
-    expect(bodyText.length).toBeGreaterThan(0)
+firstUseTest.describe('First Launch Flow', () => {
+  firstUseTest('shows API setup on first launch', async ({ window }) => {
+    expect(await firstUseState(window)).toMatchObject({ isFirstLaunch: true, modelConfigSkipped: false, sources: [] })
+    await completeFirstPreferences(window)
+    await expect(window.getByRole('button').filter({ has: window.getByText('Custom API', { exact: true }) })).toBeVisible()
   })
 })
 
@@ -166,12 +160,9 @@ test.describe('Core Features', () => {
     await window.waitForSelector('.message-assistant', { timeout: 30000 })
 
     // Wait for AI to finish working (supports both EN and CN)
-    await window.waitForSelector('.message-working', { state: 'hidden', timeout: 45000 }).catch(() => {})
-
-    // Verify AI response contains expected content
-    const assistantMessage = await window.waitForSelector('.message-assistant', { timeout: 5000 })
-    const responseText = await assistantMessage.textContent()
-    expect(responseText?.toLowerCase()).toContain('hello')
+    await expect(window.locator('.message-working')).toHaveCount(0, { timeout: 45000 })
+    await expect(window.locator('.streaming-cursor')).toHaveCount(0)
+    await expect(window.locator('.message-assistant [data-message-content]').last()).toContainText(/hello/i)
 
     await window.screenshot({ path: 'tests/e2e/results/smoke-chat-response.png' })
   })
@@ -192,23 +183,10 @@ test.describe('Core Features', () => {
     // Wait for LAN section (supports both EN and CN)
     await window.waitForSelector('text=/本机地址|局域网地址|Local Address|LAN Address/i', { timeout: 15000 })
 
-    await window.locator('#remote').scrollIntoViewIfNeeded()
-    await window.waitForTimeout(500)
-
-    await window.locator('#remote').getByRole('button', { name: /^(Turn On|开启|開啟)$/ }).click({ timeout: 10000 })
-
-    // The public address is the only https:// code block here (local and LAN
-    // addresses are http://), so this matches both the permanent named tunnel
-    // and a quick trycloudflare tunnel without pinning either domain.
-    const urlCode = await window.waitForSelector('code:has-text("https://")', { timeout: 30000 }).catch(() => null)
-
-    if (urlCode) {
-      await window.screenshot({ path: 'tests/e2e/results/smoke-tunnel-enabled.png' })
-    } else {
-      // No address at all is only acceptable when the tunnel reported a failure.
-      const errorMsg = await window.$('text=/隧道连接失败|Tunnel.*fail|error/i')
-      expect(errorMsg).toBeTruthy()
-      await window.screenshot({ path: 'tests/e2e/results/smoke-tunnel-error.png' })
-    }
+    const remote = window.locator('#remote')
+    await remote.getByRole('button', { name: /^(Turn On|开启|開啟)$/ }).click({ timeout: 10000 })
+    await expect(remote.locator('code').filter({ hasText: /^https:\/\/\S+/ })).toBeVisible({ timeout: 30000 })
+    await expect(remote.getByRole('button', { name: /^(Turn Off|关闭|關閉)$/ })).toBeVisible()
+    await window.screenshot({ path: testInfo.outputPath('smoke-tunnel-enabled.png') })
   })
 })

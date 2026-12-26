@@ -74,6 +74,7 @@ describe('ApiKeyField entry reporting', () => {
     const handlers = callbacks()
     const input = await inputProps(handlers)
     input.onBlur()
+    expect(handlers.onCommit).toHaveBeenCalledTimes(1)
     input.onKeyDown({ key: 'Enter' })
     expect(handlers.onCommit).toHaveBeenCalledTimes(2)
   })
@@ -93,7 +94,11 @@ describe('ApiKeyField failure line', () => {
     expect(html).toContain('role="alert"')
     expect(html).toContain('The gateway refused this key: ip blacklist denied')
     expect(html).toContain('Retry')
-    expect(html.indexOf('<input')).toBeLessThan(html.indexOf('Retry'))
+    const input = html.match(/<input\b[^>]*>/)?.[0]
+    expect(input).toContain('type="password"')
+    expect(input).toContain('aria-invalid="true"')
+    expect(html.indexOf('<input')).toBeLessThan(html.indexOf('role="alert"'))
+    expect(html.indexOf('role="alert"')).toBeLessThan(html.indexOf('Retry'))
   })
 
   it('keeps the key in the field', () => {
@@ -108,14 +113,17 @@ describe('ApiKeyField failure line', () => {
 
   it('says what the refusal means for saving, next to it', () => {
     const html = render({ failureMessage: 'refused', failureNote: 'Saving waits until the gateway accepts this key.' })
-    expect(html.indexOf('refused')).toBeLessThan(html.indexOf('Saving waits'))
+    expect(html).toMatch(/>refused<[\s\S]*>Saving waits until the gateway accepts this key\.</)
   })
 
   it('names the show/hide button for assistive technology', () => {
     expect(render({ value: 'k' })).toContain('aria-label="Show API key"')
   })
 
-  it('does not offer a second Retry while one is running', () => {
-    expect(render({ failureMessage: 'refused', fetching: true })).toMatch(/<button[^>]*disabled[^>]*>.*Retry/)
+  it.each([false, true])('disables only a Retry already in progress (fetching: %s)', fetching => {
+    const html = render({ failureMessage: 'refused', fetching })
+    const retry = html.match(/<button\b[\s\S]*?<\/button>/g)?.find(button => button.includes('Retry'))
+    expect(retry).toBeDefined()
+    expect(retry?.includes(' disabled=""')).toBe(fetching)
   })
 })

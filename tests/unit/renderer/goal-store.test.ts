@@ -98,8 +98,11 @@ describe('goal store', () => {
 
   it('rolls an optimistic change back to "not loaded" when nothing was loaded', () => {
     const rollback = state().applyOptimistic('c', goal('guess'))
+    expect(state().byConversation.get('c')).toEqual(goal('guess'))
+    expect(state().unseenByModel.has('c')).toBe(true)
     rollback()
     expect(state().byConversation.has('c')).toBe(false)
+    expect(state().unseenByModel.has('c')).toBe(false)
   })
 
   it('never lets a rollback overwrite a newer change', () => {

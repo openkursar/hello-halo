@@ -1,171 +1,12 @@
-/**
- * Regression: the per-conversation session-id header must survive to the
- * upstream request on the OpenAI-conversion path (chat_completions / responses),
- * not only on the anthropic_passthrough path.
- *
- * Upstream channel-affinity routing (halo cloud gateway) keys on this header to
- * pin a conversation to a stable channel+key. The conversion path rebuilds a
- * minimal header set from provider config, which historically dropped it — this
- * test locks in that it is restored via pickSessionAffinityHeaders.
- *
- * The mock upstream stands in for halo cloud: we assert on the exact header map
- * handed to proxyFetch, i.e. what physically reaches upstream.
- */
-
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import type { Response as ExpressResponse } from 'express'
+import { once } from 'node:events'
+import type { Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, encodeBackendConfig, type BackendConfig } from '../../../src/main/openai-compat-router'
 import { pickSessionAffinityHeaders } from '../../../src/main/openai-compat-router/utils/session-affinity'
 
-const runInterceptors = vi.fn()
-vi.mock('../../../src/main/openai-compat-router/interceptors', () => ({
-  runInterceptors: (...a: unknown[]) => runInterceptors(...a),
-}))
-
-const handleKiroRequest = vi.fn()
-vi.mock('../../../src/main/openai-compat-router/adapters/kiro.adapter', () => ({
-  handleKiroRequest: (...a: unknown[]) => handleKiroRequest(...a),
-}))
-
-const convertAnthropicToOpenAIChat = vi.fn()
-const convertAnthropicToOpenAIResponses = vi.fn()
-const convertOpenAIChatToAnthropic = vi.fn()
-const convertOpenAIResponsesToAnthropic = vi.fn()
-const normalizeAnthropicReasoning = vi.fn((...[request]: unknown[]) => ({ request, modified: false }))
-vi.mock('../../../src/main/openai-compat-router/converters', () => ({
-  convertAnthropicToOpenAIChat: (...a: unknown[]) => convertAnthropicToOpenAIChat(...a),
-  convertAnthropicToOpenAIResponses: (...a: unknown[]) => convertAnthropicToOpenAIResponses(...a),
-  convertOpenAIChatToAnthropic: (...a: unknown[]) => convertOpenAIChatToAnthropic(...a),
-  convertOpenAIResponsesToAnthropic: (...a: unknown[]) => convertOpenAIResponsesToAnthropic(...a),
-}))
-
-const streamOpenAIChatToAnthropic = vi.fn()
-const streamOpenAIResponsesToAnthropic = vi.fn()
-const streamAnthropicPassthrough = vi.fn()
-const pipeAnthropicPassthrough = vi.fn()
-vi.mock('../../../src/main/openai-compat-router/stream', () => ({
-  streamOpenAIChatToAnthropic: (...a: unknown[]) => streamOpenAIChatToAnthropic(...a),
-  streamOpenAIResponsesToAnthropic: (...a: unknown[]) => streamOpenAIResponsesToAnthropic(...a),
-  streamAnthropicPassthrough: (...a: unknown[]) => streamAnthropicPassthrough(...a),
-  pipeAnthropicPassthrough: (...a: unknown[]) => pipeAnthropicPassthrough(...a),
-}))
-
-const proxyFetch = vi.fn()
-vi.mock('../../../src/main/services/proxy-fetch', () => ({
-  proxyFetch: (...a: unknown[]) => proxyFetch(...a),
-}))
-
-const applyProviderAdapter = vi.fn<unknown[], null>(() => null)
-vi.mock('../../../src/main/openai-compat-router/server/provider-adapters', () => ({
-  applyProviderAdapter: (...a: unknown[]) => applyProviderAdapter(...a),
-}))
-
-const getApiTypeFromUrl = vi.fn<unknown[], string>(() => 'chat_completions')
-const isValidEndpointUrl = vi.fn<unknown[], boolean>(() => true)
-const getEndpointUrlError = vi.fn<unknown[], string>(() => 'bad url')
-const shouldForceStream = vi.fn<unknown[], boolean>(() => false)
-vi.mock('../../../src/main/openai-compat-router/server/api-type', () => ({
-  getApiTypeFromUrl: (...a: unknown[]) => getApiTypeFromUrl(...a),
-  isValidEndpointUrl: (...a: unknown[]) => isValidEndpointUrl(...a),
-  getEndpointUrlError: (...a: unknown[]) => getEndpointUrlError(...a),
-  shouldForceStream: (...a: unknown[]) => shouldForceStream(...a),
-}))
-
-// Keep the real pickSessionAffinityHeaders — the drop/restore behavior under
-// test lives there — while stubbing the other utils used by the handler.
-const isNativeAnthropicHost = vi.fn<unknown[], boolean>(() => false)
-const normalizeSystemPrompt = vi.fn((...[request]: unknown[]) => ({ request, modified: false }))
-vi.mock('../../../src/main/openai-compat-router/utils', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../src/main/openai-compat-router/utils')>()
-  return {
-    ...actual,
-    isNativeAnthropicHost: (...a: unknown[]) => isNativeAnthropicHost(...a),
-    normalizeSystemPrompt: (...a: unknown[]) => normalizeSystemPrompt(...a),
-    normalizeAnthropicReasoning: (...a: unknown[]) => normalizeAnthropicReasoning(...a),
-  }
-})
-
-vi.mock('../../../src/main/openai-compat-router/utils/token-counter', () => ({
-  countTokens: vi.fn(() => 7),
-}))
-
-vi.mock('../../../src/main/openai-compat-router/utils/usage-estimator', () => ({
-  deferInputTokensEstimate: vi.fn(() => async () => 0),
-  fillResponseUsageFallback: vi.fn(),
-}))
-
-import { handleMessagesRequest } from '../../../src/main/openai-compat-router/server/request-handler'
-import { handleResponsesRequest } from '../../../src/main/openai-compat-router/server/codex-responses-handler'
-
-function makeRes() {
-  const listeners: Record<string, Array<() => void>> = {}
-  return {
-    statusCode: 200,
-    headers: {} as Record<string, string>,
-    jsonBody: undefined as unknown,
-    ended: undefined as string | undefined,
-    status(n: number) { this.statusCode = n; return this },
-    setHeader(k: string, v: string) { this.headers[k.toLowerCase()] = v },
-    getHeader(k: string) { return this.headers[k.toLowerCase()] },
-    json(b: unknown) { this.jsonBody = b },
-    end(b?: string) { this.ended = b },
-    on(event: string, cb: () => void) { (listeners[event] ??= []).push(cb) },
-    emit(event: string) { for (const cb of listeners[event] ?? []) cb() },
-  }
-}
-
-function fakeResponse(opts: { ok?: boolean; status?: number; json?: unknown }): globalThis.Response {
-  const h = new Map<string, string>()
-  return {
-    ok: opts.ok ?? true,
-    status: opts.status ?? 200,
-    headers: {
-      forEach: (cb: (v: string, k: string) => void) => h.forEach((v, k) => cb(v, k)),
-      get: (k: string) => h.get(k.toLowerCase()) ?? null,
-    },
-    text: async () => '',
-    json: async () => opts.json ?? {},
-    body: null,
-  } as unknown as globalThis.Response
-}
-
-function baseConfig(over: Record<string, unknown> = {}) {
-  return { url: 'https://halo-cloud.example/v1/llm/chat/completions', key: 'sk-test', ...over } as never
-}
-
-function anthReq(over: Record<string, unknown> = {}) {
-  return {
-    model: 'public',
-    max_tokens: 16,
-    messages: [{ role: 'user', content: 'hi' }],
-    stream: false,
-    ...over,
-  } as never
-}
-
-const CLAUDE_SESSION_HEADER = 'x-claude-code-session-id'
-const CLAUDE_SESSION_VALUE = '58b1790b-0000-4000-8000-000000000001'
-const CODEX_SESSION_HEADER = 'session_id'
-const CODEX_SESSION_VALUE = '019feff6-1690-7fe3-b04e-aed14152d4dd'
-
-function loweredHeaders(call: unknown): Record<string, string> {
-  const outgoing = (call as { headers: Record<string, string> }).headers
-  return Object.fromEntries(
-    Object.entries(outgoing).map(([k, v]) => [k.toLowerCase(), v]),
-  )
-}
-
-beforeEach(() => {
-  vi.clearAllMocks()
-  runInterceptors.mockResolvedValue({ intercepted: false, request: anthReq() })
-  normalizeSystemPrompt.mockImplementation((request: unknown) => ({ request, modified: false }))
-  isValidEndpointUrl.mockReturnValue(true)
-  getApiTypeFromUrl.mockReturnValue('chat_completions')
-  shouldForceStream.mockReturnValue(false)
-  isNativeAnthropicHost.mockReturnValue(false)
-  applyProviderAdapter.mockReturnValue(null)
-  convertAnthropicToOpenAIChat.mockReturnValue({ request: { model: 'public', messages: [] } })
-  convertOpenAIChatToAnthropic.mockReturnValue({ type: 'message', content: [] })
-})
+const proxyFetch = vi.hoisted(() => vi.fn())
+vi.mock('../../../src/main/services/proxy-fetch', () => ({ proxyFetch }))
 
 describe('pickSessionAffinityHeaders', () => {
   it('extracts the Claude session header (case-insensitive)', () => {
@@ -192,55 +33,83 @@ describe('pickSessionAffinityHeaders', () => {
   })
 })
 
-describe('session-id header on the halo cloud path (chat_completions conversion)', () => {
-  it('conversion path FORWARDS x-claude-code-session-id to upstream', async () => {
-    const req = anthReq()
-    runInterceptors.mockResolvedValue({ intercepted: false, request: req })
-    proxyFetch.mockResolvedValue(fakeResponse({ ok: true, json: { id: 'x' } }))
-    const res = makeRes()
+const session = '58b1790b-0000-4000-8000-000000000001'
+const model = 'public'
+const prompt = 'Find the invoice.'
+const messages = { model, max_tokens: 16, messages: [{ role: 'user', content: prompt }], stream: false }
+const answer = { type: 'text', text: 'Invoice found.' }
+const output = { id: 'msg_1', type: 'message', role: 'assistant', status: 'completed', content: [{ ...answer, type: 'output_text' }] }
+const usage = { input_tokens: 12, output_tokens: 4 }
 
-    await handleMessagesRequest(
-      req,
-      baseConfig({ apiType: 'chat_completions' }),
-      res as unknown as ExpressResponse,
-      { sdkHeaders: { [CLAUDE_SESSION_HEADER]: CLAUDE_SESSION_VALUE } },
-    )
+// Exercise both HTTP entry points, the converters and the final header merge. Only the outbound fetch is replaced.
+describe('session identity on the upstream request', () => {
+  let server: Server
+  let base: string
+  beforeAll(async () => {
+    server = createApp().listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  })
+  afterAll(async () => {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+  })
+  beforeEach(() => {
+    proxyFetch.mockReset()
+    vi.stubEnv('HALO_OPENAI_FORCE_STREAM', '0')
+  })
+  afterEach(() => { vi.unstubAllEnvs() })
 
-    const lowered = loweredHeaders(proxyFetch.mock.calls[0][1])
-    expect(lowered[CLAUDE_SESSION_HEADER]).toBe(CLAUDE_SESSION_VALUE)
+  async function send(path: string, headers: Record<string, string>, body: object) {
+    const response = await fetch(`${base}/v1/${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+    })
+    const reply = await response.json()
+    expect(response.status).toBe(200)
+    expect(proxyFetch).toHaveBeenCalledOnce()
+    const [url, init] = proxyFetch.mock.calls[0]
+    const request = JSON.parse(String(init.body))
+    expect(request.model).toBe(model)
+    expect(JSON.stringify(request)).toContain(prompt)
+    return { reply, url, sent: new Headers(init.headers) }
+  }
+
+  describe.each(['chat_completions', 'responses'] as const)('%s upstream', apiType => {
+    it.each(['messages', 'responses'])('forwards the session but not unrelated client headers from /v1/%s', async path => {
+      const url = `https://gateway.example/v1/${apiType === 'responses' ? 'responses' : 'chat/completions'}`
+      const key = encodeBackendConfig({ apiType, url, key: 'provider-key' })
+      const isCodex = path === 'responses'
+      const header = isCodex ? 'session_id' : 'x-claude-code-session-id'
+      const auth: Record<string, string> = isCodex ? { authorization: `Bearer ${key}` } : { 'x-api-key': key }
+      proxyFetch.mockResolvedValueOnce(Response.json(apiType === 'responses'
+        ? { id: 'resp_1', object: 'response', model, status: 'completed', output: [output], usage }
+        : { id: 'c1', object: 'chat.completion', model, choices: [{ index: 0, message: { role: 'assistant', content: answer.text }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 } }))
+      const result = await send(path, { ...auth, [header]: session, 'x-private-client': 'client-only', 'x-halo-backend': 'router-only' },
+        isCodex ? { model, input: prompt, stream: false } : messages)
+      expect(result.url).toBe(url)
+      expect(result.sent.get(header)).toBe(session)
+      expect(result.sent.get('authorization')).toBe('Bearer provider-key')
+      for (const key of ['x-private-client', 'x-halo-backend', 'x-api-key']) expect(result.sent.has(key)).toBe(false)
+      if (isCodex) expect(result.reply).toMatchObject({ status: 'completed', output: [{ content: output.content }] })
+      else expect(result.reply).toMatchObject({ type: 'message', content: [answer], stop_reason: 'end_turn' })
+    })
   })
 
-  it('passthrough path also forwards x-claude-code-session-id to upstream', async () => {
-    const req = anthReq()
-    runInterceptors.mockResolvedValue({ intercepted: false, request: req })
-    proxyFetch.mockResolvedValue(fakeResponse({ ok: true }))
-    const res = makeRes()
-
-    await handleMessagesRequest(
-      req,
-      baseConfig({ apiType: 'anthropic_passthrough', url: 'https://third-party/v1/messages' }),
-      res as unknown as ExpressResponse,
-      { sdkHeaders: { [CLAUDE_SESSION_HEADER]: CLAUDE_SESSION_VALUE } },
-    )
-
-    const lowered = loweredHeaders(proxyFetch.mock.calls[0][1])
-    expect(lowered[CLAUDE_SESSION_HEADER]).toBe(CLAUDE_SESSION_VALUE)
-  })
-})
-
-describe('session-id header on the codex responses conversion path', () => {
-  it('conversion path FORWARDS session_id to upstream', async () => {
-    proxyFetch.mockResolvedValue(fakeResponse({ ok: true, json: { id: 'x' } }))
-    const res = makeRes()
-
-    await handleResponsesRequest(
-      { model: 'public', input: 'hi', stream: false },
-      baseConfig({ apiType: 'chat_completions' }),
-      res as unknown as ExpressResponse,
-      { sdkHeaders: { [CODEX_SESSION_HEADER]: CODEX_SESSION_VALUE } },
-    )
-
-    const lowered = loweredHeaders(proxyFetch.mock.calls[0][1])
-    expect(lowered[CODEX_SESSION_HEADER]).toBe(CODEX_SESSION_VALUE)
+  it.each([false, true])('forwards the session and the right credential on Anthropic passthrough (delegated: %s)', async delegated => {
+    const url = 'https://gateway.example/v1/messages'
+    const config: BackendConfig = { url, apiType: 'anthropic_passthrough', key: delegated ? '' : 'provider-key', delegatedAuth: delegated }
+    const key = encodeBackendConfig(config)
+    const auth: Record<string, string> = delegated
+      ? { 'x-halo-backend': key, authorization: 'Bearer cli-credential' }
+      : { 'x-api-key': key }
+    const upstream = { id: 'm1', type: 'message', role: 'assistant', model, content: [answer], stop_reason: 'end_turn', usage }
+    proxyFetch.mockResolvedValueOnce(Response.json(upstream))
+    const result = await send('messages', { ...auth, 'X-Claude-Code-Session-Id': session }, messages)
+    expect(result.url).toBe(url)
+    expect(result.sent.get('x-claude-code-session-id')).toBe(session)
+    expect(result.sent.get('x-api-key')).toBe(delegated ? null : 'provider-key')
+    expect(result.sent.get('authorization')).toBe(delegated ? 'Bearer cli-credential' : null)
+    expect(result.sent.has('x-halo-backend')).toBe(false)
+    expect(result.reply).toEqual(upstream)
   })
 })

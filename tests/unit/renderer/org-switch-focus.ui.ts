@@ -68,7 +68,10 @@ describe('keyboard focus when switching organization sign-in', () => {
   it('cancels the home confirmation on Escape even from its sign-out action', async () => {
     const { opener } = await open('home')
     await page.keyboard.press('Tab')
+    const signOut = page.getByRole('button', { name: 'Sign out and switch', exact: true })
+    expect(await signOut.evaluate(el => el === document.activeElement)).toBe(true)
     await page.keyboard.press('Escape')
+    expect(await signOut.count()).toBe(0)
     expect(await opener.count()).toBe(1)
     expect(await opener.evaluate(el => el === document.activeElement)).toBe(true)
     expect(await page.evaluate(() => Reflect.get(window, 'switches'))).toBe(0)

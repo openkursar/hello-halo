@@ -26,8 +26,10 @@ describe('decodeBackendConfig', () => {
 
     const decoded = decodeBackendConfig(encoded)
 
-    expect(decoded?.url).toBe('https://api.anthropic.com/v1/messages')
-    expect(decoded?.delegatedAuth).toBe(true)
+    expect(decoded).toMatchObject({
+      url: 'https://api.anthropic.com/v1/messages', key: '', model: 'claude-sonnet-5',
+      apiType: 'anthropic_passthrough', delegatedAuth: true,
+    })
   })
 
   it('still rejects a keyless config that is not delegated', () => {
@@ -41,7 +43,7 @@ describe('decodeBackendConfig', () => {
 })
 
 describe('DELEGATED_ROUTING_HEADER', () => {
-  it('is lowercase so Express header lookup matches', () => {
-    expect(DELEGATED_ROUTING_HEADER).toBe(DELEGATED_ROUTING_HEADER.toLowerCase())
+  it('keeps the lowercase header used by existing delegated sessions', () => {
+    expect(DELEGATED_ROUTING_HEADER).toBe('x-halo-backend')
   })
 })

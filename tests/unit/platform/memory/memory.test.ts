@@ -7,7 +7,7 @@
  * - Prompt instruction generation (modes, owners, topics, tracked items)
  */
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import path from 'path'
 import fs from 'fs'
 import {
@@ -69,19 +69,7 @@ describe('File Operations', () => {
   let testDir: string
 
   beforeEach(() => {
-    testDir = path.join(
-      '/tmp/claude',
-      'memory-test-' + Date.now() + '-' + Math.random().toString(36).slice(2)
-    )
-    fs.mkdirSync(testDir, { recursive: true })
-  })
-
-  afterEach(() => {
-    try {
-      fs.rmSync(testDir, { recursive: true, force: true })
-    } catch {
-      // ignore
-    }
+    testDir = fs.mkdtempSync(path.join(globalThis.__HALO_TEST_DIR__, 'memory-'))
   })
 
   describe('readMemoryFile', () => {
@@ -186,7 +174,7 @@ describe('File Operations', () => {
       await insertHistoryHeading(filePath, '2026-01-15-1430')
 
       const content = fs.readFileSync(filePath, 'utf-8')
-      expect(content.indexOf('2026-01-15-1430')).toBeLessThan(content.indexOf('2026-01-15-1200'))
+      expect(content).toBe(skeleton + '\n## 2026-01-15-1430\n\n## 2026-01-15-1200 | older\n')
     })
 
     it('should give an empty file the full skeleton, not just a History section', async () => {
@@ -245,14 +233,13 @@ describe('File Operations', () => {
         withMemoryLock(filePath, async () => { fs.writeFileSync(filePath, replacement, 'utf-8') }),
       ])
 
-      // Whichever ran second is the file on disk, whole — never a half-applied mix.
-      const content = fs.readFileSync(filePath, 'utf-8')
-      if (content.includes('## 2026-01-15-1430')) {
-        // Insertion ran last, so it read the replacement rather than the skeleton.
-        expect(content).toContain('## State | compacted')
-      } else {
-        expect(content).toBe(replacement)
-      }
+      expect(fs.readFileSync(filePath, 'utf-8')).toBe(replacement)
+
+      await Promise.all([
+        withMemoryLock(filePath, async () => { fs.writeFileSync(filePath, skeleton, 'utf-8') }),
+        insertHistoryHeading(filePath, '2026-01-15-1431'),
+      ])
+      expect(fs.readFileSync(filePath, 'utf-8')).toBe(skeleton + '\n## 2026-01-15-1431\n')
     })
   })
 

@@ -7,8 +7,9 @@
  * write through a schema it does not know.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'fs'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import Database from 'better-sqlite3'
+import { mkdtempSync, readdirSync, rmSync, utimesSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { createDatabaseManager } from '../../../../src/main/platform/store/database-manager'
@@ -94,7 +95,11 @@ describe('schema guard', () => {
 
     const newer = createDatabaseManager(dbPath)
     try {
-      expect(() => newer.runMigrations(newer.getAppDatabase(), 'demo', migrationsUpTo(4))).not.toThrow()
+      const db = newer.getAppDatabase()
+      newer.runMigrations(db, 'demo', migrationsUpTo(4))
+      expect(db.prepare('SELECT version FROM _migrations WHERE namespace = ?').get('demo')).toEqual({ version: 4 })
+      expect(db.prepare('SELECT name FROM sqlite_schema WHERE name IN (\'t3\', \'t4\') ORDER BY name').pluck().all())
+        .toEqual(['t3', 't4'])
     } finally {
       newer.closeAll()
     }
@@ -105,7 +110,11 @@ describe('schema guard', () => {
     manager.runMigrations(db, 'alpha', migrationsUpTo(3))
     // A namespace this database has never seen starts at 0 and must not be
     // dragged into another namespace's verdict.
-    expect(() => manager.runMigrations(db, 'beta', migrationsUpTo(1))).not.toThrow()
+    manager.runMigrations(db, 'beta', migrationsUpTo(1))
+    expect(db.prepare('SELECT namespace, version FROM _migrations ORDER BY namespace').all()).toEqual([
+      { namespace: 'alpha', version: 3 },
+      { namespace: 'beta', version: 1 },
+    ])
   })
 
   describe('pre-migration snapshot', () => {
@@ -124,14 +133,25 @@ describe('schema guard', () => {
 
       const upgrade = createDatabaseManager(dbPath)
       try {
-        upgrade.runMigrations(upgrade.getAppDatabase(), 'demo', migrationsUpTo(2))
+        const db = upgrade.getAppDatabase()
+        db.exec('INSERT INTO t1 VALUES (42)')
+        upgrade.runMigrations(db, 'demo', migrationsUpTo(2))
+        expect(db.prepare('SELECT version FROM _migrations WHERE namespace = ?').get('demo')).toEqual({ version: 2 })
       } finally {
         upgrade.closeAll()
       }
 
       const taken = snapshots()
       expect(taken).toHaveLength(1)
-      expect(existsSync(join(dir, taken[0]))).toBe(true)
+      const backup = new Database(join(dir, taken[0]), { readonly: true })
+      try {
+        expect(backup.pragma('integrity_check', { simple: true })).toBe('ok')
+        expect(backup.prepare('SELECT version FROM _migrations WHERE namespace = ?').get('demo')).toEqual({ version: 1 })
+        expect(backup.prepare('SELECT * FROM t1').all()).toEqual([{ id: 42 }])
+        expect(backup.prepare('SELECT name FROM sqlite_schema WHERE name = ?').get('t2')).toBeUndefined()
+      } finally {
+        backup.close()
+      }
     })
 
     it('takes one snapshot per run, not one per namespace', () => {
@@ -152,24 +172,38 @@ describe('schema guard', () => {
       expect(snapshots()).toHaveLength(1)
     })
 
-    it('keeps only the newest snapshots', async () => {
+    it('keeps exactly the two newest readable snapshots after successive upgrades', () => {
       manager.runMigrations(manager.getAppDatabase(), 'demo', migrationsUpTo(1))
       manager.closeAll()
 
-      // Four successive upgrades; the retention bound is two.
-      for (let version = 2; version <= 5; version++) {
-        const upgrade = createDatabaseManager(dbPath)
-        try {
-          upgrade.runMigrations(upgrade.getAppDatabase(), 'demo', migrationsUpTo(version))
-        } finally {
-          upgrade.closeAll()
+      const clock = vi.spyOn(Date, 'now')
+      try {
+        for (let version = 2; version <= 5; version++) {
+          const stamp = Date.UTC(2023, 0, version)
+          clock.mockReturnValue(stamp)
+          const upgrade = createDatabaseManager(dbPath)
+          try {
+            upgrade.runMigrations(upgrade.getAppDatabase(), 'demo', migrationsUpTo(version))
+          } finally {
+            upgrade.closeAll()
+          }
+          // Snapshot names use the JS clock; retention compares filesystem mtimes.
+          const time = new Date(stamp)
+          utimesSync(`${dbPath}.${stamp}.premigrate.bak`, time, time)
         }
-        // Snapshot names carry a millisecond timestamp; without a gap two runs
-        // in the same millisecond would collide on the same filename.
-        await new Promise((resolve) => setTimeout(resolve, 5))
+      } finally {
+        clock.mockRestore()
       }
 
-      expect(snapshots().length).toBeLessThanOrEqual(2)
+      const versions = snapshots().map(name => {
+        const backup = new Database(join(dir, name), { readonly: true })
+        try {
+          return backup.prepare('SELECT version FROM _migrations WHERE namespace = ?').pluck().get('demo')
+        } finally {
+          backup.close()
+        }
+      })
+      expect(versions.sort()).toEqual([3, 4])
     })
   })
 })

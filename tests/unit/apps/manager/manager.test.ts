@@ -1035,15 +1035,15 @@ describe('AppManager', () => {
     })
 
     it('should sort by installedAt descending', async () => {
-      const id1 = await service.install(TEST_SPACE_ID, createTestSpec({ name: 'app-first' }))
-      // Small delay to ensure different timestamps
-      await new Promise(resolve => setTimeout(resolve, 10))
-      const id2 = await service.install(TEST_SPACE_ID, createTestSpec({ name: 'app-second' }))
-
-      const apps = service.listApps()
-      // Most recent first
-      expect(apps[0].id).toBe(id2)
-      expect(apps[1].id).toBe(id1)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000)
+      try {
+        const id1 = await service.install(TEST_SPACE_ID, createTestSpec({ name: 'app-first' }))
+        now.mockReturnValue(1_700_000_001_000)
+        const id2 = await service.install(TEST_SPACE_ID, createTestSpec({ name: 'app-second' }))
+        expect(service.listApps().map(app => app.id)).toEqual([id2, id1])
+      } finally {
+        now.mockRestore()
+      }
     })
   })
 
@@ -1667,48 +1667,53 @@ describe('AppManager', () => {
       freshDb.closeAll()
     })
 
-    it('should enforce UNIQUE(spec_id, space_id) constraint', () => {
+    it('keeps non-automation spec ids unique in a workspace while allowing separate digital humans', () => {
       const db = dbManager.getAppDatabase()
       const now = Date.now()
 
-      db.prepare(`
+      const insert = db.prepare(`
         INSERT INTO installed_apps (id, spec_id, space_id, spec_json, status, installed_at)
         VALUES (?, ?, ?, ?, ?, ?)
-      `).run('id-1', 'spec-1', 'space-1', '{}', 'active', now)
+      `)
+      const skill = JSON.stringify(createTestSpec({ type: 'skill' }))
+      insert.run('id-1', 'spec-1', 'space-1', skill, 'active', now)
+      expect(() => insert.run('id-2', 'spec-1', 'space-1', skill, 'active', now))
+        .toThrow(expect.objectContaining({ code: 'SQLITE_CONSTRAINT_UNIQUE' }))
 
-      expect(() =>
-        db.prepare(`
-          INSERT INTO installed_apps (id, spec_id, space_id, spec_json, status, installed_at)
-          VALUES (?, ?, ?, ?, ?, ?)
-        `).run('id-2', 'spec-1', 'space-1', '{}', 'active', now)
-      ).toThrow()
+      insert.run('legacy-1', 'legacy', 'space-1', '{}', 'active', now)
+      expect(() => insert.run('legacy-2', 'legacy', 'space-1', '{}', 'active', now))
+        .toThrow(expect.objectContaining({ code: 'SQLITE_CONSTRAINT_UNIQUE' }))
+
+      const person = JSON.stringify(createTestSpec())
+      insert.run('person-1', 'person', 'space-1', person, 'active', now)
+      insert.run('person-2', 'person', 'space-1', person, 'active', now)
+      expect(db.prepare('SELECT id FROM installed_apps WHERE spec_id = ? ORDER BY id').pluck().all('person'))
+        .toEqual(['person-1', 'person-2'])
     })
 
     it('should allow same spec_id in different spaces', () => {
       const db = dbManager.getAppDatabase()
       const now = Date.now()
-
-      db.prepare(`
+      const skill = JSON.stringify(createTestSpec({ type: 'skill' }))
+      const insert = db.prepare(`
         INSERT INTO installed_apps (id, spec_id, space_id, spec_json, status, installed_at)
         VALUES (?, ?, ?, ?, ?, ?)
-      `).run('id-a', 'spec-1', 'space-1', '{}', 'active', now)
-
-      expect(() =>
-        db.prepare(`
-          INSERT INTO installed_apps (id, spec_id, space_id, spec_json, status, installed_at)
-          VALUES (?, ?, ?, ?, ?, ?)
-        `).run('id-b', 'spec-1', 'space-2', '{}', 'active', now)
-      ).not.toThrow()
+      `)
+      insert.run('id-a', 'spec-1', 'space-1', skill, 'active', now)
+      insert.run('id-b', 'spec-1', 'space-2', skill, 'active', now)
+      expect(store.getBySpecAndSpace('spec-1', 'space-1')?.id).toBe('id-a')
+      expect(store.getBySpecAndSpace('spec-1', 'space-2')?.id).toBe('id-b')
     })
 
-    it('should be idempotent (running migrations twice)', () => {
-      const newManager = createDatabaseManager(':memory:')
-      const db = newManager.getAppDatabase()
+    it('keeps a paused installation and its settings intact when migrations run again', async () => {
+      const appId = await service.install(TEST_SPACE_ID, createTestSpec(), { threshold: 15 })
+      service.pause(appId)
+      const before = service.getApp(appId)
+      expect(before).toMatchObject({ id: appId, status: 'paused', userConfig: { threshold: 15 } })
 
-      newManager.runMigrations(db, MIGRATION_NAMESPACE, migrations)
-      newManager.runMigrations(db, MIGRATION_NAMESPACE, migrations) // Should not throw
+      dbManager.runMigrations(dbManager.getAppDatabase(), MIGRATION_NAMESPACE, migrations)
 
-      newManager.closeAll()
+      expect(store.getById(appId)).toEqual(before)
     })
 
     it('migration v4 backfills upgrade_strategy=auto for existing rows', () => {

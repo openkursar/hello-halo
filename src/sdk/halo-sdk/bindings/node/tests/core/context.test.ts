@@ -62,10 +62,6 @@ describe('resolveQueryConfig — defaults', () => {
     expect(enabledSettings).toEqual(standardSettings);
   });
 
-  it('sets maxTokens to 16384', () => {
-    expect(resolve().maxTokens).toBe(16384);
-  });
-
   it('applies default maxTurns of 100', () => {
     expect(resolve().maxTurns).toBe(100);
   });

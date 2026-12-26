@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { materializeCodex, archiveEntryPath } from '../../../src/main/services/external-runtime/providers/codex/archive'
@@ -43,35 +43,44 @@ const valid = () => Buffer.concat([
 ])
 
 describe('Codex archive hostile input boundaries', () => {
-  it('rejects a header declaring more than the per-file bound before allocating payload', async () => {
+  it('accepts the unmodified archive used by the rejection tests', async () => {
+    const value = await fixture('control', Buffer.concat([header('package/', 0, '5'), valid(), Buffer.alloc(1024)]))
+    const result = await materializeCodex(value.artifact, value.path, value.output, new AbortController().signal)
+    expect(await readFile(join(value.output, result.executable), 'utf8')).toBe('fixture')
+  })
+  it('rejects an oversized header before creating the declared file', async () => {
     const value = await fixture('oversized-header', header('package/package.json', 512 * 1024 * 1024 + 1))
-    await expect(materializeCodex(value.artifact, value.path, value.output, new AbortController().signal)).rejects.toThrow()
+    await expect(materializeCodex(value.artifact, value.path, value.output, new AbortController().signal)).rejects.toMatchObject({ code: 'invalid-manifest' })
+    expect(await readdir(value.output)).toEqual([])
   })
   it('rejects a truncated declared file even when compressed bytes have matching integrity', async () => {
     const value = await fixture('truncated-entry', Buffer.concat([header('package/package.json', 1000), Buffer.from('{}')]))
-    await expect(materializeCodex(value.artifact, value.path, value.output, new AbortController().signal)).rejects.toThrow()
+    await expect(materializeCodex(value.artifact, value.path, value.output, new AbortController().signal)).rejects.toMatchObject({ code: 'invalid-manifest' })
   })
-  it('rejects directory-only header flooding without retaining files', async () => {
-    const value = await fixture('too-many-entries', Buffer.concat(Array.from({ length: 65 }, () => header('package/', 0, '5'))))
-    await expect(materializeCodex(value.artifact, value.path, value.output, new AbortController().signal)).rejects.toThrow()
+  it.each([2, 65])('rejects %i repeated directory headers before writing the payload', async count => {
+    const directories = Array.from({ length: count }, () => header('package/', 0, '5'))
+    const value = await fixture('repeated-directory', Buffer.concat([...directories, valid(), Buffer.alloc(1024)]))
+    await expect(materializeCodex(value.artifact, value.path, value.output, new AbortController().signal)).rejects.toMatchObject({ code: 'invalid-manifest' })
+    expect(await readdir(value.output)).toEqual([])
   })
-  it('rejects a case collision rather than replacing a previously written file', async () => {
-    const value = await fixture('case-collision', Buffer.concat([valid(), entry('package/license', 'one'), entry('package/LICENSE', 'two'), Buffer.alloc(1024)]))
-    await expect(materializeCodex(value.artifact, value.path, value.output, new AbortController().signal)).rejects.toThrow()
+  it('rejects a non-canonical case variant without replacing the accepted file', async () => {
+    const value = await fixture('case-collision', Buffer.concat([valid(), entry('package/LICENSE', 'one'), entry('package/license', 'two'), Buffer.alloc(1024)]))
+    await expect(materializeCodex(value.artifact, value.path, value.output, new AbortController().signal)).rejects.toMatchObject({ code: 'invalid-manifest' })
+    expect(await readFile(join(value.output, 'LICENSE'), 'utf8')).toBe('one')
   })
   it.each(['package/vendor/x/codex/codex.exe:payload', 'package/C:/payload', 'package/\\\\server\\share', 'package/vendor/../escape'])('rejects Windows ADS, drive, UNC or traversal path %s', path => {
-    expect(() => archiveEntryPath(path, 'win32-x64')).toThrow()
+    expect(() => archiveEntryPath(path, 'win32-x64')).toThrow('invalid-manifest')
   })
   it('rejects a malformed gzip with a correct compressed-byte integrity', async () => {
     const value = await fixture('invalid-gzip', Buffer.from('not gzip'), false)
-    await expect(materializeCodex(value.artifact, value.path, value.output, new AbortController().signal)).rejects.toThrow()
+    await expect(materializeCodex(value.artifact, value.path, value.output, new AbortController().signal)).rejects.toMatchObject({ code: 'invalid-manifest' })
   })
   it('honors pre-cancellation before retaining any executable', async () => {
     const value = await fixture('cancelled', Buffer.concat([valid(), Buffer.alloc(1024)]))
     const controller = new AbortController()
     controller.abort()
-    await expect(materializeCodex(value.artifact, value.path, value.output, controller.signal)).rejects.toThrow()
-    await expect(readFile(join(value.output, requiredComponents('darwin-arm64')[0]))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(materializeCodex(value.artifact, value.path, value.output, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(await readdir(value.output)).toEqual([])
   })
 })
 

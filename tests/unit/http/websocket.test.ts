@@ -50,6 +50,7 @@ const terminalResize = vi.fn()
 vi.mock('../../../src/main/services/ai-terminal', () => ({
   terminalInput: (...args: unknown[]) => terminalInput(...args),
   terminalResize: (...args: unknown[]) => terminalResize(...args),
+  terminalViewerDisconnected: vi.fn(),
 }))
 
 interface LiveLink {
@@ -198,23 +199,25 @@ describe('websocket handleClientMessage', () => {
     expect(client.sent).toContainEqual({ type: 'error', error: 'Not authenticated' })
   })
 
-  it('rejects terminal-input from an unauthenticated client and never dispatches', () => {
+  it('rejects terminal-input from an unauthenticated client and never dispatches', async () => {
     const server = startServer()
     const client = connect(server)
 
     client.emitMessage({ type: 'terminal-input', payload: { sessionId: 's', data: 'x' } })
 
     expect(client.sent).toContainEqual({ type: 'error', error: 'Not authenticated' })
+    await vi.dynamicImportSettled()
     expect(terminalInput).not.toHaveBeenCalled()
   })
 
-  it('rejects terminal-resize from an unauthenticated client', () => {
+  it('rejects terminal-resize from an unauthenticated client', async () => {
     const server = startServer()
     const client = connect(server)
 
     client.emitMessage({ type: 'terminal-resize', payload: { sessionId: 's', cols: 80, rows: 24 } })
 
     expect(client.sent).toContainEqual({ type: 'error', error: 'Not authenticated' })
+    await vi.dynamicImportSettled()
     expect(terminalResize).not.toHaveBeenCalled()
   })
 
@@ -256,20 +259,24 @@ describe('websocket handleClientMessage', () => {
     expect(authenticateWebSocket).toHaveBeenCalledWith('wrong', '1.2.3.4', false)
   })
 
-  it('rejects terminal-resize with non-integer or negative dimensions', async () => {
+  it('forwards only valid input and resize events to the addressed terminal after authentication', async () => {
     authenticateWebSocket.mockReturnValue(true)
     const server = startServer()
     const client = connect(server)
     client.emitMessage({ type: 'auth', payload: { token: 'good' } })
 
-    client.emitMessage({ type: 'terminal-resize', payload: { sessionId: 's', cols: 80.5, rows: 24 } })
-    client.emitMessage({ type: 'terminal-resize', payload: { sessionId: 's', cols: -1, rows: 24 } })
-    client.emitMessage({ type: 'terminal-resize', payload: { sessionId: 's', cols: 80, rows: 0 } })
+    // Let each lazy import finish before issuing another event for the same module.
+    for (const [cols, rows] of [[80.5, 24], [-1, 24], [80, 0], [80, 1.5], [120, 36]]) {
+      client.emitMessage({ type: 'terminal-resize', payload: { sessionId: 'resize', cols, rows } })
+      await vi.dynamicImportSettled()
+    }
+    for (const data of [123, 'yes\r']) {
+      client.emitMessage({ type: 'terminal-input', payload: { sessionId: 'input', data } })
+      await vi.dynamicImportSettled()
+    }
 
-    // Give the dynamic import().then() a chance to settle; it must not fire.
-    await Promise.resolve()
-    await Promise.resolve()
-    expect(terminalResize).not.toHaveBeenCalled()
+    expect(terminalInput.mock.calls).toEqual([['input', 'yes\r']])
+    expect(terminalResize.mock.calls).toEqual([['resize', 120, 36]])
   })
 
   it('responds to ping with pong', () => {
@@ -350,7 +357,7 @@ describe('browser live view control', () => {
   })
 
   /** The attach/ack/detail handlers all run behind a dynamic import. */
-  const settle = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0))
+  const settle = () => vi.dynamicImportSettled()
 
   it('refuses to start a stream for an unauthenticated client', async () => {
     const server = startServer()

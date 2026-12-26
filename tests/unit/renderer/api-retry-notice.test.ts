@@ -42,15 +42,15 @@ function makeStore() {
   }) as unknown as ChatState)
 }
 
-describe('chat store retry state', () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-    vi.setSystemTime(1_000_000)
-  })
-  afterEach(() => {
-    vi.useRealTimers()
-  })
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(1_000_000)
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
 
+describe('chat store retry state', () => {
   it('fixes the deadline on this client clock when the notice arrives', () => {
     const store = makeStore()
     store.getState().handleAgentApiRetry({ spaceId: 's', conversationId: 'c', retry })
@@ -71,14 +71,12 @@ describe('chat store retry state', () => {
     expect(store.getState().sessions).toBe(before)
   })
 
-  it('drops the notice when the turn errors or is stopped', () => {
+  it.each(['error', 'stop'])('drops a pending retry on %s', reason => {
     const store = makeStore()
     store.getState().handleAgentApiRetry({ spaceId: 's', conversationId: 'c', retry })
-    store.getState().handleAgentError({ spaceId: 's', conversationId: 'c', error: 'Go usage limit exceeded' })
-    expect(store.getState().sessions.get('c')!.apiRetry).toBeNull()
-
-    store.getState().handleAgentApiRetry({ spaceId: 's', conversationId: 'c', retry })
-    store.getState().markSessionStopped('c')
+    expect(store.getState().sessions.get('c')!.apiRetry).toMatchObject(retry)
+    if (reason === 'error') store.getState().handleAgentError({ spaceId: 's', conversationId: 'c', error: 'Go usage limit exceeded' })
+    else store.getState().markSessionStopped('c')
     expect(store.getState().sessions.get('c')!.apiRetry).toBeNull()
   })
 

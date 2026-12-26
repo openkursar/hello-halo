@@ -130,7 +130,7 @@ function buildApp(): Express {
 
 async function withServer(fn: (base: string) => Promise<void>): Promise<void> {
   const server: Server = await new Promise((resolve) => {
-    const s = buildApp().listen(0, () => resolve(s))
+    const s = buildApp().listen(0, '127.0.0.1', () => resolve(s))
   })
   try {
     const { port } = server.address() as AddressInfo

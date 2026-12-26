@@ -26,16 +26,23 @@ describe('model list reads', () => {
 
   it('remembers nothing for an empty read, a missing key or address, or an implausibly long list', () => {
     noteModelListRead('sk-a', URL, [])
-    noteModelListRead('', URL, [{ id: 'm1' }])
-    noteModelListRead('sk-a', '', [{ id: 'm1' }])
-    noteModelListRead('sk-a', URL, Array.from({ length: 5001 }, (_, i) => ({ id: `m${i}` })))
     expect(modelListReadFrom('sk-a', URL)).toBeUndefined()
+    noteModelListRead('', URL, [{ id: 'm1' }])
+    expect(modelListReadFrom('', URL)).toBeUndefined()
+    noteModelListRead('sk-a', '', [{ id: 'm1' }])
+    expect(modelListReadFrom('sk-a', '')).toBeUndefined()
+    const models = Array.from({ length: 5000 }, (_, i) => ({ id: `m${i}` }))
+    noteModelListRead('sk-a', URL, models)
+    expect(modelListReadFrom('sk-a', URL)?.size).toBe(5000)
+    noteModelListRead('sk-b', URL, [...models, { id: 'extra' }])
+    expect(modelListReadFrom('sk-b', URL)).toBeUndefined()
   })
 
   it('does not treat an id alone as evidence for audio or override a conflicting denial', () => {
     noteModelListRead('sk-a', URL, [{ id: 'm1', audioInput: false }, { id: 'm1', audioInput: true }, { id: 'm2' }])
     const read = modelListReadFrom('sk-a', URL)
     expect(read?.get('m1')).toBe(false)
+    expect(read?.has('m2')).toBe(true)
     expect(read?.get('m2')).toBeUndefined()
   })
 
@@ -43,6 +50,7 @@ describe('model list reads', () => {
     for (let i = 0; i < 40; i++) noteModelListRead(`sk-${i}`, URL, [{ id: 'm1' }])
     expect(modelListReadFrom('sk-0', URL)).toBeUndefined()
     expect(modelListReadFrom('sk-7', URL)).toBeUndefined()
-    expect(modelListReadFrom('sk-39', URL)).toBeDefined()
+    expect(modelListReadFrom('sk-8', URL)).toEqual(new Map([['m1', undefined]]))
+    expect(modelListReadFrom('sk-39', URL)).toEqual(new Map([['m1', undefined]]))
   })
 })

@@ -73,12 +73,14 @@ describe('the organization\'s model account list', () => {
   it('shows no failure once the account connects', async () => {
     env.connect.mockResolvedValue({ success: true })
     render([]).onRetry('cloud')
+    expect(render([]).retrying).toBe('cloud')
     await vi.waitFor(() => expect(render([]).retrying).toBeNull())
     expect(render([]).error).toBeNull()
 
     env.connect.mockResolvedValue({ success: false })
     render([]).onRetry('cloud')
-    await vi.waitFor(() => expect(render([]).error).not.toBeNull())
+    await vi.waitFor(() => expect(render([]).error).toMatchObject({ aiSourceType: 'cloud' }))
+    expect(env.connect.mock.calls).toEqual([['cloud'], ['cloud']])
     // The account arrives through the sources-changed event; the old failure goes with it.
     render([account])
     expect(render([account]).error).toBeNull()
@@ -94,6 +96,8 @@ describe('the organization\'s model account list', () => {
     await vi.waitFor(() => expect(render([]).retrying).toBeNull())
     render([]).onRetry('cloud')
     expect(env.connect).toHaveBeenCalledTimes(2)
+    finish({ success: true })
+    await vi.waitFor(() => expect(render([]).retrying).toBeNull())
   })
 
   it('is disabled while the caller is busy or the sign-in is running', () => {

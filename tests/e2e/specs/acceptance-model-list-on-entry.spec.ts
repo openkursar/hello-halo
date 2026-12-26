@@ -8,15 +8,11 @@
  * Each test is bound to a scenario of the models.key-model-list story.
  */
 import { test as base, expect, type ElectronApplication, type Locator, type Page } from '@playwright/test'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { cleanupTestConfigDir, createTestConfigDir, getAppEntryPath, launchElectronApp } from '../fixtures/electron'
+import { withModelListApps } from '../fixtures/model-list-app'
 import { startModelListGateway, type ModelListGateway } from '../fixtures/model-list-gateway'
-import { navigateToSettings, waitForHomePage } from '../fixtures/helpers'
+import { navigateToSettings } from '../fixtures/helpers'
 import type { AISource, AISourcesConfig } from '../../../src/shared/types/ai-sources'
 
-const PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const MODELS = ['alpha-chat', 'model-a', 'beta-chat', 'model-b', 'model-c', 'zeta-chat']
 const PREFERRED = ['model-b', 'model-a']
 
@@ -26,7 +22,7 @@ function accepts(scenario: string) {
 
 interface Fixtures {
   gateway: ModelListGateway
-  launch: (options?: { sources?: Partial<AISource>[] }) => Promise<{ app: ElectronApplication; window: Page; profile: string }>
+  launch: (options?: { sources?: Partial<AISource>[] }) => Promise<{ app: ElectronApplication; window: Page }>
 }
 
 const test = base.extend<Fixtures>({
@@ -35,41 +31,18 @@ const test = base.extend<Fixtures>({
     try { await use(gateway) } finally { await gateway.close() }
   },
   launch: async ({ gateway }, use) => {
-    const opened: Array<{ app: ElectronApplication; profile: string }> = []
-    await use(async (options = {}) => {
-      const entry = getAppEntryPath()
-      const profile = createTestConfigDir(entry, [])
-      const file = join(profile, '.halo/config.json')
-      const config = JSON.parse(readFileSync(file, 'utf8'))
-      config.api = { provider: 'openai', apiKey: '', apiUrl: 'http://127.0.0.1:9', model: 'not-configured' }
-      const now = '2026-01-01T00:00:00.000Z'
-      const sources = (options.sources ?? []).map((source, index) => ({
+    const now = '2026-01-01T00:00:00.000Z'
+    await withModelListApps(open => use((options = {}) => {
+      const sources = (options.sources ?? []).map((source, index): AISource => ({
         id: `account-${index}`, name: `Account ${index}`, provider: 'custom', authType: 'api-key', apiUrl: gateway.baseUrl, apiKey: gateway.key,
         model: 'model-c', availableModels: [{ id: 'model-c', name: 'model-c' }], createdAt: now, updatedAt: now, ...source,
       }))
-      config.aiSources = { version: 2, currentId: sources[0]?.id ?? null, sources }
-      config.agent = { ...config.agent, sdkEngine: 'halo', configDirMode: 'custom', customConfigDir: join(profile, 'sdk-state') }
-      config.modelConfigSkipped = true
-      config.imChannels = { instances: [] }
-      config.notificationChannels = {}
-      writeFileSync(file, JSON.stringify(config, null, 2))
-      const app = await launchElectronApp(entry, profile, { bootstrapDirectory: PROJECT })
-      opened.push({ app, profile })
-      const window = await app.firstWindow()
-      await window.waitForLoadState('domcontentloaded')
-      await waitForHomePage(window)
-      await app.evaluate(({ ipcMain }, preset) => {
-        ipcMain.removeHandler('auth:get-providers')
-        ipcMain.handle('auth:get-providers', () => ({ success: true, data: [
-          { type: 'gateway-key', displayName: 'Gateway key', description: 'A key for the company gateway', icon: 'landmark', iconBgColor: '#0d9488', recommended: false, enabled: true, preset },
-        ] }))
-      }, { baseUrl: gateway.baseUrl, apiType: 'chat_completions', preferredModels: PREFERRED, accountName: { en: 'Gateway' } })
-      return { app, window, profile }
-    })
-    for (const { app, profile } of opened) {
-      await app.close().catch(() => {})
-      cleanupTestConfigDir(profile)
-    }
+      return open(sources, {
+        type: 'gateway-key', displayName: 'Gateway key', description: 'A key for the company gateway',
+        icon: 'landmark', iconBgColor: '#0d9488', recommended: false, enabled: true,
+        preset: { baseUrl: gateway.baseUrl, apiType: 'chat_completions', preferredModels: PREFERRED, accountName: { en: 'Gateway' } },
+      })
+    }))
   },
 })
 

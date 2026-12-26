@@ -15,7 +15,7 @@ const entry = vi.hoisted(() => {
 })
 
 vi.mock('../../../src/renderer/i18n', () => ({ i18nReady: entry.i18nReady }))
-vi.mock('../../../src/renderer/App', () => ({ default: () => null }))
+vi.mock('@/App', () => ({ default: () => null }))
 vi.mock('../../../src/renderer/components/ErrorBoundary', () => ({ ErrorBoundary: () => null }))
 vi.mock('../../../src/renderer/api/safe-area', () => ({ initCapacitorMobileShell: async () => {} }))
 vi.mock('../../../src/renderer/lib/scrollbar-reveal', () => ({ initScrollbarReveal: () => {} }))

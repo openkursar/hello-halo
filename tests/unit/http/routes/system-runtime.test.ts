@@ -19,13 +19,14 @@ const { registerSystemRoutes } = await import('../../../../src/main/http/routes/
 async function readRuntime(): Promise<unknown> {
   const app = express()
   registerSystemRoutes(app)
-  const server = app.listen(0)
+  const server = app.listen(0, '127.0.0.1')
+  await new Promise<void>(resolve => server.once('listening', resolve))
   try {
     const { port } = server.address() as AddressInfo
     const response = await fetch(`http://127.0.0.1:${port}/api/system/runtime`)
     return await response.json()
   } finally {
-    server.close()
+    await new Promise<void>(resolve => server.close(() => resolve()))
   }
 }
 

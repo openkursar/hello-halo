@@ -1,11 +1,8 @@
 /**
  * Engine availability probe.
  *
- * Guards the packaging failure this module exists for: `@hello-halo/agent-sdk`
- * is an optional `file:` dependency, so a build machine with an empty source
- * directory ships either no package at all or a package directory with no
- * entry file. Both must read as "engine absent" so startup degrades instead of
- * dying on an import that can never succeed.
+ * Probe packaged Halo SDK files without loading the native implementation.
+ * The settings list must use known external runtime status without launching it.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -13,12 +10,12 @@ import fs from 'fs'
 import path from 'path'
 import { createHash } from 'node:crypto'
 
-const runtime = vi.hoisted(() => ({ launch: null as any, config: {} as any, resolve: vi.fn() }))
+const runtime = vi.hoisted(() => ({ launch: null as any, config: {} as any, resolve: vi.fn(), status: vi.fn() }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: () => runtime.config }))
 vi.mock('../../../../src/main/services/cc-runtime', () => ({ resolveCcRuntimeLaunch: runtime.resolve }))
 vi.mock('../../../../src/main/services/external-runtime', () => ({
   resolveExternalRuntimeLaunch: runtime.resolve,
-  getExternalRuntimeStatus: async () => ({ selected: null }),
+  getExternalRuntimeStatus: runtime.status,
 }))
 const HALO_PACKAGE = '@hello-halo/agent-sdk'
 
@@ -72,6 +69,7 @@ describe('engine availability', () => {
     runtime.launch = null
     runtime.config = {}
     runtime.resolve.mockReset().mockImplementation(async () => runtime.launch)
+    runtime.status.mockReset().mockResolvedValue({ selected: null })
     fs.mkdirSync(appNodeModules(), { recursive: true })
   })
 
@@ -131,24 +129,35 @@ describe('engine availability', () => {
     expect((await getEngineAvailability(['codex']))[0].available).toBe(false)
   })
 
-  it('does not launch selected CC to render the engine settings list', async () => {
-    runtime.config = { agent: { ccRuntime: { selectedPath: '/fixture/claude', selectionOrigin: 'user' } } }
+  it.each([
+    ['anthropic', { ccRuntime: { selectedPath: '/fixture/claude', selectionOrigin: 'user' } }, 'compatible', '2.1.89'],
+    ['codex', { codexRuntime: { selectedPath: '/fixture/codex' } }, 'verified', '0.128.0'],
+  ] as const)('shows the known %s installation without launching it for Settings', async (engineId, agent, compatibility, version) => {
+    runtime.config = { agent }
+    runtime.status.mockResolvedValueOnce({ selected: { compatibility, version } })
     const { getEngineAvailability } = await loadProbe()
-    await getEngineAvailability()
+    const list = await getEngineAvailability()
+    expect(list.find(item => item.engineId === engineId)).toMatchObject({ available: true, version })
+    expect(runtime.status.mock.calls).toEqual([[engineId]])
     expect(runtime.resolve).not.toHaveBeenCalled()
   })
 
-  it('does not launch Codex to render the engine settings list', async () => {
-    runtime.config = { agent: { codexRuntime: { selectedPath: '/fixture/codex' } } }
+  it.each([
+    ['anthropic', { ccRuntime: { selectedPath: '/fixture/claude', selectionOrigin: 'user' } }],
+    ['codex', { codexRuntime: { selectedPath: '/fixture/codex' } }],
+  ] as const)('does not launch a selected %s from Settings when its status is unavailable', async (engineId, agent) => {
+    runtime.config = { agent }
+    runtime.status.mockResolvedValueOnce({ selected: null })
     const { getEngineAvailability } = await loadProbe()
-    await getEngineAvailability()
+    const list = await getEngineAvailability()
+    expect(list.find(item => item.engineId === engineId)).toMatchObject({ available: false, version: '' })
+    expect(runtime.status.mock.calls).toEqual([[engineId]])
     expect(runtime.resolve).not.toHaveBeenCalled()
   })
 
   it('treats a package with no entry file as unavailable', async () => {
-    // The exact shape a broken `file:` dependency produces: manifest links to a
-    // dist that was never built.
-    writePackage(HALO_PACKAGE, { name: HALO_PACKAGE, version: '1.0.0', main: 'dist/index.js' })
+    // Keep native files intact: only the JavaScript entry is missing.
+    writePackage(HALO_PACKAGE, { name: HALO_PACKAGE, version: '1.0.0', main: 'dist/index.js' }, { 'dist/other.js': 'unrelated' })
 
     const result = await probe('halo')
 
@@ -195,7 +204,10 @@ describe('engine availability', () => {
     )
     const second = await probe('halo')
 
-    expect(first.version).toBe(second.version)
+    expect(first).toMatchObject({ available: true, version: '1.0.0' })
+    expect(second).toMatchObject({ available: true, version: first.version })
+    expect(first.fingerprint).toBeTruthy()
+    expect(second.fingerprint).toBeTruthy()
     expect(first.fingerprint).not.toBe(second.fingerprint)
   })
 

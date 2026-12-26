@@ -10,6 +10,7 @@
  *   engine's limit, transient automation ones after admitTransientSession.
  */
 
+import ts from 'typescript'
 import { describe, it, expect } from 'vitest'
 import { findMatches, formatMatches, listSourceFiles, readSource } from './lib/source-scan'
 
@@ -34,19 +35,76 @@ describe('health sampling is the single resource truth', () => {
 })
 
 describe('transcripts are never read whole', () => {
-  const ALLOWED_LINES: Array<{ file: string; text: string; reason: string }> = [
-    {
-      file: 'src/main/apps/runtime/session-store.ts',
-      text: "raw = readFileSync(filePath, 'utf8')",
-      reason: 'the per-app session-id map (_session-ids.json), a small JSON object, not a transcript',
-    },
-  ]
+  function constCall(statement: ts.Statement, name: string): ts.CallExpression | undefined {
+    if (!ts.isVariableStatement(statement) || !(statement.declarationList.flags & ts.NodeFlags.Const)) return
+    const [declaration] = statement.declarationList.declarations
+    if (!ts.isIdentifier(declaration.name) || declaration.name.text !== name) return
+    const value = declaration.initializer
+    if (value && ts.isCallExpression(value)) return value
+  }
 
-  it('no readFileSync in a module that handles .jsonl files, except listed small-file reads', () => {
-    const jsonlModules = MAIN_FILES.filter((file) => readSource(file).includes('.jsonl'))
-    const offenders = codeMatches(jsonlModules, /\breadFileSync\(/)
-      .filter((m) => !ALLOWED_LINES.some((a) => a.file === m.file && m.text === a.text))
-    expect(offenders, formatMatches(offenders)).toEqual([])
+  // A registration is two hex digests and a colon. Check the size of the same
+  // registry entry before the read; a nearby check on another path proves nothing.
+  function readsFixedRegistration(call: ts.CallExpression): boolean {
+    const [path] = call.arguments
+    const statement = call.parent
+    if (!path || !ts.isIdentifier(path) || !ts.isReturnStatement(statement) || !ts.isBlock(statement.parent)) return false
+    const body = statement.parent.statements
+    const index = body.indexOf(statement)
+    if (index < 3) return false
+    const guard = body[index - 1]
+    if (!ts.isIfStatement(guard) || !ts.isThrowStatement(guard.thenStatement)) return false
+    const check = guard.expression
+    const size = ts.isBinaryExpression(check) && check.operatorToken.kind === ts.SyntaxKind.BarBarToken ? check.right : check
+    if (!ts.isBinaryExpression(size) || size.operatorToken.kind !== ts.SyntaxKind.ExclamationEqualsEqualsToken
+      || size.right.getText() !== '129n' || !ts.isPropertyAccessExpression(size.left) || size.left.name.text !== 'size') return false
+
+    const prior = body.slice(0, index - 1)
+    const info = size.left.expression.getText()
+    const stat = prior.map(s => constCall(s, info)).find(Boolean)
+    const entry = prior.map(s => constCall(s, path.text)).find(Boolean)
+    return stat?.expression.getText() === 'stat' && stat.arguments[0]?.getText() === path.text
+      && entry?.expression.getText() === 'join' && entry.arguments.length === 2
+      && entry.arguments[0].getText() === 'registry()' && ts.isIdentifier(entry.arguments[1])
+  }
+
+  function uncheckedReads(file: string, source = readSource(file)): string[] {
+    if (!source.includes('.jsonl') || !source.includes('readFileSync')) return []
+    const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
+    const offenders: string[] = []
+    function visit(node: ts.Node) {
+      if (ts.isCallExpression(node) && /\breadFileSync$/.test(node.expression.getText())) {
+        const sessionMap = file === 'src/main/apps/runtime/session-store.ts'
+          && node.parent.getText() === "raw = readFileSync(filePath, 'utf8')"
+        if (!sessionMap && !readsFixedRegistration(node)) {
+          const line = tree.getLineAndCharacterOfPosition(node.getStart()).line + 1
+          offenders.push(`${file}:${line} ${node.getText()}`)
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(tree)
+    return offenders
+  }
+
+  it('rejects unbounded synchronous reads in modules that handle transcripts', () => {
+    expect(MAIN_FILES.flatMap(file => uncheckedReads(file))).toEqual([])
+  })
+
+  it('does not let a registration check cover another path or an unbounded read', () => {
+    const scan = (target: string, condition: string) => uncheckedReads('fixture.ts', `
+      const journal = 'session.jsonl'
+      function read(id: string) {
+        const entry = join(registry(), id)
+        const metadata = stat(entry)
+        if (${condition}) throw new Error()
+        return fs.readFileSync (${target}, 'utf8')
+      }
+    `)
+    expect(scan('entry', 'metadata.size !== 129n')).toEqual([])
+    expect(scan('journal', 'metadata.size !== 129n')).toHaveLength(1)
+    expect(scan('entry', 'metadata.size < 129n')).toHaveLength(1)
+    expect(scan('entry', 'other.size !== 129n')).toHaveLength(1)
   })
 })
 

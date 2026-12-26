@@ -134,6 +134,10 @@ describe.each(['anthropic', 'codex'] as const)('%s setup card', runtimeId => {
   it('lists known installations on top and folds both ways to add another', () => {
     env.status = runtimeStatus(runtimeId, [{ path: '/fixture/runtime', version: runtimeStatus(runtimeId).recommendedVersion, compatibility: 'verified', managed: false, recommended: true }])
     const html = render()
+    expect(html).toContain('Installed versions')
+    expect(html).toContain(`aria-label="${name} ${env.status.recommendedVersion}"`)
+    expect(html).toContain('Use this version')
+    expect(html).toContain('/fixture/runtime')
     expect(html.indexOf('Installed versions')).toBeLessThan(html.indexOf(`Use ${name} on this computer`))
     expect(html).toMatch(/<details class="group\/local/)
     expect(html).toMatch(/<details class="group\/download/)

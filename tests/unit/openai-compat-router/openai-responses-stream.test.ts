@@ -24,7 +24,7 @@ vi.mock('electron', () => ({
 }))
 
 import { streamOpenAIResponsesToAnthropic } from '../../../src/main/openai-compat-router/stream/openai-responses-stream'
-import { blockLifecycleViolations, blockStarts, toolCallsAtStop } from './messages-stream-contract'
+import { blockLifecycleViolations, blockStarts, parseSSEEvents, toolCallsAtStop } from './messages-stream-contract'
 
 function createMockRes() {
   const chunks: string[] = []
@@ -47,20 +47,6 @@ function responsesSSE(events: unknown[]): ReadableStream {
       controller.close()
     }
   })
-}
-
-function parseSSEEvents(chunks: string[]): Array<{ event: string; data: any }> {
-  const events: Array<{ event: string; data: any }> = []
-  for (const part of chunks.join('').split('\n\n')) {
-    const lines = part.split('\n')
-    const eventLine = lines.find(l => l.startsWith('event:'))
-    const dataLine = lines.find(l => l.startsWith('data:'))
-    if (!eventLine || !dataLine) continue
-    try {
-      events.push({ event: eventLine.slice(7).trim(), data: JSON.parse(dataLine.slice(5).trim()) })
-    } catch { /* skip malformed */ }
-  }
-  return events
 }
 
 function toolInputJson(events: Array<{ event: string; data: any }>): string {
@@ -99,6 +85,8 @@ describe('OpenAIResponsesStreamHandler tool-call argument recovery', () => {
     const events = parseSSEEvents(chunks)
     expect(events.some(e => e.event === 'content_block_start' && e.data.content_block?.name === 'get_weather')).toBe(true)
     expect(toolInputJson(events)).toBe('{"city":"SF"}')
+    expect(toolCallsAtStop(events)).toEqual([{ name: 'get_weather', input: { city: 'SF' } }])
+    expect(blockLifecycleViolations(events)).toEqual([])
   })
 
   it('does not duplicate arguments when deltas already carried them', async () => {
@@ -124,7 +112,10 @@ describe('OpenAIResponsesStreamHandler tool-call argument recovery', () => {
       'gpt-5.5'
     )
 
-    expect(toolInputJson(parseSSEEvents(chunks))).toBe('{"city":"SF"}')
+    const events = parseSSEEvents(chunks)
+    expect(toolInputJson(events)).toBe('{"city":"SF"}')
+    expect(toolCallsAtStop(events)).toEqual([{ name: 'get_weather', input: { city: 'SF' } }])
+    expect(blockLifecycleViolations(events)).toEqual([])
   })
 })
 

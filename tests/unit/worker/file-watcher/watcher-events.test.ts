@@ -149,10 +149,14 @@ describe('event bursts', () => {
     await subscriptions[0].cb(null, Array.from({ length: count }, (_, i) => ({ type: 'create' as const, path: join(tmp, `f${i}.txt`) })))
     await waitForFlush()
 
+    expect(peak).toBeGreaterThan(0)
     expect(peak).toBeLessThanOrEqual(watcher.MAX_CONCURRENT_STATS)
-    expect(delivered.every(d => d.events.length <= watcher.MAX_EVENTS_PER_MESSAGE)).toBe(true)
-    expect(delivered.reduce((n, d) => n + d.events.length, 0)).toBe(count)
-    expect(delivered.length).toBe(Math.ceil(count / watcher.MAX_EVENTS_PER_MESSAGE))
+    expect(overflows).toEqual([])
+    expect(delivered).toHaveLength(Math.ceil(count / watcher.MAX_EVENTS_PER_MESSAGE))
+    expect(delivered.every(d => d.spaceId === 's1' && d.resolved && d.events.length <= watcher.MAX_EVENTS_PER_MESSAGE)).toBe(true)
+    const events = delivered.flatMap(d => d.events)
+    expect(events.every(event => event.changeType === 'add' && event.artifact?.type === 'file')).toBe(true)
+    expect(events.map(event => event.filePath).sort()).toEqual(Array.from({ length: count }, (_, i) => join(tmp, `f${i}.txt`)).sort())
   })
 
   it('delivers every path of a burst over the limit unresolved, without stat', async () => {
@@ -166,8 +170,10 @@ describe('event bursts', () => {
     expect(statSpy).not.toHaveBeenCalled()
     expect(overflows).toEqual([{ spaceId: 's1', overflowed: n, dropped: 0 }])
     expect(delivered.every(d => !d.resolved && d.events.length <= watcher.MAX_EVENTS_PER_MESSAGE)).toBe(true)
-    const paths = new Set(delivered.flatMap(d => d.events.map(e => e.filePath)))
-    expect(paths.size).toBe(n)
+    const events = delivered.flatMap(d => d.events)
+    expect(events).toHaveLength(n)
+    expect(events.every(event => event.changeType === 'add' && !event.artifact && !event.treeNode)).toBe(true)
+    expect(new Set(events.map(event => event.filePath))).toEqual(new Set(Array.from({ length: n }, (_, i) => join(tmp, `g${i}.txt`))))
     expect(delivered[0].events[0]).toEqual({
       changeType: 'add', filePath: join(tmp, 'g0.txt'), relativePath: 'g0.txt', parentDir: tmp,
     })
@@ -183,10 +189,11 @@ describe('event bursts', () => {
     await subscriptions[0].cb(null, batch(half))
     await waitForFlush()
 
-    expect(overflows).toHaveLength(1)
-    expect(overflows[0].overflowed).toBe(half * 2)
+    expect(overflows).toEqual([{ spaceId: 's1', overflowed: half * 2, dropped: 0 }])
     expect(delivered.every(d => !d.resolved)).toBe(true)
-    expect(delivered.reduce((sum, d) => sum + d.events.length, 0)).toBe(half * 2)
+    const events = delivered.flatMap(d => d.events)
+    expect(events.every(event => event.changeType === 'unlink')).toBe(true)
+    expect(events.map(event => event.filePath).sort()).toEqual([...batch(0), ...batch(half)].map(event => event.path).sort())
   })
 
   it('reloads ignore rules when .gitignore changes', async () => {

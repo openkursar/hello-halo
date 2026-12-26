@@ -9,7 +9,7 @@ describe('ResultNotice', () => {
   it('shows a failed connection test with the gateway\'s own words under the category', () => {
     const html = render({ valid: false, message: 'Access denied - check API key permissions', detail: 'ip blacklist denied: not served here' })
     expect(html).toContain('role="alert"')
-    expect(html.indexOf('Access denied')).toBeLessThan(html.indexOf('ip blacklist denied'))
+    expect(html).toMatch(/>Access denied - check API key permissions<[\s\S]*>ip blacklist denied: not served here</)
     expect(html).toContain('select-text')
   })
 

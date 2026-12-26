@@ -16,6 +16,8 @@ declare global {
   var __HALO_TEST_DIR__: string
 }
 
+// An inherited override takes precedence over the mocked home, even at import time.
+delete process.env.HALO_DATA_DIR
 globalThis.__HALO_TEST_DIR__ = ''
 
 // Create a unique temporary directory for each test

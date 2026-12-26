@@ -53,7 +53,7 @@ beforeAll(async () => {
   app.use(express.json())
   registerImRoutes(app)
   server = await new Promise<Server>(resolve => {
-    const started = app.listen(0, () => resolve(started))
+    const started = app.listen(0, '127.0.0.1', () => resolve(started))
   })
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 })
@@ -103,8 +103,11 @@ describe('IM bot settings writes over HTTP', () => {
   })
 
   it('carries a removal through JSON as null', async () => {
-    await post('/api/im-channels/update-instance', { instanceId: 'bot-1', patch: { owners: null } })
+    const res = await post('/api/im-channels/update-instance', { instanceId: 'bot-1', patch: { owners: null } })
+    expect(res).toMatchObject({ success: true, data: [{ id: 'bot-1' }] })
+    expect(state.writes).toBe(1)
     expect(state.instances[0]).not.toHaveProperty('owners')
+    expect(res.data![0]).not.toHaveProperty('owners')
   })
 
   it('refuses a malformed patch without writing', async () => {

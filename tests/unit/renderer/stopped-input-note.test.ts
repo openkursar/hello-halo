@@ -55,9 +55,13 @@ describe('a person’s input voided by Stop', () => {
 
   it('marks only the voided line of a running reply’s additions', () => {
     const html = renderToStaticMarkup(createElement(InjectionAnnotation, {
-      messages: [{ ...sent, id: 'read', source: 'injection', content: 'first' }, { ...stopped, id: 'void', source: 'injection', content: 'second' }],
+      messages: [
+        { ...sent, id: 'read', source: 'injection', content: 'first' },
+        { ...stopped, id: 'void', source: 'injection', content: 'second' },
+        { ...sent, id: 'next', source: 'injection', content: 'third' },
+      ],
     }))
     expect(html.match(/Stopped, not handled/g)).toHaveLength(1)
-    expect(html.indexOf('Stopped, not handled')).toBeGreaterThan(html.indexOf('second'))
+    expect(html).toMatch(/>first<[\s\S]*>second<[\s\S]*>Stopped, not handled<[\s\S]*>third</)
   })
 })

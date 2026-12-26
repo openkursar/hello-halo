@@ -66,11 +66,13 @@ async function run(messages: Message[], options: { full?: boolean; micro?: boole
     turnEndChecks: { openWork: false, completion: false },
   });
   const tools = options.enabled === false ? [continuation] : [skill, continuation];
+  const results = [];
   for await (const message of queryLoop(config, provider, tools, messages, {
     onHistoryCompacted: next => { rewritten.push([...next]); },
   })) {
-    if (message.type === 'result') expect(message.is_error).toBe(false);
+    if (message.type === 'result') results.push(message);
   }
+  expect(results).toMatchObject([{ is_error: false, subtype: 'success', num_turns: options.full ? 2 : 1 }]);
   return { requests, rewritten, summaries };
 }
 

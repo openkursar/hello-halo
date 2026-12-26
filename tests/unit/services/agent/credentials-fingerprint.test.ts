@@ -140,10 +140,11 @@ describe('computeCredentialsFingerprint', () => {
     expect(a).not.toBe(b)
   })
 
-  it('changes when the access token changes (e.g. OAuth refresh)', () => {
-    const a = computeCredentialsFingerprint(sdkOptionsWithEncodedKey({ key: 'sk-test-token-1' }))
-    const b = computeCredentialsFingerprint(sdkOptionsWithEncodedKey({ key: 'sk-test-token-2' }))
-    expect(a).not.toBe(b)
+  it.each([undefined, 'managed-account'])('handles token rotation for source %s', sourceId => {
+    const a = computeCredentialsFingerprint(sdkOptionsWithEncodedKey({ sourceId, key: 'sk-test-token-1' }))
+    const b = computeCredentialsFingerprint(sdkOptionsWithEncodedKey({ sourceId, key: 'sk-test-token-2' }))
+    if (sourceId) expect(a).toBe(b)
+    else expect(a).not.toBe(b)
   })
 
   it('changes when the backend url or apiType changes', () => {

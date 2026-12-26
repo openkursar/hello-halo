@@ -279,8 +279,12 @@ describe('TelemetryProvider', () => {
 
       // flushNow() is kicked off via `void` — settle the microtask queue
       await vi.advanceTimersByTimeAsync(0)
-      expect(mockFetch).toHaveBeenCalled()
+      expect(mockFetch).toHaveBeenCalledOnce()
+      const events = JSON.parse(mockFetch.mock.calls[0][1].body).events
+      expect(events.map((event: { properties: { appId: string } }) => event.properties.appId))
+        .toEqual(Array.from({ length: 100 }, (_, i) => `a${i}`))
       expect(provider.queueLength).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
     })
 
     it('should NOT flush before hard cap is reached (size-triggered path)', async () => {
@@ -334,7 +338,7 @@ describe('TelemetryProvider', () => {
     })
 
     it('should schedule no timer when no events are tracked', async () => {
-      // No track() calls — long wait must not trigger any flush.
+      expect(vi.getTimerCount()).toBe(0)
       await vi.advanceTimersByTimeAsync(60_000)
       expect(mockFetch).not.toHaveBeenCalled()
     })

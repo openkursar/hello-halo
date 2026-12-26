@@ -19,7 +19,7 @@ vi.mock('electron', () => ({
 const { createSession } = vi.hoisted(() => ({ createSession: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
   createSession,
-  getActiveEngine: vi.fn(() => 'claude'),
+  getActiveEngine: vi.fn(() => 'anthropic'),
 }))
 const { startConsumer } = vi.hoisted(() => ({ startConsumer: vi.fn() }))
 vi.mock('../../../../src/main/services/agent/session-consumer', () => ({ startConsumer }))
