@@ -132,6 +132,20 @@ scenarios:
       - Halo API has no enablement switch and its guide tool is advertised in the first model request.
       - The runtime supplies usable scoped credentials without exposing their values in the model response.
       - The requested workspace is returned without a request-to-enable call.
+  - id: chat.capabilities.dsh-operator
+    title: Use Operate Halo from a DeepSeek dsh owner conversation
+    verifies: [core-api]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    preconditions:
+      - The application has the dsh runtime and selects it without fallback. Only the model endpoint is scripted.
+    steps:
+      - Start a new owner conversation, consult the skills API guide and ask dsh to list the current workspace's skills through its shell.
+    expected:
+      - The first turn has Operate Halo and the authenticated request finds the workspace skill without printing credentials.
   - id: chat.capabilities.halo-api-text
     title:
       en: Refuse a garbled request body from an assistant on Windows and accept its UTF-8 retry

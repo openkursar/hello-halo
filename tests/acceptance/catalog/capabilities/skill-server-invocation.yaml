@@ -13,10 +13,10 @@ references:
 promises:
   invoke: The library's Use action inserts a command without sending automatically; sending it expands the actual recovered instructions through Halo SDK and preserves the response after restart.
   tool: The real skill tool loads an enabled source and refuses a disabled name without returning its instructions or deleting its files.
-  manage: An owner can ask the real skill management tool to list, read and disable a library skill using returned references; the same state appears in the library without deleting files.
+  manage: As the owner, I can ask in chat to find a workspace or global skill, inspect its instructions and disable that exact copy. The library shows the change and the file is preserved.
 scenarios:
   - id: capabilities.skill-library-server.manage
-    title: Manage a skill through the real owner conversation tool
+    title: Inspect and disable a global skill from an owner conversation
     verifies: [manage]
     platforms: [darwin, win32, linux]
     profiles: [regression]
@@ -25,11 +25,24 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     steps:
-      - Send an owner request from the real composer. The scripted model lists the global skill, uses its returned reference to read it and disables that same reference.
+      - Send an owner request from the real composer. Consult Operate Halo, list global skills, read the selected instruction file at its returned path and disable that copy using its returned ID.
       - Return to the capability library and inspect the disabled card, real file and installation state.
     expected:
-      - The advertised management tool performs all three actions in the production domain, returns the actual instructions and preserves the file while the library reflects disabled state.
-    notes: The model emits requests and consumes real tool responses; it does not inject domain results. This is owner space-chat evidence only. Guest/colleague exclusions are covered separately at the real toolset assembly boundary, not by this browser case.
+      - The instructions reach the conversation. Halo confirms that the selected copy is disabled, the library shows it as disabled and the original file is unchanged.
+    notes: The scripted model uses the authenticated local API and native file reader. This covers owner space chat, not guest or colleague permissions.
+  - id: capabilities.skill-library-server.workspace-management
+    title: Disable the current workspace copy without changing the same global skill
+    verifies: [manage]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Place a personal skill alongside a same-name global skill and ask the owner conversation to disable only the workspace copy using the management reference.
+    expected:
+      - The workspace copy is disabled, the global copy becomes effective, and neither file changes.
   - id: capabilities.skill-library-server.invoke
     title: Use a recovered skill and read the saved response after restart
     verifies: [invoke]

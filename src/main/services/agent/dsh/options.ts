@@ -14,7 +14,7 @@ import path from 'path'
 import { app } from 'electron'
 import { encodeBackendConfig, ensureOpenAICompatRouter, normalizeApiUrl } from '../../../openai-compat-router'
 import { credentialsToBackendConfig } from '../helpers'
-import { getSdkApiCredentials } from '../sdk-config'
+import { getSdkApiCredentials, selfApiEnvironment } from '../sdk-config'
 import { modelAcceptsImages } from '../image-attachments'
 import { hostSystemPromptText } from '../system-prompt'
 import { partitionMcpServers } from '../mcp/partition'
@@ -129,9 +129,10 @@ export async function resolveDshOptions(
   }
 
   const { mcpServers, bridge } = await resolveMcpServers(sdkOptions.mcpServers)
-  // The runtime builds its children's environment itself, so what Halo lent
-  // the session (session-host-env) reaches its commands only through the launch spec.
-  const sessionEnv = sdkOptions.sessionHostEnv as Record<string, string> | undefined
+  const sessionEnv = {
+    ...sdkOptions.sessionHostEnv,
+    ...(mcpServers['halo-api-ref'] ? selfApiEnvironment(sdkOptions.env) : undefined),
+  }
 
   try {
     const launch = buildDshLaunchSpec({
@@ -144,7 +145,7 @@ export async function resolveDshOptions(
       disallowedTools,
       mcpServers,
       ...(limits.contextWindow ? { contextWindow: limits.contextWindow } : {}),
-      ...(sessionEnv && Object.keys(sessionEnv).length > 0 ? { sessionEnv } : {}),
+      ...(Object.keys(sessionEnv).length > 0 ? { sessionEnv } : {}),
     })
 
     return {

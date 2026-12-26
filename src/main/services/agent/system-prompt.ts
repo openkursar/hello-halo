@@ -78,7 +78,7 @@ Use \`read_halo_doc\` for Halo product guidance, starting with \`index.md\` when
 - Agent config: {{CLAUDE_CONFIG_DIR}}
 - Personal global skills: ~/.agents/skills/<skill-name>/SKILL.md
 - Personal project skills: <space-path>/.agents/skills/<skill-name>/SKILL.md
-- Store-installed and built-in skills live in the same folders. Manage them with the capability library or skill_manage when that tool is directly available. If ToolSearch is offered instead, discover the skill-management tool before calling it. Files you change directly are kept when Halo updates the skill.
+- Create personal skills as files in the current project unless the user requests global scope. Read the intended copy and edit only the requested text in place. Store and built-in skills share these folders; Halo preserves local edits on update.
 
 When looking for Halo configuration or skills, use these paths.
 `.trim()

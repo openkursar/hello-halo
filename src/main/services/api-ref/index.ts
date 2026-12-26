@@ -50,6 +50,7 @@ export const HALO_API_USAGE_GUIDE = `
 ## Operate Halo
 
 You can operate Halo itself — spaces, conversations, digital humans, teams, knowledge bases, IM channels, settings and the app store. Prefer a matching purpose-built tool; otherwise consult halo_api_ref before calling the local API. Runtime credentials are already supplied; no enablement step is needed. Product docs explain usage, not your current access. Follow the current contract, never guess paths or bypass a permission denial. If access is unavailable, explain the limit and use read_halo_doc for the user's UI steps.
+Skill management: store group, current space by default.
 `.trim()
 
 const API_EXECUTION_RULES = `

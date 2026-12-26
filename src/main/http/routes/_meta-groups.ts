@@ -107,7 +107,6 @@ export const GROUPS: Record<GroupId, GroupMeta> = {
     notHere: {
       'configuring an installed digital human': 'digital-human',
       'knowledge collections': 'knowledge-base',
-      'installing or removing a skill': 'tool:skill_manage',
     },
     withheld: [
       'Publish something to the store, or export a digital human definition to a file — the user does both in the Halo app. Publishing is public and cannot be taken back, and an exported definition carries whatever credentials the app holds.',

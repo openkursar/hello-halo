@@ -1166,6 +1166,23 @@ describe('a request from outside never operates Halo', () => {
     buildUserSessionSdkOptions.mockClear()
   })
 
+  it.each([false, true])('keeps Operate Halo out of an IM guest turn with allowApps=%s', async allowApps => {
+    const conversationId = `app-chat:${app.id}:wecom-bot:group:apps-guest`
+    setImPermissionContext(conversationId, { senderId: 'guest', senderName: 'Guest', isOwner: false, guestPolicy: { allowApps } })
+    try {
+      await sendAppChatMessage({
+        appId: app.id, spaceId: 'space-1', conversationId, message: 'List digital humans',
+        imSession: { channel: 'wecom-bot', chatType: 'group', displayName: 'Group', sessionId: 'inst:apps-guest' },
+      })
+      expect(buildUserSessionSdkOptions.mock.calls.at(-1)![0].selfApiAccess).toBe(false)
+      const { mcpServers } = buildUserSessionSdkOptions.mock.results.at(-1)!.value as { mcpServers: Record<string, unknown> }
+      expect(Boolean(mcpServers['halo-apps'])).toBe(allowApps)
+      expect(mcpServers).not.toHaveProperty('halo-api-ref')
+    } finally {
+      clearImPermissionContext(conversationId)
+    }
+  })
+
   it.each([undefined, 'message'] as const)('withholds self-API credentials and owner surfaces from a colleague with full reach, kind %s', async kind => {
     const prior = app.permissions
     app.permissions = { granted: ['halo-api-ref'], denied: [] } as any

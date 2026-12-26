@@ -183,7 +183,7 @@ test('automatically load read-only plugin instructions for each new conversation
   expect(off.data?.groups).toEqual([])
 })
 
-guestTest('a guest cannot inherit plugin content from legacy grants or the management tool', acceptance('capabilities.skill-library.claude-plugins-guest'), async ({ acceptanceApp, model, window, guestApp, wecom }) => {
+guestTest('a guest cannot use Operate Halo or read plugin content through legacy grants or file tools', acceptance('capabilities.skill-library.claude-plugins-guest'), async ({ acceptanceApp, model, window, guestApp, wecom }) => {
   guestTest.setTimeout(150000)
   const testPlugin = fixture(acceptanceApp.profile)
   await navigateToChat(window)
@@ -228,7 +228,10 @@ guestTest('a guest cannot inherit plugin content from legacy grants or the manag
   await waitForImIdle(window, guestApp, GUEST_ID)
   expect(exchanges.length).toBeGreaterThan(0)
   expect(JSON.stringify(exchanges[0].body)).not.toContain('Test plugin skill')
-  expect(exchanges.every(request => request.tools.every(name => !name.endsWith('skill_manage') && !name.endsWith('__halo_api_ref')))).toBe(true)
+  for (const request of exchanges) {
+    expect(request.tools.some(name => name.endsWith('__halo_api_ref'))).toBe(false)
+    expect(JSON.stringify(request.body)).not.toContain('$HALO_API_URL')
+  }
   const results = exchanges.flatMap(request => request.toolResults)
   expect(results.every(result => !result.text.includes('Plugin workflow instructions.') && !result.text.includes('No plugin resource access.'))).toBe(true)
   for (const id of ['plugin-guest-resource', 'plugin-guest-snapshot']) {

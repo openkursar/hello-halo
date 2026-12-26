@@ -123,7 +123,7 @@ test('install a maintained store skill and keep or replace its saved package thr
   const baseline = await controls(server)
   const mutations: Array<{ path: string; body: unknown }> = []
   const snapshots: unknown[] = []
-  const installPath = `/api/store/apps/${slug}/install`
+  const installPath = '/api/store/install'
   page.on('request', request => {
     const path = new URL(request.url()).pathname
     if (request.method() === 'POST' && (path === installPath || path === '/api/skills/save' || path === '/api/skills/set-enabled' || /^\/api\/store\/updates\/[^/]+\/apply$/.test(path))) {
@@ -158,7 +158,7 @@ test('install a maintained store skill and keep or replace its saved package thr
     expect(ownedSkillFile(server.profile, copy)).toBe(join(server.profile, '.agents/skills', slug, 'SKILL.md'))
     expect(existsSync(join(server.profile, '.halo/skills'))).toBe(false)
     expect(installed[0]).toMatchObject({ status: 'active', spaceId: null, spec: { version: '1.0.0', store: { slug, registry_id: source.id, install_source: 'store' } } })
-    expect(mutations.filter(item => item.path === installPath)).toEqual([{ path: installPath, body: { spaceId: null } }])
+    expect(mutations.filter(item => item.path === installPath)).toEqual([{ path: installPath, body: { slug, spaceId: null } }])
     assertPackage(server, await server.read(ref), registry.first.files)
     snapshots.push({ stage: 'installed', app: installed[0], detail: await server.read(ref) })
 
@@ -261,18 +261,20 @@ test('install a maintained store skill and keep or replace its saved package thr
     await card(page).click()
     await expect(page.getByText(registry.third.body, { exact: true })).toBeVisible()
     await expect(page.getByText(customBody, { exact: true })).toHaveCount(0)
-    assertPackage(server, await server.read(ref), registry.third.files)
+    const restarted = await server.read(ref)
+    assertPackage(server, restarted, registry.third.files)
     expect(await readApp()).toMatchObject({ id: appId, status: 'paused', spaceId: null, spec: { version: '3.0.0', store: installed[0].spec.store } })
     expect((await server.request<InstalledApp[]>('/api/apps?type=skill')).filter(app => app.spec.store?.slug === slug)).toHaveLength(1)
     expect((await server.list()).groups.find(group => group.name === slug)?.effectiveId).toBeUndefined()
     expect(await controls(server)).toEqual(baseline)
-    expect(existsSync(join(server.profile, '.agents/skills', slug))).toBe(false)
+    expect(ownedSkillFile(server.profile, restarted.copy)).toBe(join(server.profile, '.agents/skills', slug, 'SKILL.md'))
+    expect(existsSync(join(server.profile, '.halo/skills'))).toBe(false)
     for (const resource of [registry.first, registry.third]) {
       for (const path of ['spec.yaml', ...Object.keys(resource.files).map(file => `files/${file}`)]) {
         expect(registry.requests).toContainEqual(expect.objectContaining({ path: `/${resource.entry.path}/${path}`, status: 200 }))
       }
     }
-    snapshots.push({ stage: 'restarted', app: await readApp(), detail: await server.read(ref) })
+    snapshots.push({ stage: 'restarted', app: await readApp(), detail: restarted })
   } finally {
     await info.attach('store-skill-wire-and-snapshots', { body: JSON.stringify({ requests: registry.requests, mutations, snapshots }, null, 2), contentType: 'application/json' })
   }

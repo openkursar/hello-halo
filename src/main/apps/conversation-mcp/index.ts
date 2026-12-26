@@ -30,7 +30,6 @@ import {
 import { createAutomationWithSkills, SkillDependencyInstallError } from '../automation-creation'
 import { findSkillListing } from '../../store'
 import { CREATE_GUIDE_PATH } from '../../services/official-docs-mcp'
-import { createSkillManagementTool } from './skill-tools'
 
 // ============================================
 // Helpers
@@ -595,8 +594,7 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
     get_automation_status,
     pause_automation_app,
     resume_automation_app,
-    trigger_automation_app,
-    createSkillManagementTool(spaceId)
+    trigger_automation_app
   ]
 }
 
@@ -611,13 +609,11 @@ function buildTools(spaceId: string, guideConsulted: () => boolean) {
  * @param spaceId - The current space ID (captured via closure by all tools)
  * @param guideConsulted - the `halo-docs` session's authoring-guide gate
  */
-export function createHaloAppsMcpServer(spaceId: string, guideConsulted: () => boolean, options?: { omitSkillManagement?: boolean }) {
-  const allTools = buildTools(spaceId, guideConsulted).filter(tool => !options?.omitSkillManagement || tool.name !== 'skill_manage')
-
+export function createHaloAppsMcpServer(spaceId: string, guideConsulted: () => boolean) {
   return createSdkMcpServer({
     name: 'halo-apps',
     version: '1.0.0',
-    tools: allTools
+    tools: buildTools(spaceId, guideConsulted)
   })
 }
 

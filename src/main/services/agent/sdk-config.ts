@@ -481,6 +481,8 @@ export function computeCredentialsFingerprint(sdkOptions: Record<string, any>): 
     // Organization sign-in variables are fixed at spawn too: signing in or out
     // rebuilds an idle session so its programs see the current access point.
     ...(sdkOptions.orgSessionEnv ? [`org:${String(sdkOptions.orgSessionEnv)}`] : []),
+    // A running dsh process cannot acquire or relinquish API access in place.
+    ...(sdkOptions.engineId === 'dsh' ? [JSON.stringify(selfApiEnvironment(env))] : []),
   ].join('|')
   return createHash('sha256').update(material).digest('hex').slice(0, 16)
 }
@@ -800,7 +802,12 @@ const AI_SDK_ENV_PREFIXES = ['ANTHROPIC_', 'OPENAI_', 'CLAUDE_']
  * ambient one (a shell that exports HALO_API_URL) would tell sessions without
  * the toolset that they have it, breaking the all-three-or-none contract.
  */
-const SELF_API_ENV_KEYS = ['HALO_API_URL', 'HALO_API_TOKEN', 'HALO_SPACE_ID']
+const SELF_API_ENV_KEYS = ['HALO_API_URL', 'HALO_API_TOKEN', 'HALO_SPACE_ID'] as const
+
+export function selfApiEnvironment(env: Record<string, unknown> | undefined): Record<string, string> | undefined {
+  if (!env || !SELF_API_ENV_KEYS.every(key => typeof env[key] === 'string' && env[key])) return undefined
+  return Object.fromEntries(SELF_API_ENV_KEYS.map(key => [key, String(env[key])]))
+}
 
 /**
  * Copy of process.env with all AI SDK variables removed.

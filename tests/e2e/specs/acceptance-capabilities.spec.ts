@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { HaloAPI } from '../../../src/preload'
 import { test, expect, acceptance, sendAcceptanceMessage, waitForAcceptanceIdle } from '../fixtures/acceptance-app'
 import { replyWithModelTool } from '../fixtures/acceptance-tool-discovery'
@@ -219,6 +221,42 @@ test('a conversation creates a collaborator without a capability enablement requ
   expect(association).toMatchObject({ success: true, data: { active: true } })
   expect(model.exchanges.flatMap(exchange => exchange.reply?.tools ?? []).some(tool => tool.name.endsWith('__request_toolset'))).toBe(false)
   await info.attach('automatic-capability-turn', { body: JSON.stringify({ turn, created, requests }, null, 2), contentType: 'application/json' })
+})
+
+test.describe('Operate Halo through dsh', () => {
+  test.use({ sdkEngine: 'dsh', aiSource: async ({ model }, use) => {
+    await use({ provider: 'openai', apiType: 'chat_completions', apiKey: 'local-scripted-endpoint', apiUrl: model.url, model: 'gpt-4o' })
+  } })
+
+  test('the owner can query workspace skills from the first turn', acceptance('chat.capabilities.dsh-operator'), async ({ model, window }) => {
+    test.setTimeout(120000)
+    const response = await window.evaluate(() => (globalThis as unknown as { halo: HaloAPI }).halo.getHaloSpace())
+    expect(response.success).toBe(true)
+    const home = response.data as { id: string; path: string }
+    const folder = join(home.path, 'artifacts', '.agents', 'skills', 'local-operator-check')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'SKILL.md'), '---\nname: local-operator-check\ndescription: Isolated workspace skill\n---\nOnly for this workspace.', { flag: 'wx' })
+    const script = capabilityScript([
+      { name: 'halo_api_ref', input: { group: 'store' } },
+      { name: 'bash', input: {
+        command: `curl -fsS "$HALO_API_URL/api/skills/list" -H "Authorization: Bearer $HALO_API_TOKEN" -H 'Content-Type: application/json' -d '{"spaceId":"'"$HALO_SPACE_ID"'","q":"local-operator-check"}'`,
+        description: 'Check workspace skill availability',
+      } },
+    ])
+    model.respond(script.respond)
+    await navigateToChat(window)
+    const turn = await sendAcceptanceMessage(window, 'Use Operate Halo to find local-operator-check in my current workspace.')
+    await expect(window.locator('.message-assistant').last()).toContainText('The bounded capability task is complete.', { timeout: 90000 })
+    await waitForAcceptanceIdle(window, turn.conversationId)
+    expect(script.issues).toEqual([])
+    expect(turn.spaceId).toBe(home.id)
+    expect(capabilityResult(script.requests.at(-1)!, 0)).toContain('/api/skills/list')
+    const [output] = JSON.parse(capabilityResult(script.requests.at(-1)!, 1))
+    expect(JSON.parse(output.text)).toMatchObject({
+      success: true,
+      data: { groups: [{ name: 'local-operator-check', copies: [{ scope: 'space', spaceId: turn.spaceId }] }] },
+    })
+  })
 })
 
 test('Halo API is a core capability with usable scoped credentials from the first turn', acceptance('chat.capabilities.halo-api-core'), async ({ model, window }, info) => {

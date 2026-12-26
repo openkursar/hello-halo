@@ -378,7 +378,7 @@ POST   /api/apps/install                                           Install an ap
      curl -sX POST "$HALO_API_URL/api/apps/install" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"spaceId":"$HALO_SPACE_ID","spec":{"spec_version":"1","name":"my-mcp","version":"1.0.0","author":"Halo","description":"My MCP server","type":"mcp","mcp_server":{"transport":"stdio","command":"npx","args":["-y","@modelcontextprotocol/server-everything"]}}}'
+          -d '{"spaceId":"'"$HALO_SPACE_ID"'","spec":{"spec_version":"1","name":"my-mcp","version":"1.0.0","author":"Halo","description":"My MCP server","type":"mcp","mcp_server":{"transport":"stdio","command":"npx","args":["-y","@modelcontextprotocol/server-everything"]}}}'
      # body: {"spaceId":"$HALO_SPACE_ID","spec":{"spec_version":"1","name":"my-mcp","version":"1.0.0","author":"Halo","description":"My MCP server","type":"mcp","mcp_server":{"transport":"stdio","command":"npx","args":["-y","@modelcontextprotocol/server-everything"]}}}
      # out: {success:true,data:{appId,activationWarning?}}  // activationWarning is present only when activating it failed (non-fatal)
      # note: spec uses the same schema as the Halo app: name, version, author, description and type (mcp | skill | automation | extension) are required. An MCP server launches through spec.mcp_server — stdio uses command/args/env, sse and streamable-http put the URL in command and use headers. The sibling userConfig object carries values for spec.config_schema fields; for an MCP server they are merged into the process env.

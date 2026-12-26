@@ -1,5 +1,9 @@
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { Page } from '@playwright/test'
+import type { SkillInventory, SkillRef } from '../../../src/shared/types/skills'
+import { shellQuote } from '../fixtures/acceptance-terminal'
+import { skillMarkdown } from '../fixtures/acceptance-skills'
 import { test, expect, type SkillServer } from '../fixtures/acceptance-skill-server'
 import type { ModelRequest } from '../fixtures/acceptance-model'
 import { replyWithModelTool } from '../fixtures/acceptance-tool-discovery'
@@ -84,28 +88,37 @@ test('use a recovered skill from the library and preserve its instructions and r
   await info.attach('recovered-skill-invocation', { body: JSON.stringify({ source: record.destination, request: requests[0], saved }, null, 2), contentType: 'application/json' })
 })
 
-test('the owner can ask the actual skill management tool to inspect and disable a library skill', binding('capabilities.skill-library-server.manage'), async ({ skillServer: server }, info) => {
+function skillCommand(action: 'list' | 'set-enabled', body: object) {
+  return { command: `curl -fsS "$HALO_API_URL/api/skills/${action}" -H "Authorization: Bearer $HALO_API_TOKEN" -H 'Content-Type: application/json' -d ${shellQuote(JSON.stringify(body))}` }
+}
+
+test('the owner can inspect a skill file and disable the same copy through Operate Halo', binding('capabilities.skill-library-server.manage'), async ({ skillServer: server }, info) => {
   const active = server.records.find(item => item.kind === 'active')!
   const model = server.model!
   const requests: ModelRequest[] = []
-  let reference: { id: string; spaceId: string | null } | undefined
+  let reference: SkillRef | undefined
   const issues: string[] = []
-  let parseFailure: string | undefined
   const answer = 'The selected skill is disabled; its files were kept.'
   model.respond(request => {
     requests.push(request)
-    const listed = request.toolResults.find(item => item.id === 'list-library')
-    if (!listed) return replyWithModelTool(request, 'skill_manage', { action: 'list', scope: 'global', q: active.name }, 'list-library', issues)
+    const result = (id: string) => request.toolResults.find(item => item.id === id)
+    if (!result('skill-guide')) return replyWithModelTool(request, 'halo_api_ref', { group: 'store' }, 'skill-guide', issues)
+    const listed = result('list-library')
+    if (!listed) return replyWithModelTool(request, 'Bash', skillCommand('list', { spaceId: null, q: active.name }), 'list-library', issues)
+    let inventory: SkillInventory | undefined
     try {
-      const inventory = JSON.parse(listed.text) as { groups?: Array<{ copies: Array<{ name: string; ref: { id: string; spaceId: string | null } }> }> }
-      reference = inventory.groups?.flatMap(group => group.copies).find(copy => copy.name === active.name)?.ref
-    } catch (error) { parseFailure = String(error) }
-    if (!reference) return { text: 'The library did not return the requested reference.' }
-    if (!request.toolResults.some(item => item.id === 'read-library')) {
-      return replyWithModelTool(request, 'skill_manage', { action: 'read', ref: reference }, 'read-library', issues)
-    }
-    if (!request.toolResults.some(item => item.id === 'disable-library')) {
-      return replyWithModelTool(request, 'skill_manage', { action: 'disable', ref: reference }, 'disable-library', issues)
+      const response = JSON.parse(listed.text)
+      if (response.success) inventory = response.data
+    } catch (error) { issues.push(String(error)) }
+    const group = inventory?.groups.find(item => item.name === active.name)
+    const copy = group?.copies.find(item => item.id === group.effectiveId && item.scope === 'global')
+    if (!copy) return { text: 'The library did not return the requested copy.' }
+    reference = { id: copy.id, spaceId: null }
+    const read = result('read-library')
+    if (!read) return replyWithModelTool(request, 'Read', { file_path: copy.path }, 'read-library', issues)
+    if (read.error || !read.text.includes(active.body)) return { text: 'Could not verify the skill instructions.' }
+    if (!result('disable-library')) {
+      return replyWithModelTool(request, 'Bash', skillCommand('set-enabled', { ref: reference, enabled: false }), 'disable-library', issues)
     }
     return { text: answer }
   })
@@ -114,20 +127,73 @@ test('the owner can ask the actual skill management tool to inspect and disable 
   await server.page.getByRole('button', { name: 'Use', exact: true }).click()
   await sendThroughComposer(server.page, `Inspect my global skill ${active.name}, then disable it. Keep its files.`)
   await expect(server.page.locator('.message-assistant').last()).toContainText(answer)
-  expect(parseFailure).toBeUndefined()
   expect(issues).toEqual([])
-  expect(requests[0].tools).toEqual(expect.arrayContaining(['ToolSearch', 'CallTool']))
-  expect(requests[0].tools.some(name => name.endsWith('__skill_manage'))).toBe(false)
+  expect(requests[0].tools).toEqual(expect.arrayContaining(['ToolSearch', 'CallTool', 'Read', 'Bash']))
   expect(requests.every(request => JSON.stringify(request.body.tools) === JSON.stringify(requests[0].body.tools))).toBe(true)
   expect(reference).toBeDefined()
-  expect(requests.at(-1)!.toolResults.find(item => item.id === 'read-library')?.text).toContain(active.body)
-  expect(requests.at(-1)!.toolResults.find(item => item.id === 'disable-library')?.text).toContain('"enabled":false')
+  const results = requests.at(-1)!.toolResults
+  const guide = results.find(item => item.id === 'skill-guide')?.text
+  expect(guide).toContain('/api/skills/list')
+  expect(guide).toContain('/api/skills/set-enabled')
+  expect(results.find(item => item.id === 'read-library')?.text).toContain(active.body)
+  expect(JSON.parse(results.find(item => item.id === 'disable-library')!.text)).toMatchObject({
+    success: true, data: { id: reference!.id, enabled: false },
+  })
   expect((await server.list()).groups.find(group => group.name === active.name)?.effectiveId).toBeUndefined()
   expect(server.rows().find(row => row.id === active.id)?.status).toBe('paused')
   expect(readFileSync(active.destination, 'utf8')).toBe(active.spec.skill_files!['SKILL.md'])
   await openGlobalLibrary(server.page)
   await expect(card(server.page, active.name).getByText('Disabled', { exact: true })).toBeVisible()
   await info.attach('actual-owner-skill-management', { body: JSON.stringify({ reference, requests }, null, 2), contentType: 'application/json' })
+})
+
+test('the published commands disable only the current workspace copy', binding('capabilities.skill-library-server.workspace-management'), async ({ skillServer: server }) => {
+  const home = await server.request<{ id: string; path: string }>('/api/spaces/halo')
+  const active = server.records.find(item => item.kind === 'active')!
+  const directory = join(home.path, 'artifacts', '.agents', 'skills', active.name)
+  const file = join(directory, 'SKILL.md')
+  const content = skillMarkdown(active.name, 'Only this workspace copy should be disabled.')
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(file, content, { flag: 'wx' })
+  const list = () => server.request<SkillInventory>('/api/skills/list', { spaceId: home.id, q: active.name })
+  const before = (await list()).groups.find(group => group.name === active.name)!
+  const local = before.copies.find(copy => copy.spaceId === home.id)!
+  const global = before.copies.find(copy => copy.scope === 'global')!
+  expect(before.effectiveId).toBe(local.id)
+  const manual = readFileSync(new URL('../../../resources/api-ref/store.txt', import.meta.url), 'utf8')
+  const example = (action: string) => {
+    const start = manual.indexOf(`curl -sX POST "$HALO_API_URL/api/skills/${action}"`)
+    expect(start).toBeGreaterThan(-1)
+    return manual.slice(start, manual.indexOf('\n     # body:', start))
+  }
+  const lookup = example('list')
+  const disable = example('set-enabled')
+  const issues: string[] = []
+  const answer = 'Disabled only the workspace copy.'
+  server.model!.respond(request => {
+    const result = (id: string) => request.toolResults.find(item => item.id === id)
+    const guide = result('store-guide')
+    if (!guide) return replyWithModelTool(request, 'halo_api_ref', { group: 'store' }, 'store-guide', issues)
+    if (!guide.text.includes(lookup) || !guide.text.includes(disable)) return { text: 'Missing skill commands.' }
+    const listed = result('workspace-list')
+    if (!listed) return replyWithModelTool(request, 'Bash', { command: lookup }, 'workspace-list', issues)
+    if (!listed.text.includes(local.id)) return { text: 'Missing workspace copy.' }
+    const saved = result('workspace-disable')
+    if (!saved) return replyWithModelTool(request, 'Bash', { command: disable.replace('<copy.id>', local.id) }, 'workspace-disable', issues)
+    return { text: saved.text.includes(local.id) && !saved.error ? answer : 'Disable failed.' }
+  })
+  await openGlobalLibrary(server.page)
+  await server.page.getByRole('combobox', { name: 'Workspace', exact: true }).selectOption(home.id)
+  await card(server.page, active.name).click()
+  await server.page.getByRole('button', { name: 'Use', exact: true }).click()
+  await sendThroughComposer(server.page, `Disable only the current workspace copy of ${active.name}.`)
+  await expect(server.page.locator('.message-assistant').last()).toContainText(answer)
+  expect(issues).toEqual([])
+  const after = (await list()).groups.find(group => group.name === active.name)!
+  expect(after.copies.find(copy => copy.id === local.id)?.enabled).toBe(false)
+  expect(after.effectiveId).toBe(global.id)
+  expect(readFileSync(file, 'utf8')).toBe(content)
+  expect(readFileSync(active.destination, 'utf8')).toBe(active.spec.skill_files!['SKILL.md'])
 })
 
 test('the skill tool loads only an enabled file and rejects a disabled name in the same real conversation', binding('capabilities.skill-library-server.tool'), async ({ skillServer: server }, info) => {

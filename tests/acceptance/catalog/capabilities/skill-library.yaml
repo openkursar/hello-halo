@@ -116,7 +116,7 @@ scenarios:
     steps:
       - Load a supported plugin in a new conversation while signed in as the local owner, then send a request from a controlled IM guest whose policy contains matching current and legacy skill names.
     expected:
-      - Neither the actual guest catalog nor an invocation nor the skill-management tool provides plugin instructions. The guest conversation still receives its scripted response.
+      - The guest has no access to Operate Halo. Neither the guest catalog, skill invocation nor direct reads of the plugin snapshot and supporting file reveal plugin content. The guest conversation still receives its scripted response.
   - id: capabilities.skill-library.cost
     title: Measure bounded discovery and cleanup with many unrelated workspaces
     verifies: [cost, scope]

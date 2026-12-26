@@ -362,6 +362,19 @@ describe('skill library file operations with a narrow manager', () => {
     expect(readFileSync(selected.path, 'utf8')).toContain('Restored newer instructions')
   })
 
+  it('trashes only the selected personal package, leaving its global namesake intact', async () => {
+    const local = personal()
+    const global = personal(null)
+    const selected = ref(local)
+    const { revision } = library.read(selected)
+    const trash = join(root, 'trash')
+    vi.mocked(deps.trash).mockImplementationOnce(async path => fs.renameSync(path, trash))
+    await library.delete({ ref: selected, revision })
+    expect(existsSync(local)).toBe(false)
+    expect(readFileSync(join(trash, 'assets/sample.bin'))).toEqual(asset)
+    expect(readFileSync(global, 'utf8')).toBe(content())
+  })
+
   it('does not remove bytes or create a tombstone when the trash operation fails', async () => {
     const selected = registered()
     const before = library.read(selected.ref)

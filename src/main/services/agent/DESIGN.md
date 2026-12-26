@@ -1037,8 +1037,13 @@ turn); their digest is part of `computeCredentialsFingerprint`, so signing in
 or out, or the next turn serving someone else, rebuilds the session. Once the
 MCP set is final, `prepareCreationTools` lends the session's browser
 (`browser-program-host`) and records everything lent in `sessionHostEnv`;
-dsh builds its child env itself, so `dsh/options.ts` hands that to
-`buildDshLaunchSpec` as `sessionEnv`. Internal tasks get neither.
+dsh builds its child env itself, so `dsh/options.ts` forwards these variables
+and, only with the final Operate Halo server, the complete scoped self-API
+environment from `buildSdkEnv`. The dsh subprocess layer strips inherited tokens;
+Halo's Bash executor supplies only this grant explicitly when starting commands,
+leaving token filtering intact for other subprocesses. The credential fingerprint includes that grant
+for dsh so a change of access cannot reuse a process with stale credentials.
+Internal tasks get neither.
 
 **Organization status reaches the model as a change-only system reminder**
 (`org-context.ts`). The text names the sign-in state, the organization tools

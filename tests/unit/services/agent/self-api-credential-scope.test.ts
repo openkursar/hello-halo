@@ -27,7 +27,7 @@ vi.mock('../../../../src/main/services/agent/toolsets/state', () => ({
   getExcludedToolsets: () => new Set(),
 }))
 
-import { buildSdkEnv } from '../../../../src/main/services/agent/sdk-config'
+import { buildSdkEnv, computeCredentialsFingerprint } from '../../../../src/main/services/agent/sdk-config'
 import { HALO_API_TOOLSET_ID, HALO_API_USAGE_GUIDE } from '../../../../src/main/services/api-ref'
 import { getToolset } from '../../../../src/main/services/agent/toolsets/registry'
 import { isToolsetIncluded, isToolsetConfigurable } from '../../../../src/main/services/agent/toolsets/selection'
@@ -46,6 +46,15 @@ describe('self-API credentials', () => {
     expect(env.HALO_API_URL).toBe('http://127.0.0.1:4791')
     expect(env.HALO_API_TOKEN).toBe('self-token')
     expect(env.HALO_SPACE_ID).toBe('space-a')
+  })
+
+  it('reuses dsh only while its scoped grant stays the same', () => {
+    const fingerprint = (env: Record<string, string>) => computeCredentialsFingerprint({ engineId: 'dsh', env })
+    const grant = { HALO_API_URL: 'http://127.0.0.1:4791', HALO_API_TOKEN: 'test-grant', HALO_SPACE_ID: 'space-a' }
+    expect(fingerprint(grant)).toBe(fingerprint({ ...grant, OTHER: 'ignored' }))
+    expect(fingerprint(grant)).not.toBe(fingerprint({}))
+    expect(fingerprint(grant)).not.toBe(fingerprint({ ...grant, HALO_SPACE_ID: 'space-b' }))
+    expect(fingerprint(grant)).not.toBe(fingerprint({ ...grant, HALO_API_TOKEN: 'replacement' }))
   })
 
   it('sets none of the three otherwise, HALO_SPACE_ID included', () => {

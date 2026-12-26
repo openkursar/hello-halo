@@ -1,6 +1,6 @@
 # Skills & MCP — Installing, Scoping, and Authoring
 
-Last updated: 2026-10-18
+Last updated: 2026-12-26
 
 Read this whenever the user wants to install/write a skill or MCP server, asks why a skill/tool
 isn't showing up in a conversation or digital human, or confuses "skill" with "MCP server". This
@@ -21,48 +21,32 @@ itself, that one covers the spec syntax.
   `command` (`src/main/services/agent/helpers.ts:398-400`). Installed MCP servers live in Halo's
   app database, not in `config.json`.
 
-Both are installed the same way (see §2) and follow the **same scope rule** everywhere in the
-codebase: **`spaceId: null` = global; `spaceId: <uuid>` = space-scoped.** For MCP servers a
-space-scoped item overrides a global one with the same identifier (`listEffectiveByType()` in
-`src/main/apps/manager/service.ts`). Skills follow the same direction: when a global and a space
-skill share a folder name (case-insensitive), Halo's default engine loads the **space** one — it
-searches the space's skills before the global ones and takes the first match. Halo's skill listing
-and publishing use the same space-first order (`listAvailableSkills()` / `listLoadableSkills()` in
-`src/main/apps/skill-discovery.ts`). An external engine the user switched to may resolve a shared
-name differently (the official Claude Code engine prefers the global copy), so to be safe across
-engines, give a customized copy a different name.
+Both use the same scope identifiers: `spaceId: null` means global; a workspace ID selects
+one space. A space MCP server overrides a global one with the same identifier.
+
+For skills with the same command name, Halo SDK prefers an enabled space copy over a
+global one, then a personal copy over a managed one within that scope. Equal-priority
+conflicts load neither copy. Disabling one copy keeps its files and can reveal another.
+Other engines may read files directly and resolve names or availability differently.
 
 **A real asymmetry between the two once scope is resolved:** access to *user-installed* MCP
 servers is least-privilege and declared for scheduled/triggered automation runs (only the ones
 listed in the app's own `requires.mcps` are injected, §3). This does **not** apply to Halo's
-built-in capability toolsets (`ai-browser`, `ai-terminal`, `halo-email`, plus the always-on
-`halo-report`/`halo-notify`/web-search/OCR) — those are gated purely by permission
-flags in `execute.ts:352-361`, entirely independent of `requires.mcps`. Don't tell a user their
+built-in capabilities (such as the browser, terminal, email, web search and OCR), which
+have their own availability rules independent of `requires.mcps`. Don't tell a user their
 automation "has no browser/terminal/email tools because it's not declared in `requires.mcps`" —
 that's only true for third-party MCP servers the user installed; built-in capabilities are a
 separate mechanism. `create-digital-human/spec-reference.md` is the authoritative reference for
-this built-in-vs-MCP distinction. Skills have
-**no equivalent runtime gate** — every session (plain space chat, automation run, or
-digital-human/IM chat alike) is built with `settingSources: ['user', 'project']` unconditionally
-(`src/main/services/agent/sdk-config.ts:1099`, called identically from
-`session-manager.ts:1498`, `send-message.ts:276`, `execute.ts:539`, and `app-chat.ts:1038`). That
-means **any skill physically present in the resolved global or space skills directory is
-available in every conversation**, regardless of whether an automation's spec lists it under
-`requires.skills` — that field controls install-time auto-installation and what publishing
-packages (`installRequiredSkills()` in `src/main/store/registry.service.ts`; `collectFiles()` in
-`src/main/store/publish/index.ts`), not runtime availability filtering. Don't tell a user a skill
-needs to be "granted" to a specific digital human the way an MCP dependency does — skills are
-ambient within scope, not permissioned per app. **But a digital human must still declare every
-skill its prompt relies on**: a package carries only declared skills, so an undeclared one works
-for the author and is missing for everyone who installs the published digital human
-(`create-digital-human/spec-reference.md`, `requires`). **One exception:**
-a turn driven by someone other than the owner — an IM guest, or a teammate from another machine
-reaching a team member — is held to a capability policy whose `allowedSkills` list can limit
-which skills load, by folder name (`src/shared/apps/capability-policy.ts`,
-`src/main/apps/runtime/turn-skills.ts`). The owner's own turns are never restricted.
+this built-in-vs-MCP distinction.
 
-**Don't confuse skill slash-invocation with Halo's built-in commands.** `/skill-name` is the
-Claude Code SDK recognizing a skill's frontmatter `name` — no fixed command table involved.
+`requires.skills` declares dependencies for installation and sharing, not a runtime
+allowlist. Declare each non-built-in skill the digital human relies on by folder name.
+Skip Halo's built-in `docx`, `pdf`, `pptx` and `xlsx` skills. Undeclared dependencies
+may work locally but will not travel with the package. Guest and cross-machine turns
+can have additional restrictions on which skills they can load.
+
+**Don't confuse skill invocation with Halo's built-in commands.** `/skill-name` invokes
+an available skill by its command name.
 Separately, Halo has hardcoded IM-only control commands (`/halo-stop`, `/halo-clear` and
 aliases) implemented as literal string matching in `src/main/apps/runtime/dispatch-inbound.ts`
 — those are a different mechanism entirely, valid only in IM-channel messages, not in native
@@ -70,17 +54,14 @@ Halo chat. See `create-digital-human/im-triggers.md` for those.
 
 ### Where skills physically live
 
-- Global: `<claude-config-dir>/skills/<name>/SKILL.md`. `<claude-config-dir>` resolves via
-  `resolveClaudeConfigDir()` (`src/main/foundation/config.service.ts:985-998`); in Halo's default
-  mode this is the Electron `userData` path + `claude-config` — on macOS,
-  `~/Library/Application Support/halo/claude-config/skills/<name>/SKILL.md`.
-- Space: `<space-working-dir>/.claude/skills/<name>/SKILL.md`
-  (`src/main/apps/skill-discovery.ts:72`).
+- Space (default): `<space-working-dir>/.agents/skills/<name>/SKILL.md`.
+- Global (only when requested): `~/.agents/skills/<name>/SKILL.md`.
 
-These are the **exact same directories the underlying Claude Code SDK reads** — Halo's skill
-discovery is a mirror of SDK behavior, not a separate mechanism (module header,
-`skill-discovery.ts:1-17`). A directory missing `SKILL.md` is silently skipped, not reported as
-an error (`skill-discovery.ts:46-47`).
+Use the skill roots advertised by the running client. Older versions may use the agent
+configuration directory for global skills and `.claude/skills` for project skills.
+Current versions also discover existing `.claude/skills` folders. Edit the intended copy
+rather than creating a duplicate. Refresh an open library to see external changes;
+a new Halo SDK session picks up the current catalog.
 
 ### The Registry — where store installs come from
 
@@ -96,27 +77,23 @@ metadata hosts as an SSRF defense (`isBlockedRegistryHost()`, `registry.service.
 
 ### From a conversation (agent-driven)
 
-The `skill_manage` tool (exposed to the agent itself,
-`src/main/apps/conversation-mcp/index.ts:573-686`) is the mechanism behind the `skill_manage`
-tool documented in its own tool description. Two install paths:
-- **By slug** (`slug` param) — installs from the store: `installFromStore(slug, spaceId)`.
-- **By spec** (`spec` param, JSON string) — direct install without the store. Must include
-  `name`, `description`, `version`, and either `skill_content` (single file, the whole `SKILL.md`
-  body as a string) or `skill_files` (a `{filename: content}` map for multi-file skills —
-  companion scripts/assets alongside `SKILL.md`). When both are present, `skill_files['SKILL.md']`
-  wins over `skill_content` (`src/shared/skill-frontmatter.ts:133`).
-- `scope` param: `'global'` or `'space'`, default `'space'`. This maps directly to
-  `spaceId: null` (global) or `spaceId: <current space>` (space) — the same rule as §1
-  (`conversation-mcp/index.ts:594,603`).
-- Uninstall requires `skill_id` (the installed app's id) and only works on `type: 'skill'` apps —
-  it rejects automation apps with a message telling the caller to use
-  `delete_automation_app` instead.
+Create a personal skill with the file tools: write `SKILL.md` with `name` and `description`
+in YAML front matter, followed by the instructions. For edits, read the file and replace
+only the requested passage. No separate registration is needed.
+
+For inventory, store installation, package import, availability, moves and removal, consult
+`halo_api_ref` group `store` when available. Pass the current workspace explicitly unless
+the user requests another scope. Check the exact copy and preview moves. Before moving,
+replacing or deleting, explain the scope and impact on companion files and obtain consent.
+On older builds, use the management operations the client actually provides. If access
+is unavailable, guide the user through the capability library below. Never work around a
+permission denial by editing files.
 
 ### From the Settings/Apps UI (human-driven)
 
 The **Digital Humans · Extensions** (数字人 · 扩展) page has three tabs: **My Digital Humans**
-(我的数字人), **Teams** (团队) and **Capability library** (能力库). The capability library has two tabs, **Skills**
-(技能) and **MCP connections** (MCP 连接) (`src/renderer/pages/AppsPage.tsx:320-331,399`), each
+(我的数字人), **Teams** (团队) and **Capability library** (能力库). Within the library, **Skills**
+(技能) and **MCP connections** (MCP 连接) each come
 with its own buttons — there is no single combined "add skill/MCP" entry point:
 
 - **Skills** tab: **Manual Add Skill** (手动添加技能) opens **Add Skill** (添加技能)
@@ -157,12 +134,9 @@ parent package, non-bundled entries are separately fetched from the store.
 
 ## 3. Verification
 
-- **Skill installed and visible?** Call `skill_manage` is not needed for checking — ask the agent
-  to read the skill (via the normal skill-invocation path) or check **Capability library ›
-  Skills**.
-  Remember: when a global and a space skill share a name, the **space** one runs on Halo's default
-  engine (§1) — if an edit to a global skill "doesn't take effect" in one space, check whether that
-  space has a skill of the same name shadowing it.
+- **Skill installed and visible?** Check **Capability library › Skills** for the installed
+  copy and its enabled state. Use the normal skill invocation to check session availability.
+  If a global edit has no effect in one workspace, check for a same-name workspace copy (§1).
 - **MCP server connected?** The Settings UI runs a manual connection test
   (`testMcpConnections()`/`runMcpConnectionTest()`, `src/main/services/agent/mcp-manager.ts:247-387`)
   that spins up a throwaway session and reports per-server status, cached and broadcast over IPC
@@ -203,7 +177,7 @@ parent package, non-bundled entries are separately fetched from the store.
 | `Skill dependency not found: {{ids}}. Install it first...` | Sharing/importing a package whose declared skill deps aren't present | `ShareToStoreDialog.tsx` |
 | `SKILL.md not found. A skill package must contain SKILL.md at its root, or inside a single top-level folder.` | Malformed skill ZIP/folder import | `src/renderer/components/apps/skill-import-utils.ts:134` |
 | `Could not extract ZIP...` / `ZIP archive is empty.` | Corrupt or empty ZIP on skill import | `skill-import-utils.ts:168,181` |
-| Skill "installs" successfully but nothing appears on disk | `skill_content`/`skill_files` were both empty at install time — Halo logs a warning and skips the filesystem write rather than failing the install | `src/main/apps/manager/skill-sync.ts:114` |
+| Skill missing or unavailable | Check the selected workspace, command name, conflicts, disabled state and file readability before reinstalling. | Capability library › Skills |
 | `Configuration must be an object` / `Invalid format: requires command (stdio) or type + url (http/sse)` | Pasted MCP JSON is malformed | `src/renderer/utils/mcpConfigCompat.ts:77,93` |
 | `Configuration contains multiple servers. Paste a single server config here.` | Pasted a multi-server `{"mcpServers": {...}}` block into a single-server edit form | `mcpConfigCompat.ts:267` |
 | (no name error) | Halo 3.0.4 checks an MCP server name only for being non-empty: `validateMcpServerName` in `src/renderer/utils/mcpValidation.ts` has no caller, so its "Name can only include…" / "Name already exists" messages never appear. A duplicate in the same scope fails with the `already installed` error above; a workspace server named like a global one replaces it in that workspace (`listEffectiveByType`, `manager/service.ts:356-369`). Still suggest letters, digits and `. @ / _ -`, since the name becomes part of tool names | — |
@@ -211,13 +185,8 @@ parent package, non-bundled entries are separately fetched from the store.
 
 ## 5. Never ask the user
 
-- **Don't ask which scope a skill "should default to."** Default is always `space` unless the
-  caller explicitly asks for `global` (`conversation-mcp/index.ts:594,603`) — space scope is the
-  right default for anything project-specific; only suggest `global` when the user explicitly
-  wants it available across every space.
-- **Don't ask the user to manually place `SKILL.md` files.** Both install paths (§2) write to the
-  correct discovery directory automatically via `syncSkillToFilesystem()`
-  (`src/main/apps/manager/skill-sync.ts:94`) — there's no reason to hand-edit the filesystem.
+- **Don't ask which scope to use by default.** Create personal skills in the current space.
+  Use global scope only if the user wants the skill shared across spaces.
 - **Don't offer `feishu`/`dingtalk`-style "not yet real" MCP transports or invented transport
   types.** The only valid `transport` values are `stdio` (default), `sse`, `streamable-http`
   (`McpServerConfigSchema`, `schema.ts:270-283`) — nothing else parses.
@@ -225,10 +194,9 @@ parent package, non-bundled entries are separately fetched from the store.
   first-party integrations** (email, IM, etc.) — those are configured once globally in Settings,
   not per MCP server; only ask for `env`/`headers` values a genuinely custom third-party MCP
   server needs.
-- **Don't tell a user two differently-named skills will collide.** Non-ASCII (e.g. Chinese) skill
-  names are romanized into an ASCII command name automatically
-  (`src/main/apps/spec/skill-identity.ts`), with a numeric suffix added on any collision — this
-  is handled for them, not something to warn about proactively.
+- **Don't assume direct file creation generates a unique command name.** Choose an unused
+  ASCII folder name and matching command name. Check the intended scope before writing;
+  installation-time name conversion and collision handling do not run for file edits.
 - **Don't assume a scheduled/triggered automation's access to *user-installed MCP servers*
   mirrors the space's full MCP list.** That path is least-privilege (`requires.mcps` only, §3) —
   always check the app's own `requires` before telling a user "it should already have that

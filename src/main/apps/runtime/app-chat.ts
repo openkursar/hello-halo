@@ -1172,7 +1172,6 @@ async function runAppChatTurn(
     ...buildBaseToolset({
       spaceId,
       exclude: [...(disposableMember ? ['halo-apps' as const] : []), ...webSearch.servers],
-      omitSkillManagement: permCtx?.isOwner === false || Boolean(origin),
     }),
     'ocr': createOcrMcpServer(),
     ...(servesOwner && !delegation && !disabledMcpIds.has(IMAGE_SERVER_ID) ? buildImageTools(workDir, dbMcpServers) : {}),
