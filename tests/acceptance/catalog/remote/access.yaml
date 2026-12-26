@@ -41,7 +41,7 @@ scenarios:
       - regression
     evidence: app-e2e
     mode: none
-    automation: planned
+    automation: automated
     preconditions:
       - en: A desktop profile has remote access disabled.
         zh: 桌面资料未开启远程访问。

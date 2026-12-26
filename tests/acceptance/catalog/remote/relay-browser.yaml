@@ -10,6 +10,9 @@ story:
 basis: observed
 references:
   - relay/PROTOCOL.md
+  - src/shared/remote-device-directory/PROTOCOL.md
+  - tests/e2e/specs/acceptance-device-directory.spec.ts
+  - tests/e2e/fixtures/acceptance-device-directory.ts
   - tests/e2e/specs/acceptance-relay.spec.ts
   - tests/e2e/fixtures/acceptance-relay.ts
 promises:
@@ -17,8 +20,8 @@ promises:
     en: Pairing shows a code, completes claim over the reverse transport and never exposes business APIs before login.
     zh: 配对展示验证码，经反向传输完成认领，登录前不触达业务 API。
   session:
-    en: Browser sessions are cookie-free tokens bound to the paired grant; lockout, expired downloads and late 401s never leak upstream details.
-    zh: 浏览器会话是与配对授权绑定的无 Cookie 令牌；锁定、过期下载与延迟 401 不泄露上游细节。
+    en: The relay keeps the browser grant in an HttpOnly cookie and checks a separate page marker for protected requests. Lockout, expired downloads and late 401s never leak upstream details.
+    zh: 中继用 HttpOnly Cookie 保存浏览器授权，受保护请求还需校验独立的页面标记。锁定、过期下载与延迟 401 不泄露上游细节。
   directory:
     en: The device directory renders duplicates readably, recovers from 409/503, and third parties may embed the minimal directory from a non-root path using GET devices and JSON POST select.
     zh: 设备目录可读地展示重名设备，能从 409/503 恢复；第三方可在非根路径以 GET devices 与 JSON POST select 嵌入最小目录。
@@ -79,16 +82,16 @@ scenarios:
     evidence: ui
     mode: scripted
     automation: automated
-    requirements: [relayd, relay-web-build, edge-chrome-browsers, relay-tls]
+    requirements: [relay-web-build, edge-chrome-browsers]
     preconditions:
-      - en: The same relayd is mounted behind a prefix proxy sending X-Forwarded-Prefix.
-        zh: 同一 relayd 挂在发送 X-Forwarded-Prefix 的前缀代理之后。
+      - en: Ordinary Web runs under a path prefix. A third party advertises only GET devices and JSON POST select, with distinct workspaces on A and B.
+        zh: 普通 Web 部署在非根路径，第三方设备目录只提供 GET devices 和 JSON POST select，A、B 各有不同的工作区。
     steps:
-      - en: Open the manager under the prefixed path, GET devices and POST select as JSON with an unknown device.
-        zh: 打开前缀路径下的管理页，GET devices，并以 JSON 对未知设备 POST select。
+      - en: Open the device list from A, choose B, then try to return to A. After the provider rejects that request, reload and retry.
+        zh: 从 A 打开设备列表，选择 B，再尝试切回 A。服务方拒绝后刷新页面，重新选择 A。
     expected:
-      - en: The manager loads under the prefix, the device list is readable JSON and the select call is answered with a selection error, not a routing failure.
-        zh: 管理页在前缀下加载，设备列表为可读 JSON，select 返回选择错误而非路由失败。
+      - en: Each accepted switch reloads the selected workspace under the same prefix. Rejection shows an error and B remains current across reload. No pairing, removal or relay-specific session operations are needed.
+        zh: 每次切换成功后均在原路径重新加载目标工作区。被拒绝时显示错误，刷新后仍在 B。无需配对、解绑或中继专用会话操作。
   - id: relay.browser.pair-login
     title:
       en: Pair, sign in and keep the session tight

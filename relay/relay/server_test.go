@@ -73,6 +73,17 @@ func TestDesktopPairingFlow(t *testing.T) {
 	if json.Unmarshal(w.Body.Bytes(), &code) != nil || len(code.ClaimKey) != 64 {
 		t.Fatal(w.Code)
 	}
+	for _, extra := range []string{"", "&claimKey=" + strings.Repeat("x", 64)} {
+		w := post(d, "/desktop/code", "version=1&"+fields+deviceB+extra, "")
+		if w.Code != 409 || strings.TrimSpace(w.Body.String()) != `{"error":"pending"}` {
+			t.Fatal("reservation exposed without proof")
+		}
+	}
+	w = post(d, "/desktop/code", "version=1&"+fields+deviceB+"&claimKey="+code.ClaimKey, "")
+	var resumed struct{ Code, ClaimKey string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resumed) != nil || resumed != code {
+		t.Fatal("could not resume reservation")
+	}
 	if post(s.Handler(), "/pairing", "code=bad", "").Code != 403 || post(s.Handler(), "/pairing", "code="+code.Code, "").Code != 200 {
 		t.Fatal("pair")
 	}

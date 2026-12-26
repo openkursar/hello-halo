@@ -21,6 +21,7 @@ export function remoteRenderer(target: 'mobile' | 'web', plugins: Plugin[] = [])
     plugins: [react(), ...plugins, bootSplashScript(root), productionDistribution()],
     resolve: {
       alias: {
+        ...(target === 'web' ? { '@/App': resolve(root, 'WebApp.tsx') } : {}),
         '@': root,
         'electron-log/renderer.js': stub,
         'electron-log/renderer': stub,

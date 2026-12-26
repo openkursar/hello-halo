@@ -127,8 +127,10 @@ for (const host of ['desktop', 'server'] as const) test(`the web client operates
     await navigateToChat(page)
     expect(await page.evaluate(() => 'halo' in globalThis)).toBe(false)
     const opened = await ask(page, model, `Open the local draft ${url}.`, 'browser_navigate', { url })
-    const guestId = await guestIdentity(app, url)
-    expect(guestId).toBeGreaterThan(0)
+    // A scripted reply can finish before Electron commits the guest URL.
+    const hostApp = app
+    await expect.poll(() => guestIdentity(hostApp, url)).toBeGreaterThan(0)
+    const guestId = await guestIdentity(hostApp, url)
     expect(frames).toHaveLength(0)
     expect(operations).toHaveLength(0)
 

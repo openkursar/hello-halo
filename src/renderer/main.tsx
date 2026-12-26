@@ -18,7 +18,7 @@ if (typeof window !== 'undefined' && 'halo' in window) {
 }
 
 import ReactDOM from 'react-dom/client'
-import App from './App'
+import App from '@/App'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { initCapacitorMobileShell } from './api/safe-area'
 import { initScrollbarReveal } from './lib/scrollbar-reveal'

@@ -7,6 +7,14 @@ description:
   en: Connect an authenticated client to a Halo desktop and recover its connection.
   zh: 将认证客户端连接到 Halo 桌面并恢复连接。
 paths:
+  - relay/**
+  - vite.remote.ts
+  - vite.config.web.ts
+  - scripts/web-manifest.mjs
+  - src/shared/remote-device-directory/**
+  - src/renderer/WebApp.tsx
+  - src/renderer/components/common/RelayWatermark.tsx
+  - src/renderer/pages/DeviceManagerPage.tsx
   - src/main/services/remote/**
   - src/main/http/**
   - src/renderer/api/**

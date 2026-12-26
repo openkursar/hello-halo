@@ -1,12 +1,12 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { regeneratePassword, setCustomPassword, disableTunnel, enableTunnel, getRemoteAccessStatus, onRemoteAccessStatusChange, resetTunnelAddress } from '../../../../src/main/services/remote/service'
+import { registerRemoteHost, regeneratePassword, setCustomPassword, disableTunnel, enableTunnel, getRemoteAccessStatus, onRemoteAccessStatusChange, resetTunnelAddress } from '../../../../src/main/services/remote/service'
 import { stopRelayClient } from '../../../../src/main/services/remote/relay-client'
 
 const env = vi.hoisted(() => ({
   relay: { serverUrl: '', deviceId: '', deviceToken: '', grantEpoch: '' },
   set: vi.fn(() => ({ ok: true })), generate: vi.fn(() => 'generated'), password: undefined as string | undefined,
-  unreadable: false, safe: false, provider: undefined as 'halo' | undefined,
+  unreadable: false, safe: false, provider: undefined as string | undefined, trust: undefined as unknown,
   save: vi.fn(), stopHttp: vi.fn(), stopCloud: vi.fn(), revoke: vi.fn(),
   startNamed: vi.fn(), issue: vi.fn(),
   grant: null as null | { hostname: string; tunnelId: string; accountTag: string; tunnelSecret: string; issuerUrl: string; issuedAt: number },
@@ -16,18 +16,16 @@ vi.mock('../../../../src/main/foundation/config.service', () => ({
   getConfig: () => ({ relay: env.relay, remoteAccess: { enabled: true, password: env.password, namedTunnel: env.grant ?? undefined } }),
   saveConfig: env.save, isConfigUnreadable: () => env.unreadable
 }))
-vi.mock('../../../../src/main/foundation/product-config', () => ({ loadProductConfig: () => ({ name: 'Halo', tunnelProvider: env.provider }) }))
+vi.mock('../../../../src/main/foundation/product-config', () => ({ loadProductConfig: () => ({ name: 'Halo', tunnelProvider: env.provider, relayTrust: env.trust }) }))
 vi.mock('../../../../src/main/foundation/device-identity', () => ({ getDeviceIdentity: () => 'device' }))
 vi.mock('../../../../src/main/foundation/host-identity', () => ({ getLocalIp: () => '192.0.2.1' }))
 vi.mock('../../../../src/main/services/remote/relay-session', () => ({ attachRelaySigningKey: () => vi.fn(), issueRelaySession: () => undefined, validRelaySession: () => false }))
-vi.mock('../../../../src/main/http/websocket', () => ({ disconnectRemoteControlClients: vi.fn() }))
-vi.mock('../../../../src/main/http/auth/index', () => ({
-  setCustomAccessToken: env.set, generateAccessToken: env.generate, encodeForStorage: (s: string) => `wrapped:${s}`
-}))
-vi.mock('../../../../src/main/http/server', () => ({
-  isServerRunning: () => true,
-  getServerInfo: () => ({ running: true, port: 3456, clients: 0 }), stopHttpServer: env.stopHttp
-}))
+vi.mock('../../../../src/main/foundation/crypto-envelope', () => ({ encodeForStorage: (s: string) => `wrapped:${s}` }))
+registerRemoteHost({
+  setCustomAccessToken: env.set, generateAccessToken: env.generate, disconnectRemoteControlClients: vi.fn(),
+  getServerInfo: () => ({ running: true, port: 3456, clients: 0, token: null }), stopHttpServer: env.stopHttp,
+  startHttpServer: vi.fn(), isCredentialRestoreError: () => false, logAuthEvent: vi.fn()
+})
 vi.mock('../../../../src/main/services/security-policy', () => ({ isTunnelSafe: () => env.safe }))
 vi.mock('../../../../src/main/services/remote/issuer-client', () => ({
   revokeNamedTunnel: env.revoke, issueNamedTunnel: env.issue,
@@ -38,6 +36,9 @@ vi.mock('../../../../src/main/services/remote/tunnel', () => ({
   stopTunnel: env.stopCloud, onTunnelStatusChange: vi.fn(),
   startNamedTunnel: env.startNamed, startTunnel: vi.fn(),
   NamedTunnelAuthError: class NamedTunnelAuthError extends Error {}
+}))
+vi.mock('../../../../src/main/services/remote/relay-tls', () => ({
+  relayCA: () => [], postRelay: () => Promise.resolve(new Response(null, { status: 503 }))
 }))
 vi.mock('../../../../src/main/services/remote/reverse-http2', () => ({
   serveReverse: ({ activated, signal }: { activated: () => void; signal: AbortSignal }) => new Promise<void>(resolve => {
@@ -61,6 +62,7 @@ beforeEach(() => {
   // The product pins the Halo relay for these lifecycle tests; selection is
   // no longer inferred from the user's relay.serverUrl (default: Cloudflare).
   env.provider = 'halo'
+  env.trust = undefined
   env.safe = false
   env.password = undefined
   env.unreadable = false
@@ -123,6 +125,25 @@ it('retains hostname reset without a configured relay', async () => {
   expect(getRemoteAccessStatus().tunnel.mode).toBeNull()
   await expect(resetTunnelAddress()).resolves.toBeNull()
   expect(env.revoke).toHaveBeenCalledOnce()
+})
+
+it('keeps LAN status and registration usable with an unknown tunnel provider', async () => {
+  env.provider = 'unknown'
+  onRemoteAccessStatusChange(push)
+  expect(getRemoteAccessStatus()).toMatchObject({ enabled: true, tunnel: { status: 'error', url: null } })
+  await expect(enableTunnel()).rejects.toThrow(/Unknown tunnel provider/)
+  await expect(resetTunnelAddress()).rejects.toThrow(/Unknown tunnel provider/)
+  expect(env.issue).not.toHaveBeenCalled()
+  expect(env.revoke).not.toHaveBeenCalled()
+  expect(post).not.toHaveBeenCalled()
+})
+
+it('keeps the client stoppable without a QR when the browser entry has an invalid type', async () => {
+  env.trust = { serverUrl: env.relay.serverUrl, browserUrl: false }
+  env.relay.deviceToken = 'b'.repeat(64)
+  await expect(enableTunnel()).resolves.toBeNull()
+  expect(getRemoteAccessStatus().tunnel).toMatchObject({ status: 'starting', url: null })
+  await expectStopped()
 })
 
 it('never falls back to Cloudflare on missing Halo configuration or forbidden access', async () => {

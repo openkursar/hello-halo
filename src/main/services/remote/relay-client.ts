@@ -1,17 +1,11 @@
 import os from 'node:os'
 import { postRelay, relayCA, type RelayTrust } from './relay-tls'
+import { clearPairingProof, readPairingProof, savePairingProof } from './relay-pairing-proof'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { registerRelayViewer, takeRelayViewer } from './relay-viewer'
-import { attachRelaySigningKey, issueRelaySession, validRelaySession } from './relay-session'
-import { setRelaySessionCrypto } from '../../http/auth/relay-session-port'
-import { setRelayViewerSource } from '../../http/relay-viewer-port'
+import { registerRelayViewer } from './relay-viewer'
+import { attachRelaySigningKey } from './relay-session'
 import { getConfig, isConfigUnreadable, saveConfig } from '../../foundation/config.service'
 import { serveReverse } from './reverse-http2'
-
-// Assembly: hand the narrow relay capabilities to the HTTP layer. HTTP never
-// imports the relay client, so the dependency stays one-directional.
-setRelaySessionCrypto({ issue: issueRelaySession, valid: validRelaySession })
-setRelayViewerSource({ take: takeRelayViewer })
 
 export interface RelayPairingState { name: string; code: string; expiresAt: number }
 const configError = 'Cannot read or save the device identity. Check the desktop configuration and folder permissions, then retry.'
@@ -110,7 +104,9 @@ async function loop(endpoint: URL, deviceId: string, hostname: string, productNa
   const name = `${hostname} · ${productName}`
   const post = (path: string, cancel: AbortSignal, token?: string, claimKey?: string) => {
     const deadline = AbortSignal.any([cancel, AbortSignal.timeout(10000)])
-    const body = new URLSearchParams({ version: '1', deviceId, ...(claimKey ? { claimKey } : { hostname, productName }) })
+    const body = new URLSearchParams({ version: '1', deviceId })
+    if (path !== 'claim') { body.set('hostname', hostname); body.set('productName', productName) }
+    if (claimKey) body.set('claimKey', claimKey)
     if (ca) return postRelay(base + path, deadline, body, ca, token)
     return fetch(base + path, {
       method: 'POST', redirect: 'error', signal: deadline, body,
@@ -118,6 +114,12 @@ async function loop(endpoint: URL, deviceId: string, hostname: string, productNa
     })
   }
   let backoff = 1000
+  // undefined: not loaded for this run; null: no pending reservation.
+  let proof: ReturnType<typeof readPairingProof> | null
+  function discardProof() {
+    if (proof) clearPairingProof()
+    proof = null
+  }
   while (!signal.aborted) {
     const saved = readTunnelConfig().relay
     if (saved?.deviceId !== deviceId || new URL(saved.serverUrl!.trim()).href !== endpoint.href) throw Error(configError)
@@ -125,51 +127,71 @@ async function loop(endpoint: URL, deviceId: string, hostname: string, productNa
     if (!token) {
       let paired: string | undefined
       try {
-        const res = await post('code', signal)
+        if (proof === undefined) proof = readPairingProof(endpoint.href, deviceId) ?? null
+        if (proof && proof.expiresAt <= Date.now()) discardProof()
+        const res = await post('code', signal, undefined, proof?.claimKey)
         if (res.status >= 500) throw Error()
         const body = await res.json()
         if (signal.aborted) return
-        if (res.status === 409 && body.error === 'pending') { await wait(30000, signal); continue }
-        if (!res.ok || !/^\d{6}$/.test(body.code) || !hex.test(body.claimKey)) return stop(body.error === 'bound' ? boundError : refusedError)
-        // Server-reported expiry (idempotent re-issues return the original
-        // deadline, not a fresh five minutes). The deadline is bounded
-        // relative to this client's clock: a desktop clock ahead of the
-        // server sees the deadline already in the past, and treating that
-        // as "absent" used to re-arm a stale code for a full 300s. Clamp
-        // into the five-minute window; an expired (or zero) deadline counts
-        // as expiring now, so the outer loop re-requests a fresh code
-        // instead of polling a dead one.
-        const serverExpires = typeof body.expiresAt === 'number' ? body.expiresAt : 0
-        const now = Date.now()
-        const expiresAt = serverExpires > 0
-          ? Math.min(serverExpires, now + 300000)
-          : now + 300000
-        if (expiresAt <= now) {
-          // Dead on arrival for this clock: back off briefly and request a
-          // fresh code instead of displaying or polling the dead one, so
-          // the loop cannot spin.
-          await wait(2000, signal)
+        if (res.status === 409 && body.error === 'pending') {
+          discardProof()
+          console.warn('[Relay] Pairing pending without matching proof; retrying in 30s')
+          await wait(30000, signal)
           continue
         }
-        display({ name, code: body.code, expiresAt })
-        while (!signal.aborted && Date.now() < expiresAt) {
-          await wait(2000, signal)
+        // The browser may have paired while the desktop was closed.
+        const bound = res.status === 409 && body.error === 'bound'
+        const claimKey = bound ? proof?.claimKey : body.claimKey
+        if (typeof claimKey !== 'string' || !hex.test(claimKey)) return stop(bound ? boundError : refusedError)
+        const now = Date.now()
+        // A slow desktop clock must not grant another five minutes on restart.
+        const previousDeadline = proof && proof.claimKey === claimKey ? proof.expiresAt : Infinity
+        const expiresAt = Math.min(body.expiresAt ?? now + 300000, now + 300000, previousDeadline)
+        if (!bound) {
+          if (!res.ok || typeof body.code !== 'string' || !/^\d{6}$/.test(body.code)) return stop(refusedError)
+          if (!Number.isFinite(expiresAt) || expiresAt <= now) {
+            console.warn('[Relay] Pairing deadline already passed or invalid; requesting another code')
+            await wait(2000, signal)
+            continue
+          }
+          if (expiresAt !== previousDeadline) {
+            proof = { endpoint: endpoint.href, deviceId, claimKey, expiresAt }
+            savePairingProof(proof)
+          }
+          display({ name, code: body.code, expiresAt })
+        }
+        while (!signal.aborted) {
+          if (!bound) await wait(Math.min(2000, expiresAt - Date.now()), signal)
           if (signal.aborted) return
-          const claim = await post('claim', signal, undefined, body.claimKey).catch(() => null)
-          if (!claim || claim.status === 403 || claim.status >= 500) continue
+          if (!bound && Date.now() >= expiresAt) display(null)
+          const claim = await post('claim', signal, undefined, claimKey).catch(() => null)
+          if (signal.aborted) return
+          if (!claim || claim.status >= 500 || claim.status === 403) {
+            if (!bound && Date.now() < expiresAt) continue
+            if (!claim || claim.status >= 500) throw Error()
+            discardProof()
+            if (bound) return stop(boundError)
+            break
+          }
           const value = await claim.json()
           if (signal.aborted) return
           if (!claim.ok || value.deviceId !== deviceId || !hex.test(value.token)) return stop(refusedError)
           paired = value.token
           break
         }
-      } catch { await wait(30000, signal) } finally { if (!signal.aborted && pairing) display(null) }
+      } catch {
+        if (signal.aborted) return
+        if (pairing) display(null)
+        console.warn('[Relay] Pairing request failed; retrying in 30s')
+        await wait(30000, signal)
+      } finally { if (!signal.aborted && pairing) display(null) }
       if (signal.aborted) return
       if (paired) {
         const grantEpoch = randomBytes(32).toString('hex')
         saveConfig({ relay: { deviceId, deviceToken: paired, grantEpoch } })
         const next = readTunnelConfig().relay
         if (next?.deviceToken !== paired || next.grantEpoch !== grantEpoch) throw Error(configError)
+        discardProof()
       }
       continue
     }

@@ -1,42 +1,39 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { createElement, useEffect } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, expect, it, vi } from 'vitest'
+import WebApp from '../../../src/renderer/WebApp'
 
-const sessionApi = vi.hoisted(() => ({ getRelaySession: vi.fn() }))
+const sessionApi = vi.hoisted(() => ({ getRelaySession: vi.fn(), isRelayAppShell: vi.fn() }))
+vi.mock('../../../src/renderer/App', () => ({ default: () => 'app' }))
 vi.mock('../../../src/renderer/api/device-directory.api', () => sessionApi)
-vi.mock('../../../src/renderer/api/transport', () => ({ isRelayAppShell: () => true }))
+vi.mock('../../../src/renderer/api/transport', () => sessionApi)
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
-  useState: (value: unknown) => [value, vi.fn()],
   useEffect: vi.fn()
 }))
-import { useEffect } from 'react'
-import { RelayWatermark } from '../../../src/renderer/components/common/RelayWatermark'
 
-const metas: Record<string, string | undefined> = {}
-vi.stubGlobal('document', {
-  querySelector: (sel: string) => (metas[sel] ? {} : null)
-})
-
-beforeEach(() => {
+afterEach(() => {
   vi.clearAllMocks()
-  for (const k of Object.keys(metas)) delete metas[k]
+  vi.unstubAllGlobals()
 })
 
-function runEffect() {
-  RelayWatermark()
-  return vi.mocked(useEffect).mock.calls[0][0]() as undefined | (() => void)
-}
-
-it('never requests session data without the explicit watermark opt-in meta', () => {
-  metas['meta[name="halo-binding"]'] = '1'
-  runEffect()
-  expect(sessionApi.getRelaySession).not.toHaveBeenCalled()
-})
-
-it('requests session data only when the relay opted in', async () => {
-  metas['meta[name="halo-binding"]'] = '1'
-  metas['meta[name="halo-relay-watermark"]'] = '1'
+it.each([
+  { relay: false, optIn: false, mounts: false },
+  { relay: false, optIn: true, mounts: false },
+  { relay: true, optIn: false, mounts: false },
+  { relay: true, optIn: true, mounts: true }
+])('mounts the watermark only on opted-in relay pages (relay=$relay, optIn=$optIn)', ({ relay, optIn, mounts }) => {
+  sessionApi.isRelayAppShell.mockReturnValue(relay)
   sessionApi.getRelaySession.mockResolvedValue({ watermark: 'alice' })
-  const cleanup = runEffect()
-  expect(sessionApi.getRelaySession).toHaveBeenCalledOnce()
-  cleanup?.()
+  vi.stubGlobal('document', {
+    querySelector: (selector: string) => optIn && selector === 'meta[name="halo-relay-watermark"]' ? {} : null
+  })
+
+  expect(renderToStaticMarkup(createElement(WebApp))).toBe('app')
+  expect(useEffect).toHaveBeenCalledTimes(mounts ? 1 : 0)
+  for (const [effect] of vi.mocked(useEffect).mock.calls) {
+    const cleanup = effect()
+    if (typeof cleanup === 'function') cleanup()
+  }
+  expect(sessionApi.getRelaySession).toHaveBeenCalledTimes(mounts ? 1 : 0)
 })

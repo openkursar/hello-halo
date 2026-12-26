@@ -29,7 +29,10 @@ go test -tags e2e -count=1 ./...
 go vet -tags e2e ./...
 ```
 
-`tests/relay-browser-session.cjs` runs from the repository root with Playwright Edge and Chrome. Set `RELAYD` to the test executable, `TEST_CERT` and `TEST_KEY` to temporary loopback PEM files (IP SAN 127.0.0.1), and `NODE_EXTRA_CA_CERTS` to the test certificate for this invocation only. It uses a dev identity, in-memory Desktop configuration and synthetic business handlers; it is not a production gateway or packaged Desktop test.
+For [browser acceptance](../tests/acceptance/catalog/remote/relay-browser.yaml), use the [acceptance runner](../docs/acceptance-ci.md) from the repository root with `--profile regression --module remote`. Install both Edge and Chrome. Set `RELAYD` to the absolute path of the test executable, `TEST_CERT` and `TEST_KEY` to temporary loopback PEM files (IP SAN `127.0.0.1`), and `TEST_CA` to the issuing test CA certificate. `HALO_TEST_WEB` defaults to `dist-web/`.
+
+- [Browser UI scenarios](../tests/e2e/specs/acceptance-relay.spec.ts) exercise the directory, pairing, login, recovery and switching with a dev identity and synthetic business handlers.
+- [Chat switching](../tests/e2e/specs/acceptance-relay-chat.spec.ts) requires the built application and Halo SDK. It uses two isolated Electron desktops, native TLS and a scripted model to check conversation continuity and separation across A → B → A. Neither suite verifies a production gateway or packaged installation.
 
 ## Deployment contract
 
@@ -44,6 +47,7 @@ Ship `relayd` and the complete `dist-web/` as sibling `web/` in one checksummed 
 | `RELAY_TUNNEL_ADDR`, `RELAY_TUNNEL_PORT` | Required dedicated bind address with port, and reachable external TLS port on the control host. Direct or TCP passthrough, **not** ordinary HTTP reverse proxying. |
 | `RELAY_TUNNEL_CERT`, `RELAY_TUNNEL_KEY` | Required TLS certificate chain and private key paths. Verify DNS/IP SAN and Desktop trust. Missing configuration or a bad key pair stops startup. |
 | `RELAY_WEB_DIR` | Defaults to `web`. Manifest v1 covers index and assets by SHA-256. Missing or invalid bundle gives a minimal embedded 503 page, not Desktop fallback. |
+| `RELAY_WATERMARK` | Off by default. Set to `1` to show the authenticated user's watermark on Relay pages in the standalone Web build. Without the opt-in marker the Web app makes no watermark request. Desktop and Capacitor builds omit the overlay. |
 | `RELAY_STATE_FILE`, `RELAY_MAX_USERS` | Private single-writer file `data/bindings-h2.json`; default user cap 16, not device capacity. Plan explicitly before rollout. |
 | `RELAY_AUDIT_DIR`, `RELAY_TELEMETRY_ENDPOINT`, `RELAY_TELEMETRY_API_KEY` | Restricted audit directory; optional reporting. Never log tokens, query strings, cookies or control bodies. |
 

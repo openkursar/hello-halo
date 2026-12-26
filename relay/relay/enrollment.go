@@ -6,8 +6,8 @@ import (
 	"github.com/openkursar/hello-halo/relay/telemetry"
 	"net/http"
 	"strconv"
-	"time"
 	"strings"
+	"time"
 )
 
 func validDesktopVersion(w http.ResponseWriter, versions []string) bool {
@@ -35,7 +35,12 @@ func (s *Server) HandleDesktopCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	device := r.PostFormValue("deviceId")
-	code, key, expires, err := s.cfg.Store.IssuePairing(device, binding.Metadata{Hostname: r.PostFormValue("hostname"), ProductName: r.PostFormValue("productName")})
+	if len(r.PostForm["claimKey"]) > 1 {
+		http.Error(w, "duplicate claim key", 400)
+		return
+	}
+	meta := binding.Metadata{Hostname: r.PostFormValue("hostname"), ProductName: r.PostFormValue("productName")}
+	code, key, expires, err := s.cfg.Store.IssueOrResumePairing(device, meta, r.PostFormValue("claimKey"))
 	switch err {
 	case nil:
 	case binding.ErrInvalid:

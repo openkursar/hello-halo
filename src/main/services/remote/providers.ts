@@ -1,15 +1,18 @@
 import { loadProductConfig } from '../../foundation/product-config'
 import { getDeviceIdentity } from '../../foundation/device-identity'
 import { getConfig, saveConfig } from '../../foundation/config.service'
-import { issueNamedTunnel, TunnelIssueError, type NamedTunnelGrant } from './issuer-client'
+import { issueNamedTunnel, revokeNamedTunnel, TunnelIssueError, type NamedTunnelGrant } from './issuer-client'
 import { getTunnelStatus, NamedTunnelAuthError, onTunnelStatusChange, startNamedTunnel, startTunnel, stopTunnel } from './tunnel'
-import { getRelayError, isRelayClientRunning, onRelayConnectionChange, onRelayPairingChange, readTunnelConfig, startRelayClient, stopRelayClient } from './relay-client'
+import { getRelayPairingState, revokeRelayBrowsers, getRelayError, isRelayClientRunning, onRelayConnectionChange, onRelayPairingChange, readTunnelConfig, startRelayClient, stopRelayClient } from './relay-client'
 
 export type TunnelFallbackReason = 'issuer_unreachable' | 'issuer_rate_limited' | 'issuer_rejected'
 type Snapshot = Pick<ReturnType<typeof getTunnelStatus>, 'status' | 'mode' | 'url' | 'error'> & { fallbackReason: TunnelFallbackReason | null }
 type Listener = () => void
 export interface TunnelProvider {
-  start(input: { localPort: number; signal: AbortSignal }): string | Promise<string>
+  start(input: { localPort: number; signal: AbortSignal }): string | null | Promise<string | null>
+  resetAddress?(): Promise<void>
+  invalidateSessions?(): void
+  relayDetails?(): { relay: typeof relayState; relayPairing: ReturnType<typeof getRelayPairingState> }
   stop(): Promise<void>
   snapshot(): Snapshot
   subscribe(listener: Listener): () => void
@@ -27,20 +30,24 @@ function events() {
 }
 
 const haloEvents = events()
-export let relayState: { connected: boolean; name: string | null } = { connected: false, name: null }
+let relayState: { connected: boolean; name: string | null } = { connected: false, name: null }
 onRelayPairingChange(haloEvents.notify)
 onRelayConnectionChange((connected, name) => {
   relayState = { connected, name }
   haloEvents.notify()
 })
-export const halo: TunnelProvider = {
+let browserEntry: string | null = null
+const halo: TunnelProvider = {
+  invalidateSessions: revokeRelayBrowsers,
+  relayDetails: () => ({ relay: { ...relayState }, relayPairing: getRelayPairingState() }),
   start({ localPort, signal }) {
     signal.throwIfAborted()
     const { relay } = readTunnelConfig()
     const product = loadProductConfig()
     if (!relay?.serverUrl?.trim() && !product.relayTrust) throw Error('Missing Halo tunnel endpoint')
+    browserEntry = browserEntryUrl(product.relayTrust, relay?.serverUrl)
     startRelayClient(localPort, product.relayDisplayName?.trim() || product.name, relay, signal, product.relayTrust)
-    return '' // accepted; only the connection callback reports online
+    return browserEntry
   },
   async stop() { stopRelayClient() },
   snapshot() {
@@ -50,7 +57,7 @@ export const halo: TunnelProvider = {
       // The dial endpoint and the browser entry differ: the entry may pass
       // through a login gateway and keeps the deployment sub-path. It is
       // available from the moment the client is accepted, during pairing.
-      mode: 'relay', url: isRelayClientRunning() ? browserEntryUrl() : null, error, fallbackReason: null
+      mode: 'relay', url: isRelayClientRunning() ? browserEntry : null, error, fallbackReason: null
     }
   },
   subscribe: haloEvents.subscribe
@@ -62,24 +69,26 @@ export const halo: TunnelProvider = {
  * is derived from the dial endpoint: strip a trailing `/desktop` segment
  * and append the manage route. Never carries a token or device credential.
  */
-export function browserEntryUrl(): string | null {
-  const trust = loadProductConfig().relayTrust
-  const explicit = trust?.browserUrl?.trim()
+function browserEntryUrl(trust: ReturnType<typeof loadProductConfig>['relayTrust'], profileUrl?: string): string | null {
+  const explicit = trust?.browserUrl
   // Sanitize the explicit entry too: a distribution misconfig must not smuggle
   // credentials, a query or a fragment into the QR code.
-  if (explicit) {
+  if (explicit !== undefined) {
     try {
+      if (typeof explicit !== 'string') throw Error('Invalid browser entry type')
       const url = new URL(explicit)
+      if (url.protocol !== 'https:') throw Error('Invalid browser entry protocol')
       url.hash = ''
       url.search = ''
       url.username = ''
       url.password = ''
       return url.href
     } catch {
+      console.warn('[Remote] Invalid browser entry; pairing QR unavailable')
       return null
     }
   }
-  const serverUrl = trust?.serverUrl?.trim() || readTunnelConfig().relay?.serverUrl?.trim()
+  const serverUrl = trust?.serverUrl?.trim() || profileUrl?.trim()
   if (!serverUrl) return null
   try {
     const base = new URL(serverUrl)
@@ -96,7 +105,7 @@ export function browserEntryUrl(): string | null {
   }
 }
 
-export function persistNamedTunnel(grant: NamedTunnelGrant | null): void {
+function persistNamedTunnel(grant: NamedTunnelGrant | null): void {
   const config = getConfig()
   const remoteAccess = { ...config.remoteAccess }
   if (grant) remoteAccess.namedTunnel = grant
@@ -107,7 +116,11 @@ export function persistNamedTunnel(grant: NamedTunnelGrant | null): void {
 const cloudEvents = events()
 onTunnelStatusChange(cloudEvents.notify)
 let fallbackReason: TunnelFallbackReason | null = null
-export const cloudflare: TunnelProvider = {
+const cloudflare: TunnelProvider = {
+  async resetAddress() {
+    await revokeNamedTunnel(getDeviceIdentity())
+    persistNamedTunnel(null)
+  },
   async start({ localPort, signal }) {
     signal.throwIfAborted()
     fallbackReason = null

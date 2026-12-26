@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/electron'
 import { navigateToRemoteSettings, clickRemoteToggle } from '../fixtures/helpers'
+import { withRemoteDesktop } from '../fixtures/acceptance-remote-lifecycle'
 
 test.describe('Remote Access', () => {
   test.setTimeout(60000)
@@ -17,6 +18,24 @@ test.describe('Remote Access', () => {
     await expect(remote.getByText('Local Address', { exact: true })).toBeVisible()
     await expect(remote.locator('code').filter({ hasText: /^http:\/\/(localhost|127\.0\.0\.1):/ })).toBeVisible()
     await window.screenshot({ path: testInfo.outputPath('remote-lan-enabled.png') })
+  })
+
+  test('LAN access requires login and stops serving when disabled', {
+    annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'remote.access.lan', evidence: 'app-e2e', mode: 'none', variant: {} }) }
+  }, async ({ electronApp, window, browser }, info) => {
+    await navigateToRemoteSettings(window)
+    const toggle = window.locator('#remote').getByRole('switch')
+    await expect(toggle).toHaveAttribute('aria-checked', 'false')
+    await withRemoteDesktop({ app: electronApp, window }, browser, async remote => {
+      const url = remote.url
+      await expect(toggle).toHaveAttribute('aria-checked', 'true')
+      expect((await remote.page.request.get(`${url}/api/spaces`)).status()).toBe(401)
+      await remote.login()
+      await expect(remote.page.getByRole('button', { name: 'Conversation', exact: true }).first()).toBeVisible()
+      await clickRemoteToggle(window)
+      await expect(toggle).toHaveAttribute('aria-checked', 'false')
+      await expect(fetch(`${url}/api/spaces`, { signal: AbortSignal.timeout(3000) })).rejects.toMatchObject({ cause: { code: 'ECONNREFUSED' } })
+    }, info)
   })
 
   test('can enable tunnel and get public URL', async ({ window }, testInfo) => {

@@ -237,13 +237,12 @@ func TestIssuePairingIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Same device re-request while pending: identical code/key/expiry.
-	code2, key2, exp2, err := s.IssuePairing(id, Metadata{Hostname: "PC", ProductName: "Halo"})
+	code2, key2, exp2, err := s.IssueOrResumePairing(id, Metadata{Hostname: "PC", ProductName: "Halo"}, key1)
 	if err != nil {
 		t.Fatalf("re-issue failed: %v", err)
 	}
 	if code1 != code2 || key1 != key2 || !exp1.Equal(exp2) {
-		t.Fatalf("re-issue not idempotent: %q/%q vs %q/%q", code1, key1[:6], code2, key2[:6])
+		t.Fatal("resume changed the code, key or deadline")
 	}
 	if time.Until(exp1) <= 0 || time.Until(exp1) > pairingTTL {
 		t.Fatalf("expiry out of range: %v", exp1)
@@ -257,11 +256,11 @@ func TestIssuePairingIdempotent(t *testing.T) {
 	p := s.pending[code1]
 	p.expires = time.Now().Add(-time.Second)
 	s.pending[code1] = p
-	code3, _, _, err := s.IssuePairing(id, Metadata{Hostname: "PC", ProductName: "Halo"})
+	_, key3, _, err := s.IssueOrResumePairing(id, Metadata{Hostname: "PC", ProductName: "Halo"}, key1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code3 == code1 {
-		t.Fatal("expired pending code was reused")
+	if key3 == key1 {
+		t.Fatal("expired claim key was reused")
 	}
 }

@@ -259,7 +259,8 @@ import { applyDisplayScale, currentDisplayScale, nudgeDisplayScale, setDisplaySc
 import { macTrafficLightGeometry } from '../shared/constants/mac-traffic-lights'
 import { TITLE_BAR_OVERLAY_HEIGHT } from '../shared/constants/app-header'
 import { flushAllPendingIndexWrites } from './services/conversation.service'
-import { shutdownRemoteAccess } from './services/remote'
+import { registerRemoteHost, shutdownRemoteAccess } from './services/remote'
+import { remoteHost } from './http/remote-host'
 import { registerDeepLinkHandling, handleDeepLinkArgv } from './services/deep-link.service'
 import { openExternalLink } from './services/external-link.service'
 import { stopOpenAICompatRouter } from './openai-compat-router'
@@ -664,6 +665,8 @@ function createWindow(): void {
     mainWindow.webContents.openDevTools()
   }
 }
+
+registerRemoteHost(remoteHost)
 
 // Initialize application
 app.whenReady().then(async () => {

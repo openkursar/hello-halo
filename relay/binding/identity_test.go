@@ -25,14 +25,13 @@ func TestV2Reservation(t *testing.T) {
 	var winner result
 	for i := 0; i < cap(ch); i++ {
 		r := <-ch
-		if r.err != nil {
-			t.Fatalf("issue error: %v", r.err)
+		if r.err == ErrPending && r.code == "" && r.key == "" {
+			continue
 		}
-		if winner.code == "" {
-			winner = r
-		} else if r.code != winner.code || r.key != winner.key {
-			t.Fatal("concurrent duplicate reservation")
+		if r.err != nil || winner.code != "" {
+			t.Fatal("exactly one caller must receive the reservation")
 		}
+		winner = r
 	}
 	if winner.code == "" {
 		t.Fatal("no reservation")

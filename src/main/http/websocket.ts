@@ -14,7 +14,7 @@ import { getTeamStore } from '../apps/team'
 import { parseTeamSessionKey } from '../../shared/apps/im-keys'
 import { shouldDeliverAgentEvent } from '../../shared/agent-event-visibility'
 import { clearDetailConversations, setDetailConversations } from '../services/conversation-detail'
-import { takeRelayViewer } from './relay-viewer-port'
+import { describeAgent, takeRelayViewer } from '../services/remote/access'
 import type { RemoteConnection } from '../../shared/rpc/contracts/remote.contract'
 import { isServerMode } from '../foundation/runtime-mode'
 
@@ -859,15 +859,6 @@ export function broadcastToAll(channel: string, data: Record<string, unknown>): 
  */
 export function getClientCount(): number {
   return clients.size
-}
-
-// Browser hints are descriptive only. Never expose raw headers to the UI.
-function describeAgent(agent: string): string {
-  const os = /iPhone|iPad|iPod/i.test(agent) ? 'iOS' : /Android/i.test(agent) ? 'Android'
-    : /Windows/i.test(agent) ? 'Windows' : /Mac OS/i.test(agent) ? 'macOS' : /Linux/i.test(agent) ? 'Linux' : ''
-  const browser = /Edg\//.test(agent) ? 'Edge' : /Firefox\/|FxiOS\//.test(agent) ? 'Firefox'
-    : /Chrome\/|CriOS\//.test(agent) ? 'Chrome' : /Version\/.+Safari\//.test(agent) ? 'Safari' : ''
-  return [browser, os].filter(Boolean).join(' · ')
 }
 
 // Desktop IPC only. No office peers, credential objects or pending handshakes.

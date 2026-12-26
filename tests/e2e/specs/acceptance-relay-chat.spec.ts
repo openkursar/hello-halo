@@ -115,8 +115,9 @@ async function send(page: Page, desktop: Desktop, original?: string) {
   const message = original ? 'Recall project' : `Remember ${desktop.project}`
   const reply = `${original ? 'Recalled' : 'Recorded'} ${desktop.project}`
   const button = page.locator('[data-onboarding="send-button"]')
-  // Wait for the workspace's initial conversation before touching its composer.
-  if (!original) await expect.poll(async () => (await conversations(desktop)).length).toBeGreaterThan(0)
+  // Desktop persistence can precede the Web client selecting the conversation and remounting its composer.
+  const sidebar = page.getByTitle('Drag to resize width', { exact: true }).locator('..')
+  await expect(sidebar.locator('[aria-current="true"]')).toBeVisible()
   await page.locator('textarea:visible').first().fill(message)
   await button.click()
   await expect(page.getByText(reply).first()).toBeVisible({ timeout: 45000 })

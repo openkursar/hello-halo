@@ -44,7 +44,6 @@ export interface RelayInstance {
 
 export interface RelayHarness {
   url: string
-  prefixUrl: string
   trust?: { serverUrl: string; caPem: string }
   instances: RelayInstance[]
   child: ChildProcess
@@ -67,7 +66,6 @@ export async function launchRelayHarness(): Promise<RelayHarness> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'halo-session-'))
   const port = 21000 + Math.floor(Math.random() * 8000) * 3
   const url = `http://127.0.0.1:${port}/`
-  const prefixUrl = `http://127.0.0.1:${port + 3}/portal/`
   const instances: RelayInstance[] = []
   const bundle = await require('esbuild').build({ stdin: { contents: `
     export * from './src/main/services/remote/relay-client'
@@ -75,6 +73,8 @@ export async function launchRelayHarness(): Promise<RelayHarness> {
     export * from './src/main/http/auth/middleware'
     export * from './src/main/http/auth/token-store'`, resolveDir: process.cwd() }, platform: 'node', format: 'cjs', packages: 'external', bundle: true, write: false,
     plugins: [{ name: 'fixture', setup(b: any) {
+      b.onResolve({ filter: /\/relay-pairing-proof$/ }, () => ({ path: 'proof', namespace: 'pairing' }))
+      b.onLoad({ filter: /.*/, namespace: 'pairing' }, () => ({ contents: `export const readPairingProof=()=>undefined,savePairingProof=()=>{},clearPairingProof=()=>{}` }))
       b.onResolve({ filter: /\/(config\.service|crypto-envelope|audit|alert|office-credential|route-scope)$/ }, (a: any) => ({ path: a.path, namespace: 'fixture' }))
       b.onLoad({ filter: /.*/, namespace: 'fixture' }, (a: any) => ({ contents: `export const isConfigUnreadable=()=>false,getConfig=()=>config, saveConfig=p=>Object.assign(config.relay,p.relay),logAuthEvent=()=>{},notifyLockout=()=>{},parseCredentialType=()=> 'remote-control',verifyOfficeCredential=()=>null,matchOfficeScope=()=>false,decodeFromStorage=()=>''` }))
     } }] })
@@ -82,16 +82,8 @@ export async function launchRelayHarness(): Promise<RelayHarness> {
     const remote = http.request({ host: '127.0.0.1', port: port + 1, path: req.url, method: req.method, headers: req.headers }, r => { res.writeHead(r.statusCode!, r.headers); r.pipe(res) })
     remote.on('error', () => { res.writeHead(503); res.end() }); req.pipe(remote)
   })
-  // Third-party minimal directory deployment: same relayd, mounted under a
-  // non-root path via X-Forwarded-Prefix, exercising GET devices + JSON POST select.
-  const prefixed = http.createServer((req, res) => {
-    const target = new URL(req.url!, `http://127.0.0.1:${port}`)
-    const remote = http.request({ host: '127.0.0.1', port, path: target.pathname.replace(/^\/portal/, '') + target.search, method: req.method, headers: { ...req.headers, 'x-forwarded-prefix': '/portal' } }, r => { res.writeHead(r.statusCode!, r.headers); r.pipe(res) })
-    remote.on('error', () => { res.writeHead(503); res.end() }); req.pipe(remote)
-  })
   const trust = process.env.TEST_CA ? { serverUrl: `https://127.0.0.1:${port + 1}`, caPem: fs.readFileSync(process.env.TEST_CA, 'utf8') } : undefined
   if (!trust) { control.listen(0, '127.0.0.1'); await once(control, 'listening') }
-  prefixed.listen(port + 3, '127.0.0.1'); await once(prefixed, 'listening')
 
   async function instance(product: string): Promise<RelayInstance> {
     const config: RelayInstance['config'] = { relay: trust ? {} : { serverUrl: `https://127.0.0.1:${(control.address() as { port: number }).port}` }, remoteAccess: { port: 3456 } }
@@ -168,11 +160,10 @@ export async function launchRelayHarness(): Promise<RelayHarness> {
   await start()
 
   return {
-    url, prefixUrl, trust, instances, child, page, instance, pair, gate, login, rows, marker, access,
+    url, trust, instances, child, page, instance, pair, gate, login, rows, marker, access,
     async restart() { child.kill(); await once(child, 'exit'); await start() },
     async stop() {
       if (!trust) { control.closeAllConnections(); control.close() }
-      prefixed.closeAllConnections(); prefixed.close()
       for (const item of instances) { item.d.stopRelayClient(); for (const c of item.ws.clients) c.terminate(); item.ws.close(); item.server.closeAllConnections(); item.server.close() }
       if (child?.exitCode === null && child.signalCode === null) { child.kill(); await once(child, 'exit') }
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 })

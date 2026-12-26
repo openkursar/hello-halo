@@ -49,10 +49,6 @@ type Store struct {
 
 type pendingCode struct {
 	Metadata
-	// The raw claim key is kept in memory so a same-device re-request can
-	// return the identical, still-valid pairing instead of a 409; the hash
-	// below is what claim submission is checked against.
-	key      string
 	keyHash  string
 	deviceId string
 	expires  time.Time
@@ -167,12 +163,13 @@ func (s *Store) saveUsers(users map[string]*Entry) error {
 	return nil
 }
 
-// IssuePairing reserves a pairing code for a device. A re-request from the
-// same device while its code is still valid is idempotent: the existing code,
-// claim key and expiry come back unchanged, so a desktop restart does not
-// wait out the previous code's TTL. A distinct second code for one device is
-// never issued (ErrPending), and an already-bound device is refused.
+// IssuePairing reserves a new code without disclosing an existing reservation.
 func (s *Store) IssuePairing(deviceId string, meta Metadata) (string, string, time.Time, error) {
+	return s.IssueOrResumePairing(deviceId, meta, "")
+}
+
+// IssueOrResumePairing requires the original claim key to resume a live code.
+func (s *Store) IssueOrResumePairing(deviceId string, meta Metadata, claimKey string) (string, string, time.Time, error) {
 	if !ValidIdentity(deviceId, meta) {
 		return "", "", time.Time{}, ErrInvalid
 	}
@@ -184,9 +181,10 @@ func (s *Store) IssuePairing(deviceId string, meta Metadata) (string, string, ti
 	}
 	for c, p := range s.pending {
 		if p.deviceId == deviceId {
-			// Idempotent re-request: hand back the identical, still-valid
-			// pairing so a desktop restart does not wait out the TTL.
-			return c, p.key, p.expires, nil
+			if len(claimKey) != 64 || subtle.ConstantTimeCompare([]byte(p.keyHash), []byte(hashToken(claimKey))) != 1 {
+				return "", "", time.Time{}, ErrPending
+			}
+			return c, claimKey, p.expires, nil
 		}
 	}
 	key, err := randomToken()
@@ -202,7 +200,7 @@ func (s *Store) IssuePairing(deviceId string, meta Metadata) (string, string, ti
 			continue
 		}
 		expires := time.Now().Add(pairingTTL)
-		s.pending[code] = pendingCode{deviceId: deviceId, Metadata: meta, key: key, keyHash: hashToken(key), expires: expires}
+		s.pending[code] = pendingCode{deviceId: deviceId, Metadata: meta, keyHash: hashToken(key), expires: expires}
 		return code, key, expires, nil
 	}
 	return "", "", time.Time{}, errors.New("no available pairing code")

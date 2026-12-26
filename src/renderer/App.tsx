@@ -59,7 +59,6 @@ import { canvasLifecycle } from './services/canvas-lifecycle'
 import { mountBrowserHost } from './browser-host'
 import { dismissBootSplash } from './lib/boot-splash'
 import { trackNavigate } from './services/home-telemetry'
-import { RelayWatermark } from './components/common/RelayWatermark'
 import type { TeamUpdatedEvent, TeamBlackboardEvent, TeamMessageEvent, TeamPresenceEvent, TeamOfficeStatusEvent } from '../shared/apps/team-types'
 
 // Lazy load heavy page components for better initial load performance
@@ -1113,7 +1112,6 @@ export default function App() {
   return (
     <div className="h-full w-full overflow-hidden bg-background flex flex-col">
       <div ref={browserHostRef} className="contents" />
-      <RelayWatermark />
       {/* WebSocket reconnection banner */}
       {showReconnectBanner && (
         <div className="fixed top-0 inset-x-0 z-50 flex items-center justify-center gap-2 py-1.5 bg-halo-warning/90 text-sm font-medium animate-slide-down safe-area-top"

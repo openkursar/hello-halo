@@ -1,10 +1,9 @@
 /**
  * Remote Access module — lets other devices reach this Halo over HTTP.
  *
- * `service.ts` is the coordinator: it drives the local HTTP server plus the
- * Cloudflare tunnel and owns access-token/credential persistence. `tunnel.ts`
- * spawns and supervises the cloudflared process (named + quick modes);
- * `issuer-client.ts` obtains a permanent named-tunnel grant from the issuer.
+ * The coordinator drives the injected HTTP host and the configured tunnel
+ * provider. HTTP consumes the independent access.ts entry to avoid loading
+ * the coordinator from its own request handlers.
  *
  * The tunnel and issuer internals are implementation details of the
  * coordinator — only the coordinator surface and the error/grant types that
@@ -12,6 +11,7 @@
  */
 
 export {
+  registerRemoteHost,
   enableRemoteAccess,
   disableRemoteAccess,
   shutdownRemoteAccess,

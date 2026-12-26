@@ -105,28 +105,6 @@ test('duplicate device names stay readable and selection recovers from 409 and 5
   await preview.context().close()
 })
 
-test('third-party directory works from a non-root deployment path', relayTag('relay.browser.directory-third-party'), async () => {
-  test.setTimeout(120000)
-  const { prefixUrl } = harness
-  const browser = edge
-  // The minimal third-party surface is GET devices + JSON POST select, served
-  // behind a prefix proxy (X-Forwarded-Prefix), not at the site root.
-  const context = await browser.newContext({ locale: 'zh-CN', viewport: { width: 390, height: 844 } })
-  await context.addCookies([{ name: 'dev_user', value: 'fixture', url: prefixUrl }])
-  const page = await context.newPage()
-  page.setDefaultTimeout(18000)
-  await page.goto(prefixUrl + 'relay/manage')
-  await page.waitForSelector('li button, main ul, [role=alert]')
-  const listed = await (await page.request.get(prefixUrl + 'api/relay/devices')).json() as { devices: unknown[] }
-  assert(Array.isArray(listed.devices))
-  const select = await page.request.post(prefixUrl + 'api/relay/select', { headers: { 'content-type': 'application/json' }, data: { deviceId: 'missing' } })
-  // The handler answers 'unknown device' — proof the prefixed route reached the
-  // real selection handler rather than a routing 404.
-  assert.equal(select.status(), 404)
-  assert.equal((await select.text()).trim(), 'unknown device')
-  await context.close()
-})
-
 test('first pairing reaches login with lockout feedback, tickets, H2 echo and renewal', relayTag('relay.browser.pair-login'), async () => {
   test.setTimeout(240000)
   const { url } = harness

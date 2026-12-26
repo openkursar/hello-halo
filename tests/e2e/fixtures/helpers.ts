@@ -42,6 +42,8 @@ export async function setTheme(window: Page, theme: 'light' | 'dark') {
 export async function navigateToChat(window: Page) {
   await waitForHomePage(window)
 
+  const navigation = window.getByRole('button', { name: 'Navigate', exact: true })
+  if (await navigation.isVisible()) await navigation.click()
   await window.getByRole('button', { name: 'Conversation', exact: true }).first().click()
 
   // Wait for chat interface to load (textarea should appear)
