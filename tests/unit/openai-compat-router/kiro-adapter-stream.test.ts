@@ -4,6 +4,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AnthropicImageBlock, AnthropicRequest, BackendConfig } from '../../../src/main/openai-compat-router/types'
 
 const { proxyFetch } = vi.hoisted(() => ({ proxyFetch: vi.fn() }))
 vi.mock('../../../src/main/services/proxy-fetch', () => ({ proxyFetch }))
@@ -55,7 +56,10 @@ function makeRes() {
     jsonBody: undefined as any,
     socket: null,
     status(n: number) { this.statusCode = n; return this },
-    setHeader() {},
+    headers: new Map<string, string>(),
+    setHeader(name: string, value: string) { this.headers.set(name.toLowerCase(), value) },
+    hasHeader(name: string) { return this.headers.has(name.toLowerCase()) },
+    removeHeader(name: string) { this.headers.delete(name.toLowerCase()) },
     flushHeaders() {},
     write(chunk: string) { this.written += chunk; return true },
     end() {},
@@ -278,6 +282,169 @@ describe('Kiro request history', () => {
     const results = payload.conversationState.currentMessage.userInputMessage.userInputMessageContext.toolResults
     expect(results).toHaveLength(1)
     expect(results[0]).toMatchObject({ toolUseId: 't1', content: [{ text: 'file body' }] })
+  })
+})
+
+describe('Kiro tool screenshots', () => {
+  const data = 'S0lST19QUklWQVRFX1NDUkVFTlNIT1Q='
+  const fragment = data.slice(7, -3)
+  const image = (bytes: string): AnthropicImageBlock => ({
+    type: 'image', source: { type: 'base64', media_type: 'image/png', data: bytes }
+  })
+  const request: AnthropicRequest = {
+    model: 'claude-opus-5.5', max_tokens: 512,
+    tools: [{ name: 'Read', input_schema: { type: 'object', properties: {} } }],
+    messages: [
+      { role: 'user', content: 'inspect' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'a', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: [
+        { type: 'text', text: 'Screenshot' }, image(data)
+      ] }] }
+    ]
+  }
+  const config: BackendConfig = { url: 'https://kiro.example/generateAssistantResponse', apiType: 'kiro', key: '' }
+  let logs: unknown[][]
+  beforeEach(() => {
+    proxyFetch.mockReset()
+    logs = []
+    for (const method of ['log', 'warn', 'error', 'debug'] as const) {
+      vi.spyOn(console, method).mockImplementation((...args) => { logs.push(args) })
+    }
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  async function send(input = request, route = config) {
+    const res = makeRes()
+    await handleKiroRequest(input, route, res as any)
+    expect(proxyFetch).toHaveBeenCalledOnce()
+    const [, init, options] = proxyFetch.mock.calls[0]
+    expect(JSON.stringify([res.jsonBody, res.written, [...res.headers], logs])).not.toContain(fragment)
+    return { res, state: JSON.parse(init.body).conversationState, options }
+  }
+
+  it.each([false, true])('pairs parallel results with direct and multiple tool images after merging (history: %s)', async replay => {
+    const messages: AnthropicRequest['messages'] = [
+      { role: 'user', content: [image('eA==')] },
+      { role: 'assistant', content: ['a', 'b'].map(id => ({ type: 'tool_use', id, name: 'Read', input: { id } })) },
+      { role: 'user', content: [image('YQ=='), { type: 'text', text: 'compare' }, {
+        type: 'tool_result', tool_use_id: 'b', content: [
+          { type: 'text', text: 'first' }, image(data), { type: 'text', text: 'second' }, image('data:image/jpeg;base64,Yg==')
+        ]
+      }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: [image('Yw==')] }] }
+    ]
+    if (replay) messages.push({ role: 'assistant', content: 'done' }, { role: 'user', content: 'again' })
+    proxyFetch.mockResolvedValueOnce(new Response(bodyOf([event('assistantResponseEvent', { content: 'OK' })])))
+    const { res, state, options } = await send({ ...request, messages, stream: false })
+    expect(options?.privateDiagnostics).toBe(true)
+    expect(res.jsonBody.content).toEqual([{ type: 'text', text: 'OK' }])
+    const sent = (replay ? state.history.at(-2) : state.currentMessage).userInputMessage
+    expect(sent.content).toBe('compare')
+    expect(sent.images).toEqual([
+      { format: 'png', source: { bytes: 'YQ==' } }, { format: 'png', source: { bytes: data } },
+      { format: 'jpeg', source: { bytes: 'Yg==' } }, { format: 'png', source: { bytes: 'Yw==' } }
+    ])
+    expect(sent.userInputMessageContext.toolResults).toEqual([
+      { toolUseId: 'b', status: 'success', content: [{ text: 'first\n[Image 2]\nsecond\n[Image 3]' }] },
+      { toolUseId: 'a', status: 'success', content: [{ text: '[Image 4]' }] }
+    ])
+    if (replay) expect(state.currentMessage.userInputMessage.images).toBeUndefined()
+  })
+
+  it('keeps labels and text when replaying a tool image without active tools', async () => {
+    proxyFetch.mockResolvedValueOnce(new Response(bodyOf([event('assistantResponseEvent', { content: 'OK' })])))
+    const { state, options } = await send({ ...request, tools: [] })
+    const sent = state.currentMessage.userInputMessage
+    expect(sent.images).toEqual([{ format: 'png', source: { bytes: data } }])
+    expect(sent.content).toContain('[Tool Result (a)]\nScreenshot\n[Image 1]')
+    expect(sent.userInputMessageContext).toBeUndefined()
+    expect(options?.privateDiagnostics).toBe(true)
+  })
+
+  it.each([{ visionOverride: false }, { model: 'deepseek-chat' }])('strips direct and tool images for a non-vision route (%j)', async route => {
+    proxyFetch.mockResolvedValueOnce(new Response(bodyOf([event('assistantResponseEvent', { content: 'OK' })])))
+    const messages: AnthropicRequest['messages'] = [
+      { role: 'user', content: [image('YQ=='), { type: 'text', text: 'inspect' }] }, ...request.messages.slice(1)
+    ]
+    const { state } = await send({ ...request, messages }, { ...config, ...route })
+    expect(JSON.stringify(state)).not.toMatch(/"images"|YQ==|S0lST19QUklW/)
+    expect(state.history[0].userInputMessage.content).toBe('inspect')
+    expect(state.currentMessage.userInputMessage.userInputMessageContext.toolResults[0].content)
+      .toEqual([{ text: 'Screenshot\n[Image unavailable.]' }])
+  })
+
+  it('does not assign a number to a missing or URL image, or send its location', async () => {
+    proxyFetch.mockResolvedValueOnce(new Response(bodyOf([event('assistantResponseEvent', { content: 'OK' })])))
+    const { state } = await send({ ...request, messages: [
+      ...request.messages.slice(0, 2),
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: [
+        image('data:image/png;base64,'), { type: 'image', source: { type: 'url', url: 'https://private.example/image' } }, image(data)
+      ] }] }
+    ] })
+    const sent = state.currentMessage.userInputMessage
+    expect(sent.images).toEqual([{ format: 'png', source: { bytes: data } }])
+    expect(sent.userInputMessageContext.toolResults[0].content)
+      .toEqual([{ text: '[Image unavailable.]\n[Image unavailable.]\n[Image 1]' }])
+    expect(JSON.stringify([state, logs])).not.toContain('private.example')
+  })
+
+  it('does not change how text-only tool results or errors are delivered', async () => {
+    proxyFetch.mockResolvedValueOnce(new Response('Account disabled', { status: 403 }))
+    const { state, res, options } = await send({ ...request, messages: [
+      ...request.messages.slice(0, 2),
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: [
+        { type: 'text', text: 'first' }, { type: 'text', text: 'second' }
+      ] }] }
+    ] })
+    expect(options?.privateDiagnostics).not.toBe(true)
+    expect(state.currentMessage.userInputMessage.userInputMessageContext.toolResults[0].content).toEqual([{ text: 'firstsecond' }])
+    expect(res.jsonBody.error).toEqual({ type: 'permission_error', message: 'Account disabled' })
+  })
+
+  it.each([
+    [400, 'Invalid image data.', '', 'invalid_request_error', 'Invalid image.'],
+    [422, 'Rejected.', 'image_input_not_supported', 'invalid_request_error', 'This model does not support image input.'],
+    [422, 'Image dimensions exceed max allowed size.', '', 'invalid_request_error', 'Invalid image.'],
+    [400, 'This model does not support image input.', '', 'invalid_request_error', 'This model does not support image input.'],
+    [400, 'Invalid image output format.', '', 'invalid_request_error', 'withheld'],
+    [413, 'Invalid image.', 'context_length_exceeded', 'context_length_exceeded', 'prompt is too long'],
+    [413, 'Invalid image.', 'payload_too_large', 'request_too_large', 'payload is too large'],
+    [429, 'Invalid image.', '', 'rate_limit_error', 'rate limit'],
+    [429, 'Invalid image.', 'insufficient_quota', 'insufficient_quota', 'quota'],
+    [503, 'Invalid image.', '', 'api_error', 'withheld']
+  ] as const)('keeps HTTP %i recovery and retry policy without echoing the failure (case %#)', async (status, message, code, type, signal) => {
+    const body = JSON.stringify({ error: { type: fragment, message: `${message} ${fragment}`, code } })
+    proxyFetch.mockResolvedValueOnce(new Response(body, { status, headers: { 'retry-after': '120' } }))
+    const { res, options, state } = await send()
+    expect(state.currentMessage.userInputMessage.images[0].source.bytes).toBe(data)
+    expect(options?.privateDiagnostics).toBe(true)
+    expect(res.statusCode).toBe(status)
+    expect(res.jsonBody.error).toEqual({ type, message: expect.stringContaining(signal) })
+    expect(res.headers.has('retry-after')).toBe(false)
+    expect(res.headers.get('x-should-retry')).toBe(type === 'insufficient_quota' ? 'false' : undefined)
+  })
+
+  it.each([true, false])('withholds upstream error text, unknown event names and refusals (stream: %s)', async stream => {
+    const refusal = { category: fragment, explanation: fragment }
+    for (const [frame, message] of [
+      [exception('ValidationException', `Invalid image. ${fragment}`), 'Invalid image.'],
+      [event(fragment, { detail: fragment }), 'unrecognized events'],
+      [event('metadataEvent', { stopReason: 'CONTENT_FILTERED', stopDetails: { refusal } }), 'refused']
+    ] as const) {
+      proxyFetch.mockReset().mockResolvedValueOnce(new Response(bodyOf([frame])))
+      const { res } = await send({ ...request, stream })
+      const error = stream ? sseEvents(res.written).at(-1)?.data.error : res.jsonBody.error
+      expect(error).toEqual({ type: 'invalid_request_error', message: expect.stringContaining(message) })
+    }
+  })
+
+  it('hides transport details even when the only image belongs to an earlier tool result', async () => {
+    proxyFetch.mockRejectedValueOnce(new Error(`send failed: ${fragment}`))
+    const { res, options } = await send({ ...request, messages: [
+      ...request.messages, { role: 'assistant', content: 'done' }, { role: 'user', content: 'again' }
+    ] })
+    expect(options?.privateDiagnostics).toBe(true)
+    expect(res.jsonBody.error.type).toBe('api_error')
   })
 })
 

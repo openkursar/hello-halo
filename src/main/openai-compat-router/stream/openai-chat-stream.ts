@@ -194,7 +194,7 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
     // An index identifies a call, not a fragment. Fold the entire event before opening another block.
     const fragments = new Map<number, { id: string; name: string; args: string; structured: boolean }>()
     for (const call of indexed) {
-      if (!call || typeof call !== 'object' || (call.type && call.type !== 'function') ||
+      if ((call.type != null && call.type !== '' && call.type !== 'function') ||
           (call.function != null && (typeof call.function !== 'object' || Array.isArray(call.function)))) {
         this.rejectTool('invalid_tool_delta')
         return

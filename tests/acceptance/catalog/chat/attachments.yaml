@@ -16,6 +16,8 @@ references:
   - src/renderer/hooks/useSelectionAcceptsImages.ts
   - tests/e2e/specs/acceptance-input.spec.ts
   - tests/e2e/specs/acceptance-image-ocr-note.spec.ts
+  - src/main/openai-compat-router/adapters/kiro.adapter.ts
+  - tests/e2e/specs/acceptance-kiro-replies.spec.ts
 promises:
   image:
     en: Attached images reach a selected vision-capable model and remain part of the conversation; model aliases and routing prefixes do not silently remove supported images.
@@ -32,6 +34,9 @@ promises:
   remove:
     en: Removing a pending attachment prevents it from being sent.
     zh: 发送前移除附件后，该附件不会发送。
+  tool-image:
+    en: A vision-capable model receives the image returned by the tool with the corresponding receipt, without copying binary data into the receipt text.
+    zh: 支持视觉的模型能收到工具返回的图片和对应回执，图片数据不会混进回执文字。
   unusable-tool-image:
     en: Reading an empty image reports that no image was attached and leaves the same conversation usable.
     zh: 读取空图片时会说明没有附上图片，并且同一对话可以继续使用。
@@ -64,6 +69,25 @@ scenarios:
     notes:
       en: Exercises real Read image tool results, SDK execution and the router with a replaced model endpoint only. It does not exercise an external MCP server or establish vendor image-understanding quality.
       zh: 覆盖真实 Read 图片工具结果、SDK 执行和路由，仅替换模型端点；不覆盖外部 MCP 服务，也不证明厂商图片理解质量。
+  - id: chat.attachments.kiro-tool-image
+    title:
+      en: Send the picture returned by Read to a vision-capable Kiro model
+      zh: 将读取工具返回的图片传给支持视觉的 Kiro 模型
+    verifies: [tool-image]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - Prepare a valid PNG in an isolated workspace. Use a vision-capable model on a local Kiro event-stream endpoint.
+    steps:
+      - Ask the AI to read the file. Send one Read call and check the next request before answering.
+    expected:
+      - The second request carries one copy of the original picture and its matching result. The image bytes are not embedded in the tool's text.
+      - The conversation displays and saves the answer without a third request.
+    notes: Checks image delivery and tool ownership, not sign-in or the provider's visual understanding.
   - id: chat.attachments.empty-tool-image
     title:
       en: Continue after reading an empty image

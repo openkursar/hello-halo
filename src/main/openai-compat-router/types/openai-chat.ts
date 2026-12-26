@@ -40,10 +40,10 @@ export interface OpenAIChatToolCall {
 export interface OpenAIChatToolCallDelta {
   index?: number
   id?: string
-  type?: 'function'
+  type?: 'function' | ''
   function?: {
     name?: string
-    arguments?: string
+    arguments?: string | Record<string, unknown>
   }
 }
 

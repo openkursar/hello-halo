@@ -1,11 +1,11 @@
 import { toolInputObject } from '../converters/tool-input'
 import type { OpenAIChatToolCallDelta, StreamToolCallState } from '../types'
 
-export type IndexedCall = OpenAIChatToolCallDelta & { index: number }
-type KnownCall = StreamToolCallState | OpenAIChatToolCallDelta
+type IndexedCall = OpenAIChatToolCallDelta & { index: number }
+type KnownCall = Pick<StreamToolCallState, 'id' | 'arguments'>
 
 function unfinished(call: KnownCall): boolean {
-  const args = 'arguments' in call ? call.arguments : call.function?.arguments
+  const args = call.arguments
   return !args || !args.trimEnd().endsWith('}') || !toolInputObject(args)
 }
 
@@ -31,8 +31,10 @@ function matchRemaining(indices: (number | undefined)[], claimed: Set<number>, k
 
 export function indexChatCalls(calls: OpenAIChatToolCallDelta[], known: ReadonlyMap<number, KnownCall>): IndexedCall[] | undefined {
   if (calls.every(call => call?.index != null)) return calls as IndexedCall[]
-  if (calls.length === 1 && calls[0] && !calls[0].id && known.size === 1) {
-    return [{ ...calls[0], index: known.keys().next().value! }]
+  if (calls.length === 1 && known.size === 1) {
+    const call = calls[0]
+    if (!call || typeof call !== 'object' || Array.isArray(call)) return
+    if (!call.id) return [{ ...call, index: known.keys().next().value! }]
   }
 
   const byId = new Map<string, number>()

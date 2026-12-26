@@ -65,6 +65,47 @@ function secretOf(apiKey: string): string {
 
 interface UpstreamError { type: string; message: string; body?: string; quotaExhausted: boolean }
 
+export const PRIVATE_INPUT_FAILURE = 'The model request failed. Details were withheld to protect private input.'
+
+// The gateway can quote any part of an image, even in its error type. Only
+// fixed messages can cross this boundary, including those that trigger recovery.
+export function getImageRequestError(status: number, errorText: string, exceptionName?: string): UpstreamError {
+  const raw = parseGatewayError(errorText)
+  const fields = [raw.type, raw.code, raw.envelopeType, raw.envelopeCode, exceptionName]
+  const quotaExhausted = isQuotaExhausted(status, ...fields, raw.reason)
+  if (quotaExhausted) {
+    return { type: 'insufficient_quota', message: 'The account quota is exhausted or payment is required.', quotaExhausted }
+  }
+
+  const type = status === 422 ? 'invalid_request_error' : STATUS_ERROR_MAP[status] ?? 'api_error'
+  const payloadLimit = fields.some(value => value === 'payload_too_large' || value === 'request_too_large' || value === 'request_entity_too_large')
+  const text = raw.reason?.slice(0, 2048) ?? ''
+  if (!payloadLimit && (status === 400 || status === 413 || status === 422)) {
+    if (fields.some(value => value === 'context_length_exceeded' || value === 'context_window_exceeded' || value === 'prompt_too_long')
+      || /(?:prompt|input) is too long|input tokens exceed the maximum|maximum context length|context window (?:limit )?exceeded|exceeds the (?:model's )?context window|exceeds the available context size|context_(?:length|window)_exceeded|prompt_too_long|输入长度超过模型最大限制|超出最大上下文长度/i.test(text)) {
+      return { type: 'context_length_exceeded', message: 'Model context window exceeded. The prompt is too long.', quotaExhausted }
+    }
+    const outputImage = /\b(?:(?:output|generated|requested) image|image (?:generation|output)|for (?:the )?(?:generated )?output)\b/i.test(text)
+    if (status !== 413 && !outputImage) {
+      if (fields.some(value => value === 'invalid_image' || value === 'invalid_image_format' || value === 'invalid_base64_image' || value === 'unsupported_image_format' || value === 'invalid_image_dimensions')
+        || /\b(?:invalid image|image cannot be empty|invalid base64 image|unsupported image (?:format|type)|invalid dimensions for (?:the )?image)\b/i.test(text)
+        || /\b(?:could not (?:process|decode)|unable to decode) (?:the )?image\b/i.test(text)
+        || /\bimage dimensions exceed(?:s|ed)? (?:the )?max(?:imum)? (?:allowed |supported )?(?:size|dimensions)\b/i.test(text)
+        || /\bimage (?:type|dimensions|format) (?:is |are )?(?:invalid|unsupported|not supported)\b/i.test(text)) {
+        return { type, message: 'Invalid image.', quotaExhausted }
+      }
+      if (fields.includes('unsupported_image') || fields.includes('image_input_not_supported')
+        || /\b(?:unsupported image|does(?: not|n't) support image(?:s| input)?|image input is not supported)\b/i.test(text)) {
+        return { type, message: 'This model does not support image input.', quotaExhausted }
+      }
+    }
+  }
+  const message = status === 413 ? 'The request payload is too large.'
+    : status === 429 ? 'The model provider rate limit was reached.'
+    : PRIVATE_INPUT_FAILURE
+  return { type, message, quotaExhausted }
+}
+
 export function getUpstreamError(status: number, errorText: string, apiKey = '', options?: { passthrough: boolean }): UpstreamError {
   const raw = parseGatewayError(errorText)
   const quotaExhausted = isQuotaExhausted(status, raw.type, raw.code, raw.envelopeType, raw.envelopeCode, raw.reason)

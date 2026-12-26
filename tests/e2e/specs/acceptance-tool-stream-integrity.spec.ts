@@ -7,6 +7,7 @@ import type { Page } from '@playwright/test'
 import type { AnthropicRequest, OpenAIChatRequest, OpenAIResponsesRequest, OpenAIResponsesResponse } from '../../../src/main/openai-compat-router'
 import type { HaloAPI } from '../../../src/preload'
 import type { ApiRetryEvent } from '../../../src/shared/types/api-retry'
+import type { Thought } from '../../../src/shared/types/transcript'
 import { readAcceptanceConversation } from '../fixtures/acceptance-app'
 import { SCRIPTED_MODEL } from '../fixtures/acceptance-scripted-model'
 import {
@@ -332,7 +333,7 @@ compatible('a confirmed tool survives an empty summary and the answer tolerates 
   })
 
 const noEntry = 'No entry was recorded.'
-for (const fault of ['text-id', 'cut-stop', 'unassigned-input']) {
+for (const fault of ['text-id', 'cut-stop', 'unassigned-input', 'malformed-fragment']) {
   const ambiguous = endpointTest(fault === 'text-id' ? 'responses' : 'chat_completions', sequence => {
     if (fault === 'text-id') {
       if (sequence > 1) return responseText(noEntry, true)
@@ -343,9 +344,15 @@ for (const fault of ['text-id', 'cut-stop', 'unassigned-input']) {
         { type: 'response.completed', response: { status: 'completed', output: [call] } },
       ].map(event => `data: ${JSON.stringify(event)}\n\n`).join('')
     }
-    if (fault === 'unassigned-input') {
+    if (fault === 'unassigned-input' || fault === 'malformed-fragment') {
       const chunk = chatChunk(sequence)
       if (sequence > 1) return chatEvents([chunk({ content: noEntry }, 'stop')])
+      if (fault === 'malformed-fragment') {
+        const [prefix, suffix] = JSON.stringify(input).split('-17')
+        const head = { id: callId, type: 'function', function: { name: 'Bash', arguments: prefix } }
+        return chatEvents([chunk({ tool_calls: [head] }), chunk({ tool_calls: ['-17'] }),
+          chunk({ tool_calls: [{ function: { arguments: suffix } }] }), chunk({}, 'tool_calls')])
+      }
       const headers = ['call_first', 'call_middle', 'call_last'].map(id => ({
         id, type: 'function', function: { name: 'Bash', arguments: '' },
       }))
@@ -416,6 +423,47 @@ fallback('a non-streaming fallback with conflicting calls for one output runs ne
 
 const batchQuestion = 'Which batch is ready?'
 const batchAnswer = 'Batch 17 is ready.'
+const notes = ['Checking the number. ', 'Checking the status.']
+const paragraphs = [batchAnswer, 'The receipt is complete.']
+const interleaved = endpointTest('responses', () => {
+  const reasoning = notes.map((text, index) => ({
+    id: `rs_${index}`, type: 'reasoning', status: 'completed', summary: [{ type: 'summary_text', text }],
+  }))
+  const messages = paragraphs.map((text, index) => ({
+    id: `msg_${index}`, type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text }],
+  }))
+  return [
+    ...reasoning.map((item, output_index) => ({ type: 'response.reasoning_summary_text.delta', output_index, item_id: item.id, summary_index: 0, delta: notes[output_index] })),
+    ...reasoning.map((item, output_index) => ({ type: 'response.output_item.done', output_index, item })),
+    ...messages.flatMap((item, index) => {
+      const position = { output_index: reasoning.length + index, item_id: item.id, content_index: 0 }
+      const text = paragraphs[index]
+      return [
+        { type: 'response.output_text.delta', ...position, delta: text.slice(0, -4) },
+        { type: 'response.output_text.done', ...position, text },
+        { type: 'response.output_item.done', output_index: position.output_index, item },
+      ]
+    }),
+    { type: 'response.completed', response: { ...completedResponse([]), output: [...reasoning, ...messages] } },
+  ].map(event => `data: ${JSON.stringify(event)}\n\n`).join('')
+})
+
+interleaved('the saved reply keeps the paragraph endings and does not repeat interleaved reasoning',
+  acceptance('models.tool-stream-integrity.interleaved'), async ({ upstream, window }, info) => {
+    const turn = await submit(window, batchQuestion)
+    const saved = await readAcceptanceConversation(window, turn.spaceId, turn.conversationId)
+    const messageId = saved.messages.at(-1)!.id
+    const history = await window.evaluate(input => (globalThis as unknown as { halo: HaloAPI }).halo.getMessageThoughts(
+      input.spaceId, input.conversationId, input.messageId), { spaceId: turn.spaceId, conversationId: turn.conversationId, messageId })
+    expect(history.success).toBe(true)
+    const thinking = (history.data as Thought[]).filter(step => step.type === 'thinking').map(step => step.content).join('')
+    const evidence = { requests: upstream.requests.length, retries: turn.retries.length, thinking, answer: saved.messages.at(-1)?.content }
+    await info.attach('interleaved-reply', { body: JSON.stringify(evidence), contentType: 'application/json' })
+    expect(evidence).toEqual({ requests: 1, retries: 0, thinking: notes.join(''), answer: paragraphs.join('\n\n') })
+    await expect(window.locator('.message-assistant [data-message-content]').last().locator('p')).toHaveText(paragraphs)
+    expect(saved.messages.some(message => message.error)).toBe(false)
+  })
+
 const textLimit = endpointTest('responses', (sequence, request) => {
   if (sequence === 1) return unreadableStart()
   if (sequence > 2 || request.stream) return responseText('Extra continuation.', request.stream)

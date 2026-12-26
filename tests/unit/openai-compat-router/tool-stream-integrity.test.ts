@@ -249,6 +249,23 @@ describe('Chat Completions tool delivery', () => {
     expectRejected(await convert('chat', [chat(start(0, second, '{"path":"a')), bad, chat(part(0, 'b"}')), finish]))
   })
 
+  it('does not drop a malformed unnumbered fragment or turn it into an empty input', async () => {
+    for (const fragment of ['00', 42, true, [], null]) {
+      expectRejected(await convert('chat', [chat(start(0, first, '')), chat(fragment), finish]))
+      expectRejected(await convert('chat', [chat(start(0, first, '{"limit":9')), chat(fragment), chat(part(0, '}')), finish]))
+    }
+  })
+
+  it('distinguishes absent or empty function type markers from invalid call types', async () => {
+    const call = start(0, first, JSON.stringify(first.input))
+    for (const type of [undefined, null, '', 'function']) {
+      expectCalls(await convert('chat', [chat({ ...call, type }), finish]), [first])
+    }
+    for (const type of [0, false, 'custom']) {
+      expectRejected(await convert('chat', [chat({ ...call, type }), finish]))
+    }
+  })
+
   it('keeps a standalone object argument when the gateway sends no strings', async () => {
     expectCalls(await convert('chat', [chat({ ...start(0, first, ''), function: { name: first.name, arguments: first.input } }), finish]), [first])
   })
@@ -471,6 +488,56 @@ describe('Responses tool delivery', () => {
     ])
     expectCalls(events, [])
     expect(events.flatMap(({ data }) => data.type === 'content_block_delta' && data.delta.type === 'text_delta' ? [data.delta.text] : [])).toEqual(['Sta', 'rt.', 'Finish.', 'Keep.'])
+  })
+
+  it.each([false, true])('completes interleaved text on the correct side of a tool (part events: %s)', async partEvents => {
+    const delta = (output_index: number, content_index: number, delta: string) => ({ type: 'response.output_text.delta', output_index, content_index, delta })
+    const end = (output_index: number, content_index: number, text: string) => ({ type: 'response.output_text.done', output_index, content_index, text })
+    const events = await convert('responses', [
+      done(1, first, json), delta(2, 0, 'Pa'), end(2, 0, 'Paris'),
+      delta(0, 0, 'A'), delta(0, 1, 'B'), end(0, 0, 'A1'),
+      ...(partEvents ? [{ type: 'response.content_part.done', output_index: 0, content_index: 0, part: { type: 'output_text', text: 'A1' } }] : []),
+      end(0, 1, 'B2'), completed,
+    ])
+    expectCalls(events, [first])
+    const order = events.map(({ data }) => {
+      if (data.type === 'content_block_start' && data.content_block.type === 'tool_use') return '[tool]'
+      if (data.type === 'content_block_delta' && data.delta.type === 'text_delta') return data.delta.text
+      return ''
+    })
+    expect(order.join('')).toBe('AB12[tool]Paris')
+  })
+
+  it('matches interleaved reasoning snapshots to their own output, including a missing suffix', async () => {
+    const part = (output_index: number, delta: string) => ({ type: 'response.reasoning_summary_text.delta', output_index, delta })
+    const end = (output_index: number, text: string) => ({
+      type: 'response.output_item.done', output_index, item: { type: 'reasoning', summary: [{ type: 'summary_text', text }] },
+    })
+    const events = await convert('responses', [part(0, 'Left.'), part(1, 'Right'), end(0, 'Left.'), end(1, 'Right.'), completed])
+    expectCalls(events, [])
+    const thinking = events.flatMap(({ data }) => data.type === 'content_block_delta' && data.delta.type === 'thinking_delta' ? [data.delta.thinking] : [])
+    expect(thinking.join('')).toBe('Left.Right.')
+  })
+
+  it('does not echo already streamed summary parts when the final item lists them in order', async () => {
+    const part = (summary_index: number, delta: string) => ({ type: 'response.reasoning_summary_text.delta', output_index: 0, summary_index, delta })
+    const summary = ['First.', 'Second.'].map(text => ({ type: 'summary_text', text }))
+    const end = { type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', id: 'r', summary } }
+    const events = await convert('responses', [part(1, 'Second.'), part(0, 'First'), end, end, completed])
+    expectCalls(events, [])
+    const thinking = events.flatMap(({ data }) => data.type === 'content_block_delta' && data.delta.type === 'thinking_delta' ? [data.delta.thinking] : [])
+    expect(thinking.join('')).toBe('Second.First.')
+  })
+
+  it('keeps only new text when a gateway packs numbered summary parts into one growing snapshot', async () => {
+    const part = (summary_index: number, delta: string) => ({ type: 'response.reasoning_summary_text.delta', output_index: 0, summary_index, delta })
+    const end = (text: string) => ({
+      type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', summary: [{ type: 'summary_text', text }] },
+    })
+    const events = await convert('responses', [part(0, 'One.'), part(1, 'Two.'), end('One.Two.'), end('One.Two.Three.'), completed])
+    expectCalls(events, [])
+    const thinking = events.flatMap(({ data }) => data.type === 'content_block_delta' && data.delta.type === 'thinking_delta' ? [data.delta.thinking] : [])
+    expect(thinking.join('')).toBe('One.Two.Three.')
   })
 
   it('does not repeat a reasoning summary when its completed item echoes the streamed text', async () => {
