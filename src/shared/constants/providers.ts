@@ -459,11 +459,10 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
       { id: 'openai/gpt-6-luna', name: 'GPT-6 Luna' },
       { id: 'z-ai/glm-5', name: 'GLM-5' }
     ],
-    description: 'MartLLM OpenAI-compatible API: one key for text, image, video and audio models',
+    description: 'MartLLM OpenAI-compatible model API',
     website: 'https://martllm.com/',
     region: 'global',
-    icon: 'route',
-    notes: 'Open market pricing: each request is served by the cheapest working offer. Model list fetched dynamically'
+    icon: 'route'
   },
   {
     id: 'standardcompute',
