@@ -11,7 +11,7 @@ import { streamOpenAIChatToAnthropic } from '../../../src/main/openai-compat-rou
 import { streamOpenAIResponsesToAnthropic } from '../../../src/main/openai-compat-router/stream/openai-responses-stream'
 import { streamAnthropicPassthrough } from '../../../src/main/openai-compat-router/stream/anthropic-stream'
 import { collectAnthropicMessage } from '../../../src/main/openai-compat-router/stream/message-collector'
-import { blockLifecycleViolations, toolCallsAtStop } from './messages-stream-contract'
+import { blockLifecycleViolations, parseSSEEvents, toolCallsAtStop } from './messages-stream-contract'
 import { createCodexStreamBridgeForTest } from '../../../src/main/openai-compat-router/server/codex-responses-handler'
 
 type Finish = 'normal' | 'limit' | 'missing' | 'error'
@@ -83,7 +83,7 @@ async function convertEvents(wire: typeof wires[number], input: unknown[], fail:
   const response = { write: (chunk: unknown) => { chunks.push(String(chunk)); return true }, end: () => {} }
   await wire.convert(upstream(input, fail), response as unknown as ExpressResponse, 'test')
   const body = chunks.join('')
-  const events = parseEvents(body)
+  const events = parseSSEEvents(chunks)
   const client = new Anthropic({
     apiKey: 'test', maxRetries: 0,
     fetch: async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } })
@@ -92,13 +92,6 @@ async function convertEvents(wire: typeof wires[number], input: unknown[], fail:
   const stream = client.messages.stream({ model: 'test', max_tokens: 100, messages: [{ role: 'user', content: 'test' }] })
   stream.on('contentBlock', block => { if (block.type === 'tool_use') acceptedTools.push(block.name) })
   return { events, acceptedTools, final: stream.finalMessage() }
-}
-
-function parseEvents(body: string) {
-  return body.trim().split('\n\n').map(event => {
-    const lines = event.split('\n')
-    return { event: lines[0].slice(7), data: JSON.parse(lines[1].slice(6)) }
-  })
 }
 
 function convert(wire: typeof wires[number], calls: Call[], finish: Finish, fail: boolean | Error = false) {
@@ -216,14 +209,14 @@ describe.each(wires)('$name truncated tool calls', wire => {
         ...textEvents(wire, 'After.')
       ])
       await textReady
-      expect(toolCallsAtStop(parseEvents(chunks.join('')))).toEqual([{ name: 'Read', input: { file_path: 'a.ts' } }])
+      expect(toolCallsAtStop(parseSSEEvents(chunks))).toEqual([{ name: 'Read', input: { file_path: 'a.ts' } }])
       expect(chunks.join('')).not.toContain('event: message_stop')
       send(wire.events([], 'normal').filter(event => (event as { type?: string }).type !== 'message_start'))
     } finally {
       controller.close()
       await processing
     }
-    expect(blockLifecycleViolations(parseEvents(chunks.join('')))).toEqual([])
+    expect(blockLifecycleViolations(parseSSEEvents(chunks))).toEqual([])
   })
 
   it.each(['{"command":"rm -rf ~', '{"command":"echo ok"', '{"seconds":90', ''])('rejects an output-limit cutoff: %s', async args => {
@@ -344,7 +337,7 @@ describe.each(wires)('$name truncated tool calls', wire => {
   it('reports the rejection without logging tool input', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const result = await convert(wire, [{ name: 'Bash', args: '{"command":"echo private-input' }], 'limit')
-    await expect(result.final).rejects.toThrow()
+    await expect(result.final).rejects.toThrow(/incomplete tool arguments/)
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn.mock.calls.flat().join(' ')).toContain('reason=truncated_tool')
     expect(warn.mock.calls.flat().join(' ')).not.toContain('private-input')
@@ -446,17 +439,27 @@ describe('truncated response forwarding', () => {
     }
     const processing = streamOpenAIChatToAnthropic(source, response as unknown as ExpressResponse, 'test')
     const send = (events: unknown[]) => controller.enqueue(new TextEncoder().encode(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')))
-    send([
-      ...textEvents(wires[0], 'Before.'),
-      ...wires[0].events([{ name: 'Read', args: '{"file_path":"a.ts"}' }], 'missing')
-    ])
-    await textReady
-    expect(chunks.join('')).toContain('"type":"tool_use"')
-    expect(chunks.join('')).not.toContain('"type":"content_block_stop","index":1')
-    send(wires[0].events([], 'normal'))
-    controller.close()
-    await processing
-    expect(chunks.join('')).toContain('"type":"tool_use"')
+    try {
+      send([
+        ...textEvents(wires[0], 'Before.'),
+        ...wires[0].events([{ name: 'Read', args: '{"file_path":"a.ts"}' }], 'missing')
+      ])
+      await textReady
+      const prefix = parseSSEEvents(chunks)
+      expect(prefix.find(e => e.data.content_block?.type === 'tool_use')?.data).toMatchObject({
+        index: 1, content_block: { name: 'Read', id: 'call_0' }
+      })
+      expect(prefix.filter(e => e.data.index === 1 && e.event === 'content_block_delta')
+        .map(e => e.data.delta.partial_json).join('')).toBe('{"file_path":"a.ts"}')
+      expect(prefix.some(e => e.data.index === 1 && e.event === 'content_block_stop')).toBe(false)
+      send(wires[0].events([], 'normal'))
+    } finally {
+      controller.close()
+      await processing
+    }
+    const events = parseSSEEvents(chunks)
+    expect(blockLifecycleViolations(events)).toEqual([])
+    expect(toolCallsAtStop(events)).toEqual([{ name: 'Read', input: { file_path: 'a.ts' } }])
   })
 
   it('retains actual usage on a rejected tool batch without declaring a successful stop', async () => {

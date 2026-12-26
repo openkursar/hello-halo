@@ -26,7 +26,7 @@ vi.mock('react', async original => ({
   useEffect: (effect: () => void, deps?: unknown[]) => env.runner.effect(effect, deps),
 }))
 vi.mock('../../../src/renderer/i18n', () => ({
-  useTranslation: () => ({ t: (text: string) => text }),
+  useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')) }),
   getCurrentLanguage: () => 'en',
 }))
 vi.mock('../../../src/renderer/api', () => ({
@@ -101,16 +101,22 @@ function open(editing?: AISource) {
   const view = () => runner.render(() => ProviderSelector(props))
   const button = (label: string) => elements(view()).find(node => node.type === 'button' && textOf(node).trim() === label)?.props
   const urlInput = () => elements(view()).find(node => node.type === 'input' && node.props.onPaste && node.props.onBlur)!.props
+  const keyField = () => elements(view()).find(node => node.type === ApiKeyField)!.props
   const form = {
     onSave,
-    /** Pastes into the key field and leaves it, the way a person enters a key. */
-    async enterKey(value: string) {
-      const key = elements(view()).find(node => node.type === ApiKeyField)!.props
-      key.onChange(value)
+    keyField,
+    button,
+    /** Paste fires before the browser applies the text; blur is a separate commit. */
+    async pasteKey(value: string) {
+      const field = keyField()
+      field.onPaste()
+      field.onChange(value)
       view()
-      key.onPaste()
       await settle()
-      elements(view()).find(node => node.type === ApiKeyField)!.props.onCommit()
+    },
+    async enterKey(value: string) {
+      await form.pasteKey(value)
+      keyField().onCommit()
       await settle()
       view()
     },
@@ -126,7 +132,10 @@ function open(editing?: AISource) {
       view()
     },
     async press(label: string) {
-      button(label)!.onClick()
+      const action = button(label)
+      expect(action, label).toBeDefined()
+      expect(action.disabled, label).toBe(false)
+      await action.onClick()
       await settle()
       view()
     },
@@ -158,6 +167,32 @@ describe('a new OpenAI-compatible account', () => {
     await manual.enterKey(KEY)
     await manual.press('Fetch Models')
     expect(env.fetchModels).toHaveBeenLastCalledWith(KEY, DEFAULT_URL, undefined)
+  })
+
+  it('reads a paste before blur, reports a refusal at the key and permits saving after a successful retry', async () => {
+    const form = open()
+    await form.enterUrl(GATEWAY)
+    env.fetchModels.mockResolvedValueOnce({ success: false, code: 'MODEL_FETCH_UNAUTHORIZED', error: 'not served here' })
+    await form.pasteKey(PADDED_KEY)
+    expect(env.fetchModels.mock.calls).toEqual([[KEY, GATEWAY, undefined]])
+    expect(form.keyField()).toMatchObject({
+      value: PADDED_KEY,
+      failureMessage: 'The gateway refused this key: not served here',
+    })
+    expect(form.button('Save').disabled).toBe(true)
+    form.keyField().onCommit()
+    await settle()
+    expect(env.fetchModels).toHaveBeenCalledOnce()
+    expect(form.onSave).not.toHaveBeenCalled()
+
+    form.keyField().onRetry()
+    await settle()
+    expect(env.fetchModels).toHaveBeenCalledTimes(2)
+    expect(env.fetchModels).toHaveBeenLastCalledWith(KEY, GATEWAY, undefined)
+    expect(form.keyField().failureMessage).toBeNull()
+    await form.press('Save')
+    expect(form.onSave).toHaveBeenCalledOnce()
+    expect(form.onSave.mock.calls[0][0]).toMatchObject({ apiKey: KEY, apiUrl: GATEWAY, model: 'listed-model' })
   })
 
   it('reads a vendor\'s own endpoint as soon as the key is entered', async () => {

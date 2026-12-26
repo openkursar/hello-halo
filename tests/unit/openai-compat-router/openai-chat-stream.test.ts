@@ -21,7 +21,7 @@ vi.mock('electron', () => ({
 }))
 
 import { streamOpenAIChatToAnthropic } from '../../../src/main/openai-compat-router/stream/openai-chat-stream'
-import { blockLifecycleViolations, blockStarts, toolCallsAtStop } from './messages-stream-contract'
+import { blockLifecycleViolations, blockStarts, parseSSEEvents, toolCallsAtStop } from './messages-stream-contract'
 
 /** Build a mock Express response that captures written chunks */
 function createMockRes() {
@@ -37,8 +37,8 @@ function createMockRes() {
 }
 
 /** Build a Chat Completions SSE body from chunk objects */
-function chatSSE(chunkObjects: unknown[]): ReadableStream {
-  const body = chunkObjects.map(c => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n'
+function chatSSE(chunkObjects: unknown[], done = true): ReadableStream {
+  const body = chunkObjects.map(c => `data: ${JSON.stringify(c)}\n\n`).join('') + (done ? 'data: [DONE]\n\n' : '')
   const encoded = new TextEncoder().encode(body)
   return new ReadableStream({
     start(controller) {
@@ -46,25 +46,6 @@ function chatSSE(chunkObjects: unknown[]): ReadableStream {
       controller.close()
     }
   })
-}
-
-/** Parse captured SSE chunks into typed events */
-function parseSSEEvents(chunks: string[]): Array<{ event: string; data: any }> {
-  const body = chunks.join('')
-  const events: Array<{ event: string; data: any }> = []
-  for (const part of body.split('\n\n')) {
-    const lines = part.split('\n')
-    const eventLine = lines.find(l => l.startsWith('event:'))
-    const dataLine = lines.find(l => l.startsWith('data:'))
-    if (!eventLine || !dataLine) continue
-    try {
-      events.push({
-        event: eventLine.slice(7).trim(),
-        data: JSON.parse(dataLine.slice(5).trim())
-      })
-    } catch { /* skip malformed */ }
-  }
-  return events
 }
 
 function textDeltasOf(events: Array<{ event: string; data: any }>) {
@@ -103,21 +84,21 @@ describe('OpenAIChatStreamHandler replies without text', () => {
 
     const events = parseSSEEvents(chunks)
 
-    // Thinking is forwarded
     const thinkingDeltas = events.filter(e =>
       e.event === 'content_block_delta' && e.data.delta?.type === 'thinking_delta'
     )
-    expect(thinkingDeltas.length).toBeGreaterThanOrEqual(1)
+    expect(thinkingDeltas.map(e => e.data.delta.thinking).join('')).toBe('thinking hard about it')
+    expect(blockLifecycleViolations(events)).toEqual([])
 
     expect(textDeltasOf(events)).toHaveLength(0)
     expect(events.find(e => e.event === 'message_delta')?.data.delta.stop_reason).toBe('end_turn')
   })
 
-  it('ends a clean EOF without finish_reason as a reply that said nothing', async () => {
+  it.each([false, true])('ends an empty reply without finish_reason (DONE: %s)', async done => {
     const { res, chunks } = createMockRes()
     const stream = chatSSE([
       { id: 'c1', model: 'glm-5.1', choices: [{ index: 0, delta: { role: 'assistant' }, finish_reason: null }] }
-    ])
+    ], done)
 
     await streamOpenAIChatToAnthropic(stream, res, 'glm-5.1')
 
@@ -366,7 +347,10 @@ describe('OpenAIChatStreamHandler tool call cut off before its arguments end', (
       end
     ])
 
-    expect(toolCallsAtStop(events)[0]).toEqual({ name: 'Read', input: { file_path: 'big.log', offset: 9000 } })
+    expect(toolCallsAtStop(events)).toEqual([
+      { name: 'Read', input: { file_path: 'big.log', offset: 9000 } },
+      { name: 'Read', input: { file_path: 'b.ts' } }
+    ])
     expect(blockLifecycleViolations(events)).toEqual([])
   })
 

@@ -6,7 +6,7 @@ import {
   streamOpenAIResponsesToAnthropic
 } from '../../../src/main/openai-compat-router/stream'
 import type { AnthropicStreamEvent } from '../../../src/main/openai-compat-router/types'
-import { blockLifecycleViolations, toolCallsAtStop } from './messages-stream-contract'
+import { blockLifecycleViolations, parseSSEEvents, toolCallsAtStop } from './messages-stream-contract'
 
 const handlers = {
   chat: streamOpenAIChatToAnthropic,
@@ -26,12 +26,10 @@ afterEach(() => { vi.restoreAllMocks() })
 async function convert(protocol: Protocol, input: unknown[]) {
   const body = input.map(event => typeof event === 'string' ? event : `data: ${JSON.stringify(event)}\n\n`).join('')
   const chunks: string[] = []
-  const sink = { write(chunk: unknown) { chunks.push(String(chunk)); return true }, end() {} }
+  const sink = { write(chunk: unknown) { chunks.push(String(chunk)); return true }, end: vi.fn() }
   await handlers[protocol](new Response(body).body, sink as unknown as ExpressResponse, 'test')
-  return chunks.join('').trim().split('\n\n').map(frame => {
-    const [event, data] = frame.split('\n')
-    return { event: event.slice(7), data: JSON.parse(data.slice(6)) as AnthropicStreamEvent }
-  })
+  expect(sink.end).toHaveBeenCalledOnce()
+  return parseSSEEvents(chunks) as Array<{ event: string; data: AnthropicStreamEvent }>
 }
 
 type Events = Awaited<ReturnType<typeof convert>>
@@ -129,7 +127,9 @@ it.each(protocols)('%s delivers each original call exactly once across JSON frag
 
 it.each(protocols)('%s never executes the same call ID twice under different indices', async protocol => {
   const events = await convert(protocol, fragmented(protocol, [first, first], 5))
-  expect(toolCallsAtStop(events).length).toBeLessThanOrEqual(1)
+  const calls = toolCallsAtStop(events)
+  expect(calls.length).toBeLessThanOrEqual(1)
+  if (calls.length) expect(calls).toEqual([{ name: first.name, input: first.input }])
   if (terminalEvents(events).includes('message_stop')) expectCalls(events, [first])
   else expect(terminalEvents(events)).toEqual(['error'])
 })
@@ -413,7 +413,10 @@ describe('Responses tool delivery', () => {
       { type: 'response.completed', response: { status: 'completed', output } },
     ])
     expectCalls(events, [])
-    expect(events.filter(e => e.event === 'content_block_delta')).toHaveLength(2)
+    expect(events.filter(e => e.event === 'content_block_delta').map(e => e.data)).toMatchObject([
+      { delta: { type: 'text_delta', text: 'Before' } },
+      { delta: { type: 'text_delta', text: 'After' } },
+    ])
   })
 
   it('accepts an empty success summary only for independently confirmed, complete tools', async () => {

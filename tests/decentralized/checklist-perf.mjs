@@ -9,7 +9,7 @@
  * Run: node tests/decentralized/checklist-perf.mjs [--long-run-minutes N] [--soak-minutes N]
  */
 
-import { execSync } from 'child_process'
+import { execFileSync } from 'node:child_process'
 import { clusterStart, clusterStop, apiOk, api, pollUntil, sleep, Reporter, latestRunEpochId } from './_lib.mjs'
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a)
@@ -19,7 +19,9 @@ const CLUSTER_DIR = '.cluster-perf'
 const argv = process.argv.slice(2)
 const argNum = (flag, def) => {
   const i = argv.indexOf(flag)
-  return i >= 0 && argv[i + 1] ? Number(argv[i + 1]) : def
+  const value = i === -1 ? def : Number(argv[i + 1])
+  if (!Number.isFinite(value) || value <= 0) throw new Error(`${flag} must be a positive duration`)
+  return value
 }
 const LONG_RUN_MINUTES = argNum('--long-run-minutes', 3) // checklist literal: 30
 const SOAK_MINUTES = argNum('--soak-minutes', 3) // checklist literal: 120
@@ -40,7 +42,7 @@ async function createAiTeam({ name, goal, proposal }) {
 
 function rssMb(pid) {
   try {
-    const out = require('child_process').execSync(`ps -o rss= -p ${pid}`).toString().trim()
+    const out = execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).trim()
     return Math.round(Number(out) / 1024)
   } catch {
     return null
@@ -58,24 +60,35 @@ try {
     })
     const rssBefore = rssMb(node.pid)
     await apiOk(node, 'POST', `/api/teams/${team.id}/run`, {})
-    const deadlineMs = LONG_RUN_MINUTES * 60_000 + 120_000 // generous grace beyond target duration
-    const t0 = Date.now()
-    let crashed = false
-    let sawRunning = false
-    while (Date.now() - t0 < deadlineMs) {
-      const r = await api(node, 'GET', `/api/teams/${team.id}/detail`)
-      if (r.status === 0) { crashed = true; break }
-      if (r.json?.data?.team?.status === 'running') sawRunning = true
-      if (sawRunning && r.json?.data?.team?.status === 'idle') break
+    const targetMs = LONG_RUN_MINUTES * 60_000
+    const deadline = Date.now() + targetMs + 120_000
+    let startedAt
+    let observedMs = 0
+    let peakRss = 0
+    let idle = false
+    while (Date.now() < deadline) {
+      const detail = await apiOk(node, 'GET', `/api/teams/${team.id}/detail`)
+      if (detail?.team?.id !== team.id) throw new Error('Lost the team during the long run')
+      if (detail.team.status === 'running') {
+        startedAt ??= Date.now()
+        observedMs = Date.now() - startedAt
+        const rss = rssMb(node.pid)
+        if (Number.isFinite(rss)) peakRss = Math.max(peakRss, rss)
+      } else if (startedAt !== undefined || detail.team.status !== 'idle') {
+        idle = detail.team.status === 'idle'
+        break
+      }
       await sleep(5000)
     }
-    const finalDetail = await api(node, 'GET', `/api/teams/${team.id}/detail`)
-    const alive = finalDetail.status === 200
     await sleep(3000)
+    const finalDetail = await apiOk(node, 'GET', `/api/teams/${team.id}/detail`)
+    const finished = idle && finalDetail?.team?.id === team.id && finalDetail.team.status === 'idle'
     const rssAfter = rssMb(node.pid)
-    mark(!crashed && alive ? 'PASS' : 'FAIL',
-      `durationTarget=${LONG_RUN_MINUTES}m sawRunning=${sawRunning} crashed=${crashed} alive=${alive} ` +
-      `rssBefore=${rssBefore}MB rssAfter=${rssAfter}MB (checklist literal is 30m — pass --long-run-minutes 30 to run it fully)`)
+    const measured = [rssBefore, peakRss, rssAfter].every(value => Number.isFinite(value) && value > 0)
+    const recovered = measured && (rssAfter <= rssBefore || rssAfter < peakRss)
+    mark(!finished ? 'FAIL' : observedMs >= targetMs && recovered ? 'PASS' : 'PARTIAL',
+      `targetMs=${targetMs} observedRunningMs=${observedMs} finished=${finished} ` +
+      `rssBefore=${rssBefore}MB peakRss=${peakRss}MB rssAfter=${rssAfter}MB recovered=${recovered}`)
   })
 
   // ── 5.2 Three teams in parallel ─────────────────────────────────────────────────────────
@@ -91,9 +104,8 @@ try {
       const d = await apiOk(node, 'GET', `/api/teams/${team.id}/detail`)
       return d.team.status === 'idle' ? d : null
     }, { timeoutMs: 240_000, intervalMs: 3000 })))
-    const allDone = results.every(Boolean)
-    const noDeadlock = allDone // if any hung past timeout, pollUntil returns null
-    mark(allDone && noDeadlock ? 'PASS' : 'FAIL', `completed=${results.filter(Boolean).length}/3`)
+    const completed = results.filter((result, index) => result?.findings.some(finding => finding.body.includes(`PARALLEL52-${index}-OK`)))
+    mark(completed.length === teams.length ? 'PASS' : 'FAIL', `completedWithFinding=${completed.length}/${teams.length}`)
   })
 
   // ── 5.3 Very long transcript ───────────────────────────────────────────────────────────
@@ -118,12 +130,15 @@ try {
     const N = 40
     const epochId = await latestRunEpochId(node, team.id)
     for (let i = 0; i < N; i++) {
-      await api(node, 'POST', `/api/teams/${team.id}/members/${member.appId}/send`, { message: `entry-${i}`, epochId })
+      const sent = await apiOk(node, 'POST', `/api/teams/${team.id}/members/${member.appId}/send`, { message: `entry-${i}`, epochId })
+      if (sent?.ok !== true) throw new Error(`Message ${i} was not accepted`)
     }
     const t0 = Date.now()
     const history = await apiOk(node, 'GET', `/api/teams/${team.id}/chat-messages?appId=${member.appId}&epochId=${epochId}`)
     const elapsedMs = Date.now() - t0
-    mark(elapsedMs < 5000 && Array.isArray(history) ? 'PASS' : 'FAIL',
+    const inputs = new Set(history.filter(row => row.role === 'user').map(row => row.content))
+    const retained = Array.from({ length: N }, (_, i) => `entry-${i}`).every(message => inputs.has(message))
+    mark(elapsedMs < 5000 && retained ? 'PASS' : 'FAIL',
       `messagesSent=${N} historyLen=${history?.length} readLatencyMs=${elapsedMs} (checklist literal is "hundreds" — this drives 40 real sends, a representative but smaller N given session time budget)`)
   })
 
@@ -132,10 +147,9 @@ try {
     const t0 = Date.now()
     const deadline = SOAK_MINUTES * 60_000
     let errorSpikes = 0
-    let lastErrCount = 0
     while (Date.now() - t0 < deadline) {
       const r = await api(node, 'GET', '/api/teams')
-      if (r.status !== 200) errorSpikes++
+      if (r.status !== 200 || r.json?.success !== true || !Array.isArray(r.json.data)) errorSpikes++
       await sleep(10_000)
     }
     const rss = rssMb(node.pid)
@@ -156,24 +170,18 @@ try {
     }, { timeoutMs: 150_000, intervalMs: 2000 })
     const d = await apiOk(node, 'GET', `/api/teams/${team.id}/detail`)
     const leadHistory = await apiOk(node, 'GET', `/api/teams/${team.id}/chat-messages?appId=${d.team.leadAppId}&epochId=${await latestRunEpochId(node, team.id)}`)
-    // Transcript messages are raw SDK session frames: per-turn totals live on
-    // the `result` frame (`usage.input_tokens/output_tokens`, `total_cost_usd`),
-    // not a renderer-side `tokenUsage` field.
-    const resultFrames = (leadHistory ?? []).filter((m) => m.type === 'result' && m.usage)
-    if (resultFrames.length === 0) {
-      mark('FAIL', 'no result frame with usage in the team-channel transcript — token cost is not recorded for team runs')
-      return
-    }
-    const total = resultFrames.reduce((sum, m) => sum + (m.usage.input_tokens ?? 0) + (m.usage.output_tokens ?? 0), 0)
-    const plausible = total > 0 && total < 5_000_000
+    const usage = leadHistory.filter(message => message.role === 'assistant' && message.tokenUsage).map(message => message.tokenUsage)
+    const total = usage.reduce((sum, record) => sum + record.inputTokens + record.outputTokens, 0)
+    const cost = usage.reduce((sum, record) => sum + record.totalCostUsd, 0)
+    const plausible = Number.isSafeInteger(total) && total > 0 && total < 5_000_000 && Number.isFinite(cost) && cost >= 0
     mark(plausible ? 'PASS' : 'FAIL',
-      `resultFrames=${resultFrames.length} totalTokens=${total} costUsd=${resultFrames.reduce((s, m) => s + (m.total_cost_usd ?? 0), 0).toFixed(4)} ` +
+      `repliesWithUsage=${usage.length} totalTokens=${total} costUsd=${cost} ` +
       `(backend data availability; the UI display itself is a §2-class manual check)`)
   })
 
   const tally = report.tally()
-  log(`\n=== §5 perf: ${tally.PASS}/${tally.total} PASS, ${tally.FAIL} FAIL ===`)
-  if (tally.FAIL > 0) process.exitCode = 1
+  log(`\n=== §5 perf: ${tally.PASS}/${tally.total} PASS, ${tally.FAIL} FAIL, ${tally.PARTIAL} PARTIAL ===`)
+  if (tally.FAIL > 0 || tally.PARTIAL > 0 || !tally.PASS) process.exitCode = 1
 } finally {
   clusterStop(CLUSTER_DIR)
 }

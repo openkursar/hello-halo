@@ -109,11 +109,16 @@ describe('bounded project file reader', () => {
     expect(await readProjectMcp(project)).toEqual({ success: false, issue })
   })
 
-  it('bounds raw bytes and rejects a symlink instead of following it', async () => {
-    await writeFile(join(project, '.mcp.json'), Buffer.alloc(64 * 1024 + 1))
+  it('bounds the raw bytes of an otherwise valid project file', async () => {
+    const file = join(project, '.mcp.json')
+    const config = JSON.stringify({ mcpServers: { records: http } }).padEnd(64 * 1024)
+    await writeFile(file, config)
+    expect(await readProjectMcp(project)).toEqual({ success: true, data: { servers: { records: http } } })
+    await writeFile(file, config + ' ')
     expect(await readProjectMcp(project)).toEqual({ success: false, issue: 'too-large' })
-    await rm(join(project, '.mcp.json'))
-    if (process.platform === 'win32') return
+  })
+
+  it.skipIf(process.platform === 'win32')('rejects a symlink instead of following it', async () => {
     await write({ records: http }, otherProject)
     await symlink(join(otherProject, '.mcp.json'), join(project, '.mcp.json'))
     expect(await readProjectMcp(project)).toEqual({ success: false, issue: 'unreadable' })

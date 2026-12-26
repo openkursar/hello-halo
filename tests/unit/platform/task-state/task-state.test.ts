@@ -304,7 +304,33 @@ describe('TaskStateService', () => {
     expect(events.remote).toHaveBeenCalledWith('task:state_changed', {})
   })
 
-  it('dispose() stops the sweep timer without throwing', () => {
-    expect(() => service.dispose()).not.toThrow()
+  it('sweeps expired reads and stops sweeping or notifying clients after disposal', () => {
+    service.dispose()
+    vi.useFakeTimers()
+    try {
+      service = createTaskStateService(store, () => false)
+      service.markRead('expired', 'space-1', 'Done', 'completed-unseen')
+      service.markRead('kept', 'space-1', 'Pinned', 'error')
+      service.setKept('kept', true)
+      events.renderer.mockClear()
+      events.remote.mockClear()
+
+      vi.advanceTimersByTime(60 * 60_000)
+      expect(store.list().map(row => row.conversationId)).toEqual(['kept'])
+      expect(events.renderer).toHaveBeenCalledOnce()
+      expect(events.remote).toHaveBeenCalledOnce()
+
+      service.markRead('later', 'space-1', 'Later', 'completed-unseen')
+      service.dispose()
+      events.renderer.mockClear()
+      events.remote.mockClear()
+      vi.advanceTimersByTime(60 * 60_000)
+      expect(store.list().map(row => row.conversationId).sort()).toEqual(['kept', 'later'])
+      expect(events.renderer).not.toHaveBeenCalled()
+      expect(events.remote).not.toHaveBeenCalled()
+    } finally {
+      service.dispose()
+      vi.useRealTimers()
+    }
   })
 })

@@ -2,7 +2,7 @@
  * Unit tests for Query control methods:
  *   - supportedModels()
  *   - mcpServerStatus()
- *   - getContextUsage()
+ *   - live controls and initialization
  *
  * Tests run against a minimal mock provider and never make network calls.
  */
@@ -13,7 +13,7 @@ import { access, mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { getTranscriptPath } from './session-history.fixture.js';
-import { query } from '../../index.js';
+import { createSdkMcpServer, query } from '../../index.js';
 import type {
   LlmProvider,
   ProviderRequest,
@@ -318,19 +318,20 @@ describe('Query.supportedModels()', () => {
     const models = await q.supportedModels();
     expect(Array.isArray(models)).toBe(true);
     expect(models.length).toBeGreaterThan(0);
-    q.return(undefined); // clean up generator
+    await q.return(undefined); // clean up generator
   });
 
   it('each model has required fields: value, displayName, description', async () => {
     const q = makeQuery();
     const models = await q.supportedModels();
+    expect(models).toHaveLength(1);
     for (const m of models) {
       const entry = m as Record<string, unknown>;
       expect(typeof entry.value, `model ${entry.value} missing value`).toBe('string');
       expect(typeof entry.displayName, `model ${entry.value} missing displayName`).toBe('string');
       expect(typeof entry.description, `model ${entry.value} description not string`).toBe('string');
     }
-    q.return(undefined);
+    await q.return(undefined);
   });
 
   it('reports the model the host configured', async () => {
@@ -338,21 +339,18 @@ describe('Query.supportedModels()', () => {
     const models = await q.supportedModels();
     const ids = (models as Array<Record<string, unknown>>).map((m) => m.value as string);
     expect(ids).toEqual(['glm-4.6']);
-    q.return(undefined);
+    await q.return(undefined);
   });
 
   it('supportsEffort field is boolean or undefined, not null', async () => {
     const q = makeQuery();
     const models = await q.supportedModels();
+    expect(models).toHaveLength(1);
     for (const m of models) {
       const entry = m as Record<string, unknown>;
-      if ('supportsEffort' in entry) {
-        expect(
-          entry.supportsEffort === undefined || typeof entry.supportsEffort === 'boolean',
-        ).toBe(true);
-      }
+      expect(entry.supportsEffort === undefined || typeof entry.supportsEffort === 'boolean').toBe(true);
     }
-    q.return(undefined);
+    await q.return(undefined);
   });
 });
 
@@ -361,11 +359,17 @@ describe('Query.supportedModels()', () => {
 // ---------------------------------------------------------------------------
 
 describe('Query.mcpServerStatus()', () => {
-  it('returns an array (empty when no MCP servers configured)', async () => {
-    const q = makeQuery();
-    const statuses = await q.mcpServerStatus();
-    expect(Array.isArray(statuses)).toBe(true);
-    q.return(undefined);
+  it('exposes the default collaboration server and no servers when it is disabled', async () => {
+    const standard = makeQuery();
+    const disabled = query({ prompt: 'ping', options: {
+      model: 'test-model', provider: makeMockProvider(), collaboration: false, persistSession: false,
+    } });
+    try {
+      expect(await standard.mcpServerStatus()).toMatchObject([{ name: 'halo-team', status: 'connected' }]);
+      expect(await disabled.mcpServerStatus()).toEqual([]);
+    } finally {
+      await Promise.all([standard.return(undefined), disabled.return(undefined)]);
+    }
   });
 
   it('SDK MCP servers appear with status=connected', async () => {
@@ -377,36 +381,15 @@ describe('Query.mcpServerStatus()', () => {
         maxTurns: 1,
         permissionMode: 'bypassPermissions',
         allowDangerouslySkipPermissions: true,
-        // Simulate an SDK-type MCP server
-        mcpServers: {
-          'my-sdk-server': { type: 'sdk', server: { tool: () => ({ name: 'noop', execute: async () => ({ content: '', isError: false }) }) } as unknown },
-        } as Record<string, unknown>,
+        collaboration: false,
+        mcpServers: { 'my-sdk-server': createSdkMcpServer({ name: 'my-sdk-server', tools: [] }) },
       },
     });
     const statuses = await q.mcpServerStatus();
-    // Should include our sdk server
-    const sdkEntry = (statuses as Array<Record<string, unknown>>).find((s) => s.name === 'my-sdk-server');
-    expect(sdkEntry).toBeDefined();
-    expect(sdkEntry?.status).toBe('connected');
-    q.return(undefined);
-  });
-
-  it('each status entry has name and status fields', async () => {
-    const q = makeQuery();
-    const statuses = await q.mcpServerStatus();
-    for (const s of statuses) {
-      const entry = s as Record<string, unknown>;
-      expect(typeof entry.name).toBe('string');
-      expect(typeof entry.status).toBe('string');
-    }
-    q.return(undefined);
+    expect(statuses).toMatchObject([{ name: 'my-sdk-server', status: 'connected' }]);
+    await q.return(undefined);
   });
 });
-
-// ---------------------------------------------------------------------------
-// getContextUsage()
-// ---------------------------------------------------------------------------
-
 
 // ---------------------------------------------------------------------------
 // supportedCommands()
@@ -422,7 +405,7 @@ describe('Query.supportedCommands()', () => {
     for (const expected of ['help', 'clear', 'compact', 'model', 'mcp']) {
       expect(names.has(expected)).toBe(true);
     }
-    q.return(undefined);
+    await q.return(undefined);
   });
 
   it('overlays caller-supplied slash commands on top of built-ins (last-write-wins)', async () => {
@@ -446,7 +429,7 @@ describe('Query.supportedCommands()', () => {
     expect(help?.argumentHint).toBe('<topic>');
     const projectOnly = commands.find((c) => c.name === 'project-only');
     expect(projectOnly?.description).toBe('Project specific');
-    q.return(undefined);
+    await q.return(undefined);
   });
 
   it('coerces string slash command names to wire-format entries alongside built-ins', async () => {
@@ -467,7 +450,7 @@ describe('Query.supportedCommands()', () => {
     expect(foo).toBeDefined();
     expect(typeof foo?.description).toBe('string');
     expect(bar).toBeDefined();
-    q.return(undefined);
+    await q.return(undefined);
   });
 });
 
@@ -479,18 +462,9 @@ describe('Query.accountInfo()', () => {
   it('returns an object with at minimum apiKeySource', async () => {
     const q = makeQuery();
     const info = await q.accountInfo() as Record<string, unknown>;
-    expect(typeof info).toBe('object');
-    expect(info).not.toBeNull();
-    q.return(undefined);
-  });
-
-  it('apiKeySource is a string when present', async () => {
-    const q = makeQuery();
-    const info = await q.accountInfo() as Record<string, unknown>;
-    if ('apiKeySource' in info) {
-      expect(typeof info.apiKeySource).toBe('string');
-    }
-    q.return(undefined);
+    expect(info).toMatchObject({ apiKeySource: 'user' });
+    expect((await q.initializationResult()).accountInfo).toEqual(info);
+    await q.return(undefined);
   });
 });
 
@@ -502,7 +476,7 @@ describe('Query.interrupt()', () => {
   it('interrupt() resolves without throwing', async () => {
     const q = makeQuery();
     await expect(q.interrupt()).resolves.toBeUndefined();
-    q.return(undefined);
+    await q.return(undefined);
   });
 
   it('generator terminates (throws or returns) after interrupt()', async () => {
@@ -516,10 +490,8 @@ describe('Query.interrupt()', () => {
         allowDangerouslySkipPermissions: true,
       },
     });
-    // Abort before the generator starts
+    // Before the first pull no turn owns the query yet.
     await q.interrupt();
-    // Draining the aborted generator should either yield nothing or throw AbortError.
-    // Either outcome proves the generator did NOT run indefinitely.
     const messages: unknown[] = [];
     try {
       for await (const msg of q) {
@@ -530,9 +502,30 @@ describe('Query.interrupt()', () => {
       // AbortError is the expected exception from an interrupted query.
       expect((err as Error).name).toMatch(/Abort/i);
     }
-    // Whether it threw or finished cleanly, it must not have run forever.
     expect(messages.length).toBeLessThanOrEqual(20);
-  });
+    await expect(q.next()).resolves.toMatchObject({ done: true });
+  }, 5000);
+
+  it('interrupting at init prevents provider work and never reports success', async () => {
+    const provider = makeMockProvider();
+    const stream = vi.spyOn(provider, 'createMessageStream');
+    const complete = vi.spyOn(provider, 'createMessage');
+    const q = query({ prompt: 'Do not run.', options: {
+      model: 'test-model', provider, tools: [], persistSession: false, settingSources: [], collaboration: false,
+    } });
+    const init = await q.next();
+    expect(init.value).toMatchObject({ type: 'system', subtype: 'init' });
+    await q.interrupt();
+    const remaining = [];
+    for await (const message of q) remaining.push(message);
+    expect(stream).not.toHaveBeenCalled();
+    expect(complete).not.toHaveBeenCalled();
+    expect(remaining.some(m => m.type === 'assistant' || m.type === 'tool_progress')).toBe(false);
+    // Cancellation can close admission before a turn exists to report an error.
+    const results = remaining.filter(m => m.type === 'result');
+    expect(results.length).toBeLessThanOrEqual(1);
+    for (const result of results) expect(result).toMatchObject({ is_error: true, subtype: 'error_during_execution' });
+  }, 5000);
 });
 
 // ---------------------------------------------------------------------------
@@ -543,31 +536,31 @@ describe('Query.setModel() / setPermissionMode() / setMaxThinkingTokens()', () =
   it('setModel() resolves without throwing', async () => {
     const q = makeQuery();
     await expect(q.setModel('claude-opus-4')).resolves.toBeUndefined();
-    q.return(undefined);
+    await q.return(undefined);
   });
 
   it('setModel(undefined) resolves without throwing', async () => {
     const q = makeQuery();
     await expect(q.setModel(undefined)).resolves.toBeUndefined();
-    q.return(undefined);
+    await q.return(undefined);
   });
 
   it('setPermissionMode() resolves without throwing', async () => {
     const q = makeQuery();
     await expect(q.setPermissionMode('acceptEdits')).resolves.toBeUndefined();
-    q.return(undefined);
+    await q.return(undefined);
   });
 
   it('setMaxThinkingTokens() resolves without throwing', async () => {
     const q = makeQuery();
     await expect(q.setMaxThinkingTokens(8000)).resolves.toBeUndefined();
-    q.return(undefined);
+    await q.return(undefined);
   });
 
   it('setMaxThinkingTokens(null) resolves without throwing', async () => {
     const q = makeQuery();
     await expect(q.setMaxThinkingTokens(null)).resolves.toBeUndefined();
-    q.return(undefined);
+    await q.return(undefined);
   });
 });
 
@@ -584,7 +577,7 @@ describe('Query.initializationResult()', () => {
     expect(result).not.toHaveProperty('agents');
     expect(q).not.toHaveProperty('supportedAgents');
     expect(typeof result.accountInfo).toBe('object');
-    q.return(undefined);
+    await q.return(undefined);
   });
 
   it('models array lists the configured model', async () => {
@@ -592,13 +585,13 @@ describe('Query.initializationResult()', () => {
     const result = await q.initializationResult() as Record<string, unknown>;
     const models = result.models as Array<Record<string, unknown>>;
     expect(models.map((m) => m.value)).toEqual(['glm-4.6']);
-    q.return(undefined);
+    await q.return(undefined);
   });
 
   it('mcpServers field is an array', async () => {
     const q = makeQuery();
     const result = await q.initializationResult() as Record<string, unknown>;
     expect(Array.isArray(result.mcpServers)).toBe(true);
-    q.return(undefined);
+    await q.return(undefined);
   });
 });

@@ -9,7 +9,7 @@ const { proxyFetch } = vi.hoisted(() => ({ proxyFetch: vi.fn() }))
 vi.mock('../../../src/main/services/proxy-fetch', () => ({ proxyFetch }))
 
 import { buildKiroPayload, handleKiroRequest } from '../../../src/main/openai-compat-router/adapters/kiro.adapter'
-import { blockLifecycleViolations } from './messages-stream-contract'
+import { blockLifecycleViolations, parseSSEEvents } from './messages-stream-contract'
 import { accountReason, gatewayRefusal, privateDiagnostics } from './gateway-refusal.fixture'
 
 type Headers = Record<string, string>
@@ -64,14 +64,8 @@ function makeRes() {
   return res
 }
 
-function sseEvents(written: string): Array<{ event: string; data: any }> {
-  return written.split('\n\n').filter(Boolean).map(block => {
-    const [eventLine, dataLine] = block.split('\n')
-    return { event: eventLine.slice('event: '.length), data: JSON.parse(dataLine.slice('data: '.length)) }
-  })
-}
-
 async function run(frames: Buffer[], stream = true) {
+  const previousCalls = proxyFetch.mock.calls.length
   proxyFetch.mockResolvedValueOnce({ ok: true, status: 200, body: bodyOf(frames) })
   const res = makeRes()
   await handleKiroRequest(
@@ -79,7 +73,8 @@ async function run(frames: Buffer[], stream = true) {
     { url: 'https://kiro.example/generateAssistantResponse', apiType: 'kiro', key: '', headers: {} } as any,
     res as any
   )
-  return { res, events: sseEvents(res.written) }
+  expect(proxyFetch).toHaveBeenCalledTimes(previousCalls + 1)
+  return { res, events: parseSSEEvents([res.written]) }
 }
 
 const refusalFrames = [

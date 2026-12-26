@@ -4,7 +4,7 @@
  * order and bounds exact.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useComposerReferencesStore, getTargetReferences, type ReferenceDraft } from '../../../src/renderer/stores/composer-references.store'
 import { REFERENCE_LIMITS } from '../../../src/shared/types/content-reference'
 
@@ -174,19 +174,31 @@ describe('the composer beside the canvas', () => {
     const reveal = () => {}
     store().setTarget({ key: 'c1', title: 'T', visible: true, reveal })
     const before = store().target
-    store().setTarget({ key: 'c1', title: 'T', visible: true, reveal })
-    expect(store().target).toBe(before)
+    const listener = vi.fn()
+    const unsubscribe = useComposerReferencesStore.subscribe(listener)
+    try {
+      store().setTarget({ key: 'c1', title: 'T', visible: true, reveal })
+      expect(store().target).toBe(before)
+      expect(listener).not.toHaveBeenCalled()
+      store().setTarget({ key: 'c1', title: 'T', visible: false, reveal })
+      expect(listener).toHaveBeenCalledOnce()
+      expect(store().target?.visible).toBe(false)
+    } finally {
+      unsubscribe()
+    }
   })
 
   it('composer signals are distinct even when repeated, and stay until handled', () => {
     store().signalComposer('c1', 'text')
-    const first = store().signal
+    const first = store().signal!
+    expect(first).toMatchObject({ key: 'c1', focus: 'text', seq: expect.any(Number) })
     store().signalComposer('c1', 'text')
-    expect(store().signal?.seq).not.toBe(first?.seq)
-    expect(store().signal).toMatchObject({ key: 'c1', focus: 'text' })
-    store().consumeSignal(first!.seq)
-    expect(store().signal).not.toBeNull()
-    store().consumeSignal(store().signal!.seq)
+    const second = store().signal!
+    expect(second).toMatchObject({ key: 'c1', focus: 'text', seq: expect.any(Number) })
+    expect(second.seq).not.toBe(first.seq)
+    store().consumeSignal(first.seq)
+    expect(store().signal).toEqual(second)
+    store().consumeSignal(second.seq)
     expect(store().signal).toBeNull()
   })
 })

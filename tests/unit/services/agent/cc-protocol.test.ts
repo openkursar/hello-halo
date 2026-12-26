@@ -55,6 +55,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   return session
 }
 
+function flagValue(args: string[], flag: string): string {
+  expect(args.filter(arg => arg === flag), flag).toHaveLength(1)
+  return args[args.indexOf(flag) + 1]
+}
+
 async function turn(session: CcSession) {
   const frames = []
   for await (const frame of session.stream()) frames.push(frame)
@@ -70,7 +75,10 @@ describe('external Claude Code protocol', () => {
     const initialized = await session.query.initializationResult()
     expect(initialized.prompt).toBe('host context')
     expect(initialized.autoUpdate).toBe('1')
-    expect(initialized.argv).toEqual(expect.arrayContaining(['--resume', 'previous-session', '--model', 'test-model', '--permission-prompt-tool', 'stdio']))
+    expect(flagValue(initialized.argv, '--resume')).toBe('previous-session')
+    expect(flagValue(initialized.argv, '--model')).toBe('test-model')
+    expect(flagValue(initialized.argv, '--permission-mode')).toBe('default')
+    expect(flagValue(initialized.argv, '--permission-prompt-tool')).toBe('stdio')
     expect(await session.query.supportedCommands()).toEqual([{ name: 'cost' }])
     await session.send('write')
     const frames = await turn(session)
@@ -92,7 +100,7 @@ describe('external Claude Code protocol', () => {
     const session = createSession({ env, disallowedTools: ['TodoWrite'] })
     const initialized = await session.query.initializationResult()
     expect(initialized).toMatchObject({ todoTools: 'true', tasks: 'false' })
-    expect(initialized.argv).toEqual(expect.arrayContaining(['--disallowedTools', 'Agent,Task,TeamCreate,TeamDelete,SendMessage,TodoWrite']))
+    expect(flagValue(initialized.argv, '--disallowedTools')).toBe('Agent,Task,TeamCreate,TeamDelete,SendMessage,TodoWrite')
     expect(env).toMatchObject({ CLAUDE_CODE_ENABLE_TODO_TOOLS: 'false', CLAUDE_CODE_ENABLE_TASKS: 'true' })
   })
 
@@ -141,7 +149,13 @@ describe('external Claude Code protocol', () => {
       allowedTools: ['Read'], disallowedTools: ['Write'], additionalDirectories: ['/workspace'],
       thinking: { type: 'enabled', budgetTokens: 1234 }, effort: 'high', extraArgs: { 'dangerously-skip-permissions': null },
     }, { example: { type: 'sse', url: 'http://127.0.0.1/mcp' } })
-    expect(args).toEqual(expect.arrayContaining(['--include-partial-messages', '--replay-user-messages', '--allowedTools', 'Read', '--disallowedTools', 'Agent,Task,TeamCreate,TeamDelete,SendMessage,Write', '--max-thinking-tokens', '1234', '--setting-sources=user,project']))
-    expect(JSON.parse(args[args.indexOf('--mcp-config') + 1])).toEqual({ mcpServers: { example: { type: 'sse', url: 'http://127.0.0.1/mcp' } } })
+    expect(args).toEqual(expect.arrayContaining(['--include-partial-messages', '--replay-user-messages', '--setting-sources=user,project', '--dangerously-skip-permissions']))
+    expect(flagValue(args, '--allowedTools')).toBe('Read')
+    expect(flagValue(args, '--disallowedTools')).toBe('Agent,Task,TeamCreate,TeamDelete,SendMessage,Write')
+    expect(flagValue(args, '--max-thinking-tokens')).toBe('1234')
+    expect(flagValue(args, '--max-turns')).toBe('20')
+    expect(flagValue(args, '--effort')).toBe('high')
+    expect(flagValue(args, '--add-dir')).toBe('/workspace')
+    expect(JSON.parse(flagValue(args, '--mcp-config'))).toEqual({ mcpServers: { example: { type: 'sse', url: 'http://127.0.0.1/mcp' } } })
   })
 })

@@ -34,19 +34,21 @@ beforeEach(() => { remote = false })
 describe('HtmlViewer', () => {
   it('waits for the preview origin for a desktop file instead of rendering it in srcdoc', () => {
     const html = render('/w/site/index.html')
+    expect(html).toContain('>Preview<')
     expect(html).not.toContain('<iframe')
   })
 
   it('previews generated content (no file) in an opaque-origin srcdoc', () => {
     const html = render(undefined)
-    expect(html).toContain('srcDoc=')
+    expect(html).toMatch(/<iframe\b[^>]*srcDoc="[^"]*&lt;p&gt;x&lt;\/p&gt;/)
     expect(html).toMatch(/sandbox="allow-scripts allow-forms allow-popups"/)
   })
 
   it('previews in srcdoc on a remote client, without a local base', () => {
     remote = true
     const html = render('/w/site/index.html')
-    expect(html).toContain('srcDoc=')
+    expect(html).toMatch(/<iframe\b[^>]*srcDoc="[^"]*&lt;p&gt;x&lt;\/p&gt;/)
+    expect(html).toContain('sandbox="allow-scripts allow-forms allow-popups"')
     expect(html).not.toContain('halo-file:')
     expect(html).not.toContain('allow-same-origin')
   })

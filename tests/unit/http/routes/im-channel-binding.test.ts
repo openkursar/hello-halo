@@ -59,7 +59,7 @@ beforeAll(async () => {
   app.use(express.json())
   registerImRoutes(app)
   server = await new Promise<Server>(resolve => {
-    const started = app.listen(0, () => resolve(started))
+    const started = app.listen(0, '127.0.0.1', () => resolve(started))
   })
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 })

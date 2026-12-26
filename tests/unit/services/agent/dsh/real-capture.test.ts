@@ -68,7 +68,7 @@ describe('dsh normalizer — real runtime capture', () => {
   it('produces the per-turn envelope contract for every turn', () => {
     const { frames, turns } = replay()
 
-    expect(turns).toBeGreaterThanOrEqual(1)
+    expect(turns).toBe(1)
     expect(frames.filter((f) => f.type === 'system' && f.subtype === 'init')).toHaveLength(turns)
     expect(frames.filter((f) => f.type === 'result')).toHaveLength(turns)
 
@@ -102,9 +102,10 @@ describe('dsh normalizer — real runtime capture', () => {
     const deltas = (type: string) => frames.filter(
       (f) => f.type === 'stream_event' && f.event?.delta?.type === type
     )
-    expect(deltas('text_delta').length).toBeGreaterThan(0)
-    expect(deltas('thinking_delta').length).toBeGreaterThan(0)
-    expect(deltas('input_json_delta').length).toBeGreaterThan(0)
+    expect(deltas('text_delta').map(f => f.event.delta.text).join('')).toBe('Halo and dsh are connected.')
+    expect(deltas('thinking_delta').map(f => f.event.delta.thinking).join('')).toBe('The user wants a marker printed.')
+    const input = deltas('input_json_delta').map(f => f.event.delta.partial_json).join('')
+    expect(JSON.parse(input)).toEqual({ command: 'echo dsh-shell-$((6 * 7))', description: 'Print a marker' })
   })
 
   it('carries the tool output and a successful result', () => {
@@ -119,9 +120,12 @@ describe('dsh normalizer — real runtime capture', () => {
   })
 
   it('renders neither the persona nor runtime-context snapshots', () => {
+    const raw = JSON.stringify(loadNotifications())
     const rendered = JSON.stringify(replay().frames)
-    expect(rendered).not.toContain('Current runtime context')
-    expect(rendered).not.toContain('You are a helpful assistant.')
+    for (const marker of ['Current runtime context', 'You are a helpful assistant.']) {
+      expect(raw).toContain(marker)
+      expect(rendered).not.toContain(marker)
+    }
   })
 
   it('never emits a frame for a session it does not own', () => {
@@ -131,7 +135,11 @@ describe('dsh normalizer — real runtime capture', () => {
       includePartialMessages: true,
     })
 
-    const frames = loadNotifications().flatMap((n) => foreign.handle(n))
+    foreign.beginTurn()
+    const notifications = loadNotifications()
+    const frames = notifications.flatMap(n => foreign.handle(n))
     expect(frames).toHaveLength(0)
+    expect(notifications.some(n => foreign.isOwnIdle(n))).toBe(false)
+    expect(foreign.endTurn().filter(frame => frame.type === 'result')).toHaveLength(1)
   })
 })

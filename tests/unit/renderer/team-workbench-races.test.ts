@@ -69,7 +69,12 @@ it('replays invalidation during an in-flight history request before resolving al
   for (let i = 0; i < 4; i++) await Promise.resolve()
   expect(env.api.teamChatMessages).toHaveBeenCalledTimes(2)
   fresh.resolve({ success: true, data: [{ id: 'old', seq: 1, role: 'assistant', content: 'Earlier output' }, { id: 'final', seq: 2, role: 'assistant', content: 'Final output' }] })
-  for (const result of await Promise.all([first, second, third])) expect(result.data).toHaveLength(2)
+  for (const result of await Promise.all([first, second, third])) {
+    expect(result).toMatchObject({ success: true, data: [
+      { id: 'old', content: 'Earlier output' },
+      { id: 'final', content: 'Final output' },
+    ] })
+  }
   release()
 })
 it('live execution start and end win over an older snapshot, including a late response', async () => {
@@ -146,7 +151,7 @@ it('a successful team update with the activity drawer mounted stays within three
   await runner.settle()
   expect(env.api.teamEpochBoard).toHaveBeenCalledTimes(1)
   expect(env.api.teamChatMessages).toHaveBeenCalledTimes(1)
-  expect(runner.result.board.board).not.toBeNull()
+  expect(runner.result.board.board).toMatchObject({ epoch: { id: 'e' } })
   env.api.teamEpochBoard.mockClear(); env.api.teamChatMessages.mockClear()
   useTeamStore.getState().applyTeamUpdated({ teamId: 't' }); await runner.settle(); runner.render(); await runner.settle()
   expect(env.api.teamGetDetail).toHaveBeenCalledTimes(1)

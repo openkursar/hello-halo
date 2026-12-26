@@ -13,7 +13,7 @@
  *   - quote capture from assembled text (the hop-2 boilerplate regression)
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { writeFileSync, readFileSync, rmSync, mkdtempSync, existsSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -64,7 +64,8 @@ describe('PendingRelayStore — peek/commit lifecycle', () => {
     store = new PendingRelayStore(file)
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await vi.waitFor(() => expect(existsSync(file)).toBe(true), { interval: 5 })
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -147,8 +148,8 @@ describe('PendingRelayStore — peek/commit lifecycle', () => {
   it('caps stored message and quote sizes', () => {
     store.append(TARGET, makeEvent({ message: 'x'.repeat(5000), quote: 'y'.repeat(5000) }))
     const [event] = store.peek(TARGET) as RelayPushEvent[]
-    expect(event.message!.length).toBeLessThanOrEqual(2000)
-    expect(event.quote!.length).toBeLessThanOrEqual(1500)
+    expect(event.message).toBe('x'.repeat(2000))
+    expect(event.quote).toBe('y'.repeat(1500))
   })
 })
 
@@ -161,7 +162,8 @@ describe('PendingRelayStore — bounded growth', () => {
     store = new PendingRelayStore(join(dir, 'spool.json'))
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await vi.waitFor(() => expect(existsSync(join(dir, 'spool.json'))).toBe(true), { interval: 5 })
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -232,8 +234,7 @@ describe('PendingRelayStore — persistence', () => {
     const store = new PendingRelayStore(file, { now: () => FIXTURE_NOW })
     store.append(TARGET, makeEvent({ id: 'persisted' }))
 
-    await new Promise(resolve => setTimeout(resolve, 50))
-    expect(existsSync(file)).toBe(true)
+    await vi.waitFor(() => expect(existsSync(file)).toBe(true), { interval: 5 })
 
     const reloaded = new PendingRelayStore(file, { now: () => FIXTURE_NOW })
     const events = reloaded.peek(TARGET) as RelayPushEvent[]
@@ -311,13 +312,16 @@ describe('PendingRelayStore — persistence', () => {
     expect(new PendingRelayStore(file, { now: () => FIXTURE_NOW }).count(TARGET)).toBe(0)
   })
 
-  it('drops a target whose newest event is past the idle TTL, and keeps a fresh one', () => {
+  it('drops a target whose newest event is past the idle TTL, and keeps a fresh one', async () => {
     const fresh = makeEvent({ id: 'fresh', at: FIXTURE_NOW - 1000 })
     const stale = makeEvent({ id: 'stale', at: FIXTURE_NOW - TARGET_IDLE_TTL_MS - 1 })
     writeFileSync(file, JSON.stringify({ version: 2, pending: { [TARGET]: [fresh], 'app-chat:app1:wecom-bot:direct:gone': [stale] } }), 'utf8')
     const store = new PendingRelayStore(file, { now: () => FIXTURE_NOW })
     expect(store.count(TARGET)).toBe(1)
     expect(store.count('app-chat:app1:wecom-bot:direct:gone')).toBe(0)
+    await vi.waitFor(() => {
+      expect(JSON.parse(readFileSync(file, 'utf8')).pending).toEqual({ [TARGET]: [fresh] })
+    }, { interval: 5 })
   })
 
   it('rejects events that would throw while rendering', () => {
@@ -440,7 +444,7 @@ describe('renderRelayContext — structure and tag integrity', () => {
       [makeEvent({ id: 'a', message: 'first push' }), makeEvent({ id: 'b', message: 'second push' })],
       OWNER_VIEW
     )
-    expect(text.indexOf('second push')).toBeGreaterThan(text.indexOf('first push'))
+    expect(text.match(/<pushed>.*?<\/pushed>/g)).toEqual(['<pushed>first push</pushed>', '<pushed>second push</pushed>'])
     expect(text.match(/<relay-from /g)!.length).toBe(2)
   })
 

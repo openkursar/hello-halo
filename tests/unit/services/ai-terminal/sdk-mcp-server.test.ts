@@ -27,9 +27,11 @@ const SCOPE: TerminalToolScope = { spaceId: 'space-A', workDir: '/w' }
 function fakeSession(spaceId: string, writeResult?: Record<string, unknown>) {
   return {
     id: 'sess-1',
-    info: { spaceId, title: 't', shell: 'zsh', cwd: '/w', cols: 80, rows: 24 },
+    info: { id: 'sess-1', spaceId, title: 't', shell: 'zsh', cwd: '/w', cols: 80, rows: 24, state: 'running', exitCode: null, owner: 'user', lastActivityAt: Date.now() },
     write: vi.fn(async () => writeResult ?? { reason: 'idle', output: 'ok', running: false, awaitingInput: false, awaitingContinuation: false, exitCode: null }),
     read: vi.fn(() => ({ mode: 'new', content: 'x' })),
+    search: vi.fn(async () => ({ totalMatches: 1, content: 'hit', truncated: false })),
+    waitFor: vi.fn(async () => ({ outcome: 'found', content: 'done' })),
     kill: vi.fn()
   }
 }
@@ -38,7 +40,7 @@ function fakeSession(spaceId: string, writeResult?: Record<string, unknown>) {
 function build(session?: ReturnType<typeof fakeSession>) {
   const ctx = {
     get: vi.fn((id: string) => (session && id === session.id ? session : undefined)),
-    list: vi.fn(() => []),
+    list: vi.fn(() => session ? [session.info] : []),
     create: vi.fn(),
     kill: vi.fn(() => true),
     beginAiOperation: vi.fn(),
@@ -90,17 +92,36 @@ describe('scope guard — foreign-space session is invisible', () => {
     expect(ctx.kill).not.toHaveBeenCalled()
   })
 
-  it('terminal_wait_for rejects a foreign-space session', async () => {
-    const { tools } = foreign()
-    const res = await tools.terminal_wait_for.handler({ session: 'sess-1', text: 'done' })
+  it.each([
+    ['terminal_search', { pattern: 'x' }],
+    ['terminal_wait_for', { text: 'done' }],
+  ] as const)('%s cannot inspect another workspace’s output or mark the session as operated', async (name, args) => {
+    const { ctx, tools, session } = foreign()
+    const res = await tools[name].handler({ session: 'sess-1', ...args })
     expect(res.isError).toBe(true)
+    expect(res.content[0].text).toContain('No such terminal session')
+    expect(session!.search).not.toHaveBeenCalled()
+    expect(session!.waitFor).not.toHaveBeenCalled()
+    expect(ctx.markAiTouched).not.toHaveBeenCalled()
+    expect(ctx.beginAiOperation).not.toHaveBeenCalled()
+  })
+
+  it('lists only the current workspace’s sessions from a mixed registry', async () => {
+    const own = fakeSession('space-A')
+    const { ctx, tools } = build(own)
+    ctx.list.mockReturnValue([own.info, { ...fakeSession('space-B').info, id: 'other-session', title: 'Private work' }])
+    const res = await tools.terminal_list.handler({})
+    expect(res.isError).toBeUndefined()
+    expect(res.content[0].text).toContain('sess-1')
+    expect(res.content[0].text).not.toMatch(/other-session|Private work/)
   })
 
   it('own-space session passes the guard (write proceeds)', async () => {
     const { tools, session } = build(fakeSession('space-A'))
     const res = await tools.terminal_write.handler({ session: 'sess-1', input: 'ls' })
     expect(res.isError).toBeUndefined()
-    expect(session!.write).toHaveBeenCalled()
+    expect(session!.write).toHaveBeenCalledWith('ls', 10_000, true)
+    expect(res.content[0].text).toContain('[done]\nok')
   })
 })
 
@@ -111,9 +132,9 @@ describe('timeout clamp', () => {
     expect(session!.write).toHaveBeenCalledWith('x', 600 * 1000, true)
   })
 
-  it('clamps a zero/negative timeout up to the 1s floor', async () => {
+  it.each([0, -1])('clamps a timeout of %i seconds up to the 1s floor', async timeout => {
     const { tools, session } = build(fakeSession('space-A'))
-    await tools.terminal_write.handler({ session: 'sess-1', input: 'x', timeout: 0 })
+    await tools.terminal_write.handler({ session: 'sess-1', input: 'x', timeout })
     expect(session!.write).toHaveBeenCalledWith('x', 1 * 1000, true)
   })
 
@@ -161,15 +182,18 @@ describe('terminal_write status mapping', () => {
 describe('the AI operating a session', () => {
   it('shows the session as operated while a call runs, even when the call fails', async () => {
     const session = fakeSession('space-A')
-    session.write.mockRejectedValueOnce(new Error('pty gone'))
-    const { ctx, tools } = build(session)
+    let fail!: (error: Error) => void
+    session.write.mockReturnValueOnce(new Promise<never>((_resolve, reject) => { fail = reject }))
+    const { ctx } = build(session)
     const server = createTerminalMcpServer(ctx as any, { ...SCOPE, conversationId: 'conv-1' }) as unknown as { tools: Tool[] }
     const write = server.tools.find(t => t.name === 'terminal_write')!
-    const res = await write.handler({ session: 'sess-1', input: 'x' })
-    expect(res.isError).toBe(true)
-    expect(ctx.beginAiOperation).toHaveBeenCalledWith('sess-1', 'conv-1')
-    expect(ctx.endAiOperation).toHaveBeenCalledWith('sess-1')
-    expect(tools.terminal_write).toBeDefined()
+    const pending = write.handler({ session: 'sess-1', input: 'x' })
+    expect(session.write).toHaveBeenCalledOnce()
+    expect(ctx.beginAiOperation.mock.calls).toEqual([['sess-1', 'conv-1']])
+    expect(ctx.endAiOperation).not.toHaveBeenCalled()
+    fail(new Error('pty gone'))
+    expect(await pending).toMatchObject({ isError: true, content: [{ text: 'pty gone' }] })
+    expect(ctx.endAiOperation.mock.calls).toEqual([['sess-1']])
   })
 
   it.each([
@@ -177,13 +201,14 @@ describe('the AI operating a session', () => {
     ['terminal_search', { session: 'sess-1', pattern: 'x' }],
     ['terminal_wait_for', { session: 'sess-1', text: 'x' }],
   ])('counts %s as operating it', async (name, args) => {
-    const session = fakeSession('space-A') as any
-    session.search = vi.fn(async () => ({ totalMatches: 0, content: '', truncated: false }))
-    session.waitFor = vi.fn(async () => ({ outcome: 'found', content: '' }))
+    const session = fakeSession('space-A')
+    session.search.mockResolvedValue({ totalMatches: 0, content: '', truncated: false })
     const { ctx, tools } = build(session)
-    await tools[name].handler(args)
-    expect(ctx.beginAiOperation).toHaveBeenCalledTimes(1)
-    expect(ctx.endAiOperation).toHaveBeenCalledTimes(1)
+    const result = await tools[name].handler(args)
+    expect(result.isError).toBeUndefined()
+    expect(ctx.markAiTouched.mock.calls).toEqual([['sess-1']])
+    expect(ctx.beginAiOperation.mock.calls).toEqual([['sess-1', undefined]])
+    expect(ctx.endAiOperation.mock.calls).toEqual([['sess-1']])
   })
 
   it('does not mark a session it cannot reach', async () => {
@@ -212,9 +237,7 @@ describe('a person typing in the terminal', () => {
   })
 
   it('rides on read, search and wait results too', async () => {
-    const session = fakeSession('space-A') as any
-    session.search = vi.fn(async () => ({ totalMatches: 1, content: 'hit', truncated: false }))
-    session.waitFor = vi.fn(async () => ({ outcome: 'found', content: '' }))
+    const session = fakeSession('space-A')
     for (const [name, args] of [
       ['terminal_read', { session: 'sess-1', mode: 'new' }],
       ['terminal_search', { session: 'sess-1', pattern: 'x' }],

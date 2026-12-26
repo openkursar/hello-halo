@@ -83,6 +83,9 @@ describe('fetchModelList', () => {
     proxyFetchMock.mockImplementation(async () => new Response(JSON.stringify({ data: [{ id: 'model-a' }] })))
     await fetchModelList({ apiKey: KEY, apiUrl: 'https://example.com/v1' })
     await fetchModelList({ apiKey: KEY, apiUrl: 'https://example.com/v1', modelsPath: '/catalog' })
+    expect(proxyFetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'https://example.com/v1/models', 'https://example.com/v1/catalog'
+    ])
     for (const [, , options] of proxyFetchMock.mock.calls) expect(options).toEqual({ privateDiagnostics: true })
   })
 
@@ -100,9 +103,7 @@ describe('fetchModelList', () => {
     it('to another origin is a failure that says where it led, and the key is not sent there', async () => {
       proxyFetchMock.mockResolvedValueOnce(redirect(302, 'https://sso.example.org/login?next=/v1/models'))
 
-      const failure = await readFrom('https://gateway.example/v1').catch(error => error)
-
-      expect(failure).toMatchObject({
+      await expect(readFrom('https://gateway.example/v1')).rejects.toMatchObject({
         code: 'MODEL_FETCH_FAILED',
         detail: 'The address redirects to another origin (https://sso.example.org); the key was not sent there.'
       })
@@ -162,8 +163,9 @@ describe('fetchModelList', () => {
 
   it('redacts that same string from what the gateway echoes back', async () => {
     proxyFetchMock.mockResolvedValue(new Response(`bad credential ${KEY} for this route`, { status: 401 }))
-    const failure = await fetchModelList({ apiKey: `\u200E${KEY}\u200D`, apiUrl: 'https://example.com/v1' }).catch(error => error)
-    expect(failure.detail).toBe('bad credential [REDACTED] for this route')
+    await expect(fetchModelList({ apiKey: `\u200E${KEY}\u200D`, apiUrl: 'https://example.com/v1' })).rejects.toMatchObject({
+      code: 'MODEL_FETCH_UNAUTHORIZED', detail: 'bad credential [REDACTED] for this route'
+    })
   })
 
   it('reads a preset\'s models path', async () => {
@@ -237,8 +239,9 @@ describe('fetchModelList', () => {
 
     it('redacts the key from a plain-text reply too', async () => {
       proxyFetchMock.mockResolvedValue(new Response(`bad credential ${KEY} for this route`, { status: 401 }))
-      const failure = await fetchModelList({ apiKey: KEY, apiUrl: 'https://example.com/v1' }).catch(error => error)
-      expect(failure.detail).toBe('bad credential [REDACTED] for this route')
+      await expect(fetchModelList({ apiKey: KEY, apiUrl: 'https://example.com/v1' })).rejects.toMatchObject({
+        code: 'MODEL_FETCH_UNAUTHORIZED', detail: 'bad credential [REDACTED] for this route'
+      })
     })
 
     it('does not expose the markup of an HTML error page, nor an unrecognised JSON body', async () => {
@@ -251,15 +254,18 @@ describe('fetchModelList', () => {
     })
 
     it('reads the usual JSON shapes: nested message, string error, top-level message, detail', async () => {
-      const detailOf = async (body: unknown): Promise<unknown> => {
+      for (const [body, detail] of [
+        [{ error: { message: 'Nested' }, message: 'Top' }, 'Nested'],
+        [{ error: 'Plain error', message: 'Top' }, 'Plain error'],
+        [{ error: { message: 42 }, message: 'Top-level fallback' }, 'Top-level fallback'],
+        [{ detail: 'Not authenticated' }, 'Not authenticated'],
+        [{ error: { message: { internal: true } }, message: 42 }, undefined]
+      ] as const) {
         proxyFetchMock.mockResolvedValueOnce(new Response(JSON.stringify(body), { status: 500 }))
-        return (await fetchModelList({ apiKey: KEY, apiUrl: 'https://example.com/v1' }).catch(error => error)).detail
+        await expect(fetchModelList({ apiKey: KEY, apiUrl: 'https://example.com/v1' })).rejects.toMatchObject({
+          code: 'MODEL_FETCH_FAILED', detail
+        })
       }
-      expect(await detailOf({ error: { message: 'Nested' }, message: 'Top' })).toBe('Nested')
-      expect(await detailOf({ error: 'Plain error', message: 'Top' })).toBe('Plain error')
-      expect(await detailOf({ error: { message: 42 }, message: 'Top-level fallback' })).toBe('Top-level fallback')
-      expect(await detailOf({ detail: 'Not authenticated' })).toBe('Not authenticated')
-      expect(await detailOf({ error: { message: { internal: true } }, message: 42 })).toBeUndefined()
     })
   })
 
@@ -284,15 +290,19 @@ describe('fetchModelList', () => {
   it('gives up on an unreachable endpoint at the deadline even when the transport ignores the signal', async () => {
     vi.useFakeTimers()
     proxyFetchMock.mockReturnValue(new Promise(() => undefined))
-    const outcome = fetchModelList({ apiKey: KEY, apiUrl: 'http://10.0.0.9/v1', timeoutMs: 5_000 }).catch(error => error)
+    let settled = false
+    const outcome = fetchModelList({ apiKey: KEY, apiUrl: 'http://10.0.0.9/v1', timeoutMs: 5_000 })
+      .finally(() => { settled = true })
+    const rejected = expect(outcome).rejects.toMatchObject({ code: 'MODEL_FETCH_TIMEOUT' })
     await vi.advanceTimersByTimeAsync(4_999)
     expect(proxyFetchMock).toHaveBeenCalledTimes(1)
-    let settled = false
-    void outcome.then(() => { settled = true })
-    await vi.advanceTimersByTimeAsync(0)
+    const { signal } = proxyFetchMock.mock.calls[0][1]
+    expect(signal.aborted).toBe(false)
     expect(settled).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
-    expect(await outcome).toMatchObject({ code: 'MODEL_FETCH_TIMEOUT' })
+    expect(signal.aborted).toBe(true)
+    expect(settled).toBe(true)
+    await rejected
   })
 
   it('treats an empty or malformed list as a failure, since no account works with no models', async () => {

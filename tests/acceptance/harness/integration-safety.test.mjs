@@ -104,8 +104,11 @@ for (const { contactsBroker, integrityFault } of [
   const compiled = path.join(directory, 'execution.mjs')
   await fs.symlink(path.join(repository, 'node_modules'), path.join(directory, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
   await build({ entryPoints: [path.join(repository, 'scripts/acceptance/lib/execution.mjs')], outfile: compiled, bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent', plugins: [{ name: 'isolated-run-facilities', setup(build) {
-    build.onResolve({ filter: /^\.\/(source|build|process|package)\.mjs$/ }, args => args.importer.endsWith('/execution.mjs') ? { path: args.path, namespace: 'run-facility' } : undefined)
-    build.onResolve({ filter: /^\.\.\/adapters\/cluster\.mjs$/ }, args => args.importer.endsWith('/execution.mjs') ? { path: args.path, namespace: 'run-facility' } : undefined)
+    build.onResolve({ filter: /^\.\/(source|build|process|package)\.mjs$/ }, args =>
+      path.basename(args.importer) === 'execution.mjs' || args.path === './package.mjs'
+        ? { path: args.path, namespace: 'run-facility' }
+        : undefined)
+    build.onResolve({ filter: /^\.\.\/adapters\/cluster\.mjs$/ }, args => path.basename(args.importer) === 'execution.mjs' ? { path: args.path, namespace: 'run-facility' } : undefined)
     build.onLoad({ filter: /.*/, namespace: 'run-facility' }, args => ({ contents: stubs[args.path], loader: 'js' }))
   } }] })
   const { runPlan } = await import(pathToFileURL(compiled).href)
@@ -121,6 +124,15 @@ for (const { contactsBroker, integrityFault } of [
   } else if (contactsBroker) {
     assert.equal(result.status, 'passed')
     assert.equal(result.evidenceIntegrity.valid, true)
+    assert.equal(result.cases[0].status, 'passed')
+    assert.equal(result.cases[0].modelReceipts.length, 1)
+  } else {
+    assert.equal(result.evidenceIntegrity.valid, true)
+    assert.equal(result.cases[0].attempts[0].status, 'passed')
+    assert.equal(result.cases[0].status, 'not-run')
+    assert.match(result.cases[0].reason, /no matching brokered model response/)
+    assert.equal(result.summary.passed, 0)
+    assert.equal(result.completion.complete, false)
+    assert.notEqual(result.status, 'passed')
   }
-  else assert.notEqual(result.status, 'passed', 'a passing test event without any brokered model execution is not live-model evidence')
 })

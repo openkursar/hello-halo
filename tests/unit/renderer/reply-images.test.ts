@@ -97,7 +97,8 @@ describe('where a reply image loads from', () => {
       `/tmp/${'%41'.repeat(401)}.png`,
     ]
     for (const src of refused) expect([src, localImagePath(src)]).toEqual([src, null])
-    expect(localImagePath(`/${'a'.repeat(390)}.png`)).not.toBeNull()
+    const longPath = `/${'a'.repeat(390)}.png`
+    expect(localImagePath(longPath)).toBe(longPath)
   })
 
   it('shows a local image whose file name holds a literal % as its text, since another file would be opened', () => {
@@ -143,15 +144,17 @@ describe('reply images in chat Markdown', () => {
     '![Share](//server/share/s.png)',
   ].join('\n\n')
 
+  const desktopSources = [
+    'halo-file:///tmp/shots/chart.png',
+    'halo-file:///C%3A/Users/me/shot.png',
+    'halo-file:///tmp/shots/file.png',
+    'halo-file:///D%3A/shots/raw.png',
+    'https://example.com/web.png',
+  ]
+
   it('desktop: shows local images through halo-file and web images as written; the rest as text', () => {
     const html = render(reply)
-    expect(imageSources(html)).toEqual([
-      'halo-file:///tmp/shots/chart.png',
-      'halo-file:///C%3A/Users/me/shot.png',
-      'halo-file:///tmp/shots/file.png',
-      'halo-file:///D%3A/shots/raw.png',
-      'https://example.com/web.png',
-    ])
+    expect(imageSources(html)).toEqual(desktopSources)
     for (const text of ['Inline', 'Relative', 'Share']) expect(html).toContain(text)
     expect(html).not.toMatch(/src="(file:|data:|[A-Za-z]:|\/\/|shots\/)/)
   })
@@ -165,14 +168,15 @@ describe('reply images in chat Markdown', () => {
   })
 
   it('does the same while the reply streams and where file mentions become links', () => {
-    expect(imageSources(render(reply, 'streaming'))).toHaveLength(5)
+    expect(imageSources(render(reply, 'streaming'))).toEqual(desktopSources)
     env.fileLinks = true
-    expect(imageSources(render(reply))).toHaveLength(5)
-    expect(imageSources(render(reply, 'streaming'))).toHaveLength(5)
+    expect(imageSources(render(reply))).toEqual(desktopSources)
+    expect(imageSources(render(reply, 'streaming'))).toEqual(desktopSources)
   })
 
   it('adds no action button before an image has loaded (its label and size rules are in reply-image-viewer)', () => {
     const html = render('![Web](https://example.com/web.png)\n\n![Chart](/tmp/shots/chart.png)')
+    expect(imageSources(html)).toEqual(['https://example.com/web.png', 'halo-file:///tmp/shots/chart.png'])
     expect(html).not.toContain('<button')
   })
 

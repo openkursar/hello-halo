@@ -25,10 +25,17 @@ const regressionRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 /** Chunk count of the 2MB baseline document, quoted in the performance report. */
 const BASELINE_CHUNKS = 449
 
+function containsBlock(chunks: string[], open: string, close: string): boolean {
+  return chunks.some(chunk => {
+    const start = chunk.indexOf(open)
+    return start !== -1 && chunk.includes(close, start + open.length)
+  })
+}
+
 const guards: Array<{ file: string; ok: (chunks: string[]) => boolean; breaks: string }> = [
-  { file: 'details-container.md', ok: c => c.findIndex(x => x.includes('<details>\n')) === c.findIndex(x => x.includes('</details>')), breaks: '<details> block split across chunks' },
-  { file: 'html-comment.md', ok: c => c.findIndex(x => x.includes('<!--')) === c.findIndex(x => x.includes('-->')), breaks: 'HTML comment split across chunks' },
-  { file: 'footnotes.md', ok: c => c.length === 1, breaks: 'document containing footnote definitions was split' },
+  { file: 'details-container.md', ok: c => c.some(chunk => /^<details>$[\s\S]*^<\/details>$/m.test(chunk)), breaks: '<details> block missing or split across chunks' },
+  { file: 'html-comment.md', ok: c => containsBlock(c, '<!--', '-->'), breaks: 'HTML comment missing or split across chunks' },
+  { file: 'footnotes.md', ok: c => c.length === 1 && containsBlock(c, '[^1]', '[^1]:'), breaks: 'footnote reference or definition missing or split across chunks' },
   { file: 'nested-list.md', ok: c => !c.some(x => /^\s/.test(x)), breaks: 'a chunk starts with whitespace' },
   { file: 'indented-code.md', ok: c => !c.some(x => /^\s/.test(x)), breaks: 'a chunk starts with whitespace' }
 ]
@@ -41,9 +48,13 @@ for (const { file, ok, breaks } of guards) {
     failures.push(`fixture missing: ${file}`)
     continue
   }
-  const passed = ok(splitMarkdownIntoChunks(fs.readFileSync(full, 'utf8')))
-  console.log(`  ${passed ? 'OK  ' : 'FAIL'}  ${file}${passed ? '' : ` — ${breaks}`}`)
-  if (!passed) failures.push(`${file}: ${breaks}`)
+  const source = fs.readFileSync(full, 'utf8')
+  const chunks = splitMarkdownIntoChunks(source)
+  const intact = source.length > 0 && chunks.join('\n') === source
+  const passed = intact && ok(chunks)
+  const reason = intact ? breaks : 'empty fixture or chunks did not preserve the document'
+  console.log(`  ${passed ? 'OK  ' : 'FAIL'}  ${file}${passed ? '' : ` — ${reason}`}`)
+  if (!passed) failures.push(`${file}: ${reason}`)
 }
 
 // Throws if the fixture is absent or its bytes do not match the manifest, so

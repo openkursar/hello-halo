@@ -21,7 +21,7 @@ describe('browser service guidance', () => {
 
   it('keeps the resident hint short and orders page opening before snapshot and interaction', () => {
     expect(AI_BROWSER_SYSTEM_PROMPT.length).toBeLessThan(450)
-    expect(AI_BROWSER_SYSTEM_PROMPT.indexOf('browser_navigate')).toBeLessThan(AI_BROWSER_SYSTEM_PROMPT.indexOf('browser_snapshot'))
+    expect(AI_BROWSER_SYSTEM_PROMPT).toMatch(/browser_navigate[\s\S]*browser_snapshot/)
     expect(AI_BROWSER_SYSTEM_PROMPT).toContain('select its existing tab')
     expect(AI_BROWSER_SYSTEM_PROMPT).toContain('fresh snapshot before using its UIDs')
     expect(AI_BROWSER_INSTRUCTIONS).toContain('Use only the latest snapshot')

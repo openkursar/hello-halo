@@ -35,7 +35,7 @@ async function postTrigger(listener: 'halo' | 'assistant', body: unknown) {
   if (listener === 'assistant') app.use('/api', rejectWithheldFields)
   registerTeamRoutes(app)
   const server: Server = await new Promise((resolve) => {
-    const s = app.listen(0, () => resolve(s))
+    const s = app.listen(0, '127.0.0.1', () => resolve(s))
   })
   try {
     const { port } = server.address() as AddressInfo

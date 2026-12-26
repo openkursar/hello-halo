@@ -112,6 +112,12 @@ export async function runParticipantScenarios({ host, joiners, fixture, buildOff
       'The private scope must retain exactly one helper under its requested name.')
     assert.notEqual(scope.teamId, teamId, 'The helper reused the public team.')
     assert.notEqual(scope.epochId, epochId, 'The helper reused the public epoch.')
+    const assertPrivateRefusal = response => {
+      assert.equal(response.status, 404, 'A private helper is not a public team member.')
+      assert.equal(response.json?.success, false)
+      assert.match(response.json.error, /not a member/i)
+      assert.equal(response.json.data, undefined, 'A refused request must not return private records.')
+    }
     const assertPrivate = async () => {
       const after = await detailOnAll(nodes, teamId)
       assert.deepEqual(after.map(value => value.detail.members.map(member => member.appId).sort()), standing, 'Internal creation changed standing membership.')
@@ -120,20 +126,18 @@ export async function runParticipantScenarios({ host, joiners, fixture, buildOff
         assert(Array.isArray(roster?.members), 'The public roster was unavailable.')
         assert(!roster.members.some(member => member.appId === child), 'The internal identity entered the public epoch roster.')
         const board = await apiOk(node, 'GET', `/api/teams/${teamId}/epochs/${epochId}/board`)
+        assert.equal(board?.epoch?.id, epochId, 'The public board for this work was unavailable.')
         assert(!JSON.stringify(board).includes(child), 'The public board disclosed the internal identity.')
         assert(!JSON.stringify(board).includes(`PRIVATE_FINDING_${id}`), 'A private finding entered the public board.')
         const history = await api(node, 'GET', `/api/teams/${teamId}/chat-messages?appId=${child}&epochId=${epochId}`)
-        assert(history.status === 403 || history.status === 404 || history.json?.success === false
-          || (Array.isArray(history.json?.data) && history.json.data.length === 0), 'Public team history disclosed the internal record.')
+        assertPrivateRefusal(history)
         const refused = await api(node, 'POST', `/api/teams/${teamId}/members/${child}/send`, { epochId, message: `FORBIDDEN_PUBLIC_SEND_${id}` })
-        assert(refused.status === 403 || refused.status === 404 || refused.json?.success === false || refused.json?.data?.ok === false,
-          'Public team send accepted an internal assistant handle.')
+        assertPrivateRefusal(refused)
       }
       for (const node of [host, joiners[1]]) {
         await assertParticipantScopeAbsent(node, scopePath, 'The private scope identity replicated to another node.')
         const history = await api(node, 'GET', `/api/teams/${scope.teamId}/chat-messages?appId=${child}&epochId=${scope.epochId}`)
-        assert(history.status === 403 || history.status === 404 || history.json?.success === false
-          || (Array.isArray(history.json?.data) && history.json.data.length === 0), 'Another node read the private scope record.')
+        assertPrivateRefusal(history)
       }
     }
     await assertPrivate()
@@ -160,6 +164,8 @@ export async function runParticipantScenarios({ host, joiners, fixture, buildOff
       assert(await hasReply(lead, `ISOLATION_VERIFIED_${id}`), 'The public lead did not observe private artifact and record refusals.')
       await assertPrivate()
       const leadHistory = await chatOnAll([host], teamId, lead, epochId)
+      assert(leadHistory[0].messages?.some(message => message.role === 'assistant' && message.content.includes(`ISOLATION_VERIFIED_${id}`)),
+        'The public lead transcript must include the completed isolation check.')
       assert(!JSON.stringify(leadHistory[0].messages).includes(`PRIVATE_DETAIL_${marker}`), 'Private file contents leaked to the public lead.')
       assert(!JSON.stringify(leadHistory[0].messages).includes(`HELPER_RESULT_${id}`), 'A private child result automatically reached the public lead.')
       const other = await apiOk(host, 'POST', `/api/teams/${teamId}/conversations`, { title: 'Independent control work' })
@@ -169,7 +175,7 @@ export async function runParticipantScenarios({ host, joiners, fixture, buildOff
       }, { timeoutMs: 20000, intervalMs: 500 }), 'The independent work was not replicated without the temporary participant.')
       for (const node of nodes) {
         const wrong = await api(node, 'GET', `/api/teams/${teamId}/chat-messages?appId=${child}&epochId=${other.epochId}`)
-        assert(wrong.status !== 200 || wrong.json?.success === false || (Array.isArray(wrong.json?.data) && wrong.json.data.length === 0), 'A different work scope disclosed the child history.')
+        assertPrivateRefusal(wrong)
       }
       assert.equal(fixture.errors.length + fixture.model.errors.length, errorsBefore, 'The scripted provider observed a tool failure.')
       mark('PASS', 'standing cross-node work preserved; local helper return, private bytes/record and handle follow-up verified; only parent summary shared; public roster/history/send and artifact isolation verified')
@@ -187,11 +193,11 @@ export async function runParticipantScenarios({ host, joiners, fixture, buildOff
     } else {
       await apiOk(host, 'DELETE', `/api/teams/${teamId}`)
       assert(await pollUntil(async () => {
-        const states = await Promise.all(nodes.map(node => api(node, 'GET', `/api/teams/${teamId}`)))
-        return states.every(state => state.status === 404 || state.json?.success === false || state.json?.data == null)
+        const teams = await Promise.all(nodes.map(node => apiOk(node, 'GET', `/api/teams/${teamId}`)))
+        return teams.every(team => team === null)
       }, { timeoutMs: 20000, intervalMs: 500 }), 'Office deletion did not remove all node replicas after closure.')
       const parentApp = await apiOk(owner, 'GET', `/api/apps/${parent}`)
-      assert(parentApp && parentApp.status !== 'uninstalled', 'Deleting the shared source removed the owner’s independent digital human.')
+      assert(parentApp?.id === parent && parentApp.status !== 'uninstalled', 'Deleting the shared source removed the owner’s independent digital human.')
     }
     assert(await pollUntil(() => fixture.cancelled(id), { timeoutMs: 10000, intervalMs: 250 }), 'The owner did not cancel the actual held model stream.')
     const parentRequests = fixture.parentRequests(id)

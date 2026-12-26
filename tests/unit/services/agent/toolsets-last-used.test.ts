@@ -2,8 +2,8 @@
  * The toolset broker persists a global "last-used" selection so a new
  * conversation inherits the previous window's enabled toolsets (the toolset
  * analog of the global model selection). These tests pin the two invariants:
- *  - only a USER toggle updates the global last-used (an AI request never opens
- *    a toolset, and a restore must not rewrite the seed);
+ *  - only a user toggle updates the global selection; an AI activation or a
+ *    restore changes only the current conversation;
  *  - the persisted value is the conversation's full open-set after the change.
  */
 
@@ -54,12 +54,15 @@ vi.mock('../../../../src/main/services/agent/toolsets/state', () => ({
   markClosed: vi.fn((_s: string, _c: string, id: string) => (openSet.has(id) ? (openSet.delete(id), true) : false))
 }))
 
-import { openToolset, closeToolset } from '../../../../src/main/services/agent/toolsets/broker'
+import { openToolset, closeToolset, setSessionInvalidator } from '../../../../src/main/services/agent/toolsets/broker'
 import type { ToolsetScope } from '../../../../src/main/services/agent/toolsets/types'
 
 const scope: ToolsetScope = { spaceId: 'space-1', conversationId: 'conv-1', workDir: '/tmp' }
 
+const rebuild = vi.fn()
 beforeEach(() => {
+  rebuild.mockClear()
+  setSessionInvalidator(rebuild)
   openSet.clear()
   saveConfig.mockClear()
 })
@@ -85,6 +88,8 @@ describe('toolset broker — global last-used selection', () => {
   it('does not rewrite the last-used seed for non-user openers', () => {
     openToolset(scope, 'ai-browser', 'ai')
     openToolset(scope, 'ai-terminal', 'restore')
+    expect(openSet).toEqual(new Set(['ai-browser', 'ai-terminal']))
+    expect(rebuild.mock.calls).toEqual([[scope.conversationId], [scope.conversationId]])
     expect(saveConfig).not.toHaveBeenCalled()
   })
 
@@ -92,10 +97,10 @@ describe('toolset broker — global last-used selection', () => {
     openToolset(scope, 'ai-browser', 'user')
     saveConfig.mockClear()
 
-    // Already open — markOpen returns false, so no rebuild and no persist.
-    openToolset(scope, 'ai-browser', 'user')
-    // Never opened — markClosed returns false.
-    closeToolset(scope, 'ai-terminal', 'user')
+    expect(openToolset(scope, 'ai-browser', 'user')).toMatchObject({ ok: true, alreadyOpen: true })
+    expect(closeToolset(scope, 'ai-terminal', 'user')).toMatchObject({ ok: true, alreadyOpen: false })
+    expect(openSet).toEqual(new Set(['ai-browser']))
+    expect(rebuild.mock.calls).toEqual([[scope.conversationId]])
     expect(saveConfig).not.toHaveBeenCalled()
   })
 })

@@ -179,9 +179,8 @@ describe('managed CLI support files', () => {
     },
   )
 
-  it.each(['missing', 'same-size overwrite', 'empty', 'hardlink', 'linked ancestor', 'linked root', 'symlink'] as const)(
-    'the same launcher never enters the program after %s', async change => {
-      if (change === 'symlink' && process.platform === 'win32') return
+  for (const change of ['missing', 'same-size overwrite', 'empty', 'hardlink', 'linked ancestor', 'linked root', 'symlink'] as const) {
+    it.skipIf(change === 'symlink' && process.platform === 'win32')(`the same launcher never enters the program after ${change}`, async () => {
       const cli = store(configured())
       const result = await cli.importPackage(makeTool(), { source: 'catalog' })
       const healthy = await launchKey(cli)
@@ -216,8 +215,8 @@ describe('managed CLI support files', () => {
       await cli.syncLaunchers()
       expect(await launchKey(cli)).not.toBe(healthy)
       expectRefusal()
-    },
-  )
+    })
+  }
 
   it('refuses an incomplete variant, then runs again once it is repaired', async () => {
     const base = store()

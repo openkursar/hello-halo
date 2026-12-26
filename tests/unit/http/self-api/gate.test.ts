@@ -117,7 +117,8 @@ describe('self-API gate, assembled', () => {
     const res = await call('/api/config')
     expect(res.status).toBe(403)
     const body = await res.json()
-    expect(body.code).toBe('halo.self_api.not_exposed')
+    expect(body).toMatchObject({ success: false, code: 'halo.self_api.not_exposed', group: 'settings' })
+    expect(body.error).toContain("halo_api_ref('settings')")
     expect(body.error).not.toContain('<group>')
   })
 
@@ -133,8 +134,12 @@ describe('self-API gate, assembled', () => {
   })
 
   it('does not let an encoded path authorize as one route and dispatch as another', async () => {
-    const res = await call('/api/apps%2Fap_1%2Fnested')
-    expect(res.status).not.toBe(200)
+    // Express would dispatch the raw second spelling to /api/apps/:appId.
+    for (const path of ['/api/apps%2Fap_1%2Fnested', '/api/apps/ap_1%2Fnested']) {
+      const res = await call(path)
+      expect(res.status).toBe(404)
+      expect(await res.json()).toMatchObject({ success: false, code: 'halo.self_api.unknown_endpoint' })
+    }
   })
 
   it('answers a thrown handler with an envelope instead of a stack trace', async () => {

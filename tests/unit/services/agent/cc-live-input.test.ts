@@ -4,17 +4,18 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { CcSession } from '../../../../src/main/services/agent/cc/session'
 
-const cleanups: Array<() => void> = []
-afterEach(() => {
+const cleanups: Array<() => Promise<void>> = []
+afterEach(async () => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
-  for (const dispose of cleanups.splice(0)) dispose()
+  for (const dispose of cleanups.splice(0)) await dispose()
 })
 
 /**
- * A stand-in CLI speaking the stream-json protocol the patched SDK drives.
+ * A stand-in CLI speaking the stream-json protocol of the external runtime.
  * Inputs whose text starts with:
  *   `hold`  — queued, never acknowledged (cancel_async_message answers cancelled:true;
- *             `hold late` answers only after 2.5 s)
+ *             `hold late` waits for an explicit release from the test)
  *   `taken` — dequeued without an acknowledgment yet (cancel answers cancelled:false)
  *   `/`     — run as a turn of its own without an acknowledgment, like a local slash command
  *   `stdout` — answered with the echoed output of a local command
@@ -22,13 +23,14 @@ afterEach(() => {
  */
 function sessionWithNativeAcknowledgments() {
   const directory = mkdtempSync(join(tmpdir(), 'halo-live-cc-'))
-  const script = join(directory, 'engine.js')
+  const script = join(directory, 'engine.cjs')
   const seenLog = join(directory, 'seen.log')
   writeFileSync(script, `
 const readline = require('node:readline');
 const fs = require('node:fs');
 const write = value => process.stdout.write(JSON.stringify(value) + '\\n');
 const held = new Map();
+let delayedAnswer;
 let continuing = false;
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const message = JSON.parse(line);
@@ -48,10 +50,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         const cancelled = held.delete(request.message_uuid);
         write({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { cancelled } } });
       };
-      if (held.get(request.message_uuid)?.startsWith('hold late')) setTimeout(answer, 2500);
+      if (held.get(request.message_uuid)?.startsWith('hold late')) delayedAnswer = answer;
       else answer();
       return;
     }
+    if (request.subtype === 'set_model' && request.model === 'release-late-cancel') delayedAnswer();
     write({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { commands: [], models: [] } } });
     return;
   }
@@ -85,9 +88,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     model: 'test', pathToClaudeCodeExecutable: script, executable: process.execPath,
     cwd: directory, env: { ...process.env },
   }, { command: process.execPath, argsPrefix: [script], env: {}, path: script, kind: 'javascript', version: 'test' })
-  cleanups.push(() => {
+  cleanups.push(async () => {
     session.close()
-    session.query.transport.close()
+    await session.flush()
     rmSync(directory, { recursive: true, force: true })
   })
   const seen = () => existsSync(seenLog) ? readFileSync(seenLog, 'utf8').split('\n').filter(Boolean) : []
@@ -107,7 +110,8 @@ async function sessionInTurn() {
   return harness
 }
 
-const settle = () => new Promise(resolve => setTimeout(resolve, 100))
+// A control reply confirms that the CLI has processed all preceding stdin lines.
+const flushInput = (session: CcSession) => session.mcpServerStatus()
 
 describe('Claude Code synchronous live-input ownership', () => {
   it('holds accepted input until the native user acknowledgment is consumed', async () => {
@@ -158,7 +162,7 @@ describe('Claude Code live-input withdrawal', () => {
     const { session } = await sessionInTurn()
     const onWithdrawn = vi.fn()
     expect(session.sendIntoLiveTurn('hold me', { onWithdrawn })).toBe(true)
-    await settle()
+    await flushInput(session)
     expect(await session.withdrawUnreadInput()).toBe(1)
     expect(onWithdrawn).toHaveBeenCalledTimes(1)
     expect(session.hasPendingInput()).toBe(false)
@@ -179,7 +183,7 @@ describe('Claude Code live-input withdrawal', () => {
     expect(second).toHaveBeenCalledTimes(1)
     // Handlers run in acceptance order, though the queued one is taken back first.
     expect(order).toEqual(['first', 'second'])
-    await settle()
+    await flushInput(session)
     expect(seen()).toContain('hold first')
     expect(seen()).not.toContain('hold second')
   })
@@ -188,7 +192,7 @@ describe('Claude Code live-input withdrawal', () => {
     const { session } = await sessionInTurn()
     const onWithdrawn = vi.fn()
     session.sendIntoLiveTurn('taken by the model', { onWithdrawn })
-    await settle()
+    await flushInput(session)
     expect(await session.withdrawUnreadInput()).toBe(0)
     expect(onWithdrawn).not.toHaveBeenCalled()
     expect(session.hasPendingInput()).toBe(true)
@@ -198,7 +202,7 @@ describe('Claude Code live-input withdrawal', () => {
     const { session } = await sessionInTurn()
     const onWithdrawn = vi.fn()
     session.sendIntoLiveTurn('hold refused', { onWithdrawn })
-    await settle()
+    await flushInput(session)
     await expect(session.withdrawUnreadInput()).rejects.toThrow('cancel_async_message failed for 1 input(s)')
     expect(onWithdrawn).not.toHaveBeenCalled()
     expect(session.hasPendingInput()).toBe(true)
@@ -208,12 +212,21 @@ describe('Claude Code live-input withdrawal', () => {
     const { session } = await sessionInTurn()
     const onWithdrawn = vi.fn()
     session.sendIntoLiveTurn('hold late', { onWithdrawn })
-    await settle()
-    const started = Date.now()
-    await expect(session.withdrawUnreadInput()).rejects.toThrow('which may still run: cancel_async_message got no answer within 2000ms')
-    expect(Date.now() - started).toBeLessThan(2400)
+    await flushInput(session)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let settled = false
+    const withdrawal = session.withdrawUnreadInput().finally(() => { settled = true })
+    const rejected = expect(withdrawal).rejects.toThrow('which may still run: cancel_async_message got no answer within 2000ms')
+    await flushInput(session)
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(settled).toBe(true)
+    await rejected
     expect(onWithdrawn).not.toHaveBeenCalled()
-    await new Promise(resolve => setTimeout(resolve, 900))
+    expect(session.hasPendingInput()).toBe(true)
+    await session.setModel('release-late-cancel')
+    await flushInput(session)
     expect(onWithdrawn).toHaveBeenCalledTimes(1)
     expect(session.hasPendingInput()).toBe(false)
   }, 10_000)
@@ -223,7 +236,7 @@ describe('Claude Code live-input withdrawal', () => {
     const before = vi.fn()
     const after = vi.fn()
     session.sendIntoLiveTurn('hold before', { onWithdrawn: before })
-    await settle()
+    await flushInput(session)
     const withdrawal = session.withdrawUnreadInput()
     session.sendIntoLiveTurn('hold after', { onWithdrawn: after })
     expect(await withdrawal).toBe(1)

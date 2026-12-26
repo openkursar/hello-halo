@@ -152,6 +152,8 @@ vi.mock('../../../../src/main/services/email-mcp', () => ({
   createEmailMcpServer: vi.fn().mockReturnValue(null),
 }))
 
+vi.mock('../../../../src/main/apps/runtime/im-escalation', () => ({ deliverEscalationToIm: vi.fn() }))
+
 // Mock session-manager (imports electron transitively)
 vi.mock('../../../../src/main/services/agent/session-manager', () => ({
   acquireV2Session: vi.fn(),
@@ -260,6 +262,7 @@ import { notifyAppEvent } from '../../../../src/main/services/notification.servi
 import { refreshWorkdayCalendar, workdayStatusOn } from '../../../../src/main/services/workday-calendar'
 import { createReportToolServer } from '../../../../src/main/apps/runtime/report-tool'
 import type {
+  AppRuntimeDeps,
   AutomationRun,
   ActivityEntry,
   ActivityEntryContent,
@@ -325,6 +328,8 @@ describe('Runtime Migrations', () => {
     dbManager = createDatabaseManager(':memory:')
   })
 
+  afterEach(() => dbManager.closeAll())
+
   it('should run manager + runtime migrations without error', () => {
     const db = dbManager.getAppDatabase()
     // Manager migrations must run first (for installed_apps FK)
@@ -369,12 +374,26 @@ describe('Runtime Migrations', () => {
     expect(indexNames).toContain('idx_runs_status')
   })
 
-  it('should be idempotent (run twice without error)', () => {
+  it('keeps a run and its pending question intact when migrations run again', () => {
     const db = dbManager.getAppDatabase()
     dbManager.runMigrations(db, MANAGER_MIGRATION_NS, managerMigrations)
     dbManager.runMigrations(db, RUNTIME_MIGRATION_NS, runtimeMigrations)
-    // Running again should not throw
+    db.prepare(`INSERT INTO installed_apps (id, spec_id, space_id, spec_json, status, installed_at)
+      VALUES (?, ?, ?, ?, ?, ?)`).run('person', 'spec', 'space', JSON.stringify(createTestSpec()), 'active', 1000)
+    const store = new ActivityStore(db)
+    store.insertRun({ runId: 'original', appId: 'person', sessionKey: 'session', status: 'running', triggerType: 'manual', startedAt: 1001 })
+    store.insertEntry(createTestEntry({
+      id: 'pending', appId: 'person', runId: 'original', sessionKey: 'session', type: 'escalation', content: { summary: 'Proceed?' },
+    }))
+    const run = store.getRun('original')
+    const questions = store.getAllPendingEscalations()
+    expect(run).toMatchObject({ runId: 'original', appId: 'person' })
+    expect(questions).toMatchObject([{ id: 'pending', runId: 'original' }])
+
     dbManager.runMigrations(db, RUNTIME_MIGRATION_NS, runtimeMigrations)
+    const reopened = new ActivityStore(db)
+    expect(reopened.getRun('original')).toEqual(run)
+    expect(reopened.getAllPendingEscalations()).toEqual(questions)
   })
 
   it('should enforce FK from automation_runs to installed_apps', () => {
@@ -388,7 +407,8 @@ describe('Runtime Migrations', () => {
         INSERT INTO automation_runs (run_id, app_id, session_key, status, trigger_type, started_at)
         VALUES (?, ?, ?, ?, ?, ?)
       `).run('run-001', 'nonexistent-app', 'sess-001', 'running', 'manual', Date.now())
-    }).toThrow()
+    }).toThrow(expect.objectContaining({ code: 'SQLITE_CONSTRAINT_FOREIGNKEY' }))
+    expect(db.prepare('SELECT run_id FROM automation_runs').all()).toEqual([])
   })
 
   it('should CASCADE DELETE runs and entries when installed_app is deleted', () => {
@@ -456,6 +476,8 @@ describe('ActivityStore', () => {
     testAppId = randomUUID()
     setupAppRecord(testAppId)
   })
+
+  afterEach(() => dbManager.closeAll())
 
   it('closes only the archived task decisions without inventing a user response', () => {
     for (const epochId of ['task-a', 'task-b']) store.insertEntry(createTestEntry({
@@ -1706,9 +1728,10 @@ describe('AppRuntimeService', () => {
         JSON.stringify(app.userConfig ?? {}), JSON.stringify(app.userOverrides ?? {}), JSON.stringify(app.permissions ?? { granted: [], denied: [] }), Date.now())
   }
 
-  // Helper to create the service
-  function createService() {
-    return createAppRuntimeService({
+  const runtimes: ReturnType<typeof createAppRuntimeService>[] = []
+
+  function createService(overrides: Partial<AppRuntimeDeps> = {}) {
+    const service = createAppRuntimeService({
       store,
       appManager: mockAppManager,
       scheduler: mockScheduler,
@@ -1716,7 +1739,10 @@ describe('AppRuntimeService', () => {
       memory: mockMemory,
       background: mockBackground,
       getSpacePath: () => '/tmp/test-space',
+      ...overrides,
     })
+    runtimes.push(service)
+    return service
   }
 
   beforeEach(() => {
@@ -1777,6 +1803,15 @@ describe('AppRuntimeService', () => {
     }
   })
 
+  afterEach(async () => {
+    // Release workspace-change listeners and timers before another test can wake them.
+    try {
+      for (const runtime of runtimes.splice(0)) await runtime.deactivateAll()
+    } finally {
+      dbManager.closeAll()
+    }
+  })
+
   describe('inputs received during an automation run', () => {
     let app: any
     let finish!: () => void
@@ -1813,9 +1848,8 @@ describe('AppRuntimeService', () => {
       notifyActiveRunReady(runId)
     }
 
-    afterEach(async () => {
+    afterEach(() => {
       unregisterActiveRun(runId)
-      await service.deactivateAll()
     })
 
     it('delivers file events to the running model while keeping schedule and manual restarts blocked', async () => {
@@ -2216,10 +2250,10 @@ describe('AppRuntimeService', () => {
       const service = createService()
       await service.activate(appId)
       await service.deactivate(appId)
-
-      expect(mockScheduler.removeJob).toHaveBeenCalled()
-      expect(unsubFn).toHaveBeenCalled()
-      expect(keepAliveDisposer).toHaveBeenCalled()
+      await service.deactivate(appId)
+      expect(mockScheduler.removeJob.mock.calls).toEqual([[`${appId}:sched`]])
+      expect(unsubFn).toHaveBeenCalledOnce()
+      expect(keepAliveDisposer).toHaveBeenCalledOnce()
     })
 
     it('holds the space file watcher while a file subscription is active', async () => {
@@ -2240,10 +2274,7 @@ describe('AppRuntimeService', () => {
       }
       mockAppManager.getApp.mockReturnValue(app)
 
-      const service = createAppRuntimeService({
-        store, appManager: mockAppManager, scheduler: mockScheduler, eventRouter: mockEventRouter,
-        memory: mockMemory, background: mockBackground, getSpacePath: () => '/tmp/test-space', fileWatch,
-      })
+      const service = createService({ fileWatch })
       await service.activate(appId)
       expect(fileWatch.retain).toHaveBeenCalledWith('space-001', `automation:${appId}`)
 
@@ -2261,8 +2292,10 @@ describe('AppRuntimeService', () => {
 
     it('should be safe to deactivate non-activated app', async () => {
       const service = createService()
-      // Should not throw
       await service.deactivate('never-activated')
+      expect(mockScheduler.removeJob).not.toHaveBeenCalled()
+      expect(mockAppManager.updateStatus).not.toHaveBeenCalled()
+      expect(mockBackground.registerKeepAliveReason).not.toHaveBeenCalled()
     })
   })
 
@@ -2965,16 +2998,8 @@ describe('AppRuntimeService', () => {
       const imSessionRegistry = {
         getAllSessions: () => [{ appId: testAppId, channel: 'wecom-bot', chatType: 'group', chatId: 'g1', displayName: 'Sales group' }],
       }
-      return createAppRuntimeService({
-        store,
-        appManager: mockAppManager,
-        scheduler: mockScheduler,
-        eventRouter: mockEventRouter,
-        memory: mockMemory,
-        background: mockBackground,
-        getSpacePath: () => '/tmp/test-space',
-        imSessionRegistry,
-      } as unknown as Parameters<typeof createAppRuntimeService>[0])
+      const legacyDeps = { store, imSessionRegistry }
+      return createService(legacyDeps)
     }
 
     function firstMessage(): string {
@@ -3291,15 +3316,7 @@ describe('AppRuntimeService', () => {
 
     async function activatedOnRealScheduler() {
       const scheduler = await initScheduler({ db: dbManager })
-      const service = createAppRuntimeService({
-        store,
-        appManager: mockAppManager,
-        scheduler,
-        eventRouter: mockEventRouter,
-        memory: mockMemory,
-        background: mockBackground,
-        getSpacePath: () => '/tmp/test-space',
-      })
+      const service = createService({ scheduler })
       await service.activate(testAppId)
       return service
     }
@@ -4272,28 +4289,63 @@ describe('Report Tool', () => {
     })
   })
 
-  it('should create an MCP server with report_to_user tool', () => {
-    const server = createReportToolServer(store, {
-      appId: testAppId,
-      appName: 'Test App',
-      runId: 'run-001',
-      sessionKey: 'sess-001',
-    })
+  afterEach(() => dbManager.closeAll())
 
-    expect(server).toBeDefined()
-  })
-
-  it('should invoke escalation callback on escalation type', async () => {
-    let capturedEntryId = ''
+  function reportTool(onEscalation: (id: string) => void, emitEntry: (entry: ActivityEntry) => void) {
     const server = createReportToolServer(
       store,
       { appId: testAppId, appName: 'Test App', runId: 'run-001', sessionKey: 'sess-001' },
-      (entryId: string) => { capturedEntryId = entryId }
-    )
+      onEscalation,
+      emitEntry,
+    ) as unknown as {
+      name: string
+      tools: Array<{ name: string; handler: (input: { type: string; message: string; choices?: string[] }) => Promise<{ isError?: boolean }> }>
+    }
+    expect(server.name).toBe('halo-report')
+    expect(server.tools.map(tool => tool.name)).toEqual(['report_to_user'])
+    return server.tools[0].handler
+  }
 
-    // The server's tools list is internal, but we can verify the server was created
-    expect(server).toBeDefined()
-    // The actual tool execution would be tested via integration tests with the SDK
+  it('saves an ordinary report without asking the owner for a decision', async () => {
+    const escalation = vi.fn()
+    const report = reportTool(escalation, entry => store.insertEntry(entry))
+    const result = await report({ type: 'milestone', message: 'Draft ready' })
+
+    expect(result.isError).toBeUndefined()
+    expect(store.getEntriesForRun('run-001')).toMatchObject([{ type: 'milestone', content: { summary: 'Draft ready' } }])
+    expect(escalation).not.toHaveBeenCalled()
+    expect(store.getAllPendingEscalations()).toEqual([])
+  })
+
+  it('notifies the run once, with the id of the already persisted question', async () => {
+    const escalation = vi.fn((id: string) => store.getEntry(id))
+    const report = reportTool(escalation, entry => store.insertEntry(entry))
+    const result = await report({ type: 'escalation', message: 'Publish now?', choices: ['Yes', 'No'] })
+
+    expect(result.isError).toBeUndefined()
+    const questions = store.getAllPendingEscalations()
+    expect(questions).toMatchObject([{
+      id: expect.any(String), appId: testAppId, runId: 'run-001', sessionKey: 'sess-001', type: 'escalation',
+      content: { summary: 'Publish now?', choices: ['Yes', 'No'] },
+    }])
+    expect(escalation.mock.calls).toEqual([[questions[0].id]])
+    expect(escalation.mock.results[0].value).toEqual(questions[0])
+    const event = { appId: testAppId, entryId: questions[0].id, question: 'Publish now?', choices: ['Yes', 'No'] }
+    expect(sendToRenderer).toHaveBeenCalledWith('app:escalation:new', event)
+    expect(broadcastToAll).toHaveBeenCalledWith('app:escalation:new', event)
+  })
+
+  it('does not announce an automation question that could not be saved', async () => {
+    const escalation = vi.fn()
+    const report = reportTool(escalation, () => { throw new Error('Activity store unavailable') })
+    const result = await report({ type: 'escalation', message: 'Publish now?' })
+
+    expect(result.isError).toBe(true)
+    expect(store.getAllPendingEscalations()).toEqual([])
+    expect(escalation).not.toHaveBeenCalled()
+    expect(sendToRenderer).not.toHaveBeenCalled()
+    expect(broadcastToAll).not.toHaveBeenCalled()
+    expect(notifyAppEvent).not.toHaveBeenCalled()
   })
 })
 

@@ -18,8 +18,11 @@ describe('groupChildThoughts', () => {
     const b1 = step('b1', 'task-b')
     const first = groupChildThoughts([a1, b1])
     const second = groupChildThoughts([a1, b1, step('b2', 'task-b')], first)
+    expect(second.get('task-a')).toEqual([a1])
     expect(second.get('task-a')).toBe(first.get('task-a'))
+    expect(second.get('task-b')?.map(step => step.id)).toEqual(['b1', 'b2'])
     expect(second.get('task-b')).not.toBe(first.get('task-b'))
+    expect(first.get('task-b')).toEqual([b1])
   })
 
   it('replaces a parent whose step was updated in place', () => {
@@ -27,5 +30,7 @@ describe('groupChildThoughts', () => {
     const first = groupChildThoughts([a1])
     const second = groupChildThoughts([{ ...a1, content: 'done' }], first)
     expect(second.get('task-a')).not.toBe(first.get('task-a'))
+    expect(second.get('task-a')).toEqual([{ ...a1, content: 'done' }])
+    expect(first.get('task-a')?.[0].content).toBe('')
   })
 })

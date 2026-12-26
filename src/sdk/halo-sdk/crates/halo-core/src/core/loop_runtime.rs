@@ -1406,29 +1406,69 @@ mod image_result_tests {
 mod tool_message_tests {
     use crate::{bridge::EventSink, session::NativeSession};
     use serde_json::json;
+    use std::{future::poll_fn, sync::Arc, time::Duration};
+    use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
+
+    async fn full_output_queue() -> Arc<NativeSession> {
+        let session = NativeSession::new(json!({
+            "model":"fixture", "cwd":std::env::temp_dir(), "tools":[], "settingSources":[],
+            "skillCatalog":[], "persistSession":false, "collaboration":false,
+            "provider":{"id":"fixture", "name":"Fixture", "__haloSdkNativeProvider":true,
+                "capabilities":{"streaming":true, "toolCalling":false, "thinking":false,
+                    "imageInput":false, "pdfInput":false, "audioInput":false, "videoInput":false,
+                    "caching":false, "systemPromptStyle":"top_level"}}
+        })).unwrap();
+        timeout(Duration::from_secs(5), async {
+            assert_eq!(session.next().await.unwrap().unwrap()["kind"], "ready");
+            // The actor queues its preparation receipt after ready, before handling commands.
+            session.command("readHistory", json!([])).await.unwrap();
+            assert!(futures::poll!(Box::pin(session.next())).is_pending());
+            for index in 0..256 {
+                session.emit(json!({"type":"tool_progress", "index":index})).await.unwrap();
+            }
+        }).await.expect("a ready session must accept 256 progress events");
+        session
+    }
+
+    async fn blocked_producer(session: Arc<NativeSession>) -> JoinHandle<crate::error::Result<()>> {
+        let (blocked, pending) = oneshot::channel();
+        let producer = tokio::spawn(async move {
+            let mut send = session.emit(json!({"type":"tool_progress", "index":256}));
+            let mut notify = Some(blocked);
+            poll_fn(|cx| {
+                let state = send.as_mut().poll(cx);
+                if let Some(ready) = notify.take() {
+                    assert!(state.is_pending());
+                    ready.send(()).unwrap();
+                }
+                state
+            }).await
+        });
+        timeout(Duration::from_secs(3), pending).await.unwrap().unwrap();
+        producer
+    }
 
     #[tokio::test]
     async fn real_session_output_bounds_producers_and_preserves_order() {
-        let session = NativeSession::new(json!({"model":"test","cwd":std::env::temp_dir(),"persistSession":false,"tools":[]})).unwrap();
-        for index in 0..256 { session.emit(json!({"type":"tool_progress","index":index})).await.unwrap(); }
-        let producer = { let session = session.clone(); tokio::spawn(async move { session.emit(json!({"type":"tool_progress","index":256})).await }) };
-        tokio::task::yield_now().await;
-        assert!(!producer.is_finished());
+        let session = full_output_queue().await;
+        let producer = blocked_producer(session.clone()).await;
         assert_eq!(session.next().await.unwrap().unwrap()["event"]["index"], 0);
-        producer.await.unwrap().unwrap();
-        for index in 1..=256 { assert_eq!(session.next().await.unwrap().unwrap()["event"]["index"], index); }
+        timeout(Duration::from_secs(3), producer).await.unwrap().unwrap().unwrap();
+        for index in 1..=256 {
+            assert_eq!(session.next().await.unwrap().unwrap()["event"]["index"], index);
+        }
         session.close();
+        timeout(Duration::from_secs(3), session.wait_closed()).await.unwrap().unwrap();
     }
 
     #[tokio::test]
     async fn closing_real_session_releases_blocked_tool_message_producer() {
-        let session = NativeSession::new(json!({"model":"test","cwd":std::env::temp_dir(),"persistSession":false,"tools":[]})).unwrap();
-        for index in 0..256 { session.emit(json!({"type":"tool_progress","index":index})).await.unwrap(); }
-        let producer = { let session = session.clone(); tokio::spawn(async move { session.emit(json!({"type":"tool_progress","index":256})).await }) };
-        tokio::task::yield_now().await;
-        assert!(!producer.is_finished());
+        let session = full_output_queue().await;
+        let producer = blocked_producer(session.clone()).await;
         session.close();
-        assert!(tokio::time::timeout(std::time::Duration::from_secs(3), producer).await.unwrap().unwrap().is_err());
+        let error = timeout(Duration::from_secs(3), producer).await.unwrap().unwrap().unwrap_err();
+        assert!(matches!(error.code.as_str(), "ABORTED" | "SESSION_CLOSED"));
+        timeout(Duration::from_secs(3), session.wait_closed()).await.unwrap().unwrap();
     }
 }
 

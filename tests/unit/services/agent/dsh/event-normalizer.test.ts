@@ -444,10 +444,20 @@ describe('DshEventNormalizer — live stream relay', () => {
       sessionEvent(SESSION, 'step/start', { turn: 1, step: 1 }),
       toolCall(SESSION, 1, 1, 'call-sub', 'subagent', '{}'),
       subagentStarted(SESSION, 'child'),
+      attemptStart(SESSION, 1, 1),
+      chunk(SESSION, 1, 1, { type: 'block-start', index: 0, blockType: 'text' }),
+      chunk(SESSION, 1, 1, { type: 'text-delta', index: 0, text: 'parent ' }),
       attemptStart('child', 1, 1),
+      chunk('child', 1, 1, { type: 'block-start', index: 0, blockType: 'text' }),
       chunk('child', 1, 1, { type: 'text-delta', index: 0, text: 'child text' }),
+      sessionStatus('child', 'idle'),
+      chunk(SESSION, 1, 1, { type: 'text-delta', index: 0, text: 'continues' }),
     ])
 
+    const deltas = streamEvents(frames).filter(event => event.delta?.type === 'text_delta')
+    expect(deltas.map(event => event.delta.text)).toEqual(['parent ', 'continues'])
+    expect(deltas[1].index).toBe(deltas[0].index)
+    expect(frames.some(frame => frame.type === 'result')).toBe(false)
     expect(JSON.stringify(frames)).not.toContain('child text')
   })
 })

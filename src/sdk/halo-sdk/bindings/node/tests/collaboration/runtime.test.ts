@@ -162,7 +162,9 @@ describe('collaboration execution', () => {
     const result = JSON.parse(await f.host.stop(f.host.coordinatorId, 'all'));
     await until(() => f.host.activeCount === 0);
     expect(result).toHaveLength(2);
-    expect(f.store.members().every(member => member.state === 'stopped')).toBe(true);
+    const members = f.store.members();
+    expect(members.map(member => member.id).sort()).toEqual(f.calls.map(call => call.member.id).sort());
+    expect(members.every(member => member.state === 'stopped')).toBe(true);
     expect(f.source).not.toHaveBeenCalled();
   });
 

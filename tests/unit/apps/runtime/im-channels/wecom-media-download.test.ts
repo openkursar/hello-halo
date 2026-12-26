@@ -1,27 +1,20 @@
-/**
- * Unit tests for wecom-media-download.ts.
- *
- * The module exists so inbound WeCom media goes through proxyFetch instead
- * of the SDK's unproxied axios client — so the tests assert (1) the request
- * really goes to proxyFetch, (2) decryption matches the SDK's AES-256-CBC /
- * 32-byte-PKCS#7 scheme (real round-trip, no crypto mocks), and (3) the
- * Content-Disposition filename parsing mirrors the SDK's precedence rules.
- */
+/** Inbound media follows the channel's configured route and uses the real SDK decoder. */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import crypto from 'node:crypto'
 
 vi.mock('../../../../../src/main/services/proxy-fetch', () => ({
   proxyFetch: vi.fn(),
 }))
 
+import { saveConfig } from '../../../../../src/main/foundation/config.service'
 import { proxyFetch } from '../../../../../src/main/services/proxy-fetch'
 import { downloadWecomMedia } from '../../../../../src/main/apps/runtime/im-channels/wecom-media-download'
 
 const proxyFetchMock = vi.mocked(proxyFetch)
 
 /** Encrypt like WeCom does: AES-256-CBC, IV = first 16 key bytes, PKCS#7 to 32-byte blocks. */
-function encryptLikeWecom(plaintext: Buffer, key = crypto.randomBytes(32)): { encrypted: Buffer; aesKey: string } {
+function encryptLikeWecom(plaintext: Buffer, key = Buffer.alloc(32, 0x11)): { encrypted: Buffer; aesKey: string } {
   const iv = key.subarray(0, 16)
   const padLen = 32 - (plaintext.length % 32)
   const padded = Buffer.concat([plaintext, Buffer.alloc(padLen, padLen)])
@@ -51,7 +44,10 @@ function mockResponse(body: Buffer, headers: Record<string, string> = {}, status
 
 beforeEach(() => {
   proxyFetchMock.mockReset()
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected direct request')))
 })
+
+afterEach(() => { vi.unstubAllGlobals() })
 
 describe('downloadWecomMedia', () => {
   it('downloads via proxyFetch and decrypts with the message AES key', async () => {
@@ -61,9 +57,33 @@ describe('downloadWecomMedia', () => {
 
     const result = await downloadWecomMedia('https://wwcdn.example/media/1', aesKey)
 
-    expect(proxyFetchMock).toHaveBeenCalledWith('https://wwcdn.example/media/1')
-    expect(result.buffer.equals(plaintext)).toBe(true)
+    expect(proxyFetchMock.mock.calls).toEqual([['https://wwcdn.example/media/1']])
+    expect(fetch).not.toHaveBeenCalled()
+    expect(result.buffer).toEqual(plaintext)
     expect(result.filename).toBeUndefined()
+  })
+
+  it('uses the direct route only when the owner turns the channel proxy off', async () => {
+    const url = 'https://wwcdn.example/media/direct'
+    const payload = Buffer.from('direct media')
+    const { encrypted, aesKey } = encryptLikeWecom(payload, Buffer.alloc(32, 0x33))
+    vi.mocked(fetch).mockResolvedValue(mockResponse(encrypted))
+    saveConfig({ network: { imUseProxy: false } })
+    try {
+      const result = await downloadWecomMedia(url, aesKey)
+      expect(result.buffer).toEqual(payload)
+      expect(fetch).toHaveBeenCalledWith(url)
+      expect(proxyFetchMock).not.toHaveBeenCalled()
+    } finally {
+      saveConfig({ network: { imUseProxy: true } })
+    }
+  })
+
+  it('does not retry a failed proxy request on a direct connection', async () => {
+    const failure = new Error('Proxy unavailable')
+    proxyFetchMock.mockRejectedValue(failure)
+    await expect(downloadWecomMedia('https://wwcdn.example/media/offline')).rejects.toBe(failure)
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   it('returns the raw body when no AES key is provided', async () => {
@@ -109,13 +129,14 @@ describe('downloadWecomMedia', () => {
     // Fixed keys: a random wrong key decrypts to valid padding about once in 256 runs.
     const key = Buffer.alloc(32, 0x11)
     const wrongKey = Buffer.alloc(32, 0x22)
-    const { encrypted } = encryptLikeWecom(Buffer.from('secret'), key)
+    const plaintext = Buffer.from('secret')
+    const { encrypted, aesKey } = encryptLikeWecom(plaintext, key)
     expect(endsInValidPadding(decryptKeepingPadding(encrypted, key))).toBe(true)
     expect(endsInValidPadding(decryptKeepingPadding(encrypted, wrongKey))).toBe(false)
-    proxyFetchMock.mockResolvedValue(mockResponse(encrypted))
-
-    await expect(
-      downloadWecomMedia('https://wwcdn.example/media/6', wrongKey.toString('base64')),
-    ).rejects.toThrow()
+    const url = 'https://wwcdn.example/media/6'
+    proxyFetchMock.mockImplementation(async () => mockResponse(encrypted))
+    await expect(downloadWecomMedia(url, aesKey)).resolves.toMatchObject({ buffer: plaintext })
+    await expect(downloadWecomMedia(url, wrongKey.toString('base64'))).rejects.toThrow(/decrypt|padding/i)
+    expect(proxyFetchMock.mock.calls).toEqual([[url], [url]])
   })
 })

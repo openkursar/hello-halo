@@ -78,7 +78,7 @@ describe('session-owned engine registry', () => {
     expect(await sdk.resolveDefaultEngine()).toBe('halo')
     const session = await sdk.createSession({ model: 'test', resume: 'old-session' })
     expect(session.engineId).toBe('halo')
-    expect(state.probed.every(engine => engine === 'halo')).toBe(true)
+    expect(new Set(state.probed)).toEqual(new Set(['halo']))
     session.close(); await session.flush()
   })
 
@@ -212,7 +212,7 @@ describe('session-owned engine registry', () => {
     await sdk.initSdk()
     expect(sdk.getActiveEngine()).toBeNull()
     await expect(sdk.resolveDefaultEngine()).rejects.toMatchObject({ code: 'ENGINE_UNAVAILABLE' })
-    expect(state.probed.every(engine => engine === 'anthropic')).toBe(true)
+    expect(new Set(state.probed)).toEqual(new Set(['anthropic']))
     await expect(sdk.createSession({ engineId: 'anthropic' })).rejects.toMatchObject({ code: 'ENGINE_UNAVAILABLE', engineId: 'anthropic' })
     state.unavailable.delete('anthropic')
     expect(await sdk.resolveDefaultEngine()).toBe('anthropic')
@@ -248,19 +248,25 @@ describe('session-owned engine registry', () => {
 
   it('cancels a pending creation on shutdown and closes the runtime after initialization settles', async () => {
     await sdk.initSdk()
+    const entered = deferred()
     const ready = deferred()
     state.factories.set('anthropic', () => {
       const module = makeModule('anthropic')
-      module.initialize.mockImplementation(() => ready.promise)
+      module.initialize.mockImplementation(() => { entered.resolve(); return ready.promise })
       return module
     })
     const pending = sdk.createSession({ engineId: 'anthropic' })
-    const rejected = expect(pending).rejects.toThrow()
-    await settle()
-    const closing = sdk.closeSdkRuntime()
-    ready.resolve()
-    await Promise.all([rejected, closing])
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    await entered.promise
     const module = state.modules.get('anthropic')![0]
+    const closing = sdk.closeSdkRuntime()
+    try {
+      await settle()
+      expect(module.close).not.toHaveBeenCalled()
+    } finally {
+      ready.resolve()
+      await Promise.all([rejected, closing])
+    }
     expect(module.createSession).not.toHaveBeenCalled()
     expect(module.close).toHaveBeenCalledOnce()
     expect(sdk.getSdkDiagnostics().engines.every(entry => entry.borrowers === 0)).toBe(true)

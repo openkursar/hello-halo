@@ -186,17 +186,17 @@ describe('filterTools', () => {
     );
   });
 
-  it('empty allowedTools array returns empty list', () => {
+  it('an empty allow list imposes no restriction but still honors explicit denials', () => {
     const all = getAllTools();
-    const result = filterTools(all, { allowedTools: [] });
-    expect(result).toHaveLength(all.length);
+    expect(filterTools(all, { allowedTools: [] })).toEqual(all);
+    expect(filterTools(all, { allowedTools: [], disallowedTools: ['Bash'] })).toEqual(all.filter(tool => tool.name !== 'Bash'));
   });
 
   it('does not mutate the input array', () => {
     const all = getAllTools();
     const original = [...all];
     filterTools(all, { disallowedTools: ['Bash'] });
-    expect(all).toHaveLength(original.length);
+    expect(all).toEqual(original);
   });
 });
 

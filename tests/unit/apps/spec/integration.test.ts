@@ -5,7 +5,7 @@
  * Includes the "e-commerce low price hunter" example from the architecture doc.
  */
 
-import { describe, it, expect } from 'vitest'
+import { assert, describe, it, expect } from 'vitest'
 import {
   parseAndValidateAppSpec,
   parseAppSpec,
@@ -105,7 +105,7 @@ describe('parseAndValidateAppSpec - e-commerce low price hunter', () => {
     expect(spec.name).toBe('e-commerce low price hunter')
     expect(spec.version).toBe('1.0.0')
     expect(spec.author).toBe('fly')
-    expect(spec.type).toBe('automation')
+    assert(spec.type === 'automation', `Expected automation, got ${spec.type}`)
     expect(spec.spec_version).toBe('1')
 
     // System prompt
@@ -123,10 +123,7 @@ describe('parseAndValidateAppSpec - e-commerce low price hunter', () => {
     expect(spec.subscriptions).toHaveLength(1)
     const sub = spec.subscriptions![0]
     expect(sub.id).toBe('price-check')
-    expect(sub.source.type).toBe('webpage')
-    if (sub.source.type === 'webpage') {
-      expect(sub.source.config.watch).toBe('price-element')
-    }
+    expect(sub.source).toMatchObject({ type: 'webpage', config: { watch: 'price-element' } })
     expect(sub.frequency).toEqual({
       default: '30m',
       min: '10m',
@@ -209,12 +206,9 @@ describe('parseAndValidateAppSpec - HN Daily example', () => {
     const spec = parseAndValidateAppSpec(hnDailyYaml)
 
     expect(spec.name).toBe('HN Daily')
-    expect(spec.type).toBe('automation')
+    assert(spec.type === 'automation', `Expected automation, got ${spec.type}`)
     expect(spec.subscriptions).toHaveLength(1)
-    expect(spec.subscriptions![0].source.type).toBe('schedule')
-    if (spec.subscriptions![0].source.type === 'schedule') {
-      expect(spec.subscriptions![0].source.config.cron).toBe('0 8 * * *')
-    }
+    expect(spec.subscriptions![0].source).toMatchObject({ type: 'schedule', config: { cron: '0 8 * * *' } })
     expect(spec.config_schema).toHaveLength(1)
     expect(spec.config_schema![0].key).toBe('email')
     expect(spec.config_schema![0].required).toBe(true)
@@ -268,7 +262,7 @@ describe('parseAndValidateAppSpec - MCP app example', () => {
     const spec = parseAndValidateAppSpec(postgresMcpYaml)
 
     expect(spec.name).toBe('PostgreSQL MCP')
-    expect(spec.type).toBe('mcp')
+    assert(spec.type === 'mcp', `Expected MCP, got ${spec.type}`)
     expect(spec.mcp_server).toBeDefined()
     expect(spec.mcp_server!.command).toBe('npx')
     expect(spec.mcp_server!.args).toEqual(['-y', '@modelcontextprotocol/server-postgres'])
@@ -279,7 +273,7 @@ describe('parseAndValidateAppSpec - MCP app example', () => {
   it('should parse MCP headers for remote transports', () => {
     const spec = parseAndValidateAppSpec(remoteHttpMcpYaml)
 
-    expect(spec.type).toBe('mcp')
+    assert(spec.type === 'mcp', `Expected MCP, got ${spec.type}`)
     expect(spec.mcp_server?.transport).toBe('streamable-http')
     expect(spec.mcp_server?.command).toBe('https://example.com/mcp')
     expect(spec.mcp_server?.headers).toEqual({
@@ -322,6 +316,7 @@ subscriptions:
 describe('parseAndValidateAppSpec - backward compatibility', () => {
   it('should handle old-style required_mcps, required_skills, inputs, and subscription shorthand', () => {
     const spec = parseAndValidateAppSpec(oldStyleYaml)
+    assert(spec.type === 'automation', `Expected automation, got ${spec.type}`)
 
     // required_mcps normalized to requires.mcps
     expect(spec.requires).toBeDefined()
@@ -445,17 +440,12 @@ type: automation
   })
 
   it('should have correct error codes', () => {
-    try {
-      parseAndValidateAppSpec('{')
-    } catch (err) {
-      expect((err as AppSpecParseError).code).toBe('APP_SPEC_PARSE_ERROR')
-    }
-
-    try {
-      parseAndValidateAppSpec('name: x\ntype: automation\n')
-    } catch (err) {
-      expect((err as AppSpecValidationError).code).toBe('APP_SPEC_VALIDATION_ERROR')
-    }
+    expect(() => parseAndValidateAppSpec('{')).toThrow(
+      expect.objectContaining({ code: 'APP_SPEC_PARSE_ERROR' })
+    )
+    expect(() => parseAndValidateAppSpec('name: x\ntype: automation\n')).toThrow(
+      expect.objectContaining({ code: 'APP_SPEC_VALIDATION_ERROR' })
+    )
   })
 })
 
@@ -516,7 +506,7 @@ describe('parseAndValidateAppSpec - full skill example', () => {
     expect(spec.permissions).toEqual(['filesystem.read'])
     // `output` belongs to automation specs only — the skill schema strips it
     // (skills follow the external SKILL.md format).
-    expect(spec.output).toBeUndefined()
+    expect(spec).not.toHaveProperty('output')
   })
 })
 
@@ -538,8 +528,8 @@ describe('parseAndValidateAppSpec - extension app', () => {
     const spec = parseAndValidateAppSpec(extensionYaml)
     expect(spec.type).toBe('extension')
     expect(spec.icon).toBe('moon')
-    expect(spec.system_prompt).toBeUndefined()
-    expect(spec.subscriptions).toBeUndefined()
+    expect(spec).not.toHaveProperty('system_prompt')
+    expect(spec).not.toHaveProperty('subscriptions')
   })
 })
 
@@ -589,18 +579,16 @@ subscriptions:
 describe('parseAndValidateAppSpec - multiple subscription types', () => {
   it('should accept all subscription source types', () => {
     const spec = parseAndValidateAppSpec(multiSubYaml)
+    assert(spec.type === 'automation', `Expected automation, got ${spec.type}`)
     expect(spec.subscriptions).toHaveLength(5)
 
     const types = spec.subscriptions!.map(s => s.source.type)
     expect(types).toEqual(['schedule', 'file', 'webhook', 'rss', 'custom'])
 
     // Verify custom source config is passthrough
-    const customSub = spec.subscriptions![4]
-    if (customSub.source.type === 'custom') {
-      expect(customSub.source.config).toEqual({
-        provider: 'custom-provider',
-        api_key: 'xxx'
-      })
-    }
+    expect(spec.subscriptions![4].source.config).toEqual({
+      provider: 'custom-provider',
+      api_key: 'xxx'
+    })
   })
 })

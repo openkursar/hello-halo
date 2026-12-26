@@ -59,7 +59,6 @@ function elements(tree: any): any[] {
 function textOf(node: any): string {
   return [node?.props?.children].flat(Infinity).map(child => typeof child === 'string' ? child : child && typeof child === 'object' ? textOf(child) : '').join('')
 }
-const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 
 function open() {
   const runner = new ComponentRunner()
@@ -69,11 +68,14 @@ function open() {
   const form = {
     onSave,
     saved: () => onSave.mock.calls[0][0] as AISource,
+    message: () => textOf(view()),
     fill(placeholder: string, value: string) { input(placeholder).onChange({ target: { value } }); view() },
     chooseProvider(id: string) { elements(view()).find(node => node.type === ProviderCatalogDropdown)!.props.onChange(id); view() },
     async press(label: string) {
-      elements(view()).find(node => node.type === 'button' && textOf(node).trim() === label)!.props.onClick()
-      await settle()
+      const button = elements(view()).find(node => node.type === 'button' && textOf(node).trim() === label)
+      expect(button, label).toBeDefined()
+      expect(button.props.disabled, label).toBe(false)
+      await button.props.onClick()
       view()
     },
   }
@@ -104,6 +106,38 @@ describe('first-run Custom API: whose model it is', () => {
     await form.press('Save and enter')
     expect(form.saved().model).toBe('first')
     expect(form.saved().availableModels).toEqual(LISTED)
+  })
+})
+
+describe('first-run Custom API: failed requests', () => {
+  it.each(['Test connection', 'Save and enter'])('keeps a refused key out of %s even with a typed model, then permits correction', async action => {
+    const form = open()
+    form.fill('Optional — fetched from the endpoint', 'second')
+    env.fetchModels.mockResolvedValueOnce({ success: false, code: 'MODEL_FETCH_UNAUTHORIZED', error: 'not served here' })
+    await form.press(action)
+    expect(env.fetchModels.mock.calls).toEqual([[KEY, GATEWAY]])
+    expect(form.message()).toContain('Invalid API Key or no permission: not served here')
+    expect(env.validateApi).not.toHaveBeenCalled()
+    expect(form.onSave).not.toHaveBeenCalled()
+
+    form.fill('Enter your API Key', 'corrected-key')
+    expect(form.message()).not.toContain('not served here')
+    await form.press('Save and enter')
+    expect(form.onSave).toHaveBeenCalledOnce()
+    expect(form.saved()).toMatchObject({ apiKey: 'corrected-key', model: 'second' })
+  })
+
+  it('shows a failed connection with its category and the gateway detail, and clears both on retry', async () => {
+    const form = open()
+    env.validateApi.mockResolvedValueOnce({ success: true, data: { valid: false, message: 'Access denied - check API key permissions', detail: 'not served here' } })
+    await form.press('Test connection')
+    expect(form.message()).toContain('Access denied - check API key permissions')
+    expect(form.message()).toContain('not served here')
+    expect(form.message()).not.toContain('Connection successful')
+    await form.press('Test connection')
+    expect(form.message()).toContain('Connection successful')
+    expect(form.message()).not.toMatch(/Access denied|not served here/)
+    expect(form.onSave).not.toHaveBeenCalled()
   })
 })
 

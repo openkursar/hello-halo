@@ -21,14 +21,15 @@ function makeClient() {
   const stdout = new PassThrough()
   const client = new JsonRpcClient({ stdin, stdout })
 
-  const written: string[] = []
-  stdin.on('data', (chunk) => {
-    for (const line of String(chunk).split('\n')) {
-      if (line) written.push(line)
-    }
-  })
+  let wire = ''
+  stdin.setEncoding('utf8').on('data', chunk => { wire += chunk })
+  const written = () => {
+    const lines = wire.split('\n')
+    expect(lines.pop(), 'Codex reads only newline-terminated frames').toBe('')
+    return lines.map(line => JSON.parse(line))
+  }
 
-  return { stdin, stdout, client, written }
+  return { stdout, client, written }
 }
 
 function emit(stream: PassThrough, msg: object): void {
@@ -39,9 +40,9 @@ describe('JsonRpcClient', () => {
   it('frames an outgoing request as a single JSON line with no jsonrpc field', async () => {
     const { client, stdout, written } = makeClient()
     const promise = client.request<{ ok: true }>('initialize', { capabilities: { experimentalApi: true } })
-    await new Promise((resolve) => setImmediate(resolve))
-    expect(written).toHaveLength(1)
-    const sent = JSON.parse(written[0])
+    const frames = written()
+    expect(frames).toHaveLength(1)
+    const [sent] = frames
     expect(sent).toMatchObject({ method: 'initialize', params: { capabilities: { experimentalApi: true } } })
     expect(sent.jsonrpc).toBeUndefined()
     expect(typeof sent.id).toBe('number')
@@ -51,13 +52,27 @@ describe('JsonRpcClient', () => {
     client.close()
   })
 
+  it('matches out-of-order replies by id across partial and coalesced lines', async () => {
+    const { client, stdout, written } = makeClient()
+    const first = client.request('thread/start', {})
+    const second = client.request('turn/start', {})
+    const [thread, turn] = written()
+    expect(thread.id).not.toBe(turn.id)
+    const replies = [{ id: turn.id, result: 'turn' }, { id: thread.id, result: 'thread' }]
+    const wire = replies.map(reply => JSON.stringify(reply) + '\n').join('')
+    stdout.write(wire.slice(0, 5))
+    stdout.write(wire.slice(5))
+    await expect(Promise.all([first, second])).resolves.toEqual(['thread', 'turn'])
+    client.close()
+  })
+
   it('rejects with the server error payload and surfaces error code + data', async () => {
     const { client, stdout, written } = makeClient()
     const promise = client.request('thread/start', {})
-    await new Promise((resolve) => setImmediate(resolve))
-    const id = JSON.parse(written[0]).id
+    const [{ id }] = written()
     emit(stdout, { id, error: { code: -32602, message: 'invalid params', data: { field: 'model' } } })
     await expect(promise).rejects.toThrow(/invalid params \(code -32602\)/)
+    await expect(promise).rejects.toMatchObject({ code: -32602, data: { field: 'model' } })
     client.close()
   })
 
@@ -80,20 +95,23 @@ describe('JsonRpcClient', () => {
 
   it('answers server requests with the handler result preserving the id', async () => {
     const { client, stdout, written } = makeClient()
-    client.onServerRequest('item/commandExecution/requestApproval', async () => ({ decision: 'approved' }))
-    emit(stdout, { id: 42, method: 'item/commandExecution/requestApproval', params: { command: 'ls' } })
-    await new Promise((resolve) => setTimeout(resolve, 5))
-    expect(written).toHaveLength(1)
-    const reply = JSON.parse(written[0])
-    expect(reply).toEqual({ id: 42, result: { decision: 'approved' } })
+    const handler = vi.fn(async () => ({ decision: 'approved' }))
+    const request = { id: 42, method: 'item/commandExecution/requestApproval', params: { command: 'ls' } }
+    client.onServerRequest(request.method, handler)
+    emit(stdout, request)
+    await new Promise(resolve => setImmediate(resolve))
+    expect(handler.mock.calls).toEqual([[request]])
+    expect(written()).toEqual([{ id: 42, result: { decision: 'approved' } }])
     client.close()
   })
 
   it('reports method-not-found for unhandled server requests', async () => {
     const { client, stdout, written } = makeClient()
     emit(stdout, { id: 'r-7', method: 'item/tool/call', params: {} })
-    await new Promise((resolve) => setTimeout(resolve, 5))
-    const reply = JSON.parse(written[0])
+    await new Promise(resolve => setImmediate(resolve))
+    const replies = written()
+    expect(replies).toHaveLength(1)
+    const [reply] = replies
     expect(reply.id).toBe('r-7')
     expect(reply.error.code).toBe(-32601)
     expect(reply.error.message).toMatch(/Unhandled server request/)
@@ -104,26 +122,27 @@ describe('JsonRpcClient', () => {
     const { client, stdout, written } = makeClient()
     const a = client.request('thread/start', {})
     const b = client.request('turn/start', {})
-    await new Promise((resolve) => setImmediate(resolve))
-    expect(written).toHaveLength(2)
+    expect(written()).toHaveLength(2)
+    const closed = Promise.all([a, b].map(request => expect(request).rejects.toThrow(/connection closed \(eof\)/)))
     stdout.end()
-    await expect(a).rejects.toThrow(/connection closed/)
-    await expect(b).rejects.toThrow(/connection closed/)
+    await closed
+    expect(client.isOpen()).toBe(false)
   })
 
-  it('drops non-JSON lines without throwing', async () => {
-    const { client, stdout } = makeClient()
-    let parseErrors = 0
-    const mute = console.warn
-    console.warn = () => { parseErrors++ }
+  it('drops non-JSON lines without losing the following response', async () => {
+    const { client, stdout, written } = makeClient()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
+      const reply = client.request('thread/start')
+      const [{ id }] = written()
       stdout.write('this is not json\n')
-      await new Promise((resolve) => setImmediate(resolve))
+      emit(stdout, { id, result: { thread: 'ready' } })
+      await expect(reply).resolves.toEqual({ thread: 'ready' })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('non-JSON'))
     } finally {
-      console.warn = mute
+      warn.mockRestore()
+      client.close()
     }
-    expect(parseErrors).toBeGreaterThan(0)
-    client.close()
   })
 
   it('returns false from isOpen after close', () => {
@@ -147,8 +166,9 @@ async function elicit(
   try {
     emit(stdout, { id: 42, method, params })
     await new Promise((resolve) => setImmediate(resolve))
-    expect(written).toHaveLength(1)
-    const reply = JSON.parse(written[0])
+    const replies = written()
+    expect(replies).toHaveLength(1)
+    const [reply] = replies
     expect(reply.id).toBe(42)
     expect(reply.error).toBeUndefined()
     return reply.result
@@ -167,15 +187,12 @@ describe('Codex elicitation answer contract', () => {
     {},
   ])('maps an option using the displayed question text for %j', async (input) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const askQuestion = vi.fn(async (payload: AskQuestionPayload) => {
-      expect(payload.questions).toHaveLength(1)
-      expect(payload.questions[0].header).toBe('Tool input')
-      return {
-        '0': 'Beta',
-        'Tool input': 'Beta',
-        [payload.questions[0].question]: 'Stable',
-      }
-    })
+    const question = input.question ?? input.prompt ?? 'The agent is requesting your input.'
+    const askQuestion = vi.fn(async (_payload: AskQuestionPayload) => ({
+      '0': 'Beta',
+      'Tool input': 'Beta',
+      [question]: 'Stable',
+    }))
     const result = await elicit(ServerRequestMethods.ToolRequestUserInput, {
       threadId: 'thread-1', turnId: 'turn-1', itemId: 'item-1',
       ...input,
@@ -184,25 +201,28 @@ describe('Codex elicitation answer contract', () => {
 
     expect(result).toEqual({ value: 'stable' })
     expect(askQuestion).toHaveBeenCalledOnce()
+    expect(askQuestion.mock.calls[0][0].questions).toMatchObject([{
+      header: 'Tool input', question, multiSelect: false,
+      options: [{ label: 'Stable' }, { label: 'Beta' }],
+    }])
     expect(warn).not.toHaveBeenCalled()
   })
 
   it('preserves free-text answers keyed by the complete question', async () => {
-    const result = await elicit(ServerRequestMethods.ToolRequestUserInput, {
-      question: 'What should happen next?\nInclude any constraints.',
-    }, async (payload) => ({ [payload.questions[0].question]: 'Keep both versions.\nDo not overwrite.' }))
+    const question = 'What should happen next?\nInclude any constraints.'
+    const result = await elicit(ServerRequestMethods.ToolRequestUserInput, { question },
+      async () => ({ [question]: 'Keep both versions.\nDo not overwrite.' }))
 
     expect(result).toEqual({ value: 'Keep both versions.\nDo not overwrite.' })
   })
 
   it.each(['Approve', 'Deny'])('uses the MCP payload question for %s', async (answer) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const result = await elicit(ServerRequestMethods.McpServerElicitationRequest, {
-      message: 'May the MCP server proceed?\nConfirm the decision.',
-    }, async (payload) => ({
+    const message = 'May the MCP server proceed?\nConfirm the decision.'
+    const result = await elicit(ServerRequestMethods.McpServerElicitationRequest, { message }, async () => ({
       '0': answer === 'Approve' ? 'Deny' : 'Approve',
       'MCP request': answer === 'Approve' ? 'Deny' : 'Approve',
-      [payload.questions[0].question]: answer,
+      [message]: answer,
     }))
 
     expect(result).toEqual({ action: answer === 'Approve' ? 'accept' : 'reject' })
@@ -211,7 +231,7 @@ describe('Codex elicitation answer contract', () => {
 
   it('uses the displayed MCP fallback question when no message is supplied', async () => {
     const result = await elicit(ServerRequestMethods.McpServerElicitationRequest, undefined,
-      async (payload) => ({ [payload.questions[0].question]: 'Approve' }))
+      async () => ({ 'The MCP server is requesting input.': 'Approve' }))
 
     expect(result).toEqual({ action: 'accept' })
   })

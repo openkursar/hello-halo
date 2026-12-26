@@ -138,16 +138,24 @@ describe('model list fetcher: which answer lands', () => {
     expect(fetcher.view()).toEqual({ fetching: false, failure: null })
   })
 
-  it('lets a newer key win over an older request, whichever answers last', async () => {
-    const { enter, fetcher, onModels, answer } = setup()
+  it.each(['old', 'new'])('lets the newer key win when the %s request answers first', async first => {
+    const { enter, fetcher, fetchModels, onModels, answer } = setup()
     enter({ apiKey: 'old-key' })
     fetcher.commit()
     enter({ apiKey: 'new-key' })
     fetcher.commit()
-    await answer(1, ok('new-model'))
-    await answer(0, ok('old-model'))
-    expect(onModels).toHaveBeenCalledTimes(1)
-    expect(onModels).toHaveBeenCalledWith(models('new-model'))
+    expect(fetchModels.mock.calls.map(([key]) => key)).toEqual(['old-key', 'new-key'])
+    if (first === 'old') {
+      await answer(0, ok('old-model'))
+      expect(fetcher.view()).toEqual({ fetching: true, failure: null })
+      expect(onModels).not.toHaveBeenCalled()
+      await answer(1, ok('new-model'))
+    } else {
+      await answer(1, ok('new-model'))
+      await answer(0, ok('old-model'))
+    }
+    expect(onModels.mock.calls).toEqual([[models('new-model')]])
+    expect(fetcher.view()).toEqual({ fetching: false, failure: null })
   })
 
   it('drops an answer once the form holds other inputs, and asks again when they return', async () => {
@@ -197,6 +205,7 @@ describe('model list fetcher: which answer lands', () => {
     const { enter, fetcher } = setup()
     enter()
     fetcher.commit()
+    expect(fetcher.view().fetching).toBe(true)
     enter({ apiKey: 'typing-another-key' })
     expect(fetcher.view().fetching).toBe(false)
   })

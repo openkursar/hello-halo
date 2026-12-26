@@ -149,7 +149,15 @@ describe('what the person opened stays open', () => {
   it('shows a command whole when a narrow window cut its line short', async () => {
     await open('narrow', 390)
     await page.getByRole('button', { name: /^Work process/ }).click()
-    await page.getByRole('button', { name: /^Command · grep/ }).click()
-    await page.locator('pre', { hasText: 'grep -rn "handOff" src/main/apps/runtime/x.ts' }).waitFor()
+    const command = 'grep -rn "handOff" src/main/apps/runtime/x.ts'
+    const detail = page.locator('pre', { hasText: command })
+    const step = page.getByRole('button', { name: /^Command · grep/ })
+    await step.waitFor()
+    expect(await detail.count()).toBe(0)
+    await step.click()
+    await detail.waitFor()
+    expect(await detail.innerText()).toBe(command)
+    await step.click()
+    await detail.waitFor({ state: 'hidden' })
   })
 })

@@ -26,7 +26,7 @@
  */
 
 import fs from 'node:fs'
-import { clusterStart, clusterStop, apiOk, api, pollUntil, sleep, Reporter, createOffice, mintInvite, joinOffice, members, openMemberConversation } from './_lib.mjs'
+import { clusterStart, clusterStop, apiOk, pollUntil, sleep, Reporter, createOffice, mintInvite, joinOffice, members, openMemberConversation } from './_lib.mjs'
 
 const CLUSTER_DIR = '.cluster-scale'
 const JOINERS = 30
@@ -138,7 +138,7 @@ try {
     })
     const worst = over.reduce((a, b) => (b.growth - b.budget > a.growth - a.budget ? b : a))
     const worstAt = over.indexOf(worst)
-    if (worst.growth <= 0) return mark('FAIL', 'no control-plane growth: the churn did not reach the joiners (precondition)')
+    if (over.some(sample => sample.growth <= 0)) return mark('FAIL', 'no control-plane growth on at least one joiner during churn')
     const fullRosters = Math.max(...over.map((o) => o.rosters))
     const ok = over.every((o) => o.growth <= o.budget) && fullRosters === 0
     mark(ok ? 'PASS' : 'FAIL',
@@ -158,10 +158,17 @@ try {
       if (!own) throw new Error(`node-${joiner.index}: its brought member is missing`)
       const epochId = await openMemberConversation(joiner, officeId, own.appId)
       brought.push({ joiner, appId: own.appId, epochId })
-      await api(joiner, 'POST', `/api/teams/${officeId}/members/${own.appId}/send`, { message: 'Say hello in one short sentence.', epochId })
+      const receipt = await apiOk(joiner, 'POST', `/api/teams/${officeId}/members/${own.appId}/send`, { message: 'Say hello in one short sentence.', epochId })
+      if (receipt?.ok !== true) throw new Error(`node-${joiner.index}: member send was refused`)
     }
     await sleep(120_000 + HEALTH_LINE_WAIT_MS)
     const after = joiners.map((j) => readRx(j, officeId))
+    for (const { joiner, appId, epochId } of brought) {
+      const history = await apiOk(joiner, 'GET', `/api/teams/${officeId}/chat-messages?appId=${appId}&epochId=${epochId}`)
+      if (!history.some(message => message.role === 'assistant' && !message.error && message.content?.trim())) {
+        return mark('FAIL', `node-${joiner.index}: no reply in the member's new conversation`)
+      }
+    }
     const streamFrames = after.map((r, i) => r.stream.frames - before[i].stream.frames)
     const feedKb = after.map((r, i) => r.feed.kb - before[i].feed.kb)
     // Legacy volume a joiner would have received: every member's transcript
@@ -170,8 +177,8 @@ try {
     let messages = 0
     const conversations = (await apiOk(host, 'GET', `/api/teams/${officeId}/conversations`)).map((c) => c.epochId)
     for (const member of await members(host, officeId)) for (const epochId of conversations) {
-      const res = await api(host, 'GET', `/api/teams/${officeId}/chat-messages?appId=${member.appId}&epochId=${epochId}`)
-      const rows = res.json?.data ?? []
+      const rows = await apiOk(host, 'GET', `/api/teams/${officeId}/chat-messages?appId=${member.appId}&epochId=${epochId}`)
+      if (!Array.isArray(rows)) throw new Error('The authority did not return a transcript')
       transcriptsKb += JSON.stringify(rows).length / 1024
       messages += rows.length
     }
@@ -181,7 +188,7 @@ try {
     const worstFeed = Math.max(...feedKb)
     const worstAt = feedKb.indexOf(worstFeed)
     const ok =
-      streamFrames.every((n) => n === 0) &&
+      messages > 0 && streamFrames.every((n) => n === 0) &&
       copied.every((n) => n === 0) &&
       Math.max(...digestKb) <= digestBudget
     mark(ok ? 'PASS' : 'FAIL',

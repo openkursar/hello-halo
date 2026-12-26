@@ -7,22 +7,18 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, mkdirSync } from 'fs'
-import { rename } from 'fs/promises'
+import { rename, unlink } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { AtomicFileWriter } from '../../../../src/main/apps/runtime/atomic-file-writer'
 
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>()
-  return { ...actual, rename: vi.fn(actual.rename) }
+  return { ...actual, rename: vi.fn(actual.rename), unlink: vi.fn(actual.unlink) }
 })
 
 function busy(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(`${code}: resource busy or locked`), { code })
-}
-
-async function settle(ms = 50): Promise<void> {
-  await new Promise(resolve => setTimeout(resolve, ms))
 }
 
 describe('AtomicFileWriter', () => {
@@ -34,9 +30,9 @@ describe('AtomicFileWriter', () => {
     file = join(dir, 'nested', 'data.json')
   })
 
-  afterEach(async () => {
-    await settle()
-    vi.mocked(rename).mockClear()
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -47,8 +43,8 @@ describe('AtomicFileWriter', () => {
     writer.write(long)
     writer.write(JSON.stringify([{ i: 1 }, { i: 2 }]))
     writer.write(short)
-    await settle()
-    expect(readFileSync(file, 'utf8')).toBe(short)
+    await vi.waitFor(() => expect(readFileSync(file, 'utf8')).toBe(short), { interval: 5 })
+    expect(rename).toHaveBeenCalledTimes(2)
     expect(readdirSync(join(dir, 'nested'))).toEqual(['data.json'])
   })
 
@@ -56,7 +52,11 @@ describe('AtomicFileWriter', () => {
     const writer = new AtomicFileWriter(file, '[Test]')
     writer.write('"background"')
     writer.writeSync('"final"')
-    await settle()
+    expect(readFileSync(file, 'utf8')).toBe('"final"')
+    // Observe the older writer finish, not just the synchronous write winning momentarily.
+    await vi.waitFor(() => expect(unlink).toHaveBeenCalledWith(`${file}.tmp`), { interval: 5 })
+    await vi.mocked(unlink).mock.results[0].value
+    expect(rename).not.toHaveBeenCalled()
     expect(readFileSync(file, 'utf8')).toBe('"final"')
     expect(readdirSync(join(dir, 'nested'))).toEqual(['data.json'])
   })
@@ -64,39 +64,47 @@ describe('AtomicFileWriter', () => {
   it('retries a target held by another process, keeping the old file whole meanwhile', async () => {
     mkdirSync(join(dir, 'nested'))
     writeFileSync(file, '"old"')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     vi.mocked(rename).mockRejectedValueOnce(busy('EPERM')).mockRejectedValueOnce(busy('EBUSY'))
     const writer = new AtomicFileWriter(file, '[Test]')
     writer.write('"new"')
 
-    await settle(200)
+    await vi.waitFor(() => expect(rename).toHaveBeenCalledTimes(1), { interval: 5 })
     expect(readFileSync(file, 'utf8')).toBe('"old"')
-    await settle(500)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(rename).toHaveBeenCalledTimes(2)
+    expect(readFileSync(file, 'utf8')).toBe('"old"')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(rename).toHaveBeenCalledTimes(3)
+    await vi.mocked(rename).mock.results[2].value
     expect(readFileSync(file, 'utf8')).toBe('"new"')
-    expect(vi.mocked(rename)).toHaveBeenCalledTimes(3)
     expect(readdirSync(join(dir, 'nested'))).toEqual(['data.json'])
   })
 
   it('writes newer content handed in during a retry instead of retrying the older', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     vi.mocked(rename).mockRejectedValueOnce(busy('EPERM'))
     const writer = new AtomicFileWriter(file, '[Test]')
     writer.write('"first"')
-    await settle(20)
+    await vi.waitFor(() => expect(rename).toHaveBeenCalledTimes(1), { interval: 5 })
+    expect(readFileSync(`${file}.tmp`, 'utf8')).toBe('"first"')
     writer.write('"second"')
 
-    await settle(300)
-    expect(readFileSync(file, 'utf8')).toBe('"second"')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.waitFor(() => expect(readFileSync(file, 'utf8')).toBe('"second"'), { interval: 5 })
     // The failed first attempt, then the second content; "first" is never retried.
     expect(vi.mocked(rename)).toHaveBeenCalledTimes(2)
   })
 
   it('gives up at once on an error a retry cannot fix', async () => {
-    vi.mocked(rename).mockRejectedValueOnce(busy('EXDEV'))
+    const failure = busy('EXDEV')
+    vi.mocked(rename).mockRejectedValueOnce(failure)
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const writer = new AtomicFileWriter(file, '[Test]')
     writer.write('"lost"')
-    await settle()
-    expect(vi.mocked(rename)).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining(file), failure), { interval: 5 })
+    expect(rename).toHaveBeenCalledTimes(1)
     expect(error).toHaveBeenCalledOnce()
-    error.mockRestore()
   })
 })

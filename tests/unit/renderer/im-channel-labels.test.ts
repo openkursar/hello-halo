@@ -27,7 +27,9 @@ describe('IM channel names', () => {
   it.each(IM_CHANNEL_TYPES)('names %s instead of showing its type, in its own color', (type) => {
     const display = getImChannelDisplay(type)
 
+    expect(display.label).toMatch(/\S/)
     expect(display.label).not.toBe(type)
+    expect(display.color).toMatch(/\S/)
     expect(display.color).not.toBe('text-muted-foreground')
     expect(CHANNEL_LABELS[type]).toBe(display.label)
   })

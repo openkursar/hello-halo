@@ -8,17 +8,26 @@ import { spawnSync } from 'node:child_process'
 import { discoverClusterTests, executeClusterTests, clusterEnvironment, preserveClusterDiagnostics } from '../../scripts/acceptance/adapters/cluster.mjs'
 import { clusterDetached, requiredNativeIds, startAcceptanceRun, checkedRunPath } from './_acceptance.mjs'
 import { execute } from '../../scripts/acceptance/lib/process.mjs'
-import { api } from './_lib.mjs'
+import { instanceKey, loadCatalog, variantsFor } from '../../scripts/acceptance/lib/catalog.mjs'
+import { api, apiOk, assertConsistentBoard, assertConsistentRoster, detailOnAll, hasDispatchReplies, presenceOnAll, Reporter } from './_lib.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 test('driver discovery lists real declarations without starting nodes', async () => {
   const cases = await discoverClusterTests(root)
-  assert.equal(cases.length, 50)
-  assert.equal(cases.filter(item => item.bindings[0].mode === 'live').length, 13)
-  assert.equal(cases.filter(item => item.bindings[0].mode === 'scripted').length, 3)
-  assert.ok(cases.every(item => item.executor === 'cluster' && item.bindings[0].evidence === 'integration'))
+  const catalog = await loadCatalog(root)
+  const expected = catalog.cases.filter(scenario => ['teams.cluster', 'offices.cluster'].includes(scenario.storyId)
+    && scenario.automation === 'automated' && scenario.evidence === 'integration')
+    .flatMap(scenario => variantsFor(scenario).map(variant => `${scenario.mode}:${instanceKey(scenario.id, variant)}`))
+  assert.ok(expected.length > 0)
+  assert.ok(cases.every(item => item.executor === 'cluster' && item.bindings.length === 1 && item.bindings[0].evidence === 'integration'))
+  const actual = cases.flatMap(item => item.bindings.map(binding => `${binding.mode}:${instanceKey(binding.caseId, binding.variant)}`))
+  assert.deepEqual(actual.sort(), expected.sort())
   for (const file of new Set(cases.map(item => item.file))) {
+    const lines = (await fs.readFile(path.join(root, file), 'utf8')).split('\n')
+    for (const item of cases.filter(item => item.file === file)) {
+      assert.ok(lines[item.line - 1]?.includes(`'${item.cluster.nativeId}'`), `Wrong source location for ${item.id}`)
+    }
     const result = spawnSync(process.execPath, [file, '--list'], { cwd: root, encoding: 'utf8', timeout: 3000 })
     assert.equal(result.status, 0, result.stderr)
     assert.deepEqual(JSON.parse(result.stdout), cases.filter(item => item.file === file))
@@ -33,6 +42,22 @@ test('selection expands declared prerequisites and refuses unknown cases', async
   assert.deepEqual(requiredNativeIds(federation, ['E3']), ['E1', 'E3'])
   assert.throws(() => requiredNativeIds(federation, ['does-not-exist']), /Unknown/)
   await assert.rejects(executeClusterTests(root, [{ ...cases[0], bindings: [] }], {}), /changed cluster selection/)
+})
+
+test('cluster outputs must be ignored by the project itself, not an enclosing checkout', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'halo-cluster-path-'))
+  t.after(() => fs.rm(directory, { recursive: true, force: true }))
+  const repository = await fs.realpath(directory)
+  const result = spawnSync('git', ['init', '--quiet'], { cwd: repository, encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  await fs.writeFile(path.join(repository, '.gitignore'), '/output/\n')
+  const report = path.join(repository, 'tests/decentralized/RESULTS.md')
+  assert.throws(() => checkedRunPath(repository, report), /not ignored/)
+  const run = path.join(repository, 'output/run/events.jsonl')
+  assert.equal(checkedRunPath(repository, run), run)
+  const archive = path.join(repository, 'output/archive')
+  await fs.mkdir(archive, { recursive: true })
+  assert.throws(() => checkedRunPath(archive, path.join(archive, 'tests/decentralized/RESULTS.md')), /not ignored/)
   assert.throws(() => checkedRunPath(root, path.join(root, 'tests/decentralized/RESULTS.md')), /not ignored/)
 })
 
@@ -76,6 +101,15 @@ test('partial native results fail and missing prerequisite results never become 
     const incomplete = (await fs.readFile(missing, 'utf8')).trim().split('\n').map(JSON.parse)
     assert.equal(incomplete.filter(event => event.type === 'test').length, 0)
     assert.ok(incomplete.some(event => event.type === 'error'))
+    const duplicate = path.join(directory, 'duplicate.jsonl')
+    startAcceptanceRun({ root, cases, selectionFile, eventFile: duplicate, environment }).finish([
+      { id: 'M1', status: 'PASS', evidence: 'created' },
+      { id: 'M2', status: 'PASS', evidence: 'renamed' },
+      { id: 'M2', status: 'PASS', evidence: 'another completion' },
+    ])
+    const ambiguous = (await fs.readFile(duplicate, 'utf8')).trim().split('\n').map(JSON.parse)
+    assert.deepEqual(ambiguous.map(event => event.type), ['begin', 'error', 'end'])
+    assert.equal(ambiguous.at(-1).status, 'failed')
   } finally { process.exitCode = oldExitCode; await fs.rm(directory, { recursive: true, force: true }) }
 })
 
@@ -114,6 +148,85 @@ test('cluster diagnostics retain node process facts and redact credentials befor
     assert.equal(JSON.parse(summary).nodes[0].pid, 1234)
     assert.equal(JSON.parse(summary).logs.length, 2)
   } finally { await fs.rm(directory, { recursive: true, force: true }) }
+})
+
+test('lookups distinguish confirmed absence from transport, HTTP, application and response-shape failures', async t => {
+  const node = { index: 1, baseUrl: 'http://127.0.0.1:1' }
+  let respond
+  t.mock.method(globalThis, 'fetch', () => respond())
+  const lookup = () => apiOk(node, 'GET', '/api/teams/office')
+  for (respond of [
+    () => { throw new Error('connection refused') },
+    () => Response.json({ success: true, data: null }, { status: 503 }),
+    () => Response.json({ success: false, data: { members: [] } }),
+    () => Response.json({ success: true }),
+    () => new Response('not JSON'),
+  ]) {
+    await assert.rejects(lookup(), /node-1 GET/)
+    assert.equal((await detailOnAll([node], 'office'))[0].detail, null)
+    assert.ok((await presenceOnAll([node], 'office'))[0].error)
+  }
+  respond = () => Response.json({ success: true, data: null })
+  assert.equal(await lookup(), null)
+  respond = () => Response.json({ success: true })
+  assert.deepEqual(await apiOk(node, 'DELETE', '/api/teams/office'), { success: true })
+})
+
+test('roster and board convergence need every replica, the same records and a single authority', () => {
+  const detail = { team: { leadAppId: 'lead' }, members: [{ appId: 'lead' }, { appId: 'worker' }], edges: [], tasks: [{ id: 'a' }, { id: 'b' }], findings: [{ id: 'finding' }] }
+  const nodes = [{ index: 1 }, { index: 2 }]
+  const first = { node: nodes[0], detail }
+  const second = { node: nodes[1], detail: { ...detail, members: [...detail.members].reverse(), tasks: [...detail.tasks].reverse() } }
+  const presence = nodes.map(node => ({ node, presence: { authority: { isSelf: node.index === 1 } } }))
+  assert.ok(assertConsistentRoster([first, second]).ok)
+  assert.ok(assertConsistentBoard([first, second], presence).ok)
+  const missing = { node: nodes[1], detail: null, error: 'unavailable' }
+  assert.equal(assertConsistentRoster([first, missing]).ok, false)
+  assert.equal(assertConsistentBoard([first, missing], presence).ok, false)
+  assert.equal(assertConsistentRoster([first, { ...second, detail: { ...detail, members: [detail.members[0]] } }]).ok, false)
+  for (const change of [{ tasks: [{ id: 'a' }, { id: 'a' }] }, { findings: [{ id: 'other' }] }, { tasks: [], findings: [] }]) {
+    assert.equal(assertConsistentBoard([first, { ...second, detail: { ...detail, ...change } }], presence).ok, false)
+  }
+  assert.equal(assertConsistentBoard([first, second], presence.slice(0, 1)).ok, false)
+  presence[1].presence.authority.isSelf = true
+  assert.equal(assertConsistentBoard([first, second], presence).ok, false)
+})
+
+test('concurrent delivery preserves every input and pairs each completed send with its own later reply', () => {
+  const inputs = ['first', 'second', 'third']
+  const [first, second, third] = inputs.map(content => ({ role: 'user', content }))
+  const reply = { role: 'assistant', content: 'received' }
+  const done = { ok: true, finalMessage: reply.content }
+  const receipts = [done, { ok: true, delivery: 'mid_turn', finalMessage: null }, { ok: true, delivery: 'queued', finalMessage: null }]
+  const tags = ['[a]', '[b]', '[c]']
+  const combined = { ...reply, content: '[a] [c] [b]' }
+  const busy = [{ ...done, finalMessage: combined.content }, ...receipts.slice(1)]
+  assert.ok(hasDispatchReplies([first, third, second, combined], inputs, busy, tags))
+  const merged = inputs.map(() => ({ ok: true, finalMessage: combined.content }))
+  assert.ok(hasDispatchReplies([first, second, third, combined], inputs, merged, tags))
+  assert.ok(hasDispatchReplies([first, { ...reply, content: 'received\n' }], ['first'], [done]))
+  const blocks = inputs.map(() => ({ ok: true, finalMessage: '[a]\n\n[c]\n\n[b]' }))
+  assert.ok(hasDispatchReplies([first, second, third, { ...reply, content: '[a][c][b]' }], inputs, blocks, tags))
+  assert.equal(hasDispatchReplies([first, second, third, { ...reply, content: '[a][b][c]' }], inputs, blocks, tags), false)
+  assert.equal(hasDispatchReplies([first, second, third, combined], inputs, merged, ['[a]', '[b]', '[other]']), false)
+  assert.equal(hasDispatchReplies([first, second, third, combined], inputs, [done, ...merged.slice(1)], tags), false)
+  assert.equal(hasDispatchReplies([first, third, second, reply], inputs, receipts, tags), false)
+  assert.equal(hasDispatchReplies([first, third, combined, second, reply], inputs, busy, tags), false)
+  assert.equal(hasDispatchReplies([first, third, second, { ...combined, metadata: { ending: 'stopped' } }], inputs, busy, tags), false)
+  assert.ok(hasDispatchReplies([first, reply, third, second, reply], inputs, [done, done, receipts[2]]))
+  assert.equal(hasDispatchReplies([first, second, third, reply], inputs, [done, done, done]), false)
+  for (const transcript of [
+    [first, reply], [first, first, second, third, reply], [first, second, reply, third],
+    [first, second, third, { ...reply, error: true }], [first, second, third, { ...reply, source: 'push' }],
+    [reply, first, second, third, { ...reply, content: 'unrelated' }],
+  ]) assert.equal(hasDispatchReplies(transcript, inputs, receipts), false)
+})
+
+test('a check returning without a verdict or throwing after success cannot be recorded as passed', async () => {
+  const reporter = new Reporter()
+  await reporter.run('empty', async () => {})
+  await reporter.run('failure', async mark => { mark('PASS', 'started'); throw new Error('cleanup failed') })
+  assert.deepEqual(reporter.records.map(record => [record.id, record.status]), [['empty', 'FAIL'], ['failure', 'FAIL']])
 })
 
 test('transport failures retain the concrete cause instead of becoming an undifferentiated fetch failure', async () => {

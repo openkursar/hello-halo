@@ -61,6 +61,13 @@ function render(aiSources: AISourcesConfig): string {
 const base: AISourcesConfig = { version: 2, currentId: 'main', sources: [account('main'), account('backup')] }
 const selectedCards = (html: string) => html.match(/border-primary\/50/g)?.length ?? 0
 
+function selectedAccounts(html: string) {
+  return [...html.matchAll(/<button\b[^>]*>/g)]
+    .map(([button]) => button)
+    .filter(button => button.includes('aria-pressed="true"'))
+    .map(button => button.match(/aria-label="Use (.*?) for new chats"/)?.[1])
+}
+
 describe('for someone who never makes a group', () => {
   it('shows no group and no mention of groups, only a small control beside Add AI Provider', () => {
     const html = render(base)
@@ -71,14 +78,20 @@ describe('for someone who never makes a group', () => {
   })
 
   it('keeps the account in use marked as before', () => {
-    expect(selectedCards(render(base))).toBe(1)
+    const html = render(base)
+    expect(selectedCards(html)).toBe(1)
+    expect(selectedAccounts(html)).toEqual(['main'])
   })
 })
 
 describe('with groups', () => {
   it('lists a group after the accounts, like any provider, with its Auto mark', () => {
     const html = render({ ...base, groups: [group] })
-    expect(html.indexOf('>backup<')).toBeLessThan(html.indexOf('>Daily<'))
+    for (const account of ['main', 'backup']) {
+      const label = `>${account}<`
+      expect(html).toContain(label)
+      expect(html.indexOf(label)).toBeLessThan(html.indexOf('>Daily<'))
+    }
     expect(html).toContain('>Auto<')
     expect(html).toContain('2 accounts')
   })
@@ -93,17 +106,20 @@ describe('with groups', () => {
     const html = render({ ...base, groups: [group], currentGroupId: 'g1' })
     expect(selectedCards(html)).toBe(1)
     expect(html).toContain('aria-checked="true"')
+    expect(selectedAccounts(html)).toEqual([])
   })
 
   it('marks the account again when the chosen group no longer exists', () => {
     const html = render({ ...base, groups: [group], currentGroupId: 'gone' })
     expect(selectedCards(html)).toBe(1)
     expect(html).toContain('aria-checked="false"')
+    expect(selectedAccounts(html)).toEqual(['main'])
   })
 
   it('marks nothing on a group that is not chosen', () => {
     const html = render({ ...base, groups: [group] })
     expect(selectedCards(html)).toBe(1)
     expect(html).toContain('aria-checked="false"')
+    expect(selectedAccounts(html)).toEqual(['main'])
   })
 })

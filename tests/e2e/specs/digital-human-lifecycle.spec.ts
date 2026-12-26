@@ -16,6 +16,7 @@
 
 import { test, expect, hasApiKey } from '../fixtures/electron-with-app'
 import { navigateToApps } from '../fixtures/helpers'
+import { readAutomationActivity, readAutomationRuns, readAutomationTranscript } from '../fixtures/acceptance-automation'
 import type { Page } from '@playwright/test'
 
 const hasCredentials = (): boolean => hasApiKey() || !!process.env.HALO_TEST_OAUTH_SOURCE
@@ -63,18 +64,14 @@ test.describe('Digital Human — seeded install is reachable', () => {
     await openSeededApp(window, seededApp.name)
     // The 24h schedule subscription seeded in seed-app.ts should render somewhere
     // in the detail view (schedule badge / next-run hint / config section).
-    const scheduleHint = await window.waitForSelector(
-      'text=/24h|every 24 hours|schedule|计划|定时/i',
-      { timeout: 10000 }
-    ).catch(() => null)
-    expect(scheduleHint).toBeTruthy()
+    await expect(window.getByText(/\b24h\b|every 24 hours/i).first()).toBeVisible()
   })
 
   test('a "Run once" control is available for an idle active app', async ({ window, seededApp }) => {
     await openSeededApp(window, seededApp.name)
     const runNowButton = window.getByRole('button', { name: RUN_ONCE_NAME })
     await expect(runNowButton).toBeVisible({ timeout: 10000 })
-    expect(runNowButton).toBeTruthy()
+    await expect(runNowButton).toBeEnabled()
   })
 })
 
@@ -120,21 +117,25 @@ test.describe('Digital Human — live run, multi-turn chat, notification, MCP', 
     await runNow(window)
     await openLiveProcessView(window)
 
-    await window.waitForSelector(
-      'text=/Running — live|运行中/i',
-      { state: 'hidden', timeout: 90000 }
-    ).catch(() => {})
-
-    // The finished run is still a conversation: the reply input resumes it.
-    const input = await window.waitForSelector('textarea', { timeout: 10000 })
-    await input.fill('Reply with exactly the digits 42 and nothing else.')
+    const input = window.getByPlaceholder('Reply to continue this run...', { exact: true })
+    await expect(input).toBeVisible({ timeout: 90000 })
+    await expect(window.getByText('Running — live', { exact: true })).toHaveCount(0)
+    const runs = await readAutomationRuns(window, seededApp.appId)
+    expect(runs).toMatchObject([{ status: 'ok', triggerType: 'manual' }])
+    const read = () => readAutomationTranscript(window, seededApp.appId, runs[0].runId)
+    const before = await read()
+    expect(before.some(message => message.role === 'assistant')).toBe(true)
+    const followup = 'Reply with exactly the digits 42 and nothing else.'
+    await input.fill(followup)
     await input.press('Enter')
 
-    // The reply containing "42" is the direct regression signal for the
-    // app-chat-sink TurnSink rewrite: a stray autonomous turn claiming this
-    // message (instead of the real second turn answering it) would leave this
-    // wait to time out.
-    await window.waitForSelector('text=/42/', { timeout: 60000 })
+    await expect.poll(async () => {
+      const messages = (await read()).slice(before.length)
+      const question = messages.findIndex(message => message.role === 'user' && message.content === followup)
+      return question >= 0 && messages.slice(question + 1).some(message => message.role === 'assistant' && /\b42\b/.test(message.content))
+    }, { timeout: 60000 }).toBe(true)
+    await expect(window.locator('.message-assistant [data-message-content]').last()).toContainText(/\b42\b/)
+    expect((await read()).slice(0, before.length)).toEqual(before)
 
     // The first turn's own completion entry must still be present — proving
     // this is a genuine second turn appended to the transcript, not the first
@@ -196,13 +197,20 @@ test.describe('Digital Human — real scheduled trigger (no manual click)', () =
     const activityTab = await window.$('text=/^Work activity$|^工作动态$/i')
     if (activityTab) await activityTab.click()
 
-    // No trigger click anywhere above — this waits purely on the scheduler's
-    // own timer + a real automation run + a real model round trip.
-    const completed = await window.waitForSelector(
-      'text=/Completed|已完成/i',
-      { timeout: 120000 }
-    )
-    expect(completed).toBeTruthy()
+    // The report can already be visible while the same run is still finishing.
+    let scheduledId: string | undefined
+    let entryId: string | undefined
+    await expect.poll(async () => {
+      const runs = await readAutomationRuns(window, seededApp.appId)
+      scheduledId ??= runs.find(run => run.triggerType === 'schedule')?.runId
+      if (!scheduledId) return false
+      const scheduled = runs.find(run => run.runId === scheduledId)
+      if (scheduled?.triggerType !== 'schedule' || scheduled.status !== 'ok') return false
+      const activity = await readAutomationActivity(window, seededApp.appId)
+      entryId = activity.find(item => item.runId === scheduledId && item.type === 'run_complete')?.id
+      return !!entryId
+    }, { timeout: 120000, message: 'The scheduled execution must finish and publish its own completion' }).toBe(true)
+    await expect(window.locator(`[id="activity-${entryId}"]`).getByText('Completed', { exact: true })).toBeVisible()
     await window.screenshot({ path: 'tests/e2e/results/dh-lifecycle-scheduled-trigger.png' })
   })
 })
@@ -237,7 +245,7 @@ test.describe('Digital Human — real OS-level desktop notification', () => {
     // the window is blurred and the renderer may be throttled.
     const activityTab = await window.$('text=/^Work activity$|^工作动态$/i')
     if (activityTab) await activityTab.click()
-    await window.waitForSelector('text=/Completed|已完成/i', { timeout: 90000 }).catch(() => {})
+    await window.waitForSelector('text=/Completed|已完成/i', { timeout: 90000 })
 
     // notification.service.ts logs this exact line only on the OS branch
     // (notifyAppEvent's `else` — Notification.isSupported() && !focused).

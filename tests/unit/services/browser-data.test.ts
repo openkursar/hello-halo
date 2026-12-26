@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const native = vi.hoisted(() => ({
   clearStorageData: vi.fn(), clearCache: vi.fn(), fromPartition: vi.fn(),
@@ -21,6 +21,11 @@ beforeEach(() => {
   native.clearCache.mockReset().mockResolvedValue(undefined)
   native.fromPartition.mockReset().mockReturnValue(native)
   native.getAllWebContents.mockReset().mockReturnValue([])
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 function clearData(): Promise<void> {
@@ -55,24 +60,38 @@ describe('shared browser data cleanup', () => {
     const page = { id: 1, session: native, isDestroyed: () => false, reload: vi.fn() }
     native.getAllWebContents.mockReturnValue([page])
     vi.spyOn(console, 'log').mockImplementation(() => {})
-    const restore = vi.fn(async () => { expect(page.reload).not.toHaveBeenCalled() })
-    const stop = browser.onBrowserDataCleared(restore)
-    await clearData()
-    expect(restore).toHaveBeenCalledOnce()
-    expect(native.clearCache.mock.invocationCallOrder[0]).toBeLessThan(restore.mock.invocationCallOrder[0])
-    expect(page.reload).toHaveBeenCalledOnce()
-    stop()
-
     vi.useFakeTimers()
+    let finish!: () => void
+    const restore = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    const stop = browser.onBrowserDataCleared(restore)
+    try {
+      const cleared = clearData()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(restore).toHaveBeenCalledOnce()
+      expect(native.clearCache.mock.invocationCallOrder[0]).toBeLessThan(restore.mock.invocationCallOrder[0])
+      expect(page.reload).not.toHaveBeenCalled()
+      finish()
+      await cleared
+      expect(page.reload).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      stop()
+    }
+
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const stopHung = browser.onBrowserDataCleared(() => new Promise<void>(() => {}))
-    const cleared = clearData()
-    await vi.advanceTimersByTimeAsync(10_000)
-    await expect(cleared).resolves.toBeUndefined()
-    expect(page.reload).toHaveBeenCalledTimes(2)
-    stopHung()
-    vi.useRealTimers()
-    warn.mockRestore()
+    try {
+      const cleared = clearData()
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(page.reload).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(cleared).resolves.toBeUndefined()
+      expect(page.reload).toHaveBeenCalledTimes(2)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('still running'))
+      expect(restore).toHaveBeenCalledOnce()
+    } finally {
+      stopHung()
+    }
   })
 
   it('shares in-flight cleanup and permits another completed request', async () => {

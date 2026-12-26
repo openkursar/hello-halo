@@ -11,8 +11,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { mkdtempSync, existsSync, readFileSync, readdirSync } from 'fs'
-import { tmpdir } from 'os'
+import { existsSync, readFileSync, readdirSync } from 'fs'
 import { join } from 'path'
 
 const spaceRef = vi.hoisted(() => ({ value: null as { path: string; isTemp: boolean } | null }))
@@ -52,7 +51,7 @@ const image = (overrides: Partial<ImageAttachment> = {}): ImageAttachment => ({
 const scope = { spaceId: 'space-1', conversationId: 'conv-1', workDir: '/tmp' }
 
 beforeEach(() => {
-  spaceRef.value = { path: mkdtempSync(join(tmpdir(), 'halo-attach-test-')), isTemp: false }
+  spaceRef.value = { path: join(globalThis.__HALO_TEST_DIR__, 'attachment-space'), isTemp: false }
 })
 
 describe('modelAcceptsImages', () => {
@@ -112,6 +111,7 @@ describe('prepareNonVisionImageFallback', () => {
     expect(
       prepareNonVisionImageFallback({ scope, credentials: creds({ model: 'gpt-4o' }), images: [image()] })
     ).toBeNull()
+    expect(existsSync(join(spaceRef.value!.path, '.halo', 'attachments'))).toBe(false)
   })
 
   it('persists images under .halo/attachments and injects their paths', () => {
@@ -127,10 +127,13 @@ describe('prepareNonVisionImageFallback', () => {
   })
 
   it('re-sending the same image dedupes to a single file', () => {
-    prepareNonVisionImageFallback({ scope, credentials: creds({}), images: [image()] })
-    prepareNonVisionImageFallback({ scope, credentials: creds({}), images: [image({ id: 'img-9' })] })
+    const first = prepareNonVisionImageFallback({ scope, credentials: creds({}), images: [image()] })
+    const next = prepareNonVisionImageFallback({ scope, credentials: creds({}), images: [image({ id: 'img-9' })] })
     const dir = join(spaceRef.value!.path, '.halo', 'attachments')
+    const [name] = readdirSync(dir)
     expect(readdirSync(dir)).toHaveLength(1)
+    expect(first?.contextBlock).toContain(join(dir, name))
+    expect(next?.contextBlock).toContain(join(dir, name))
   })
 
   it('temp spaces keep attachments at the space root (no .halo nesting)', () => {

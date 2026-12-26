@@ -8,11 +8,11 @@
  */
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll } from 'vitest'
-import { mkdirSync, rmSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
-const APP_ROOT = join(tmpdir(), 'halo-official-docs-test')
+const APP_ROOT = mkdtempSync(join(tmpdir(), 'halo-official-docs-test-'))
 const GUIDE_ROOT = join(APP_ROOT, 'resources', 'ai-guides')
 const BASE_URL = 'http://docs.internal/ai-guides'
 
@@ -48,7 +48,7 @@ beforeAll(() => {
   writeFileSync(join(GUIDE_ROOT, 'create-digital-human', 'SKILL.md'), '# Bundled entry')
   writeFileSync(join(GUIDE_ROOT, 'create-digital-human', 'im-triggers.md'), '# Bundled IM')
   writeFileSync(join(GUIDE_ROOT, 'SNAPSHOT.json'), JSON.stringify({ syncedAt: '2026-09-03' }))
-  writeFileSync(join(APP_ROOT, 'outside-the-tree.md'), '# Must never be readable')
+  writeFileSync(join(GUIDE_ROOT, '..', 'outside-the-tree.md'), '# Must never be readable')
 })
 
 afterAll(() => {
@@ -70,7 +70,7 @@ describe('readOfficialDoc path validation', () => {
   ])('rejects %s without touching the network', async (_label, path) => {
     const result = await readOfficialDoc(path)
 
-    expect(result.ok).toBe(false)
+    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('Invalid document path') })
     expect(proxyFetch).not.toHaveBeenCalled()
   })
 
@@ -105,7 +105,24 @@ describe('readOfficialDoc tiers', () => {
     const result = await readOfficialDoc('create-digital-human/SKILL.md')
 
     expect(proxyFetch).toHaveBeenCalledTimes(1)
-    expect(result).toMatchObject({ ok: true, source: 'cache' })
+    expect(result).toMatchObject({ ok: true, source: 'cache', text: '# Remote entry' })
+  })
+
+  it('refreshes expired content and keeps the last live guide ahead of the bundled copy when offline', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const path = 'create-digital-human/SKILL.md'
+      proxyFetch.mockResolvedValueOnce(textResponse('# Initial'))
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce(textResponse('# Updated'))
+      expect(await readOfficialDoc(path)).toMatchObject({ source: 'remote', text: '# Initial' })
+      vi.setSystemTime(Date.now() + 11 * 60_000)
+      expect(await readOfficialDoc(path)).toMatchObject({ source: 'cache', text: '# Initial' })
+      expect(proxyFetch).toHaveBeenCalledTimes(2)
+      expect(await readOfficialDoc(path)).toMatchObject({ source: 'remote', text: '# Updated' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('falls back to the bundled snapshot when the host is unreachable', async () => {
@@ -113,7 +130,7 @@ describe('readOfficialDoc tiers', () => {
 
     const result = await readOfficialDoc('create-digital-human/SKILL.md')
 
-    expect(result).toMatchObject({ ok: true, source: 'bundled', snapshotDate: '2026-09-03' })
+    expect(result).toMatchObject({ ok: true, source: 'bundled', snapshotDate: '2026-09-03', text: '# Bundled entry' })
   })
 
   it('treats an HTTP error page as unreachable rather than as content', async () => {

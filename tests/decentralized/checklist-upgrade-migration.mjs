@@ -169,7 +169,7 @@ try {
     }, { timeoutMs: 60_000, intervalMs: 1000 })
     const postVersion = readMigrationVersion('app_runtime')
     const afterActivity = upgraded ? await apiOk(node, 'GET', `/api/apps/${appId}/activity?limit=20`) : []
-    const dataIntact = afterActivity.length === beforeActivity.length &&
+    const dataIntact = beforeActivity.length > 0 && afterActivity.length === beforeActivity.length &&
       JSON.stringify(afterActivity.map((e) => e.id).sort()) === JSON.stringify(beforeActivity.map((e) => e.id).sort())
     const orphanDropped = countActivity(ORPHAN_APP_ID) === 0
     mark(preVersion >= 4 && downgradedVersion === 3 && postVersion === preVersion && upgraded && dataIntact && orphanDropped ? 'PASS' : 'FAIL',
@@ -192,6 +192,7 @@ try {
 
   // Plain chat has not offered report_to_user since #200; a team member's report
   // is what still writes the 'chat' sentinel run_id, so the request goes there.
+  let chatEntry
   await report.run('4.3', async (mark) => {
     const members = (await apiOk(node, 'GET', `/api/teams/${oldTeam.id}/detail`)).members
     const member = members.find((m) => !m.isLead) ?? members[0]
@@ -206,18 +207,19 @@ try {
     }, { timeoutMs: 90_000, intervalMs: 2000 })
     runId = gotEntry?.found?.runId
     const noFkError = gotEntry ? !JSON.stringify(gotEntry.activity).includes('FOREIGN KEY') : false
-    mark(gotEntry && noFkError && runId === 'chat' ? 'PASS' : 'FAIL',
+    if (gotEntry) chatEntry = { appId: member.appId, id: gotEntry.found.id }
+    mark(sent?.ok && gotEntry && noFkError && runId === 'chat' ? 'PASS' : 'FAIL',
       `entryFound=${!!gotEntry} noFkError=${noFkError} runId=${runId} sendOk=${sent?.ok}`)
   })
 
   await report.run('4.4', async (mark) => {
-    await apiOk(node, 'POST', `/api/teams/${oldTeam.id}/run`, {})
+    const run = await apiOk(node, 'POST', `/api/teams/${oldTeam.id}/run`, {})
     const rested = await pollUntil(async () => {
       const d = await apiOk(node, 'GET', `/api/teams/${oldTeam.id}/detail`)
       return d.team.status === 'idle' ? d : null
     }, { timeoutMs: 180_000, intervalMs: 2000 })
     const epochs = rested ? await apiOk(node, 'GET', `/api/teams/${oldTeam.id}/epochs`) : []
-    const historyOk = epochs.length > 0
+    const historyOk = run.epochId && epochs.some(epoch => epoch.id === run.epochId && epoch.lifecycle === 'run')
     mark(rested && historyOk ? 'PASS' : 'FAIL', `rested=${!!rested} epochs=${epochs.length}`)
   })
 
@@ -226,7 +228,9 @@ try {
     const activity = await apiOk(node, 'GET', `/api/apps/${appId}/activity?limit=100`)
     const realRun = activity.find((e) => e.runId && e.runId !== 'chat')
     if (!realRun) { mark('FAIL', 'no real automation run entry found to age out'); return }
-    const chatEntriesBefore = activity.filter((e) => e.runId === 'chat').length
+    if (!chatEntry?.id) return mark('FAIL', 'no verified chat report to retain through pruning')
+    const chatActivity = () => apiOk(node, 'GET', `/api/apps/${chatEntry.appId}/activity?limit=100`)
+    const chatEntriesBefore = (await chatActivity()).filter(e => e.runId === 'chat').map(e => e.id)
     const beforeCount = countActivity(appId)
     killAllInCluster()
     await sleep(1000)
@@ -244,10 +248,10 @@ try {
     await sleep(8000)
     const afterActivity = await apiOk(node, 'GET', `/api/apps/${appId}/activity?limit=100`)
     const oldRunGone = !afterActivity.some((e) => e.runId === realRun.runId)
-    const chatEntriesAfter = afterActivity.filter((e) => e.runId === 'chat').length
-    const chatIntact = chatEntriesAfter >= chatEntriesBefore
+    const chatEntriesAfter = (await chatActivity()).filter(e => e.runId === 'chat').map(e => e.id)
+    const chatIntact = chatEntriesBefore.includes(chatEntry.id) && chatEntriesBefore.every(id => chatEntriesAfter.includes(id))
     mark(settled && oldRunGone && chatIntact ? 'PASS' : 'FAIL',
-      `settled=${!!settled} oldRunGone=${oldRunGone} chatBefore=${chatEntriesBefore} chatAfter=${chatEntriesAfter} (before=${beforeCount})`)
+      `settled=${!!settled} oldRunGone=${oldRunGone} chatBefore=${chatEntriesBefore.length} chatAfter=${chatEntriesAfter.length} (before=${beforeCount})`)
   })
 
   const tally = report.tally()

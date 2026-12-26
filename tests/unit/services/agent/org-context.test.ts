@@ -152,9 +152,15 @@ describe('prepareOrgReminder', () => {
 
   it('tells again when the organization tools change', () => {
     const key = freshKey()
-    prepareOrgReminder(key, 'hi', true).delivered()
+    const initial = prepareOrgReminder(key, 'hi', true)
+    expect(initial.context).toContain(tickets.skillName)
+    initial.delivered()
     cli.tools = []
-    expect(prepareOrgReminder(key, 'hi', true).context).not.toContain('tickets-com')
+    const changed = prepareOrgReminder(key, 'hi', true)
+    expect(changed.context).toContain('Example Org sign-in: signed in.')
+    expect(changed.context).not.toContain(tickets.skillName)
+    changed.delivered()
+    expect(prepareOrgReminder(key, 'same tools', true).context).toBe('')
   })
 
   it('stays out of a slash command so the engine still routes it, and out of builds without sign-in', () => {

@@ -110,11 +110,17 @@ describe('website-created canvas tabs', () => {
       await flush()
     }
     expect(canvasLifecycle.getTabs().filter(tab => tab.browserViewId)).toHaveLength(MAX_LIVE_BROWSER_VIEWS + 2)
-    expect(canvasLifecycle.getTabs().filter(tab => tab.browserViewId?.startsWith('borrowed-child')).every(tab => tab.browserViewOwned === false)).toBe(true)
+    const borrowedChildren = () => canvasLifecycle.getTabs().filter(tab => tab.browserViewId?.startsWith('borrowed-child'))
+    const children = borrowedChildren()
+    expect(children).toHaveLength(MAX_LIVE_BROWSER_VIEWS + 1)
+    expect(children.every(tab => tab.browserViewOwned === false)).toBe(true)
     await canvasLifecycle.enterSpace('website-b')
     await canvasLifecycle.enterSpace('website-a')
+    const childIds = children.map(tab => tab.browserViewId)
+    expect(borrowedChildren().map(tab => tab.browserViewId)).toEqual(childIds)
     const child = canvasLifecycle.getTabs().find(tab => tab.browserViewId === 'borrowed-child-0')!
     await canvasLifecycle.closeTab(child.id)
+    expect(borrowedChildren().map(tab => tab.browserViewId)).toEqual(childIds.filter(id => id !== 'borrowed-child-0'))
     expect(destroyBrowserView).not.toHaveBeenCalled()
     expect(createBrowserView).not.toHaveBeenCalled()
     expect(navigateBrowserView).not.toHaveBeenCalled()

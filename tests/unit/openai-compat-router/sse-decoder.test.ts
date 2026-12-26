@@ -68,7 +68,7 @@ describe('SSEDecoder', () => {
     ['invalid_json', Buffer.from('data: {"private text":\ndata: }\n\n')],
     ['invalid_utf8', Buffer.concat([Buffer.from('data: {"private text":"'), Buffer.of(255), Buffer.from('"}\n\n')])],
     ['invalid_object', Buffer.from('data: ["private text"]\n\n')]
-  ] as const)('keeps the same valid prefix and fails privately on %s, even in one read', (code, corrupt) => {
+  ] as const)('keeps the same valid prefix and fails privately on %s (case %#), even in one read', (code, corrupt) => {
     const wire = Buffer.concat([Buffer.from('data: {"n":1}\n'), corrupt, Buffer.from('data: {"n":2}\n')])
     for (const chunks of [[wire], Array.from(wire, byte => Uint8Array.of(byte))]) {
       const decoder = new SSEDecoder()

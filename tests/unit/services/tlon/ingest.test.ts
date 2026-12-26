@@ -34,14 +34,14 @@ vi.mock('../../../../src/main/http/websocket', () => ({
   broadcastToAll: (...args: unknown[]) => broadcastToAll(...args),
 }))
 
-// Gate hook: when set, extractText awaits it before delegating to the real
-// implementation — lets a test observe the "ingest in progress" state.
+const extracted = vi.hoisted(() => vi.fn((_path: string) => {}))
 let extractGate: Promise<void> | null = null
 vi.mock('../../../../src/main/services/tlon/extract', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../../src/main/services/tlon/extract')>()
   return {
     ...actual,
     extractText: async (absPath: string, buf: Buffer) => {
+      extracted(absPath)
       if (extractGate) await extractGate
       return actual.extractText(absPath, buf)
     },
@@ -249,7 +249,9 @@ describe('Tlon Ingest', () => {
       const scratch = makeScratchDir()
       addRawFiles(kb.id, [writeScratchFile(scratch, 'fine.md', 'fine')])
       await triggerFullIngest(kb.id)
+      expect(getIngestProgress(kb.id)).toMatchObject({ total: 1, completed: 1, phase: 'done' })
       expect(getIngestProgress(kb.id).errors).toBeUndefined()
+      expect(getKB(kb.id)?.stats.indexedCount).toBe(1)
     })
   })
 
@@ -262,15 +264,15 @@ describe('Tlon Ingest', () => {
       let release!: () => void
       extractGate = new Promise<void>(resolve => { release = resolve })
       const running = triggerFullIngest(kb.id)
-      await new Promise(r => setTimeout(r, 10))
-      expect(isIngesting(kb.id)).toBe(true)
-
-      // Simulate the watcher's debounced scan adding a file mid-batch.
-      const second = writeScratchFile(getKBRawDir(kb.id), 'second.md', 'second')
-      enqueueFiles(kb.id, [{ sourcePath: 'second.md', absolutePath: second, sourceType: 'raw' }])
-
-      release()
-      await running
+      try {
+        await vi.waitFor(() => expect(extracted).toHaveBeenCalledWith(path.join(getKBRawDir(kb.id), 'first.md')))
+        expect(isIngesting(kb.id)).toBe(true)
+        const second = writeScratchFile(getKBRawDir(kb.id), 'second.md', 'second')
+        enqueueFiles(kb.id, [{ sourcePath: 'second.md', absolutePath: second, sourceType: 'raw' }])
+      } finally {
+        release()
+        await running
+      }
 
       // The batch drained both files and the total reflects the growth (2/2, not 2/1).
       expect(getIngestProgress(kb.id)).toMatchObject({ total: 2, completed: 2, phase: 'done' })
@@ -339,13 +341,14 @@ describe('Tlon Ingest', () => {
       extractGate = new Promise<void>(resolve => { release = resolve })
 
       const running = triggerFullIngest(kb.id)
-      // Let processing start and block on the gate.
-      await new Promise(r => setTimeout(r, 10))
-      expect(isIngesting(kb.id)).toBe(true)
-      await expect(clearAndRelearn(kb.id)).rejects.toThrow('Ingest already in progress')
-
-      release()
-      await running
+      try {
+        await vi.waitFor(() => expect(extracted).toHaveBeenCalledWith(path.join(getKBRawDir(kb.id), 'slow.md')))
+        expect(isIngesting(kb.id)).toBe(true)
+        await expect(clearAndRelearn(kb.id)).rejects.toThrow('Ingest already in progress')
+      } finally {
+        release()
+        await running
+      }
       expect(isIngesting(kb.id)).toBe(false)
     })
 
@@ -354,14 +357,24 @@ describe('Tlon Ingest', () => {
       const scratch = makeScratchDir()
       addRawFiles(kb.id, [writeScratchFile(scratch, 'a.md', 'content a')])
       await triggerFullIngest(kb.id)
-      const firstIngestedAt = readHashes(kb.id).files['a.md'].ingestedAt
-
-      await new Promise(r => setTimeout(r, 5))
-      await clearAndRelearn(kb.id)
+      const first = readHashes(kb.id).files['a.md']
+      fs.writeFileSync(path.join(getKBTextDir(kb.id), first.textPath!), 'stale extraction')
+      extracted.mockClear()
+      const relearnedAt = new Date(Date.parse(first.ingestedAt) + 60000)
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.setSystemTime(relearnedAt)
+        await clearAndRelearn(kb.id)
+      } finally {
+        vi.useRealTimers()
+      }
 
       const rec = readHashes(kb.id).files['a.md']
-      expect(rec.textPath).toBeTruthy()
-      expect(rec.ingestedAt).not.toBe(firstIngestedAt)
+      expect(rec.ingestedAt).toBe(relearnedAt.toISOString())
+      expect(extracted.mock.calls).toEqual([[path.join(getKBRawDir(kb.id), 'a.md')]])
+      const text = fs.readFileSync(path.join(getKBTextDir(kb.id), rec.textPath!), 'utf8')
+      expect(text).toContain('content a')
+      expect(text).not.toContain('stale extraction')
       expect(textFiles(kb.id)).toHaveLength(1)
     })
   })
@@ -392,8 +405,9 @@ describe('Tlon Ingest', () => {
       await triggerFullIngest(kb.id)
       const line = fs.readFileSync(getKBIndexMdPath(kb.id), 'utf-8')
         .split('\n').find(l => l.includes('long.md'))!
-      expect(line).toContain('…')
-      expect(line.length).toBeLessThan(400)
+      const synopsis = line.split(' — ')[1]
+      expect(synopsis).toMatch(/^x+…$/)
+      expect(synopsis.length).toBeLessThanOrEqual(160)
     })
 
     it('falls back to DEFAULT_INDEX_MD when no documents are indexed', () => {
@@ -442,12 +456,19 @@ describe('Tlon Ingest', () => {
       const kb2 = createKB({ name: 'M2' })
       addRawFiles(kb1.id, [writeScratchFile(scratch, 'one.md', 'one')])
       addRawFiles(kb2.id, [writeScratchFile(scratch, 'two.md', 'two')])
-      await triggerFullIngest(kb1.id) // kb1 already migrated
+      await triggerFullIngest(kb1.id)
+      expect(readHashes(kb1.id).files['one.md']?.textPath).toBeTruthy()
+      expect(readHashes(kb2.id).files['two.md']).toBeUndefined()
+      extracted.mockClear()
 
       await migrateKBsToTextIndex()
 
+      expect(extracted.mock.calls).toEqual([[path.join(getKBRawDir(kb2.id), 'two.md')]])
       expect(readHashes(kb1.id).files['one.md']?.textPath).toBeTruthy()
       expect(readHashes(kb2.id).files['two.md']?.textPath).toBeTruthy()
+      extracted.mockClear()
+      await migrateKBsToTextIndex()
+      expect(extracted).not.toHaveBeenCalled()
     })
   })
 })

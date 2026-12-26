@@ -125,8 +125,11 @@ describe('the remote calls list', () => {
     const html = render([record('order-42', { lastActiveAt: 2_000 }), record('order-41', { lastActiveAt: 1_000 })])
 
     expect(html.match(/pulse-dot-generating/g)).toHaveLength(1)
-    expect(html.indexOf('pulse-dot-generating')).toBeGreaterThan(html.indexOf('order-42'))
-    expect(html.indexOf('pulse-dot-generating')).toBeLessThan(html.lastIndexOf('order-41'))
+    const rows = html.match(/<button\b[\s\S]*?<\/button>/g) ?? []
+    expect(rows.find(row => row.includes('order-42'))).toContain('pulse-dot-generating')
+    const idle = rows.find(row => row.includes('order-41'))
+    expect(idle).toBeDefined()
+    expect(idle).not.toContain('pulse-dot-generating')
   })
 
   it('draws the newest 30 calls and offers the rest on request', () => {
@@ -141,15 +144,16 @@ describe('the remote calls list', () => {
   })
 
   it('draws 30 more each time more are asked for, until every call is drawn', () => {
-    const many = Array.from({ length: 45 }, (_, i) => record(`call-${String(i).padStart(2, '0')}`, { lastActiveAt: 10_000 - i }))
+    const many = Array.from({ length: 75 }, (_, i) => record(`call-${String(i).padStart(2, '0')}`, { lastActiveAt: 10_000 - i }))
     const runner = new StateRunner()
     const view = () => AppHttpSessionsView({ appId: APP, spaceId: 'space-1', sessions: many })
 
-    ;(showMore(runner.render(view)).props.onClick as () => void)()
-    const tree = runner.render(view)
-
-    expect(elementsOf(tree, 'HttpSessionRow')).toHaveLength(45)
-    expect(showMore(tree)).toBeUndefined()
+    for (const count of [30, 60, 75]) {
+      const tree = runner.render(view)
+      expect(elementsOf(tree, 'HttpSessionRow').map(row => row.props.session)).toEqual(many.slice(0, count))
+      if (count === many.length) expect(showMore(tree)).toBeUndefined()
+      else (showMore(tree).props.onClick as () => void)()
+    }
   })
 
   it('has nothing more to offer when every call is drawn', () => {

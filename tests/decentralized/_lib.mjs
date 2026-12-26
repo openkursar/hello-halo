@@ -135,30 +135,29 @@ export async function api(node, method, apiPath, body) {
   }
 }
 
-/** api() that throws on transport error or app-level success:false, returns data. */
+/** A successful lookup can return null. Only acknowledgements may omit data. */
 export async function apiOk(node, method, apiPath, body) {
   const { status, json, error } = await api(node, method, apiPath, body)
   if (status === 0) throw new Error(`node-${node.index} ${method} ${apiPath} transport: ${error}`)
-  if (json && json.success === false) {
-    throw new Error(`node-${node.index} ${method} ${apiPath} → ${json.error} (status ${status})`)
+  if (status < 200 || status >= 300 || json?.success !== true || (method === 'GET' && !Object.hasOwn(json, 'data'))) {
+    throw new Error(`node-${node.index} ${method} ${apiPath} → ${json?.error ?? 'invalid API response'} (status ${status})`)
   }
-  return json?.data ?? json
+  return Object.hasOwn(json, 'data') ? json.data : json
 }
 
 /** Poll fn() until it returns truthy, or timeout. Returns the truthy value or null. */
 export async function pollUntil(fn, { timeoutMs = 20_000, intervalMs = 1000 } = {}) {
   const deadline = Date.now() + timeoutMs
-  let last = null
   while (Date.now() < deadline) {
     try {
-      last = await fn()
-      if (last) return last
+      const value = await fn()
+      if (value) return value
     } catch {
       /* keep polling */
     }
     await sleep(intervalMs)
   }
-  return last && false ? last : null
+  return null
 }
 
 // ── Office construction helpers (mirror demo-federation.mjs) ──────────────────
@@ -191,8 +190,9 @@ export async function firstNonLeadAppId(node, teamId) {
 }
 
 export async function mintInvite(node, teamId, body = {}) {
-  const { json } = await api(node, 'POST', `/api/teams/${teamId}/invite`, body)
-  return json // { success, data:{token,jti,...} } OR { success:false, error }
+  const { status, json } = await api(node, 'POST', `/api/teams/${teamId}/invite`, body)
+  if (status !== 200 || !json || typeof json.success !== 'boolean') throw new Error(`Invalid invite response: status=${status}`)
+  return json
 }
 
 /**
@@ -200,6 +200,16 @@ export async function mintInvite(node, teamId, body = {}) {
  * Returns the brought appId. Throws on join failure.
  */
 export async function joinOffice(joiner, host, officeId, inviteToken, label) {
+  const { bringAppId, localTeamId } = await prepareJoiner(joiner, label)
+  const data = await apiOk(joiner, 'POST', `/api/teams/${officeId}/join`, {
+    serverUrl: host.baseUrl,
+    inviteToken,
+    bringAppIds: [bringAppId],
+  })
+  return { bringAppId, localTeamId, data }
+}
+
+export async function prepareJoiner(joiner, label) {
   const { team } = await createOffice(joiner, {
     spaceName: `Joiner ${joiner.index} Space ${label ?? ''}`,
     teamName: `Joiner ${joiner.index} Bench ${label ?? ''}`,
@@ -212,33 +222,25 @@ export async function joinOffice(joiner, host, officeId, inviteToken, label) {
   })
   const bringAppId = await firstNonLeadAppId(joiner, team.id)
   if (!bringAppId) throw new Error(`node-${joiner.index}: no local member to bring`)
-  const data = await apiOk(joiner, 'POST', `/api/teams/${officeId}/join`, {
-    serverUrl: host.baseUrl,
-    inviteToken,
-    bringAppIds: [bringAppId],
-  })
-  return { bringAppId, localTeamId: team.id, data }
+  return { bringAppId, localTeamId: team.id }
 }
 
 // ── Cross-node consistency reads + assertions ──────────────────────────────
 
-/** GET /detail from every node for the same teamId. Returns [{node, detail|null, error?}]. */
-export async function detailOnAll(nodes, teamId) {
-  return Promise.all(
-    nodes.map(async (node) => {
-      const { status, json, error } = await api(node, 'GET', `/api/teams/${teamId}/detail`)
-      return { node, status, detail: json?.data ?? null, error: error ?? (json?.success === false ? json.error : null) }
-    }),
-  )
+async function readOnAll(nodes, route, field) {
+  return Promise.all(nodes.map(async node => {
+    const { status, json, error } = await api(node, 'GET', route)
+    const ok = status === 200 && json?.success === true && Object.hasOwn(json, 'data')
+    return { node, status, [field]: ok ? json.data : null, error: ok ? null : error ?? json?.error ?? 'invalid API response' }
+  }))
 }
 
-export async function presenceOnAll(nodes, teamId) {
-  return Promise.all(
-    nodes.map(async (node) => {
-      const { json, error } = await api(node, 'GET', `/api/teams/${teamId}/federation/presence`)
-      return { node, presence: json?.data ?? null, error }
-    }),
-  )
+export function detailOnAll(nodes, teamId) {
+  return readOnAll(nodes, `/api/teams/${teamId}/detail`, 'detail')
+}
+
+export function presenceOnAll(nodes, teamId) {
+  return readOnAll(nodes, `/api/teams/${teamId}/federation/presence`, 'presence')
 }
 
 /** Stable signature of a node's roster: sorted member appIds + lead + sorted edges. */
@@ -258,20 +260,24 @@ function rosterSignature(detail) {
  * { ok, evidence, perNode:[{index, members, lead}] }.
  */
 export function assertConsistentRoster(details, { expectMembers } = {}) {
-  const present = details.filter((d) => d.detail && d.detail.members)
-  const perNode = present.map((d) => ({
-    index: d.node.index,
-    members: (d.detail.members ?? []).map((m) => m.appId).sort(),
-    lead: d.detail.team?.leadAppId ?? null,
-  }))
-  if (present.length === 0) {
-    return { ok: false, evidence: 'no node returned a roster', perNode }
+  const perNode = []
+  if (!details.length) return { ok: false, evidence: 'no nodes to compare', perNode }
+  for (const { node, detail, error } of details) {
+    const lead = detail?.team?.leadAppId
+    if (error || !Array.isArray(detail?.members) || !Array.isArray(detail.edges)) {
+      return { ok: false, evidence: `node-${node.index} unavailable roster: ${error ?? 'missing members or edges'}`, perNode }
+    }
+    const members = detail.members.map(member => member.appId).sort()
+    if (!lead || !members.includes(lead) || members.some(id => !id) || new Set(members).size !== members.length) {
+      return { ok: false, evidence: `node-${node.index} invalid member identities or lead`, perNode }
+    }
+    perNode.push({ index: node.index, members, lead })
   }
-  const sigs = present.map((d) => rosterSignature(d.detail))
+  const sigs = details.map((d) => rosterSignature(d.detail))
   const allSame = sigs.every((s) => s === sigs[0])
   let ok = allSame
   let evidence = allSame
-    ? `all ${present.length} nodes agree: ${perNode[0].members.length} members, lead=${perNode[0].lead}`
+    ? `all ${details.length} nodes agree: ${perNode[0].members.length} members, lead=${perNode[0].lead}`
     : `roster mismatch: ${perNode.map((p) => `n${p.index}=[${p.members.join(',')}] lead=${p.lead}`).join(' | ')}`
   if (ok && expectMembers != null && perNode[0].members.length !== expectMembers) {
     ok = false
@@ -286,27 +292,30 @@ export function assertConsistentRoster(details, { expectMembers } = {}) {
  * authority — derived from presence authority.isSelf count).
  */
 export function assertConsistentBoard(details, presences) {
-  const present = details.filter((d) => d.detail)
-  if (present.length === 0) return { ok: false, evidence: 'no board data' }
-  const taskSets = present.map((d) => ({
-    index: d.node.index,
-    ids: (d.detail.tasks ?? []).map((t) => t.id),
-  }))
-  for (const ts of taskSets) {
-    const dupes = ts.ids.filter((id, i) => ts.ids.indexOf(id) !== i)
-    if (dupes.length) return { ok: false, evidence: `node-${ts.index} duplicate task ids: ${[...new Set(dupes)].join(',')}` }
+  if (!details.length) return { ok: false, evidence: 'no board data' }
+  let baseline
+  for (const { node, detail, error } of details) {
+    if (error || !Array.isArray(detail?.tasks) || !Array.isArray(detail.findings)) {
+      return { ok: false, evidence: `node-${node.index} unavailable board` }
+    }
+    const tasks = detail.tasks.map(task => task.id).sort()
+    const findings = detail.findings.map(finding => finding.id).sort()
+    for (const ids of [tasks, findings]) {
+      if (ids.some(id => !id) || new Set(ids).size !== ids.length) {
+        return { ok: false, evidence: `node-${node.index} missing or duplicate board identities` }
+      }
+    }
+    if (!tasks.length && !findings.length) return { ok: false, evidence: `node-${node.index} empty board` }
+    const signature = JSON.stringify({ tasks, findings })
+    baseline ??= signature
+    if (signature !== baseline) return { ok: false, evidence: `node-${node.index} task or finding identities differ` }
   }
-  const sorted = taskSets.map((ts) => [...new Set(ts.ids)].sort())
-  const allSame = sorted.every((s) => JSON.stringify(s) === JSON.stringify(sorted[0]))
-  let authCount = null
-  if (presences) {
-    authCount = presences.filter((p) => p.presence?.authority?.isSelf).length
+  const authority = new Map(presences.map(row => [row.node.index, row.presence?.authority?.isSelf]))
+  if (presences.length !== details.length || details.some(row => typeof authority.get(row.node.index) !== 'boolean')) {
+    return { ok: false, evidence: 'missing authority observation' }
   }
-  const evidence =
-    `task-id sets ${allSame ? 'agree' : 'DIFFER'} (${sorted.map((s, i) => `n${taskSets[i].index}:${s.length}`).join(',')})` +
-    (authCount != null ? `; authoritySelf=${authCount}` : '')
-  const ok = allSame && (authCount == null || authCount <= 1)
-  return { ok, evidence }
+  const count = [...authority.values()].filter(Boolean).length
+  return { ok: count <= 1, evidence: `task and finding identities agree across ${details.length} nodes; authoritySelf=${count}` }
 }
 
 /**
@@ -323,16 +332,47 @@ export async function openMemberConversation(node, teamId, memberAppId) {
   return (await apiOk(node, 'POST', `/api/teams/${teamId}/conversations`, { memberAppId })).epochId
 }
 
+// The receipt separates trimmed text blocks with blank lines. The journal can concatenate them.
+function matchesReceipt(content, receipt) {
+  if (typeof receipt !== 'string' || !receipt.trim()) return false
+  let rest = content.trim()
+  for (const block of receipt.trim().split(/\r?\n\r?\n/)) {
+    if (!rest.startsWith(block.trim())) return false
+    rest = rest.slice(block.trim().length).trimStart()
+  }
+  return rest.length === 0
+}
+
+export function hasDispatchReplies(messages, inputs, receipts, tags) {
+  if (!inputs.length || inputs.length !== receipts.length || new Set(inputs).size !== inputs.length) return false
+  if (tags && (tags.length !== inputs.length || new Set(tags).size !== inputs.length || tags.some(tag => !tag))) return false
+  const replies = messages.flatMap((row, index) =>
+    row.role === 'assistant' && row.source !== 'push' && !row.error && !row.ending && !row.metadata?.ending &&
+      typeof row.content === 'string' && row.content.trim() ? [{ index, content: row.content }] : [])
+  const used = new Set()
+  return inputs.every((input, i) => {
+    const isInput = row => row.role === 'user' && row.content === input
+    const at = messages.findIndex(isInput)
+    const receipt = receipts[i]
+    if (at < 0 || messages.findLastIndex(isInput) !== at || receipt?.ok !== true) return false
+    const answers = reply => reply.index > at && (!tags || reply.content.includes(tags[i]))
+    if (receipt.delivery === 'queued' || receipt.delivery === 'mid_turn') {
+      return receipt.finalMessage === null && replies.some(answers)
+    }
+    if (receipt.delivery !== undefined) return false
+    // A remote turn can return the same text to several callers. Require a distinct acknowledgement for each.
+    const reply = replies.find(row => answers(row) && matchesReceipt(row.content, receipt.finalMessage) && (tags || !used.has(row.index)))
+    if (!reply) return false
+    used.add(reply.index)
+    return true
+  })
+}
+
 /** GET /chat-messages for one member, in one conversation, from every node; returns per-node transcripts. */
 export async function chatOnAll(nodes, teamId, appId, epochId) {
-  const results = await Promise.all(
-    nodes.map(async (node) => {
-      const q = `?appId=${appId}&epochId=${epochId}`
-      const { status, json, error } = await api(node, 'GET', `/api/teams/${teamId}/chat-messages${q}`)
-      return { node, status, messages: json?.data ?? null, error: error ?? (json?.success === false ? json.error : null) }
-    }),
-  )
-  return results
+  if (!appId || !epochId) throw new Error('Reading a transcript requires a member and a conversation')
+  const query = new URLSearchParams({ appId, epochId })
+  return readOnAll(nodes, `/api/teams/${teamId}/chat-messages?${query}`, 'messages')
 }
 
 /**
@@ -456,8 +496,13 @@ export class Reporter {
 
   /** Wrap a scenario body so a throw becomes a FAIL instead of aborting the run. */
   async run(id, fn) {
+    const verdicts = []
     try {
-      await fn((status, ev, x) => this.add(id, status, ev, x))
+      await fn((status, evidence, extra) => { verdicts.push({ status, evidence, extra }) })
+      if (verdicts.length !== 1) throw new Error(`expected one verdict, received ${verdicts.length}`)
+      const { status, evidence, extra } = verdicts[0]
+      if (!['PASS', 'FAIL', 'PARTIAL', 'SKIP'].includes(status)) throw new Error(`unknown verdict: ${status}`)
+      this.add(id, status, evidence, extra)
     } catch (err) {
       this.add(id, 'FAIL', `threw: ${err.message}`)
     }

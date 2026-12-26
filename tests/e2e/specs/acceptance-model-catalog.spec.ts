@@ -11,15 +11,11 @@
  * HALO_E2E_APP_ENTRY may name another build's main entry (see fixtures/electron.ts).
  */
 import { test as base, expect, type ElectronApplication, type Page } from '@playwright/test'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { cleanupTestConfigDir, createTestConfigDir, getAppEntryPath, launchElectronApp } from '../fixtures/electron'
+import { withModelListApps } from '../fixtures/model-list-app'
 import { startModelListGateway, type ModelListGateway } from '../fixtures/model-list-gateway'
-import { navigateToChat, navigateToSettings, waitForHomePage } from '../fixtures/helpers'
+import { navigateToChat, navigateToSettings } from '../fixtures/helpers'
 import type { AISource, AISourcesConfig, ModelOption } from '../../../src/shared/types/ai-sources'
 
-const PROJECT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
 const ACCOUNT = 'account-0'
 const HTML_404 = '<html><head><title>HTTP Status 404 – Not Found</title></head><body><h1>HTTP Status 404 – Not Found</h1></body></html>'
 
@@ -43,35 +39,11 @@ const test = base.extend<Fixtures>({
     try { await use(gateway) } finally { await gateway.close() }
   },
   launch: async ({ gateway }, use) => {
-    const opened: Array<{ app: ElectronApplication; profile: string }> = []
-    await use(async (account = {}) => {
-      const entry = getAppEntryPath()
-      const profile = createTestConfigDir(entry, [])
-      const file = join(profile, '.halo/config.json')
-      const config = JSON.parse(readFileSync(file, 'utf8'))
-      config.api = { provider: 'openai', apiKey: '', apiUrl: 'http://127.0.0.1:9', model: 'not-configured' }
-      const now = '2026-01-01T00:00:00.000Z'
-      const source: AISource = {
-        id: ACCOUNT, name: 'Company gateway', provider: 'custom', authType: 'api-key', apiUrl: gateway.baseUrl, apiKey: gateway.key,
-        model: 'model-a', availableModels: listed('model-a', 'model-c'), createdAt: now, updatedAt: now, ...account,
-      }
-      config.aiSources = { version: 2, currentId: source.id, sources: [source] }
-      config.agent = { ...config.agent, sdkEngine: 'halo', configDirMode: 'custom', customConfigDir: join(profile, 'sdk-state') }
-      config.modelConfigSkipped = true
-      config.imChannels = { instances: [] }
-      config.notificationChannels = {}
-      writeFileSync(file, JSON.stringify(config, null, 2))
-      const app = await launchElectronApp(entry, profile, { bootstrapDirectory: PROJECT })
-      opened.push({ app, profile })
-      const window = await app.firstWindow()
-      await window.waitForLoadState('domcontentloaded')
-      await waitForHomePage(window)
-      return { app, window }
-    })
-    for (const { app, profile } of opened) {
-      await app.close().catch(() => {})
-      cleanupTestConfigDir(profile)
-    }
+    const now = '2026-01-01T00:00:00.000Z'
+    await withModelListApps(open => use((account = {}) => open([{
+      id: ACCOUNT, name: 'Company gateway', provider: 'custom', authType: 'api-key', apiUrl: gateway.baseUrl, apiKey: gateway.key,
+      model: 'model-a', availableModels: listed('model-a', 'model-c'), createdAt: now, updatedAt: now, ...account,
+    }])))
   },
 })
 

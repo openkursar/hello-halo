@@ -736,7 +736,7 @@ describe('lifecycle', () => {
     expect(stateOf(group, a1).state).toBe('resting')
     expect(stateOf(group, a2).state).toBe('resting')
     expect(balancer.clearRest({ sourceId: 'a' })).toBe(2)
-    expect(balancer.health(group).every(item => item.state === 'ready')).toBe(true)
+    expect(balancer.health(group)).toMatchObject([a1, a2, B].map(member => ({ member, state: 'ready', rest: null })))
   })
 
   it('ends every rest when given no filter, and releases nothing when nothing rests', () => {
@@ -988,7 +988,10 @@ describe('outcomes after recovery controls', () => {
     expect(balancer.clearRest({ memberKey: A.key })).toBe(1)
     early.failed(attempt, http(status))
     early.finish()
-    expect(balancer.health(shape([A, sibling])).every(item => item.state === 'ready')).toBe(true)
+    expect(balancer.health(shape([A, sibling]))).toMatchObject([
+      { member: A, state: 'ready', rest: null },
+      { member: sibling, state: 'ready', rest: null },
+    ])
     expect(console.warn).toHaveBeenCalledTimes(1)
     expect(serve(shape([sibling]), 's')).toBe('a')
   })
@@ -1048,7 +1051,10 @@ describe('outcomes after recovery controls', () => {
     second.succeeded(b)
     first.finish()
     second.finish()
-    expect(balancer.health(shape([A, B])).every(item => item.state === 'ready')).toBe(true)
+    expect(balancer.health(shape([A, B]))).toMatchObject([
+      { member: A, state: 'ready', rest: null },
+      { member: B, state: 'ready', rest: null },
+    ])
     expect(balancer.currentMember('g', 'two')).toBeNull()
     expect(console.warn).toHaveBeenCalledTimes(2)
   })
@@ -1071,7 +1077,8 @@ describe('outcomes after recovery controls', () => {
       const records = (run as unknown as { records: Map<unknown, { invalidated: string | null }> }).records
       balancer.resetSource(A.sourceId)
       balancer.clearRest()
-      expect([...records.values()].every(record => record.invalidated === null)).toBe(true)
+      expect(records.size).toBe(outcome === 'provisional-success' ? 2 : 1)
+      for (const record of records.values()) expect(record.invalidated).toBeNull()
       run.finish()
       expect(console.warn).not.toHaveBeenCalled()
     }

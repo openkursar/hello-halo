@@ -114,12 +114,15 @@ describe('buildMcpServerRecord — capabilities meta server', () => {
     config.value = { optional: true }
     setOpen(['ai-browser'])
     const record = buildMcpServerRecord(scope)
-    expect(record.capabilities).toBeDefined()
+    expect(record.capabilities).toEqual({ tag: 'meta-1' })
+    expect(record).not.toHaveProperty('optional-fixture')
   })
 
   it('omits capabilities once every toolset is open', () => {
-    setOpen(ALL)
+    config.value = { optional: true }
+    setOpen([...ALL, 'optional-fixture'])
     const record = buildMcpServerRecord(scope)
+    expect(record['optional-fixture']).toEqual({ tag: 'toolset-optional-fixture' })
     expect(record.capabilities).toBeUndefined()
   })
 
@@ -128,6 +131,7 @@ describe('buildMcpServerRecord — capabilities meta server', () => {
     setOpen([])
     const first = buildMcpServerRecord(scope).capabilities
     const second = buildMcpServerRecord(scope).capabilities
+    expect([first, second]).toEqual([{ tag: 'meta-1' }, { tag: 'meta-2' }])
     expect(first).not.toBe(second)
   })
 })
@@ -164,7 +168,7 @@ describe('buildMcpServerRecord — bringing work in front of the user', () => {
 describe('buildMcpServerRecord — core Halo API', () => {
   it('is available without a stored selection', () => {
     setOpen([])
-    expect(buildMcpServerRecord(scope)['halo-api-ref']).toBeDefined()
+    expect(buildMcpServerRecord(scope)['halo-api-ref']).toEqual({ tag: 'toolset-halo-api-ref' })
   })
 
   it('is present once the toolset is open', () => {
@@ -183,7 +187,7 @@ describe('buildMcpServerRecord — halo-apps gating', () => {
   it('includes halo-apps when enableDigitalHumans is explicitly true', () => {
     config.value = { agent: { enableDigitalHumans: true } }
     setOpen([])
-    expect(buildMcpServerRecord(scope)['halo-apps']).toBeDefined()
+    expect(buildMcpServerRecord(scope)['halo-apps']).toEqual({ tag: 'halo-apps', spaceId: scope.spaceId })
   })
 
   it('omits halo-apps when enableDigitalHumans is false', () => {
@@ -198,7 +202,7 @@ describe('buildMcpServerRecord — halo-apps gating', () => {
 describe('buildMcpServerRecord — Halo Team capability', () => {
   it('supplies collaboration without a context-loading switch', () => {
     setOpen([])
-    expect(buildMcpServerRecord(scope)[TEAM_MCP_SERVER_NAME]).toBeDefined()
+    expect(buildMcpServerRecord(scope)[TEAM_MCP_SERVER_NAME]).toEqual({ tag: 'toolset-halo-team' })
   })
 })
 
@@ -261,4 +265,7 @@ it('lets the AI activate an optional capability without asking a person', () => 
   setOpen([])
   expect(requestToolset(scope, 'optional-fixture').ok).toBe(true)
   expect(openSets.get('conv-1')?.has('optional-fixture')).toBe(true)
+  const refreshed = buildMcpServerRecord(scope)
+  expect(refreshed['optional-fixture']).toEqual({ tag: 'toolset-optional-fixture' })
+  expect(refreshed.capabilities).toBeUndefined()
 })

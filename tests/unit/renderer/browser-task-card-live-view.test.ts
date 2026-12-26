@@ -16,6 +16,7 @@ const env = vi.hoisted(() => ({
   remote: false,
   remoteLive: false,
   attach: vi.fn(),
+  setOperating: vi.fn(),
 }))
 
 vi.mock('react', async original => ({
@@ -31,7 +32,7 @@ vi.mock('../../../src/renderer/stores/canvas.store', () => ({
   useCanvasStore: (select: any) => select({ attachAIBrowserView: env.attach }),
 }))
 vi.mock('../../../src/renderer/stores/ai-browser.store', () => ({
-  useAIBrowserStore: (select: any) => select({ remoteLive: env.remoteLive }),
+  useAIBrowserStore: (select: any) => select({ remoteLive: env.remoteLive, setOperating: env.setOperating }),
   useActiveConversationBrowserView: () => (env.activeConversationId ? env.views[env.activeConversationId] ?? null : null),
 }))
 
@@ -129,7 +130,12 @@ describe('BrowserTaskCard live view', () => {
   })
 
   it('does not decide whether the AI is operating: that comes from the main process, card or no card', () => {
-    // The card is only on screen while its conversation is; the signal must not depend on it.
-    expect(() => render({ isActive: true, browserToolCalls: [{ ...call, status: 'running' }] })).not.toThrow()
+    env.views[DH_KEY] = { viewId: 'ai-browser-42', url: 'https://example.com/live' }
+    const running = render({ isActive: true, browserToolCalls: [{ ...call, status: 'running' }] })
+    expect(nodes(running).some(node => node.props.children === 'AI is operating the browser')).toBe(true)
+    expect(viewButton(running).props.disabled).toBe(false)
+    expect(nodes(render()).some(node => node.props.children === 'AI browser actions')).toBe(true)
+    expect(env.setOperating).not.toHaveBeenCalled()
+    expect(env.attach).not.toHaveBeenCalled()
   })
 })

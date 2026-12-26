@@ -100,11 +100,12 @@ describe('computeNextRunEvery', () => {
     expect(result).toBe(ANCHOR + 6 * INTERVAL)
   })
 
-  it('should always return a value strictly greater than nowMs', () => {
+  it('returns the first future slot just before, on and just after every grid boundary', () => {
     for (let i = 0; i < 100; i++) {
-      const now = ANCHOR + Math.random() * 1_000_000
-      const result = computeNextRunEvery(ANCHOR, INTERVAL, now)
-      expect(result).toBeGreaterThan(now)
+      const slot = ANCHOR + i * INTERVAL
+      expect(computeNextRunEvery(ANCHOR, INTERVAL, slot - 1)).toBe(slot)
+      expect(computeNextRunEvery(ANCHOR, INTERVAL, slot)).toBe(slot + INTERVAL)
+      expect(computeNextRunEvery(ANCHOR, INTERVAL, slot + 1)).toBe(slot + INTERVAL)
     }
   })
 })
@@ -118,9 +119,7 @@ describe('computeNextRun', () => {
 
   it('should dispatch to every handler', () => {
     const schedule: Schedule = { kind: 'every', every: '30m' }
-    const result = computeNextRun(schedule, NOW, NOW)
-    expect(result).toBeDefined()
-    expect(result!).toBeGreaterThan(NOW)
+    expect(computeNextRun(schedule, NOW, NOW)).toBe(NOW + 30 * 60_000)
   })
 
   it('should dispatch to once handler (future)', () => {
@@ -144,9 +143,7 @@ describe('computeNextRun', () => {
 
   it('should dispatch to cron handler with timezone', () => {
     const schedule: Schedule = { kind: 'cron', cron: '0 9 * * *', timezone: 'Asia/Shanghai' }
-    const result = computeNextRun(schedule, NOW, NOW)
-    expect(result).toBeDefined()
-    expect(result!).toBeGreaterThan(NOW)
+    expect(computeNextRun(schedule, NOW, NOW)).toBe(Date.UTC(2023, 10, 15, 1))
   })
 })
 
@@ -233,26 +230,18 @@ describe('computeNextRunCron', () => {
     expect(nextDate.getUTCMonth()).toBe(11) // December (0-indexed)
   })
 
-  it('should always return strictly after nowMs', () => {
-    // Run 50 random samples to verify the "strictly after" invariant
-    const patterns = [
-      '0 9 * * *',
-      '*/5 * * * *',
-      '0 0 * * *',
-      '30 */2 * * *',
-      '0 0 1 * *',
-    ]
-
-    for (const pattern of patterns) {
-      for (let i = 0; i < 10; i++) {
-        // Random offset from NOW
-        const randomNow = NOW + Math.floor(Math.random() * 86_400_000)
-        const result = computeNextRunCron(pattern, TZ, randomNow)
-        if (result !== undefined) {
-          expect(result).toBeGreaterThan(randomNow)
-        }
-      }
+  it.each([
+    ['0 9 * * *', Date.UTC(2024, 1, 28, 9), Date.UTC(2024, 1, 29, 9)],
+    ['*/5 * * * *', Date.UTC(2024, 1, 29, 23, 55), Date.UTC(2024, 2, 1)],
+    ['0 0 * * *', Date.UTC(2024, 11, 31), Date.UTC(2025, 0, 1)],
+    ['30 */2 * * *', Date.UTC(2024, 1, 29, 22, 30), Date.UTC(2024, 2, 1, 0, 30)],
+    ['0 0 1 * *', Date.UTC(2024, 1, 1), Date.UTC(2024, 2, 1)],
+  ] as const)('returns the nearest strictly future occurrence for %s', (pattern, slot, next) => {
+    expect(computeNextRunCron(pattern, TZ, slot - 1)).toBe(slot)
+    for (const offset of [0, 1, 500, 999, 1000, 59_999, 60_000, 60_001]) {
+      expect(computeNextRunCron(pattern, TZ, slot + offset)).toBe(next)
     }
+    expect(computeNextRunCron(pattern, TZ, next - 1)).toBe(next)
   })
 
   // --- Timezone support ---
@@ -275,16 +264,12 @@ describe('computeNextRunCron', () => {
     // Now is 12:30 UTC = 07:30 ET
     // Next 22:00 ET = 03:00 UTC next day
     const result = computeNextRunCron('0 22 * * *', 'America/New_York', NOW)
-    expect(result).toBeDefined()
-    expect(result!).toBeGreaterThan(NOW)
+    expect(result).toBe(Date.UTC(2023, 10, 15, 3))
   })
 
   it('should use system timezone when timezone is undefined', () => {
-    // When timezone is undefined, croner uses system timezone.
-    // We just verify the result is valid (strictly after now), no UTC-hour assertions.
-    const result = computeNextRunCron('0 9 * * *', undefined, NOW)
-    expect(result).toBeDefined()
-    expect(result!).toBeGreaterThan(NOW)
+    const localNoon = new Date(2023, 10, 14, 12).getTime()
+    expect(computeNextRunCron('0 9 * * *', undefined, localNoon)).toBe(new Date(2023, 10, 15, 9).getTime())
   })
 
   // --- Error handling ---
@@ -319,32 +304,22 @@ describe('computeNextRunCron', () => {
   })
 
   it('should handle 6-part cron with seconds', () => {
-    // "30 0 * * * *" = at second 30 of every minute
+    // Second 30 of minute 0 of each hour.
     const result = computeNextRunCron('30 0 * * * *', TZ, NOW)
-    expect(result).toBeDefined()
-    expect(result!).toBeGreaterThan(NOW)
+    expect(result).toBe(Date.UTC(2023, 10, 14, 13, 0, 30))
   })
 
   it('should handle step patterns', () => {
     // "*/15 * * * *" = every 15 minutes
     const result = computeNextRunCron('*/15 * * * *', TZ, NOW)
-    expect(result).toBeDefined()
-    expect(result!).toBeGreaterThan(NOW)
-
-    const nextDate = new Date(result!)
-    // Minutes should be 0, 15, 30, or 45
-    expect([0, 15, 30, 45]).toContain(nextDate.getUTCMinutes())
+    expect(result).toBe(Date.UTC(2023, 10, 14, 12, 45))
   })
 
   it('should handle range patterns', () => {
     // "0 9-17 * * *" = every hour from 9 to 17 (working hours)
-    const result = computeNextRunCron('0 9-17 * * *', TZ, NOW)
-    expect(result).toBeDefined()
-
-    const nextDate = new Date(result!)
-    const hour = nextDate.getUTCHours()
-    expect(hour).toBeGreaterThanOrEqual(9)
-    expect(hour).toBeLessThanOrEqual(17)
+    expect(computeNextRunCron('0 9-17 * * *', TZ, NOW)).toBe(Date.UTC(2023, 10, 14, 13))
+    const closing = Date.UTC(2023, 10, 14, 17)
+    expect(computeNextRunCron('0 9-17 * * *', TZ, closing)).toBe(Date.UTC(2023, 10, 15, 9))
   })
 
   it('should handle list patterns', () => {
@@ -487,7 +462,7 @@ describe('SchedulerStore', () => {
       store.insertJob(makeJob({ id: 'enabled2', enabled: true }))
 
       const enabled = store.getEnabledJobs()
-      expect(enabled).toHaveLength(2)
+      expect(enabled.map(job => job.id).sort()).toEqual(['enabled1', 'enabled2'])
     })
   })
 
@@ -617,11 +592,14 @@ describe('SchedulerStore', () => {
         })
       }
 
-      const pruned = store.pruneRunLog(10)
-      expect(pruned).toBe(10)
+      const other = makeJob({ id: 'other' })
+      store.insertJob(other)
+      store.insertRunLog({ jobId: other.id, startedAt: 1, finishedAt: 2, durationMs: 1, outcome: 'noop' })
 
-      const remaining = store.getRunLog(job.id, 100)
-      expect(remaining).toHaveLength(10)
+      expect(store.pruneRunLog(10)).toBe(10)
+      expect(store.getRunLog(job.id, 100).map(entry => entry.startedAt))
+        .toEqual([19000, 18000, 17000, 16000, 15000, 14000, 13000, 12000, 11000, 10000])
+      expect(store.getRunLog(other.id)).toMatchObject([{ startedAt: 1, outcome: 'noop' }])
     })
   })
 })
@@ -648,7 +626,8 @@ describe('SchedulerTimer', () => {
     vi.useFakeTimers({ now: currentTime })
   })
 
-  afterEach(() => {
+  afterEach(async () => {
+    await resetSchedulerForTest()
     for (const t of timers) t.stop()
     timers.length = 0
     manager.closeAll()
@@ -743,6 +722,77 @@ describe('SchedulerTimer', () => {
     const updated = store.getJob(job.id)
     expect(updated!.consecutiveErrors).toBe(1)
     expect(updated!.status).toBe('idle') // not yet disabled (need 5 errors)
+    expect(updated!.nextRunAtMs).toBe(currentTime + 30 * 60_000)
+    expect(store.getRunLog(job.id)).toMatchObject([{ outcome: 'error', error: 'test failure' }])
+  })
+
+  it('catches up a missed repeating job once, then waits for the next anchored slot', async () => {
+    const handler = vi.fn().mockResolvedValue('useful')
+    timer.setHandler('app', handler)
+    const anchor = currentTime - 95_000
+    const job = makeJob({
+      schedule: { kind: 'every', every: '10s' }, anchorMs: anchor, nextRunAtMs: anchor + 10_000,
+    })
+    store.insertJob(job)
+    timer.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(handler).toHaveBeenCalledOnce()
+    expect(store.getRunLog(job.id)).toMatchObject([{ startedAt: currentTime, outcome: 'useful' }])
+    expect(store.getJob(job.id)?.nextRunAtMs).toBe(currentTime + 5000)
+
+    currentTime += 4999
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(handler).toHaveBeenCalledOnce()
+    currentTime++
+    await vi.advanceTimersByTimeAsync(1)
+    expect(handler).toHaveBeenCalledTimes(2)
+    expect(store.getRunLog(job.id).map(entry => entry.startedAt)).toEqual([currentTime, currentTime - 5000])
+  })
+
+  it('backs off repeated failures, disables after five, and starts fresh on resume', async () => {
+    const scheduler = await initScheduler({ db: manager })
+    const handler = vi.fn().mockResolvedValue('error')
+    scheduler.onJobDue('app', handler)
+    const id = scheduler.addJob({ id: 'retry', name: 'Retry', enabled: true, schedule: { kind: 'every', every: '10s' } })
+    scheduler.start()
+    await vi.advanceTimersByTimeAsync(10_000)
+
+    const delays = [30_000, 60_000, 300_000, 900_000]
+    for (const [i, delay] of delays.entries()) {
+      expect(scheduler.getJob(id)).toMatchObject({
+        enabled: true, status: 'idle', consecutiveErrors: i + 1, nextRunAtMs: Date.now() + delay,
+      })
+      await vi.advanceTimersByTimeAsync(delay - 1)
+      expect(handler).toHaveBeenCalledTimes(i + 1)
+      await vi.advanceTimersByTimeAsync(1)
+    }
+    expect(scheduler.getJob(id)).toMatchObject({ enabled: false, status: 'disabled', consecutiveErrors: 5 })
+    await vi.advanceTimersByTimeAsync(3_600_000)
+    expect(handler).toHaveBeenCalledTimes(5)
+
+    handler.mockResolvedValue('useful')
+    scheduler.resumeJob(id)
+    expect(scheduler.getJob(id)).toMatchObject({ enabled: true, status: 'idle', consecutiveErrors: 0 })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(handler).toHaveBeenCalledTimes(6)
+    expect(scheduler.getRunLog(id).map(entry => entry.outcome))
+      .toEqual(['useful', 'error', 'error', 'error', 'error', 'error'])
+  })
+
+  it.each(['useful', 'error'] as const)('does not reschedule a one-shot job after %s', async outcome => {
+    const handler = vi.fn().mockResolvedValue(outcome)
+    timer.setHandler('app', handler)
+    const job = makeJob({ schedule: { kind: 'once', once: currentTime }, nextRunAtMs: currentTime })
+    store.insertJob(job)
+    timer.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.getJob(job.id)).toMatchObject({ status: 'disabled', enabled: false })
+    timer.stop()
+    timer.start()
+    currentTime += 60_000
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(handler).toHaveBeenCalledOnce()
+    expect(store.getRunLog(job.id)).toMatchObject([{ outcome }])
   })
 
   it('should clear stale running markers on start', () => {
@@ -891,6 +941,7 @@ describe('SchedulerTimer', () => {
       expect(hang).toHaveBeenCalledTimes(2)
 
       release[0]()
+      release[1]()
       await vi.advanceTimersByTimeAsync(0)
     })
   })
@@ -988,9 +1039,6 @@ describe('SchedulerTimer', () => {
       // vacuous. This pins the wiring by observing dispatch behavior with a
       // non-default cap (1) that only the injection path can produce.
       const service = await initScheduler({ db: manager, maxConcurrentRuns: 1 })
-      const injectedTimer = timers.find(t => t !== timer)
-      // initScheduler constructs its own timer; track it for afterEach cleanup.
-      if (injectedTimer && !timers.includes(injectedTimer)) timers.push(injectedTimer)
 
       const releases: Array<() => void> = []
       service.onJobDue('app', () =>
@@ -1012,10 +1060,9 @@ describe('SchedulerTimer', () => {
       await vi.advanceTimersByTimeAsync(0)
       expect(releases).toHaveLength(2)
       releases[1]()
-
-      service.stop()
-      // Reset the module singleton so other tests get a fresh instance.
-      await resetSchedulerForTest()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(service.getRunLog('dep-job-0')).toMatchObject([{ outcome: 'useful' }])
+      expect(service.getRunLog('dep-job-1')).toMatchObject([{ outcome: 'useful' }])
     })
   })
 })

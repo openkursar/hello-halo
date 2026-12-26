@@ -409,7 +409,10 @@ async fn full_reads_survive_timestamp_changes_but_partial_views_do_not() {
 async fn write_reports_the_lines_it_wrote() {
     let f = Fixture::new();
     for (content, lines) in [("one\ntwo\n", 2), ("one\ntwo", 2), ("single", 1), ("", 0), ("a\n\nb", 3)] {
-        let result = f.write(&f.path(&format!("{}.txt", uuid::Uuid::new_v4())), content).await;
+        let path = f.path(&format!("{}.txt", uuid::Uuid::new_v4()));
+        let result = f.write(&path, content).await;
+        assert_eq!(result["isError"], false, "{result}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
         assert_eq!(result["metadata"]["lines"], lines, "{content:?}");
         assert!(result["content"].as_str().unwrap().contains(&format!("({lines} lines, ")), "{result}");
     }
@@ -486,6 +489,7 @@ async fn read_state_follows_the_file_under_another_spelling() {
         assert_eq!(edit["isError"], false, "{edit}");
         let edit = f.edit(&f.path("link/notes.txt"), "beta", "gamma").await;
         assert_eq!(edit["isError"], false, "{edit}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "gamma\n");
     }
     if cfg!(any(target_os = "macos", target_os = "windows")) {
         std::fs::write(&path, "alpha\n").unwrap();

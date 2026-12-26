@@ -85,6 +85,25 @@ async function eventually(check: () => boolean | Promise<boolean>, timeout = 300
   while (!await check()) { if (Date.now() > end) throw new Error('Condition timed out'); await delay(10); }
 }
 
+function processExists(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw error;
+  }
+}
+
+function stopped(pid: number): boolean {
+  if (!processExists(pid)) return true;
+  if (process.platform === 'win32') return false;
+  // A dead child can retain a wait status after its owning thread exits.
+  try { return execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim().startsWith('Z'); }
+  catch (error) {
+    if (!processExists(pid)) return true;
+    throw error;
+  }
+}
+
 describe('grouped worker runtime with real threads', () => {
   it('keeps work-approach selection isolated across preset and custom sessions in one worker', async () => {
     const pool = runtime({ maxWorkers: 1 });
@@ -656,9 +675,11 @@ describe('grouped worker runtime with real threads', () => {
     await turn(current);
     await eventually(() => access(pidFile).then(() => true, () => false));
     const pid = Number(await readFile(pidFile, 'utf8'));
+    expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
+    expect(processExists(pid)).toBe(true);
     expect(pool.diagnostics().workers[0].children).toBeGreaterThan(0);
     await current[Symbol.asyncDispose]();
-    await eventually(() => { try { process.kill(pid, 0); return false; } catch { return true; } });
+    await eventually(() => !processExists(pid));
     expect(pool.diagnostics().workers[0].children).toBe(0);
   });
 
@@ -912,14 +933,14 @@ describe('grouped worker runtime with real threads', () => {
       command: process.execPath, args: [fileURLToPath(new URL('../../worker/fixtures/mcp.cjs', import.meta.url)), pidFile],
     } } });
     const pids = JSON.parse(await readFile(pidFile, 'utf8')) as number[];
+    expect(pids).toHaveLength(2);
+    expect(new Set(pids).size).toBe(2);
+    for (const pid of pids) {
+      expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
+      expect(stopped(pid)).toBe(false);
+    }
     if (crash) await expect(turn(current)).rejects.toThrow('exited');
     else await current[Symbol.asyncDispose]();
-    await eventually(() => pids.every(pid => {
-      try { process.kill(pid, 0); } catch { return true; }
-      if (process.platform === 'win32') return false;
-      // Node can leave a dead child's wait status behind when its owning thread exits.
-      try { return execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).trim().startsWith('Z'); }
-      catch { return true; }
-    }));
+    await eventually(() => pids.every(stopped));
   });
 });

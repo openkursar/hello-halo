@@ -194,17 +194,40 @@ describe('browser manager and persistent carrier', () => {
 
   it('parks a policy blocked page and restores its existing guest after allowed navigation', async () => {
     await manager.create('page', 'https://example.com')
-    const guest = manager.getWebContents('page')
+    const guest = guests.get('page')!
+    guest.loadURL.mockClear()
     manager.show('page', BOUNDS)
     policy.allowed = false
     expect(await manager.navigate('page', 'https://blocked.invalid')).toBe(false)
     expect(manager.getState('page')).toMatchObject({ blockedByPolicy: true, blockedUrl: 'https://blocked.invalid' })
     expect(manager.isRevealed('page')).toBe(false)
     expect(manager.getWebContents('page')).toBe(guest)
+    expect(guest.loadURL).not.toHaveBeenCalled()
     policy.allowed = true
-    guests.get('page')!.emit('did-start-navigation', {}, 'https://example.com/allowed', false, true)
+    const retry = 'https://example.com/allowed'
+    expect(await manager.navigate('page', retry)).toBe(true)
+    expect(guest.loadURL).toHaveBeenCalledWith(retry)
+    guest.emit('did-start-navigation', {}, retry, false, true)
     expect(manager.getState('page')).toMatchObject({ blockedByPolicy: false, blockedUrl: undefined })
     expect(manager.isRevealed('page')).toBe(true)
+  })
+
+  it.each(['will-navigate', 'will-redirect'])('prevents a blocked %s without replacing the current page', async eventName => {
+    await manager.create('page', 'https://example.com')
+    manager.show('page', BOUNDS)
+    const guest = guests.get('page')!
+    const event = { preventDefault: vi.fn() }
+    guest.emit(eventName, event, 'https://example.com/next')
+    expect(event.preventDefault).not.toHaveBeenCalled()
+    expect(manager.isRevealed('page')).toBe(true)
+
+    policy.allowed = false
+    const target = 'https://blocked.invalid/next'
+    guest.emit(eventName, event, target)
+    expect(event.preventDefault).toHaveBeenCalledOnce()
+    expect(manager.getState('page')).toMatchObject({ blockedByPolicy: true, blockedUrl: target })
+    expect(manager.isRevealed('page')).toBe(false)
+    expect(manager.getWebContents('page')).toBe(guest)
   })
 })
 

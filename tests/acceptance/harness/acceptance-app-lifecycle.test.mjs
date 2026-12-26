@@ -74,7 +74,15 @@ async function workspace(context, settings = {}) {
   return {
     root,
     async run(use = async () => {}) {
-      const info = { outputPath: name => path.join(root, name), attach: async (name, attachment) => { if (name === settings.attachmentFailureAt) throw settings.attachmentFailure; state.attachments.push({ name, attachment }) } }
+      const info = {
+        errors: settings.errors ?? [],
+        status: settings.errors?.length ? 'failed' : 'passed',
+        outputPath: name => path.join(root, name),
+        async attach(name, attachment) {
+          if (name === settings.attachmentFailureAt) throw settings.attachmentFailure
+          state.attachments.push({ name, attachment })
+        },
+      }
       const model = { url: 'http://127.0.0.1:9', exchanges: [], errors: [] }
       const aiSource = { provider: 'openai', apiKey: 'local-scripted-endpoint', apiUrl: model.url, model: 'gpt-4o' }
       return fixtureDefinition.acceptanceApp({ model, aiSource, sdkEngine: 'halo', diagnoseShutdown: settings.diagnoseShutdown ?? false }, use, info)
@@ -174,8 +182,15 @@ test('body, screenshot and close failures are all retained while active data sta
   const body = new Error('Synthetic body failure')
   const screenshot = new Error('Synthetic screenshot failure')
   const close = new Error('Synthetic close failure')
-  const selected = await workspace(context, { screenshotFailure: screenshot, rejectCloseAt: 0, closeFailure: close })
+  const errors = [{ message: 'Primary assertion failed', stack: 'original stack' }]
+  const selected = await workspace(context, { errors, screenshotFailure: screenshot, rejectCloseAt: 0, closeFailure: close })
   await assert.rejects(selected.run(async () => { throw body }), error => error instanceof AggregateError && error.errors.includes(body) && error.errors.includes(screenshot) && error.errors.includes(close))
+  const primary = state.attachments.find(item => item.name === 'application-primary-errors')
+  assert.ok(primary)
+  const evidence = JSON.parse(primary.attachment.body)
+  assert.equal(evidence.status, 'failed')
+  assert.deepEqual(evidence.testErrors, errors)
+  assert.deepEqual(evidence.fixtureErrors.map(error => error.message), [body.message])
   assert.deepEqual(state.closeCalls, [0])
   assert.equal(state.cleanupCalls.length, 0)
   assert.deepEqual(await selected.inspect(), { exists: true, content: 'Preserve this active repository' })
@@ -183,7 +198,7 @@ test('body, screenshot and close failures are all retained while active data sta
 
 test('evidence export failure cannot prevent a confirmed-exit cleanup or erase its failure', async context => {
   const failure = new Error('Synthetic evidence export failure')
-  const selected = await workspace(context, { attachmentFailureAt: 'scripted-model-exchanges', attachmentFailure: failure })
+  const selected = await workspace(context, { attachmentFailureAt: 'scripted-model-exchanges-manifest', attachmentFailure: failure })
   await assert.rejects(selected.run(), error => error === failure)
   assert.equal(state.children[0].exitCode, 0)
   assert.equal(state.cleanupCalls.length, 1)

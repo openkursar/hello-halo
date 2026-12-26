@@ -142,7 +142,9 @@ describe('splitIntoMessages', () => {
 
     const parts = splitIntoMessages(text, { maxBytes: 4000 })
 
-    for (const body of bodies(parts)) expect(body.trim()).not.toBe('')
+    const sent = bodies(parts)
+    expect(sent.join('').trimEnd()).toBe(text.trimEnd())
+    for (const body of sent) expect(body.trim()).not.toBe('')
   })
 
   it('treats ~~~ and longer fences as code blocks too, closing each with its own run', () => {
@@ -163,6 +165,8 @@ describe('splitIntoMessages', () => {
 
     const parts = bodies(splitIntoMessages(text, { maxBytes: 3000 }))
 
+    expect(parts.length).toBeGreaterThan(1)
+    expect(parts.join('')).toBe(text)
     for (const part of parts) expect(part).not.toMatch(/^```$/m)
   })
 
@@ -226,7 +230,7 @@ describe('sendAsMessages', () => {
     const allSent = await sendAsMessages(text, { maxBytes: 4000 }, async (message, index) => {
       inFlight++
       expect(inFlight).toBe(1)
-      await new Promise((resolve) => setTimeout(resolve, 1))
+      await Promise.resolve()
       order.push(`${index}:${message.slice(0, message.indexOf('\n'))}`)
       inFlight--
       return true
@@ -273,23 +277,27 @@ describe('sendAsMessages', () => {
 
   it('sends a second reply to the same chat only after the first, and others alongside', async () => {
     const order: string[] = []
-    const send = (tag: string) => async (message: string) => {
-      await new Promise((resolve) => setTimeout(resolve, 1))
+    let release!: () => void
+    const firstAck = new Promise<void>(resolve => { release = resolve })
+    const send = (tag: string) => async (message: string, index: number) => {
       order.push(`${tag}${message.slice(0, message.indexOf(')') + 1)}`)
+      if (tag === 'A' && index === 0) await firstAck
       return true
     }
     const long = 'x'.repeat(10000)
+    const first = sendAsMessages(long, { maxBytes: 4000 }, send('A'), { chat: 'bot:chat-1' })
+    const second = sendAsMessages(long, { maxBytes: 4000 }, send('B'), { chat: 'bot:chat-1' })
+    const other = sendAsMessages(long, { maxBytes: 4000 }, send('C'), { chat: 'bot:chat-2' })
 
-    await Promise.all([
-      sendAsMessages(long, { maxBytes: 4000 }, send('A'), { chat: 'bot:chat-1' }),
-      sendAsMessages(long, { maxBytes: 4000 }, send('B'), { chat: 'bot:chat-1' }),
-      sendAsMessages(long, { maxBytes: 4000 }, send('C'), { chat: 'bot:chat-2' }),
-    ])
-
-    const sameChat = order.filter((entry) => !entry.startsWith('C'))
-    expect(sameChat).toEqual(['A(1/3)', 'A(2/3)', 'A(3/3)', 'B(1/3)', 'B(2/3)', 'B(3/3)'])
-    // Another chat does not wait for this one.
-    expect(order.indexOf('C(1/3)')).toBeLessThan(order.indexOf('A(3/3)'))
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(order).toEqual(['A(1/3)', 'C(1/3)', 'C(2/3)', 'C(3/3)'])
+    } finally {
+      release()
+    }
+    expect(await Promise.all([first, second, other])).toEqual([true, true, true])
+    expect(order.filter(entry => !entry.startsWith('C')))
+      .toEqual(['A(1/3)', 'A(2/3)', 'A(3/3)', 'B(1/3)', 'B(2/3)', 'B(3/3)'])
   })
 
   it('rethrows the first failure once the chat has been told', async () => {

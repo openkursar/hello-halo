@@ -76,16 +76,20 @@ describe('MCP proxy configuration', () => {
       const path = join(root, 'config.json')
       writeFileSync(path, JSON.stringify(valid))
       expect(loadMcpProxyConfig({ HALO_MCP_PROXY_CONFIG: path })?.path).toBe('/mcp/knowledge')
-      writeFileSync(path, 'x'.repeat(17000))
-      expect(() => loadMcpProxyConfig({ HALO_MCP_PROXY_CONFIG: path })).toThrow()
-      expect(() => loadMcpProxyConfig({ HALO_MCP_PROXY_CONFIG: 'relative.json' })).toThrow()
+      // Keep the oversized input valid JSON so parsing cannot mask a missing size check.
+      writeFileSync(path, JSON.stringify(valid).padEnd(16 * 1024 + 1))
+      expect(() => loadMcpProxyConfig({ HALO_MCP_PROXY_CONFIG: path })).toThrow('Invalid MCP proxy configuration')
+      writeFileSync(path, '{')
+      expect(() => loadMcpProxyConfig({ HALO_MCP_PROXY_CONFIG: path })).toThrow(SyntaxError)
+      expect(() => loadMcpProxyConfig({ HALO_MCP_PROXY_CONFIG: 'relative.json' })).toThrow('Invalid MCP proxy configuration')
     } finally { rmSync(root, { recursive: true }) }
   })
   it('attaches before global parsers, management auth and SPA, with shutdown cleanup', () => {
     const source = readFileSync(join(__dirname, '../../../src/main/http/server.ts'), 'utf8')
-    expect(source.indexOf('const parseJson = express.json()')).toBeGreaterThan(-1)
-    expect(source.indexOf('disposeMcpProxy = attachMcpProxy')).toBeLessThan(source.indexOf('const parseJson = express.json()'))
-    expect(source.indexOf('disposeMcpProxy = attachMcpProxy')).toBeLessThan(source.indexOf("expressApp.use('/api', authMiddleware)"))
+    const mount = source.indexOf('disposeMcpProxy = attachMcpProxy')
+    expect(mount).toBeGreaterThanOrEqual(0)
+    expect(source.indexOf('const parseJson = express.json()')).toBeGreaterThan(mount)
+    expect(source.indexOf("expressApp.use('/api', authMiddleware)")).toBeGreaterThan(mount)
     expect(source.match(/disposeMcpProxy\?\.\(\)/g)?.length).toBe(2)
     // Server mode only: a desktop sharing Remote Access ignores the variable.
     expect(source).toContain('process.env.HALO_MCP_PROXY_CONFIG && !isServerMode()')
@@ -187,16 +191,18 @@ describe('MCP proxy transport', () => {
   })
   it('closes an unfinished upload after an early upstream rejection', async () => {
     const { base } = await setup((_req, res) => { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{}') }, { timeoutMs: 100 })
-    await new Promise<void>((resolve, reject) => {
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      let responseStatus: number | undefined
       const client = request(base + '/mcp/knowledge', { method: 'POST', headers: { ...headers, host: 'public.example', 'content-length': '100000' } }, res => {
-        expect(res.statusCode).toBe(401)
+        responseStatus = res.statusCode
         res.resume()
       })
       const timer = setTimeout(() => { client.destroy(); reject(new Error('Early response left upload connected')) }, 500)
-      client.on('error', () => {})
-      client.on('socket', socket => socket.once('close', () => { clearTimeout(timer); resolve() }))
+      client.on('error', error => { if (!responseStatus) reject(error) })
+      client.on('socket', socket => socket.once('close', () => { clearTimeout(timer); resolve(responseStatus) }))
       client.write('{')
     })
+    expect(status).toBe(401)
   })
   it('bounds known-length and chunked bodies without parsing JSON', async () => {
     const { send } = await setup((req, res) => { req.resume(); req.on('end', () => reply(req, res)) }, { maxRequestBytes: 1024 })
@@ -205,9 +211,11 @@ describe('MCP proxy transport', () => {
     expect((await send('/mcp/knowledge', { body: '{not-json' })).status).toBe(200)
   })
   it('bounds concurrency and timeout, releases slots and stays responsive', async () => {
-    const { send } = await setup(req => req.resume(), { timeoutMs: 150, maxConcurrent: 1 })
+    let started!: () => void
+    const upstreamStarted = new Promise<void>(resolve => { started = resolve })
+    const { send } = await setup(req => { req.resume(); started() }, { timeoutMs: 150, maxConcurrent: 1 })
     const first = send()
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await upstreamStarted
     const busy = await send()
     expect(busy.status).toBe(429)
     expect(busy.headers['retry-after']).toBe('1')
@@ -224,40 +232,50 @@ describe('MCP proxy transport', () => {
     expect(JSON.parse(response.body).error).toBe('MCP_PROXY_UNAVAILABLE')
   })
   it('does not buffer event streams until completion', async () => {
+    let finish!: () => void
     const { base } = await setup((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
+      finish = () => res.end('data: second\n\n')
       res.write('data: first\n\n')
-      const timer = setTimeout(() => res.end('data: second\n\n'), 200)
-      res.once('close', () => clearTimeout(timer))
-    })
-    await new Promise<void>((resolve, reject) => {
+    }, { timeoutMs: 2000 })
+    // The upstream cannot finish until the client has received the complete first event.
+    const body = await new Promise<string>((resolve, reject) => {
       request(base + '/mcp/knowledge', { headers: { ...headers, host: 'public.example' } }, res => {
-        const started = performance.now()
-        let first = 0
-        let body = ''
-        res.on('data', chunk => { if (!body) first = performance.now() - started; body += chunk })
-        res.on('end', () => {
-          try { expect(body).toContain('data: second'); expect(performance.now() - started - first).toBeGreaterThan(100); resolve() } catch (error) { reject(error) }
+        let text = ''
+        res.on('data', chunk => {
+          text += chunk
+          if (text === 'data: first\n\n') finish()
         })
+        res.on('error', reject)
+        res.on('end', () => resolve(text))
       }).on('error', reject).end()
     })
+    expect(body).toBe('data: first\n\ndata: second\n\n')
   })
   it('closes upstream on client disconnect and shutdown and never logs credentials or body', async () => {
-    let closed!: () => void
-    const upstreamClosed = new Promise<void>(resolve => { closed = resolve })
-    const { base, send } = await setup((req, res) => { req.resume(); res.once('close', closed) })
+    const opened = vi.fn()
+    const closed = vi.fn()
+    const { base, send } = await setup((req, res) => {
+      req.resume()
+      res.once('close', closed)
+      opened()
+    })
     const client = request(base + '/mcp/knowledge', { method: 'POST', headers: { ...headers, host: 'public.example' } })
     client.on('error', () => {})
     client.end('private-query-body')
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce())
     client.destroy()
-    await upstreamClosed
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce())
     const pending = send()
-    await new Promise(resolve => setTimeout(resolve, 30))
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(2))
+    expect(closed).toHaveBeenCalledOnce()
     disposers[0]()
     expect((await pending).status).toBe(503)
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(2))
     expect((await send()).status).toBe(503)
-    const logs = JSON.stringify(vi.mocked(console.warn).mock.calls)
+    expect(opened).toHaveBeenCalledTimes(2)
+    expect(console.warn).toHaveBeenCalled()
+    const logs = JSON.stringify([vi.mocked(console.log).mock.calls, vi.mocked(console.warn).mock.calls])
     expect(logs).not.toContain(token)
     expect(logs).not.toContain('private-query-body')
   })

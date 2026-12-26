@@ -2,16 +2,13 @@
  * Unit test: services/agent/dsh/runtime/cordis-config — the composition that
  * decides what the model can do.
  *
- * This is the only place a restriction can be applied to this runtime: there is
- * no per-call approval channel and no tool filter outside the child, so a tool
- * a guest must not use has to be a tool that never gets registered. A gap here
- * is not a degraded feature, it is an unrestricted guest.
+ * Tool bundles are selected at startup. These composition tests do not imply
+ * that the host can admit restricted guest turns on dsh.
  */
 
-import { mkdtempSync, readFileSync } from 'fs'
-import { tmpdir } from 'os'
-import path from 'path'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { readFileSync } from 'fs'
+import { describe, expect, it } from 'vitest'
+import { cordisPlugins } from './cordis-plugins'
 import { materializeCordisConfig } from '../../../../../src/main/services/agent/dsh/runtime/cordis-config'
 import type { ExternalMcpServer } from '../../../../../src/main/services/agent/mcp/types'
 
@@ -27,12 +24,7 @@ const TOOL_IDS = [
   'tool-skill',
 ]
 
-/**
- * What `app-chat.ts` produces for a guest whose policy permits nothing — the
- * default. Spelled out rather than imported: this asserts the runtime answers
- * correctly to the list it is handed, and coupling it to the caller's constant
- * would let both drift together unnoticed.
- */
+/** Independent fixture so a change in the caller's list cannot silently change the test. */
 const EVERY_HALO_TOOL = [
   'AskUserQuestion', 'Bash', 'CronCreate', 'CronDelete', 'CronList', 'Edit',
   'EnterPlanMode', 'EnterWorktree', 'ExitPlanMode', 'ExitWorktree', 'Glob',
@@ -40,17 +32,11 @@ const EVERY_HALO_TOOL = [
   'TodoWrite', 'WebFetch', 'WebSearch', 'Write',
 ]
 
-let dir = ''
-
-beforeEach(() => {
-  dir = mkdtempSync(path.join(tmpdir(), 'dsh-cordis-'))
-})
-
 function compose(
   disallowedTools?: readonly string[],
   mcpServers?: Record<string, ExternalMcpServer>
 ): { text: string; file: string; env: Record<string, string>; mcpServers: string[] } {
-  const config = materializeCordisConfig(dir, {
+  const config = materializeCordisConfig(globalThis.__HALO_TEST_DIR__, {
     ...(disallowedTools ? { disallowedTools } : {}),
     ...(mcpServers ? { mcpServers } : {}),
     workDir: '/work',
@@ -65,12 +51,16 @@ function compose(
 
 /** The cordis ids present in a composition. */
 function mountedTools(text: string): string[] {
-  return TOOL_IDS.filter((id) => text.includes(`- id: ${id}\n`))
+  return cordisPlugins(text).filter(row => row.id.startsWith('tool-') || row.name.startsWith('cordis:dsh-tool-'))
+    .map(row => {
+      expect(row.name).toBe(`cordis:dsh-${row.id}`)
+      return row.id
+    })
 }
 
 describe('materializeCordisConfig', () => {
   it('mounts every tool for an unrestricted caller', () => {
-    expect(mountedTools(compose().text)).toEqual(TOOL_IDS)
+    expect(mountedTools(compose().text).sort()).toEqual([...TOOL_IDS].sort())
   })
 
   it('drops both shell surfaces when the shell is denied', () => {
@@ -83,17 +73,17 @@ describe('materializeCordisConfig', () => {
     expect(mounted).toContain('tool-fs')
   })
 
-  it('leaves a default guest with no tools at all', () => {
+  it('mounts no tool plugins when all tool categories are denied', () => {
     const { text } = compose(EVERY_HALO_TOOL)
 
     expect(mountedTools(text)).toEqual([])
-    // The runtime still has to boot and answer: a guest gets a chat, not a crash.
+    // The session and transport infrastructure are not tool grants.
     expect(text).toContain("name: 'cordis:halo-sdk-jsonrpc-server'")
     expect(text).toContain("name: 'cordis:dsh-agent'")
   })
 
   it('withholds a bundle it cannot fully permit rather than over-granting', () => {
-    // A read-only guest. dsh registers read, write and edit from one plugin, so
+    // dsh registers read, write and edit from one plugin, so
     // the only choice that respects the denial of Write is to omit the bundle
     // and lose Read with it.
     const mounted = mountedTools(compose(EVERY_HALO_TOOL.filter((t) => t !== 'Read' && t !== 'Glob' && t !== 'Grep')).text)

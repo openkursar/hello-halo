@@ -160,16 +160,18 @@ describe('config IPC model fetching', () => {
       id: 'a', accessToken: 'private-access', refreshToken: 'private-refresh', name: 'Account A'
     }] } }
     vi.mocked(getConfig).mockReturnValue(config as any)
-    vi.mocked(getAISourceManager).mockReturnValue({ updateSource: vi.fn(() => config.aiSources) } as any)
+    const updateSource = vi.fn(() => config.aiSources)
+    vi.mocked(getAISourceManager).mockReturnValue({ updateSource } as any)
     registerConfigHandlers()
     const handlers = registerRawRpcHandlersMock.mock.calls[0][1]
     const read = await handlers.getConfig()
     const update = await handlers.aiSourcesUpdateSource('a', { name: 'Renamed' })
-    for (const result of [read, update]) {
-      expect(JSON.stringify(result)).not.toContain('private-')
-      expect(JSON.stringify(result)).toContain('***')
-    }
-    expect(config.aiSources.sources[0].accessToken).toBe('private-access')
+    expect(updateSource).toHaveBeenCalledWith('a', { name: 'Renamed' })
+    const masked = { sources: [{ id: 'a', accessToken: MASK_SENTINEL, refreshToken: MASK_SENTINEL }] }
+    expect(read).toMatchObject({ success: true, data: { aiSources: masked } })
+    expect(update).toMatchObject({ success: true, data: masked })
+    expect(JSON.stringify([read, update])).not.toContain('private-')
+    expect(config.aiSources.sources[0]).toMatchObject({ accessToken: 'private-access', refreshToken: 'private-refresh' })
   })
 
   it('preserves managed account state when Electron submits a stale settings snapshot', async () => {
@@ -186,11 +188,12 @@ describe('config IPC model fetching', () => {
     const groups = [{ id: 'g1', name: 'Daily', strategy: 'priority', members: [], createdAt: '', updatedAt: '' }]
 
     async function choose(selected: Record<string, unknown>, id: string) {
-      vi.mocked(getAISourceManager).mockReturnValue({
-        switchCurrentSource: vi.fn(() => ({ version: 2, sources: accounts, groups, ...selected })),
-      } as any)
+      const switchCurrentSource = vi.fn(() => ({ version: 2, sources: accounts, groups, ...selected }))
+      vi.mocked(getAISourceManager).mockReturnValue({ switchCurrentSource } as any)
       registerConfigHandlers()
-      return registerRawRpcHandlersMock.mock.calls.at(-1)![1].aiSourcesSwitchSource(id)
+      const result = await registerRawRpcHandlersMock.mock.calls.at(-1)![1].aiSourcesSwitchSource(id)
+      expect(switchCurrentSource.mock.calls).toEqual([[id]])
+      return result
     }
 
     it('accepts a group: the account in use stays, and the group is what is chosen', async () => {

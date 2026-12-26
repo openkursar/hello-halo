@@ -130,9 +130,16 @@ describe('in the composer', () => {
     expect(revealReference).toHaveBeenNthCalledWith(2, selection, { keepFocus: true })
   })
 
-  it("a file chip's × removes that file", () => {
-    composerChips().files[0].props.onRemove()
-    expect(list().some(ref => ref.source.kind === 'path')).toBe(false)
+  it("a file chip's × removes only that file", () => {
+    store().add('c1', [file('/repo/keep.md')])
+    const before = list()
+    const [notes, keep] = composerChips().files
+    expect(notes.props.reference.source.path).toBe('/Users/me/notes.md')
+    expect(keep.props.reference.source.path).toBe('/repo/keep.md')
+    notes.props.onRemove()
+    expect(list()).toEqual(before.filter(ref => ref.id !== notes.props.reference.id))
+    keep.props.onRemove()
+    expect(list().map(ref => ref.range?.startLine)).toEqual([1, 2, 3, 4])
   })
 })
 

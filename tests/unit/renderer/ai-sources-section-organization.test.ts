@@ -76,6 +76,7 @@ describe('the organization sign-in among the AI model accounts', () => {
     env.state = active
     for (const sources of [[brought, own], [own, brought], [own]]) {
       const html = render({ version: 2, currentId: 'own', sources })
+      expect(html.match(/data-testid="org-account-card"/g)).toHaveLength(1)
       expect(html.indexOf('org-account-card')).toBeLessThan(html.indexOf('data-ai-source-id="own"'))
     }
   })

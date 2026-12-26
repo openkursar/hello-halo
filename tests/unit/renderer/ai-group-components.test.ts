@@ -254,7 +254,7 @@ describe('the group editor', () => {
   it('edits a stored group: its models in order, a note on who is affected, and a Save button', () => {
     const html = render(GroupEditor, { ...props, group: group(), aiSources: config({ groups: [group()] }) })
     expect(html).toContain('value="Daily"')
-    expect(html.indexOf('main model one')).toBeLessThan(html.indexOf('backup model two'))
+    expect(html).toMatch(/>main model one<[\s\S]*>backup model two</)
     expect(html).toContain('Changes apply to every chat and digital human that uses this group')
     expect(html).toContain('>Save<')
     expect(html).toContain('Models higher in the list are used first.')
@@ -294,6 +294,8 @@ describe('the add-model panel', () => {
 
   it('lists accounts that can join first and says why the others cannot', () => {
     const html = render(GroupModelPicker, props)
+    expect(html).toContain('>main<')
+    expect(html).toContain('>backup<')
     expect(html.indexOf('>main<')).toBeLessThan(html.indexOf('>cli<'))
     expect(html.indexOf('>backup<')).toBeLessThan(html.indexOf('>cli<'))
     expect(html).toContain('Signs in through Claude Code, which groups cannot use')

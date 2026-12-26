@@ -38,10 +38,16 @@ describe('app chat session feed', () => {
     await vi.advanceTimersByTimeAsync(15_000)
     expect(apiMock.imSessionsList).toHaveBeenCalledTimes(2)
 
-    releases.forEach(release => release())
+    releases[0]()
+    releases[0]()
+    releases[1]()
+    expect(unsubscribe).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(apiMock.imSessionsList).toHaveBeenCalledTimes(3)
+    releases[2]()
     expect(unsubscribe).toHaveBeenCalledTimes(1)
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(apiMock.imSessionsList).toHaveBeenCalledTimes(2)
+    expect(apiMock.imSessionsList).toHaveBeenCalledTimes(3)
   })
 
   it('tells listeners only when the records changed', async () => {
@@ -95,10 +101,21 @@ describe('before the first read', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     apiMock.imSessionsList.mockResolvedValue({ success: false, error: 'registry unavailable' })
 
+    const listener = vi.fn()
+    const stop = feed.subscribeAppChatSessions(listener)
+    expect(feed.isAppChatSessionsLoading()).toBe(true)
     const release = feed.acquireAppChatSessions()
-    await vi.waitFor(() => expect(feed.isAppChatSessionsLoading()).toBe(false))
-
-    release()
-    warn.mockRestore()
+    try {
+      await vi.waitFor(() => expect(feed.isAppChatSessionsLoading()).toBe(false))
+      expect(listener).toHaveBeenCalledOnce()
+      expect(apiMock.imSessionsList).toHaveBeenCalledOnce()
+      expect(await feed.knownAppChatSessions()).toBeNull()
+      apiMock.imSessionsList.mockResolvedValue({ success: true, data: [] })
+      expect(await feed.knownAppChatSessions()).toEqual([])
+    } finally {
+      stop()
+      release()
+      warn.mockRestore()
+    }
   })
 })

@@ -8,7 +8,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { EventEmitter } from 'events'
-import { mkdtempSync, existsSync, rmSync } from 'fs'
+import { mkdtempSync, existsSync, readFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -81,18 +81,39 @@ describe('staged package download', () => {
     expect(existsSync(destination)).toBe(false)
   })
 
-  it('stops as soon as the body outgrows the signed size', async () => {
+  it('aborts each attempt as soon as the accumulated body outgrows the signed size', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const destination = join(dir, 'pkg.tar.zst')
-    const controller = new AbortController()
-    const done = downloadPackage('http://feed/pkg', destination, 4, () => undefined, controller.signal)
-    const outcome = expect(done).rejects.toThrow()
+    const done = downloadPackage('http://feed/pkg', destination, 4, () => undefined, new AbortController().signal)
+    const outcome = expect(done).rejects.toThrow('exceeds the expected 4 bytes')
 
-    const request = await nthRequest(1)
-    respond(request).emit('data', Buffer.from('abcdef'))
-    expect(request.abort).toHaveBeenCalled()
-    controller.abort()
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const request = await nthRequest(attempt)
+      const response = respond(request)
+      response.emit('data', Buffer.from('abcd'))
+      expect(request.abort).not.toHaveBeenCalled()
+      response.emit('data', Buffer.from('e'))
+      expect(request.abort).toHaveBeenCalledOnce()
+      expect(existsSync(destination)).toBe(false)
+    }
     await outcome
+    expect(requests).toHaveLength(3)
     expect(existsSync(destination)).toBe(false)
+  })
+
+  it('publishes an exact-size body only after the stream ends', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const destination = join(dir, 'pkg.tar.zst')
+    const done = downloadPackage('http://feed/pkg', destination, 4, () => undefined, new AbortController().signal)
+    const request = await nthRequest(1)
+    const response = respond(request)
+    response.emit('data', Buffer.from('ab'))
+    response.emit('data', Buffer.from('cd'))
+    expect(existsSync(destination)).toBe(false)
+    response.emit('end')
+    await done
+    expect(request.abort).not.toHaveBeenCalled()
+    expect(readFileSync(destination, 'utf8')).toBe('abcd')
+    expect(existsSync(`${destination}.part`)).toBe(false)
   })
 })

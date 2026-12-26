@@ -1587,10 +1587,13 @@ describe('refreshSourceConfig — token freshness and degraded catalogs', () => 
   it('does not save a fallback catalog that kept the stored list', async () => {
     seedCatalogSource()
     const mgr = new AISourceManager()
-    registerProvider(mgr, { refreshConfig: vi.fn().mockResolvedValue({
+    const provider = registerProvider(mgr, { refreshConfig: vi.fn().mockResolvedValue({
       success: true, data: { 'catalog-prov': { availableModels: ['hardcoded'], degraded: true } }
     }) })
-    await mgr.refreshSourceConfig('o1')
+    const before = structuredClone(store.value.aiSources)
+    expect(await mgr.refreshSourceConfig('o1')).toMatchObject({ success: true, data: { degraded: true } })
+    expect(provider.refreshConfig).toHaveBeenCalledOnce()
+    expect(store.value.aiSources).toEqual(before)
     expect(saveConfig).not.toHaveBeenCalled()
   })
 
@@ -2267,12 +2270,13 @@ describe('API-key accounts — live model catalog', () => {
       }))
       const run = mgr.refreshStaleCatalogs('startup')
       await vi.waitFor(() => expect(release).toHaveLength(4))
-      await new Promise(resolve => setTimeout(resolve, 20))
-      expect(release).toHaveLength(4)
-      for (let released = 0; released < 6; released++) {
-        await vi.waitFor(() => expect(release.length).toBeGreaterThan(released))
-        release[released]()
-      }
+      release[0]()
+      await vi.waitFor(() => expect(release).toHaveLength(5))
+      expect(inFlight).toBe(4)
+      release[1]()
+      await vi.waitFor(() => expect(release).toHaveLength(6))
+      expect(inFlight).toBe(4)
+      for (const finish of release.slice(2)) finish()
       await run
       expect(peak).toBe(4)
       expect(proxyFetch).toHaveBeenCalledTimes(6)
@@ -2474,7 +2478,7 @@ describe('API-key accounts — live model catalog', () => {
       await vi.waitFor(() => expect(release).toHaveLength(4))
       mgr.deleteSource('g1')
       const picker = mgr.refreshStaleCatalogs('picker')
-      await new Promise(resolve => setTimeout(resolve, 30))
+      await new Promise(resolve => setImmediate(resolve))
       expect(release).toHaveLength(4)
       for (let released = 0; released < 6; released++) {
         await vi.waitFor(() => expect(release.length).toBeGreaterThan(released))
@@ -2498,15 +2502,19 @@ describe('API-key accounts — live model catalog', () => {
       const startup = mgr.refreshStaleCatalogs('startup')
       await vi.waitFor(() => expect(release).toHaveLength(4))
       const manual = mgr.refreshAllConfigs()
-      await new Promise(resolve => setTimeout(resolve, 30))
+      await new Promise(resolve => setImmediate(resolve))
       expect(release).toHaveLength(4)
       // The person's refresh asks every account again, behind the batch that was already running.
       for (let released = 0; released < 12; released++) {
         await vi.waitFor(() => expect(release.length).toBeGreaterThan(released))
         release[released]()
       }
-      await Promise.all([startup, manual])
-      expect(proxyFetch).toHaveBeenCalledTimes(12)
+      const [, summary] = await Promise.all([startup, manual])
+      expect(summary).toEqual({ degradedSourceIds: [], failedSourceIds: [] })
+      const hosts = proxyFetch.mock.calls.map(([url]) => new URL(url).host)
+      const expected = six().map(source => new URL(source.apiUrl).host).sort()
+      expect(hosts.slice(0, 6).sort()).toEqual(expected)
+      expect(hosts.slice(6).sort()).toEqual(expected)
       expect(peak).toBe(4)
     })
 
@@ -2857,7 +2865,11 @@ describe('user-initiated switch telemetry', () => {
     seed({ currentId: null, sources: [] })
     const mgr = new AISourceManager()
 
-    await mgr.upsertDelegatedSource('user@example.com')
+    const source = mgr.upsertDelegatedSource('user@example.com')
+    expect(store.value.aiSources).toMatchObject({
+      currentId: source.id,
+      sources: [{ id: source.id, authType: 'delegated', user: { name: 'user@example.com' } }],
+    })
 
     // upsertDelegatedSource auto-selects the source it just created/refreshed
     // via the raw setCurrentSource — that's bookkeeping, not a user choosing
@@ -3118,6 +3130,9 @@ describe('load-balancing groups', () => {
       mgr.updateSource('s1', { name: 'Renamed' })
       mgr.updateSource('s1', { model: 'other-model' })
       mgr.updateSource('s1', { apiKey: 'sk-same' })
+      expect(store.value.aiSources).toMatchObject({
+        sources: [{ id: 's1', name: 'Renamed', model: 'other-model', apiKey: 'sk-same' }],
+      })
       expect(resetGroupSource).not.toHaveBeenCalled()
     })
 

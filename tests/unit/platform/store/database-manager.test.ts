@@ -7,13 +7,16 @@
  * - Transaction helpers
  * - Error handling and edge cases
  *
- * All tests use :memory: databases for speed and isolation.
+ * WAL needs a file-backed database; other cases run in memory.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import Database from 'better-sqlite3'
+import { join } from 'node:path'
 import { createDatabaseManager } from '../../../../src/main/platform/store/database-manager'
 import type { DatabaseManager, Migration } from '../../../../src/main/platform/store/types'
+import { SchedulerStore } from '../../../../src/main/platform/scheduler/store'
+import { MIGRATION_NAMESPACE as managerNamespace, migrations as managerMigrations } from '../../../../src/main/apps/manager/migrations'
+import { MIGRATION_NAMESPACE as runtimeNamespace, migrations as runtimeMigrations } from '../../../../src/main/apps/runtime/migrations'
 
 describe('DatabaseManager', () => {
   let manager: DatabaseManager
@@ -45,12 +48,16 @@ describe('DatabaseManager', () => {
       expect(db1).toBe(db2)
     })
 
-    it('should apply WAL journal mode', () => {
+    it('enables WAL and persists data when the database is closed and reopened', () => {
+      manager = createDatabaseManager(join(globalThis.__HALO_TEST_DIR__, 'halo.db'))
       const db = manager.getAppDatabase()
-      const result = db.pragma('journal_mode') as Array<{ journal_mode: string }>
-      // In-memory databases use 'memory' journal mode regardless of pragma setting
-      // This is expected behavior -- WAL is applied but only takes effect on file databases
-      expect(result[0].journal_mode).toBeDefined()
+      expect(db.pragma('journal_mode', { simple: true })).toBe('wal')
+      db.exec("CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('saved')")
+
+      manager.closeAll()
+      const reopened = manager.getAppDatabase()
+      expect(reopened.pragma('journal_mode', { simple: true })).toBe('wal')
+      expect(reopened.prepare('SELECT body FROM notes').all()).toEqual([{ body: 'saved' }])
     })
 
     it('should enable foreign keys', () => {
@@ -85,9 +92,13 @@ describe('DatabaseManager', () => {
     })
 
     it('should be safe to call multiple times', () => {
-      manager.getAppDatabase()
+      const db = manager.getAppDatabase()
       manager.closeAll()
-      manager.closeAll() // Should not throw
+      expect(db.open).toBe(false)
+      manager.closeAll()
+      const reopened = manager.getAppDatabase()
+      expect(reopened.open).toBe(true)
+      expect(reopened).not.toBe(db)
     })
   })
 
@@ -296,7 +307,8 @@ describe('DatabaseManager', () => {
         }
       ]
 
-      // Should throw
+      manager.runMigrations(db, 'existing', basicMigrations)
+      db.prepare('INSERT INTO users (name) VALUES (?)').run('Retained')
       expect(() => manager.runMigrations(db, 'failing', failingMigrations)).toThrow(
         'Intentional test failure'
       )
@@ -307,23 +319,19 @@ describe('DatabaseManager', () => {
         .all() as Array<{ name: string }>
       expect(tables).toHaveLength(0)
 
-      // No version should be recorded
-      // The _migrations table itself might or might not exist depending on
-      // whether CREATE TABLE IF NOT EXISTS is inside or outside the transaction
-      try {
-        const row = db
-          .prepare('SELECT version FROM _migrations WHERE namespace = ?')
-          .get('failing')
-        expect(row).toBeUndefined()
-      } catch {
-        // _migrations table may not exist either, which is also correct
-      }
+      expect(db.prepare('SELECT namespace, version FROM _migrations').all()).toEqual([
+        { namespace: 'existing', version: 2 },
+      ])
+      expect(db.prepare('SELECT name FROM users').all()).toEqual([{ name: 'Retained' }])
     })
 
     it('should do nothing for empty migrations array', () => {
       const db = manager.getAppDatabase()
-      // Should not throw
+      manager.runMigrations(db, 'existing', basicMigrations)
       manager.runMigrations(db, 'empty', [])
+      expect(db.prepare('SELECT namespace, version FROM _migrations').all()).toEqual([
+        { namespace: 'existing', version: 2 },
+      ])
     })
 
     it('should reject invalid namespace', () => {
@@ -470,7 +478,8 @@ describe('DatabaseManager', () => {
       // Should fail: referencing non-existent parent
       expect(() =>
         db.prepare('INSERT INTO children (parent_id) VALUES (999)').run()
-      ).toThrow()
+      ).toThrow(expect.objectContaining({ code: 'SQLITE_CONSTRAINT_FOREIGNKEY' }))
+      expect(db.prepare('SELECT parent_id FROM children').all()).toEqual([{ parent_id: 1 }])
     })
   })
 
@@ -478,141 +487,37 @@ describe('DatabaseManager', () => {
   // Realistic Multi-Module Scenario
   // ===========================================================================
 
-  describe('multi-module realistic scenario', () => {
-    it('should support the full scheduler + app_manager + runtime flow', () => {
-      const db = manager.getAppDatabase()
+  it('keeps automation history when a scheduler job and its log are deleted', () => {
+    const db = manager.getAppDatabase()
+    const scheduler = new SchedulerStore(manager)
+    manager.runMigrations(db, managerNamespace, managerMigrations)
+    manager.runMigrations(db, runtimeNamespace, runtimeMigrations)
+    expect(db.prepare('SELECT namespace, version FROM _migrations ORDER BY namespace').all()).toEqual([
+      { namespace: 'app_manager', version: managerMigrations.at(-1)!.version },
+      { namespace: 'app_runtime', version: runtimeMigrations.at(-1)!.version },
+      { namespace: 'scheduler', version: 2 },
+    ])
 
-      // Scheduler registers its tables
-      const schedulerMigrations: Migration[] = [
-        {
-          version: 1,
-          description: 'Create scheduler tables',
-          up(db) {
-            db.exec(`
-              CREATE TABLE scheduler_jobs (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                schedule_json TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                anchor_ms INTEGER NOT NULL,
-                next_run_at_ms INTEGER NOT NULL,
-                status TEXT NOT NULL DEFAULT 'idle',
-                metadata_json TEXT,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
-              )
-            `)
-            db.exec(`
-              CREATE TABLE scheduler_run_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                job_id TEXT NOT NULL,
-                started_at INTEGER NOT NULL,
-                finished_at INTEGER NOT NULL,
-                outcome TEXT NOT NULL,
-                error TEXT,
-                FOREIGN KEY (job_id) REFERENCES scheduler_jobs(id) ON DELETE CASCADE
-              )
-            `)
-          }
-        }
-      ]
-
-      // App manager registers its tables
-      const appManagerMigrations: Migration[] = [
-        {
-          version: 1,
-          description: 'Create installed_apps table',
-          up(db) {
-            db.exec(`
-              CREATE TABLE installed_apps (
-                id TEXT PRIMARY KEY,
-                spec_id TEXT NOT NULL,
-                space_id TEXT NOT NULL,
-                spec_json TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'active',
-                user_config_json TEXT,
-                installed_at INTEGER NOT NULL
-              )
-            `)
-          }
-        }
-      ]
-
-      // Runtime registers its tables
-      const runtimeMigrations: Migration[] = [
-        {
-          version: 1,
-          description: 'Create automation_runs table',
-          up(db) {
-            db.exec(`
-              CREATE TABLE automation_runs (
-                run_id TEXT PRIMARY KEY,
-                app_id TEXT NOT NULL,
-                status TEXT NOT NULL,
-                started_at INTEGER NOT NULL,
-                finished_at INTEGER,
-                duration_ms INTEGER,
-                session_key TEXT NOT NULL,
-                error_message TEXT
-              )
-            `)
-          }
-        }
-      ]
-
-      // Run all migrations -- order should not matter
-      manager.runMigrations(db, 'runtime', runtimeMigrations)
-      manager.runMigrations(db, 'scheduler', schedulerMigrations)
-      manager.runMigrations(db, 'app_manager', appManagerMigrations)
-
-      // Verify all tables exist
-      const tables = db
-        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite%' ORDER BY name")
-        .all() as Array<{ name: string }>
-      const tableNames = tables.map(t => t.name)
-
-      expect(tableNames).toContain('_migrations')
-      expect(tableNames).toContain('scheduler_jobs')
-      expect(tableNames).toContain('scheduler_run_log')
-      expect(tableNames).toContain('installed_apps')
-      expect(tableNames).toContain('automation_runs')
-
-      // Verify each namespace has correct version
-      const migrations = db.prepare('SELECT namespace, version FROM _migrations ORDER BY namespace').all() as Array<{ namespace: string; version: number }>
-      expect(migrations).toEqual([
-        { namespace: 'app_manager', version: 1 },
-        { namespace: 'runtime', version: 1 },
-        { namespace: 'scheduler', version: 1 }
-      ])
-
-      // Simulate some CRUD operations
-      manager.transaction(db, () => {
-        db.prepare(`
-          INSERT INTO scheduler_jobs (id, name, schedule_json, anchor_ms, next_run_at_ms, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).run('job-1', 'Price checker', '{"kind":"every","every":"30m"}', Date.now(), Date.now() + 1800000, Date.now(), Date.now())
-
-        db.prepare(`
-          INSERT INTO installed_apps (id, spec_id, space_id, spec_json, installed_at)
-          VALUES (?, ?, ?, ?, ?)
-        `).run('app-1', 'price-checker', 'space-1', '{}', Date.now())
+    manager.transaction(db, () => {
+      db.prepare(`INSERT INTO installed_apps (id, spec_id, space_id, spec_json, installed_at)
+        VALUES (?, ?, ?, ?, ?)`).run('app-1', 'price-checker', 'space-1', '{"type":"automation"}', 1000)
+      scheduler.insertJob({
+        id: 'job-1', name: 'Price checker', schedule: { kind: 'every', every: '30m' },
+        enabled: true, anchorMs: 1000, nextRunAtMs: 1801000, consecutiveErrors: 0,
+        metadata: { appId: 'app-1' }, status: 'idle', createdAt: 1000, updatedAt: 1000,
       })
-
-      // Verify data was inserted
-      const job = db.prepare('SELECT name FROM scheduler_jobs WHERE id = ?').get('job-1') as { name: string }
-      expect(job.name).toBe('Price checker')
-
-      const app = db.prepare('SELECT spec_id FROM installed_apps WHERE id = ?').get('app-1') as { spec_id: string }
-      expect(app.spec_id).toBe('price-checker')
-
-      // Verify foreign key cascade: delete a job and its run logs should be deleted
-      db.prepare('INSERT INTO scheduler_run_log (job_id, started_at, finished_at, outcome) VALUES (?, ?, ?, ?)').run('job-1', Date.now(), Date.now() + 1000, 'useful')
-      const logsBefore = db.prepare('SELECT count(*) as count FROM scheduler_run_log WHERE job_id = ?').get('job-1') as { count: number }
-      expect(logsBefore.count).toBe(1)
-
-      db.prepare('DELETE FROM scheduler_jobs WHERE id = ?').run('job-1')
-      const logsAfter = db.prepare('SELECT count(*) as count FROM scheduler_run_log WHERE job_id = ?').get('job-1') as { count: number }
-      expect(logsAfter.count).toBe(0)
+      scheduler.insertRunLog({ jobId: 'job-1', startedAt: 1801000, finishedAt: 1802000, durationMs: 1000, outcome: 'useful' })
+      db.prepare(`INSERT INTO automation_runs (run_id, app_id, session_key, status, trigger_type, started_at)
+        VALUES (?, ?, ?, ?, ?, ?)`).run('run-1', 'app-1', 'session', 'ok', 'schedule', 1801000)
     })
+    expect(scheduler.getJob('job-1')).toMatchObject({ name: 'Price checker', metadata: { appId: 'app-1' } })
+    expect(scheduler.getRunLog('job-1')).toMatchObject([{ outcome: 'useful', durationMs: 1000 }])
+
+    expect(scheduler.deleteJob('job-1')).toBe(true)
+    expect(scheduler.getJob('job-1')).toBeNull()
+    expect(db.prepare('SELECT * FROM scheduler_run_log').all()).toEqual([])
+    expect(db.prepare('SELECT spec_id FROM installed_apps WHERE id = ?').get('app-1')).toEqual({ spec_id: 'price-checker' })
+    expect(db.prepare('SELECT run_id, app_id FROM automation_runs').all()).toEqual([{ run_id: 'run-1', app_id: 'app-1' }])
+    expect(db.pragma('foreign_key_check')).toEqual([])
   })
 })

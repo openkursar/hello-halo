@@ -98,10 +98,11 @@ describe('POST /api/apps/install listener contract', () => {
   })
 
   it.each(['mcp', 'skill'])('keeps an assistant %s install on the raw path', async type => {
+    const spec = { ...automationSpec, type }
     await withServer(true, async post => {
-      await install(post, { ...automationSpec, type })
+      expect(await install(post, spec)).toEqual({ status: 200, body: { success: true, data: { appId: 'raw-app' } } })
     })
-    expect(state.installApp).toHaveBeenCalled()
+    expect(state.installApp.mock.calls).toEqual([['space-a', spec, undefined, { activateNonAutomation: false }]])
     expect(state.createAutomationApp).not.toHaveBeenCalled()
   })
 

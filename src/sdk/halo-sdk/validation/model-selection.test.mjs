@@ -200,7 +200,10 @@ for (const backend of ['native', 'worker']) {
         session = await runtime.createSession({ model: 'reasoning-model', providerConfig: { type: 'openai-compat', baseUrl: service.url, apiKey: 'reasoning-canary', quirks: { reasoningEffort: true } }, cwd: directory, env: { HOME: directory, CLAUDE_CONFIG_DIR: join(directory, 'config') }, systemPrompt: 'Delegate the independent evidence check.', permissionMode: 'bypassPermissions', tools: ['spawn_agent'], thinking: { type: 'adaptive' }, effort, persistSession: false, collaboration: { mode: 'local', maxMembers: 2 } });
         t.signal.addEventListener('abort', () => { childDone(); session?.close(); }, { once: true });
         await session.send('Delegate the check without changing its model or reasoning.');
-        for await (const event of session.stream()) if (event.type === 'result') assert.equal(event.subtype, 'success', event.result);
+        const results = [];
+        for await (const event of session.stream()) if (event.type === 'result') results.push(event);
+        assert.equal(results.length, 1);
+        assert.equal(results[0].subtype, 'success', results[0].result);
         assert.ok(childRequests.length > 0, 'A real child provider request must occur.');
         assert.ok(childRequests.every(request => request.reasoning_effort === effort));
         assert.ok(service.requests.every(request => request.body.reasoning_effort === effort));

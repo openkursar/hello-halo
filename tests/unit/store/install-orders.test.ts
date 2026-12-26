@@ -158,6 +158,13 @@ describe('authorizeInstall', () => {
 })
 
 describe('install intent', () => {
+  function orderIds(open: Parameters<typeof sent>[0], count: number) {
+    const ids = sent(open).map(order => order.orderUuid)
+    expect(ids).toHaveLength(count)
+    for (const id of ids) expect(id).toMatch(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i)
+    return ids
+  }
+
   it('reuses one uuid across retries of the same target', async () => {
     const open = vi.fn(async () => GRANT)
     driver(open)
@@ -167,9 +174,7 @@ describe('install intent', () => {
       await authorizeInstall(source('official'), { slug: 'alpha', version: '2.0.0' })
     }
 
-    const uuids = sent(open).map(o => o.orderUuid)
-    expect(uuids[0]).toBeTruthy()
-    expect(new Set(uuids).size).toBe(1)
+    expect(new Set(orderIds(open, 3)).size).toBe(1)
   })
 
   it('mints a new uuid once the download has landed', async () => {
@@ -181,8 +186,7 @@ describe('install intent', () => {
     completeInstallIntent(source('official'), target)
     await authorizeInstall(source('official'), target)
 
-    const [first, second] = sent(open).map(o => o.orderUuid)
-    expect(second).not.toBe(first)
+    expect(new Set(orderIds(open, 2)).size).toBe(2)
   })
 
   it('mints a new uuid when the target version changes, and voids the old intent', async () => {
@@ -193,9 +197,7 @@ describe('install intent', () => {
     await authorizeInstall(source('official'), { slug: 'alpha', version: '1.1.0' })
     await authorizeInstall(source('official'), { slug: 'alpha', version: '1.0.0' })
 
-    const [v1, v11, v1again] = sent(open).map(o => o.orderUuid)
-    expect(v11).not.toBe(v1)
-    expect(v1again).not.toBe(v1)
+    expect(new Set(orderIds(open, 3)).size).toBe(3)
   })
 
   it('keeps intents separate per source so a federated app is not conflated', async () => {
@@ -205,8 +207,10 @@ describe('install intent', () => {
     await authorizeInstall(source('official'), { slug: 'alpha', version: '1.0.0' })
     await authorizeInstall(source('mirror'), { slug: 'alpha', version: '1.0.0' })
 
-    const [a, b] = sent(open).map(o => o.orderUuid)
-    expect(b).not.toBe(a)
+    const [official, mirror] = orderIds(open, 2)
+    expect(mirror).not.toBe(official)
+    await authorizeInstall(source('official'), { slug: 'alpha', version: '1.0.0' })
+    expect(orderIds(open, 3)).toEqual([official, mirror, official])
   })
 
   it('survives a corrupted intent file rather than throwing', async () => {
@@ -214,8 +218,13 @@ describe('install intent', () => {
     const open = vi.fn(async () => GRANT)
     driver(open)
 
-    await authorizeInstall(source('official'), { slug: 'alpha', version: '1.0.0' })
-    expect(sent(open)[0].orderUuid).toBeTruthy()
+    const target = { slug: 'alpha', version: '1.0.0' }
+    expect(await authorizeInstall(source('official'), target)).toEqual(GRANT)
+    const [id] = orderIds(open, 1)
+    const restored = JSON.parse(readFileSync(join(haloDir, 'store-install-intents.json'), 'utf8'))
+    expect(restored).toEqual({ 'official|alpha@1.0.0': id })
+    await authorizeInstall(source('official'), target)
+    expect(orderIds(open, 2)).toEqual([id, id])
   })
 })
 
@@ -269,10 +278,13 @@ describe('flushPendingInstallOrders', () => {
 
     await flushPendingInstallOrders(lookup())
 
-    expect(open.mock.calls.map(c => [(c[0] as RegistrySource).id, c[1] as SentOrder])).toEqual([
-      ['official', expect.objectContaining({ slug: 'alpha', orderUuid: 'uuid-a' })],
-      ['mirror', expect.objectContaining({ slug: 'beta', orderUuid: 'uuid-b' })],
-    ])
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(open).toHaveBeenNthCalledWith(1, source('official'), expect.objectContaining({
+      slug: 'alpha', version: '1.0.0', orderUuid: 'uuid-a',
+    }), undefined)
+    expect(open).toHaveBeenNthCalledWith(2, source('mirror'), expect.objectContaining({
+      slug: 'beta', version: '2.0.0', orderUuid: 'uuid-b',
+    }), undefined)
     expect(existsSync(pendingPath())).toBe(false)
   })
 
@@ -284,8 +296,11 @@ describe('flushPendingInstallOrders', () => {
 
     await flushPendingInstallOrders(lookup({ primary }))
 
-    expect(primary).toHaveBeenCalled()
-    expect((open.mock.calls[0][0] as RegistrySource).id).toBe('official')
+    expect(primary).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith(source('official'), expect.objectContaining({
+      slug: 'alpha', version: '1.0.0', orderUuid: '',
+    }), undefined)
   })
 
   it('replays a legacy entry with no uuid so the server falls back to its own key', async () => {

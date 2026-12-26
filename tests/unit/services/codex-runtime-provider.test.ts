@@ -60,30 +60,36 @@ describe('Codex registry contract', () => {
 
 describe('Codex strict archive materialization', () => {
   it.each(['package/../escape', '/package/package.json', 'package/vendor/../../escape', 'package\\vendor\\x', 'package/C:evil', 'package/package.json.map', 'package/vendor/wrong/codex/codex', 'package//package.json'])('rejects unsafe or unexpected path %s', path => {
-    expect(() => archiveEntryPath(path, 'darwin-arm64')).toThrow()
+    expect(() => archiveEntryPath(path, 'darwin-arm64')).toThrow('invalid-manifest')
   })
   it('accepts the bundled Linux sandbox helper only on Linux', () => {
     const [helper] = optionalComponents('linux-x64')
     expect(archiveEntryPath(`package/${helper}`, 'linux-x64')).toBe(helper)
     expect(archiveEntryPath('package/vendor/x86_64-unknown-linux-musl/codex-resources/', 'linux-x64')).toBe('vendor/x86_64-unknown-linux-musl/codex-resources')
-    expect(() => archiveEntryPath('package/vendor/x86_64-unknown-linux-musl/codex-resources/other', 'linux-x64')).toThrow()
-    expect(() => archiveEntryPath('package/vendor/aarch64-apple-darwin/codex-resources/bwrap', 'darwin-arm64')).toThrow()
+    expect(() => archiveEntryPath('package/vendor/x86_64-unknown-linux-musl/codex-resources/other', 'linux-x64')).toThrow('invalid-manifest')
+    expect(() => archiveEntryPath('package/vendor/aarch64-apple-darwin/codex-resources/bwrap', 'darwin-arm64')).toThrow('invalid-manifest')
   })
   it('retains full helpers and hashes every retained component', async () => {
-    const fixture = await archive(validEntries())
+    const entries = validEntries()
+    entries[2].content = 'search helper fixture'
+    const fixture = await archive(entries)
     const result = await materializeCodex(fixture.artifact, fixture.path, fixture.output, new AbortController().signal)
+    expect(result.executable).toBe('vendor/aarch64-apple-darwin/codex/codex')
     expect(result.components).toHaveLength(3)
-    expect(result.components.every(component => component.checksum.length === 64)).toBe(true)
-    expect(await readFile(join(fixture.output, result.executable), 'utf8')).toBe('native fixture')
+    for (const { name, content } of entries) {
+      const path = name.slice('package/'.length)
+      expect(await readFile(join(fixture.output, path), 'utf8')).toBe(content)
+      expect(result.components).toContainEqual({ path, size: Buffer.byteLength(content), checksum: createHash('sha256').update(content).digest('hex') })
+    }
   })
   it.each(['symlink', 'link'])('rejects %s entries', async type => {
     const fixture = await archive([...validEntries(), { name: 'package/LICENSE', type, linkname: '../../escape' }])
-    await expect(materializeCodex(fixture.artifact, fixture.path, fixture.output, new AbortController().signal)).rejects.toThrow()
+    await expect(materializeCodex(fixture.artifact, fixture.path, fixture.output, new AbortController().signal)).rejects.toMatchObject({ code: 'invalid-manifest' })
   })
-  it('rejects duplicate/case-colliding paths and missing helpers', async () => {
+  it('rejects a duplicate path or a missing helper', async () => {
     for (const entries of [[...validEntries(), validEntries()[0]], validEntries().slice(0, 2)]) {
       const fixture = await archive(entries)
-      await expect(materializeCodex(fixture.artifact, fixture.path, fixture.output, new AbortController().signal)).rejects.toThrow()
+      await expect(materializeCodex(fixture.artifact, fixture.path, fixture.output, new AbortController().signal)).rejects.toMatchObject({ code: 'invalid-manifest' })
     }
   })
   it('checks the complete compressed archive before writing files', async () => {
@@ -102,10 +108,15 @@ describe('Codex bounded runner protocol adapter', () => {
       if (process.args[0] === '--version') return 'codex-cli 0.128.0\n'
       const sent: string[] = []
       expect(process.env.CODEX_HOME).toBe('/isolated')
-      expect(process.onLine(JSON.stringify({ id: 1, result: { userAgent: 'codex' } }), (s: string) => sent.push(s))).toBe(false)
-      expect(JSON.parse(sent[0]).method).toBe('initialized')
-      process.onLine(JSON.stringify({ id: 2, result: { config: {} } }), (s: string) => sent.push(s))
-      expect(process.onLine(JSON.stringify({ id: 3, result: { data: [] } }), () => {})).toBe(true)
+      expect(process.args).toEqual(['app-server'])
+      expect(JSON.parse(process.input)).toMatchObject({ id: 1, method: 'initialize' })
+      const send = (line: string) => sent.push(line)
+      expect(process.onLine(JSON.stringify({ id: 1, result: { userAgent: 'codex' } }), send)).toBe(false)
+      expect(sent.map(line => JSON.parse(line).method)).toEqual(['initialized', 'config/read'])
+      expect(process.onLine(JSON.stringify({ id: 2, result: { config: {} } }), send)).toBe(false)
+      expect(JSON.parse(sent[2])).toMatchObject({ id: 3, method: 'thread/list' })
+      expect(process.onLine(JSON.stringify({ id: 3, result: { data: [] } }), send)).toBe(true)
+      expect(sent).toHaveLength(3)
       expect(sent.join('')).not.toMatch(/turn\/start|thread\/start|login/)
       return 'ready'
     }, { directory: '/isolated', reportVersion: vi.fn() }) as RuntimeProbeRunner

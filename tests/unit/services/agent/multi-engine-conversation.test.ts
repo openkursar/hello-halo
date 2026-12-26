@@ -169,7 +169,7 @@ describe('production conversation engine continuation', () => {
     { thinkingEnabled: false, effort: undefined, expected: 'off' },
     { thinkingEnabled: true, effort: 'off' as const, expected: 'off' },
     { thinkingEnabled: false, effort: 'max' as const, expected: 'max' },
-  ])('inherits source reasoning $expected and restores Dsh context after reclamation', async ({ thinkingEnabled, effort, expected }) => {
+  ])('inherits source reasoning $expected (thinking: $thinkingEnabled, effort: $effort) and restores Dsh context after reclamation', async ({ thinkingEnabled, effort, expected }) => {
     m.defaultEngine = 'dsh'
     const { id } = createConversation('space', 'Source', undefined, { engineId: 'dsh' })
     await sendMessage({ spaceId: 'space', conversationId: id, message: 'ORIGINAL_COLLABORATION_TASK', thinkingEnabled, reasoningEffort: effort })
@@ -384,7 +384,9 @@ describe('production conversation engine continuation', () => {
     ])
     await settled(id)
     const records = getConversation('space', id)!.messages
-    expect(outcomes.every(outcome => outcome.messageId)).toBe(true)
+    expect(outcomes).toHaveLength(2)
+    expect(outcomes.map(outcome => outcome.messageId)).toEqual([expect.any(String), expect.any(String)])
+    expect(outcomes[0].messageId).not.toBe(outcomes[1].messageId)
     expect(records.find(record => record.id === outcomes[0].messageId)).toMatchObject({ role: 'system', source: 'cross-conversation', content: 'Readable first' })
     expect(records.find(record => record.id === outcomes[1].messageId)).toMatchObject({ role: 'system', source: 'cross-conversation', content: 'Readable second' })
     expect(records.some(record => record.content === 'WIRE_FIRST\n\nWIRE_SECOND')).toBe(false)

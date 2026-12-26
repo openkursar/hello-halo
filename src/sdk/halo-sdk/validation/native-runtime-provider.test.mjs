@@ -67,10 +67,11 @@ async function fixture(run) {
 }
 
 async function consume(events) {
-  let result;
-  for await (const event of events) if (event.type === 'result') result = event;
-  assert.equal(result?.is_error, false);
-  assert.equal(result?.result, 'Fixture reply.');
+  const results = [];
+  for await (const event of events) if (event.type === 'result') results.push(event);
+  assert.equal(results.length, 1);
+  assert.equal(results[0].is_error, false);
+  assert.equal(results[0].result, 'Fixture reply.');
 }
 
 test('a newer image journal refuses fallback, anchored writes and session ID reuse before model work', async () => {
@@ -145,22 +146,33 @@ test('native and worker sessions enforce the optional Anthropic byte limit on th
 test('an upstream 413 can recover, but a local limit never silently drops the only image', { timeout: 10_000 }, async () => {
   await fixture(async ({ runtime, options, selected }) => {
     const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(8192) } };
+    const latest = { type: 'image', source: { ...image.source, data: 'B'.repeat(8192) } };
+    const message = { role: 'user', content: [image, latest, { type: 'text', text: 'Describe the last image.' }] };
+    const original = structuredClone(message);
     const connection = { ...options, apiKey: 'fixture', anthropicBaseUrl: `${selected.url}/reject-once` };
     const retry = await runtime.createSession({ ...connection, anthropicMaxRequestBytes: 32768 });
     try {
-      await retry.send({ role: 'user', content: [image, image] });
+      await retry.send(message);
       await consume(retry.stream());
-    } finally { await retry.close(); }
+    } finally { await retry[Symbol.asyncDispose](); }
     assert.equal(selected.payloads.length, 2);
     assert.ok(selected.payloads[1].bytes < selected.payloads[0].bytes);
+    const [first, retried] = selected.payloads.map(({ body }) => body.messages.flatMap(item => item.content));
+    const images = blocks => blocks.filter(block => block.type === 'image').map(block => block.source.data);
+    assert.deepEqual(images(first), ['A'.repeat(8192), 'B'.repeat(8192)]);
+    assert.deepEqual(images(retried), ['B'.repeat(8192)]);
+    assert.equal(retried.filter(block => block.text === '[Image omitted to fit the request size limit.]').length, 1);
+    assert.ok(retried.some(block => block.text === 'Describe the last image.'));
+    assert.deepEqual(message, original);
     const refused = await runtime.createSession({ ...connection, anthropicMaxRequestBytes: 4096 });
     try {
       await refused.send({ role: 'user', content: [image] });
-      let result;
-      for await (const event of refused.stream()) if (event.type === 'result') result = event;
-      assert.equal(result?.is_error, true);
-      assert.match(JSON.stringify(result), /4096-byte limit/);
-    } finally { await refused.close(); }
+      const results = [];
+      for await (const event of refused.stream()) if (event.type === 'result') results.push(event);
+      assert.equal(results.length, 1);
+      assert.equal(results[0].is_error, true);
+      assert.match(results[0].result, /4096-byte limit/);
+    } finally { await refused[Symbol.asyncDispose](); }
     assert.equal(selected.payloads.length, 2);
   });
 });

@@ -152,8 +152,11 @@ describe('auth IPC', () => {
       'http://callback.example/oauth/callback?code=bad&state=csrf',
     ]) expect(redirect(window, url).preventDefault).not.toHaveBeenCalled()
     expect(env.manager.completeOAuthLogin).not.toHaveBeenCalled()
-    window.close()
-    await result
+    expect(env.manager.cancelOAuthLogin).not.toHaveBeenCalled()
+    expect(window.destroyed).toBe(false)
+    expect(redirect(window, `${context.redirectUri}?code=accepted&state=csrf`).preventDefault).toHaveBeenCalledOnce()
+    expect(await result).toMatchObject({ success: true, data: { sourceId: 'account-2' } })
+    expect(env.manager.completeOAuthLogin.mock.calls).toEqual([['external-pkce', 'accepted#csrf', 'owned-login']])
   })
 
   it('waits for async completion after synchronous close and passes separate query state', async () => {

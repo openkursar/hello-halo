@@ -34,12 +34,13 @@ import {
   firstNonLeadAppId,
   mintInvite,
   joinOffice,
+  prepareJoiner,
   detailOnAll,
   presenceOnAll,
   assertConsistentRoster,
   assertConsistentBoard,
   chatOnAll,
-  latestRunEpochId,
+  hasDispatchReplies,
   killNode,
   reviveNode,
   Reporter,
@@ -130,22 +131,21 @@ async function waitPresence(host, officeId, n, timeoutMs = 30_000) {
   )
 }
 
-function consistentReplyAfter(chats, marker) {
-  if (chats.length === 0 || chats.some(chat => chat.status !== 200 || chat.error || !Array.isArray(chat.messages))) return null
-  const replies = chats.map(({ messages }) => {
-    const inputIndex = messages.findIndex(message =>
-      (message.role === 'user' || message.role === 'system')
-      && typeof message.content === 'string' && message.content.includes(marker))
-    if (inputIndex < 0) return null
-    return messages.slice(inputIndex + 1).find(message => message.role === 'assistant'
-      && message.source !== 'push' && !message.error
-      && typeof message.content === 'string' && message.content.trim().length > 0) ?? null
-  })
-  if (replies.some(reply => !reply)) return null
-  const signatures = chats.map(chat => JSON.stringify(chat.messages.map(message => [message.role, message.content])))
-  if (!signatures.every(signature => signature === signatures[0])) return null
-  if (!replies.every(reply => reply.content === replies[0].content)) return null
-  return { lengths: chats.map(chat => chat.messages.length), replyChars: replies[0].content.trim().length }
+async function dispatchAndRead(sender, readers, officeId, appId, epochId, label) {
+  const message = `[${label} ${randomUUID()}] Please acknowledge briefly.`
+  const sent = await api(sender, 'POST', `/api/teams/${officeId}/members/${appId}/send`, { message, epochId })
+  const receipt = sent.json?.data
+  if (sent.status !== 200 || sent.json?.success !== true || receipt?.ok !== true) {
+    return { ok: false, why: `send status=${sent.status} reason=${receipt?.reason ?? sent.json?.error}` }
+  }
+  const rows = await pollUntil(async () => {
+    const chats = await chatOnAll(readers, officeId, appId, epochId)
+    if (chats.length !== readers.length || chats.some(chat => chat.status !== 200 || chat.error || !Array.isArray(chat.messages))) return null
+    const signatures = chats.map(chat => JSON.stringify(chat.messages.map(row => [row.role, row.content])))
+    if (!signatures.every(signature => signature === signatures[0])) return null
+    return chats.every(chat => hasDispatchReplies(chat.messages, [message], [receipt])) ? chats[0].messages.length : null
+  }, { timeoutMs: 90_000, intervalMs: 3000 })
+  return { ok: !!rows, why: rows ? `matched input and reply across ${readers.length} readers (${rows} messages)` : 'no consistent reply to the current message' }
 }
 
 /** Build a host office and have `joiners` join it. Returns { officeId, inviteToken, inviteJti, broughtAppIds }. */
@@ -164,12 +164,14 @@ async function buildOffice(host, joiners, label) {
   const inv = await mintInvite(host, officeId)
   if (!inv?.success) throw new Error(`invite mint failed: ${inv?.error}`)
   const broughtAppIds = []
+  const localTeamIds = []
   for (const j of joiners) {
-    const { bringAppId } = await joinOffice(j, host, officeId, inv.data.token, label)
+    const { bringAppId, localTeamId } = await joinOffice(j, host, officeId, inv.data.token, label)
     broughtAppIds.push(bringAppId)
+    localTeamIds.push(localTeamId)
   }
-  await waitPresence(host, officeId, joiners.length + 1)
-  return { officeId, inviteToken: inv.data.token, inviteJti: inv.data.jti, broughtAppIds }
+  if (!await waitPresence(host, officeId, joiners.length + 1)) throw new Error(`Office ${label} did not reach the required node count`)
+  return { officeId, inviteToken: inv.data.token, inviteJti: inv.data.jti, broughtAppIds, localTeamIds }
 }
 
 async function main() {
@@ -181,34 +183,36 @@ async function main() {
     checkedRunPath(PROJECT_ROOT, ARGS.cluster)
     if (JSON.stringify([...ARGS.only ?? []].sort()) !== JSON.stringify([...acceptance.nativeIds].sort())) throw new Error('Native cluster selection differs from its acceptance declaration')
   }
-  let failure
+  const failures = []
   let manifest
   let participantModel
+  let ownsCluster = false
   try {
-  const scripted = ARGS.only?.filter(id => participantScenarioIds.includes(id)) ?? []
-  if (scripted.length) {
-    if (ARGS.only.some(id => !participantScenarioIds.includes(id)) || !ARGS.results || ARGS.noStart) {
-      throw new Error('Scripted participant checks require their own fresh cluster selection and an explicit results directory.')
+    const scripted = ARGS.only?.filter(id => participantScenarioIds.includes(id)) ?? []
+    if (scripted.length) {
+      if (ARGS.only.some(id => !participantScenarioIds.includes(id)) || !ARGS.results || ARGS.noStart) {
+        throw new Error('Scripted participant checks require their own fresh cluster selection and an explicit results directory.')
+      }
+      checkedRunPath(PROJECT_ROOT, ARGS.results)
+      participantModel = await startParticipantModel(path.join(path.dirname(path.resolve(ARGS.results)), 'participant-model'))
     }
-    checkedRunPath(PROJECT_ROOT, ARGS.results)
-    participantModel = await startParticipantModel(path.join(path.dirname(path.resolve(ARGS.results)), 'participant-model'))
-  }
-  if (ARGS.noStart) {
-    manifest = loadManifest(CLUSTER_DIR)
-  } else {
-    clusterStop(CLUSTER_DIR) // clear any leftover pids first
-    manifest = clusterStart({ nodes: NODE_COUNT, fresh: true, clusterDir: CLUSTER_DIR })
-  }
+    if (ARGS.noStart) {
+      manifest = loadManifest(CLUSTER_DIR)
+    } else {
+      clusterStop(CLUSTER_DIR)
+      ownsCluster = true
+      manifest = clusterStart({ nodes: NODE_COUNT, fresh: true, clusterDir: CLUSTER_DIR })
+    }
 
-  const hasModel = !!manifest.model?.hasKey
-  const allNodes = manifest.nodes.filter((n) => n.ready)
-  console.log(`\n=== Cluster: ${allNodes.length} ready node(s), model key=${hasModel} ===\n`)
-  if (allNodes.length < 2) throw new Error('Need at least 2 ready nodes')
+    const hasModel = !!manifest.model?.hasKey
+    const allNodes = manifest.nodes.filter(n => n.ready)
+    console.log(`\n=== Cluster: ${allNodes.length} ready node(s), model key=${hasModel} ===\n`)
+    if (allNodes.length < 2) throw new Error('Need at least 2 ready nodes')
+    if (acceptance && acceptance.tests.some(test => test.cluster.nodes !== allNodes.length)) {
+      throw new Error(`Expected ${acceptance.tests[0].cluster.nodes} ready nodes, got ${allNodes.length}`)
+    }
 
-  const host = allNodes[0]
-  const joiners = allNodes.slice(1)
-
-  try {
+    const [host, ...joiners] = allNodes
     await categoryA(allNodes)
     await categoryB(host, joiners[0], allNodes)
     await categoryCD(host, joiners, allNodes)
@@ -221,28 +225,33 @@ async function main() {
     await categoryL(host, joiners)
     await categoryM(host, joiners)
     await runParticipantScenarios({ host, joiners, fixture: participantModel, buildOffice, reporter, want })
+  } catch (error) {
+    failures.push(error)
   } finally {
-    writeResults(manifest, hasModel)
-    if (!ARGS.noStart) clusterStop(CLUSTER_DIR)
+    if (manifest) {
+      try { writeResults(manifest, !!manifest.model?.hasKey) } catch (error) { failures.push(error) }
+    }
+    if (ownsCluster) {
+      try { clusterStop(CLUSTER_DIR) } catch (error) { failures.push(error) }
+    }
+    try { await participantModel?.close() } catch (error) { failures.push(error) }
   }
-  } catch (error) { failure = error; throw error }
-  finally {
-    try { await participantModel?.close() }
-    finally { acceptance?.finish(reporter.records, failure) }
-  }
+  const failure = failures.length > 1 ? new AggregateError(failures, 'Cluster run and cleanup failed') : failures[0]
+  acceptance?.finish(reporter.records, failure)
+  if (failure) throw failure
 }
 
 // ── A. Cluster & identity ────────────────────────────────────────────────────
 async function categoryA(nodes) {
   if (want('A1')) {
     const statuses = await Promise.all(nodes.map((n) => api(n, 'GET', '/api/remote/status')))
-    const all200 = statuses.every((s) => s.status === 200)
+    const all200 = statuses.every(s => s.status === 200 && s.json?.success === true && s.json.data?.active === true)
     const ids = nodes.map((n) => n.identityId)
     const ports = nodes.map((n) => n.port)
-    const uniqIds = new Set(ids).size === ids.length
-    const uniqPorts = new Set(ports).size === ports.length
+    const uniqIds = ids.every(Boolean) && new Set(ids).size === ids.length
+    const uniqPorts = ports.every(Number.isInteger) && new Set(ports).size === ports.length
     // SCENARIOS uses /api/health; the actual liveness endpoint is /api/remote/status.
-    const ok = all200 && uniqIds && uniqPorts
+    const ok = nodes.length >= 3 && all200 && uniqIds && uniqPorts
     reporter[ok ? 'pass' : 'fail']('A1', `${nodes.length} nodes status=${all200 ? 'all200' : 'NOT all 200'}, uniqueIds=${uniqIds}, uniquePorts=${uniqPorts}`)
   }
 
@@ -269,8 +278,8 @@ async function categoryA(nodes) {
   if (want('A3')) {
     const ports = nodes.map((n) => n.port)
     const dirs = nodes.map((n) => n.dataDir)
-    const uniqPorts = new Set(ports).size === ports.length
-    const uniqDirs = new Set(dirs).size === dirs.length
+    const uniqPorts = ports.every(Number.isInteger) && new Set(ports).size === ports.length
+    const uniqDirs = dirs.every(Boolean) && new Set(dirs.map(dir => fs.realpathSync(dir))).size === dirs.length
     const ok = nodes.length >= 3 && uniqPorts && uniqDirs
     reporter[ok ? 'pass' : 'fail']('A3', `${nodes.length} nodes, uniquePorts=${uniqPorts}, isolatedDataDirs=${uniqDirs}`)
   }
@@ -280,18 +289,13 @@ async function categoryA(nodes) {
 async function categoryB(host, joiner, allNodes) {
   let office
   if (want('B1') || want('B5')) {
-    const partis = want('B5') ? allNodes.slice(1) : [joiner]
+    const partis = want('B5') ? allNodes.slice(1, 5) : [joiner]
     office = await buildOffice(host, partis, 'B')
     const details = await detailOnAll([host, ...partis], office.officeId)
-    const r = assertConsistentRoster(details)
-    // Each node's detail should include both host-owned and remote-owned members.
-    const hostDetail = details.find((d) => d.node.index === host.index)?.detail
-    const hasRemote = (hostDetail?.members ?? []).some((m) => m.origin === 'remote')
-    if (want('B1')) reporter[r.ok && hasRemote ? 'pass' : 'fail']('B1', `${r.evidence}; host sees remote member=${hasRemote}`)
-    if (want('B5')) {
-      const r5 = assertConsistentRoster(details, { expectMembers: (hostDetail?.members ?? []).length })
-      reporter[r5.ok ? 'pass' : 'fail']('B5', `${partis.length + 1} nodes: ${r5.evidence}`)
-    }
+    const r = assertConsistentRoster(details, { expectMembers: 2 + partis.length })
+    const hasRemote = office.broughtAppIds.every(id => details[0].detail?.members?.some(m => m.origin === 'remote' && m.appId === id))
+    if (want('B1')) reporter[r.ok && hasRemote ? 'pass' : 'fail']('B1', `${r.evidence}; host sees all invited members=${hasRemote}`)
+    if (want('B5')) reporter[r.ok && hasRemote && details.length === 5 ? 'pass' : 'fail']('B5', `${details.length} nodes: ${r.evidence}; all invited members=${hasRemote}`)
   }
 
   if (want('B2')) {
@@ -299,32 +303,26 @@ async function categoryB(host, joiner, allNodes) {
     const { team } = await createOffice(host, { spaceName: 'B2 Space', teamName: 'B2 Office', goal: 'g', proposal: [{ memberName: 'A', role: 'analyst', responsibility: 'r' }] })
     const i1 = await mintInvite(host, team.id)
     const i2 = await mintInvite(host, team.id)
-    const same = i1?.success && i2?.success && i1.data.jti === i2.data.jti && i1.data.token === i2.data.token
-    reporter[same ? 'pass' : 'fail']('B2', `jti1=${i1?.data?.jti} jti2=${i2?.data?.jti} tokenSame=${i1?.data?.token === i2?.data?.token}`)
+    const same = i1?.success && i2?.success && i1.data?.jti && i1.data.token && i1.data.jti === i2.data?.jti && i1.data.token === i2.data.token
+    reporter[same ? 'pass' : 'fail']('B2', `same nonempty invitation and identifier=${!!same}`)
   }
 
   if (want('B3')) {
-    // Revoke invite, then a NEW joiner attempts to use the revoked token → reject;
-    // already-seated members stay. Uses a fresh office to avoid disturbing B1.
-    const partis = [joiner]
-    const off = await buildOffice(host, partis, 'B3')
-    await api(host, 'DELETE', `/api/teams/${off.officeId}/invite/${off.inviteJti}`)
-    await sleep(1000)
-    // a second joiner tries the revoked token
-    const j2 = allNodes[2] ?? null
+    const off = await buildOffice(host, [joiner], 'B3')
+    await apiOk(host, 'DELETE', `/api/teams/${off.officeId}/invite/${off.inviteJti}`)
+    const j2 = allNodes[2]
     if (!j2) {
       reporter.skip('B3', 'need a 3rd node to test post-revoke join')
     } else {
-      let joinErr = null
-      try {
-        await joinOffice(j2, host, off.officeId, off.inviteToken, 'B3b')
-      } catch (err) {
-        joinErr = err.message
-      }
+      const { bringAppId } = await prepareJoiner(j2, 'B3b')
+      const join = await api(j2, 'POST', `/api/teams/${off.officeId}/join`, {
+        serverUrl: host.baseUrl, inviteToken: off.inviteToken, bringAppIds: [bringAppId],
+      })
+      const rejected = join.status === 200 && join.json?.success === false && ['AUTH_REJECTED', 'CREDENTIAL_INVALID'].includes(join.json.error)
       const det = await detailOnAll([host, joiner], off.officeId)
-      const stillSeated = (det[0].detail?.members ?? []).some((m) => m.origin === 'remote')
-      const rejected = !!joinErr
-      reporter[rejected && stillSeated ? 'pass' : (stillSeated ? 'partial' : 'fail')]('B3', `revokedJoinRejected=${rejected} (${joinErr ?? 'JOINED!'}); seatedMemberRetained=${stillSeated}`)
+      const stillSeated = assertConsistentRoster(det).ok && det[0].detail.members.some(m => m.origin === 'remote' && m.appId === off.broughtAppIds[0])
+        && !det[0].detail.members.some(m => m.appId === bringAppId)
+      reporter[rejected && stillSeated ? 'pass' : 'fail']('B3', `revokedJoinRejected=${rejected} status=${join.status}; seatedMemberRetained=${stillSeated}`)
     }
   }
 
@@ -357,6 +355,10 @@ async function categoryB(host, joiner, allNodes) {
 }
 
 // ── C. Presence/offline/restart + D. Roster consistency ──────────────────────
+function hasOnlyEdge(detail, edge) {
+  return detail?.edges?.length === 1 && detail.edges[0].fromAppId === edge.fromAppId && detail.edges[0].toAppId === edge.toAppId
+}
+
 async function categoryCD(host, joiners, allNodes) {
   const joiner = joiners[0]
 
@@ -370,7 +372,8 @@ async function categoryCD(host, joiners, allNodes) {
   if (want('D1')) {
     // Change lead on host; every joiner's /detail reflects new lead.
     const hostMembers = await members(host, office.officeId)
-    const newLead = hostMembers.find((m) => m.origin !== 'remote' && !m.isLead) ?? hostMembers[0]
+    const newLead = hostMembers.find(m => m.origin !== 'remote' && !m.isLead)
+    if (!newLead) throw new Error('No alternative host member available for a lead change')
     await apiOk(host, 'PATCH', `/api/teams/${office.officeId}`, { leadAppId: newLead.appId })
     const conv = await pollUntil(async () => {
       const det = await detailOnAll([host, ...dParts], office.officeId)
@@ -392,13 +395,13 @@ async function categoryCD(host, joiners, allNodes) {
     const { team: extra } = await createOffice(host, { spaceName: 'D2 extra', teamName: 'D2 extra', goal: 'g', proposal: [{ memberName: 'Extra', role: 'analyst', responsibility: 'r' }] })
     const extraAppId = await firstNonLeadAppId(host, extra.id)
     const add = await api(host, 'POST', `/api/teams/${office.officeId}/members`, { appId: extraAppId, memberName: 'Extra', role: 'analyst' })
-    if (add.status !== 200 || add.json?.success === false) {
+    if (add.status !== 200 || add.json?.success !== true || !extraAppId) {
       reporter.partial('D2', `addMember responded status=${add.status} err=${add.json?.error}; member-add path may require local-app linkage`)
     } else {
       const conv = await pollUntil(async () => {
         const det = await detailOnAll([host, ...dParts], office.officeId)
         const r = assertConsistentRoster(det, { expectMembers: before + 1 })
-        return r.ok ? r : null
+        return r.ok && r.perNode.every(row => row.members.includes(extraAppId)) ? r : null
       }, { timeoutMs: 12_000 })
       reporter[conv ? 'pass' : 'fail']('D2', conv ? conv.evidence : `roster did not converge to ${before + 1} members`)
     }
@@ -409,7 +412,7 @@ async function categoryCD(host, joiners, allNodes) {
     const hostMs = await members(host, office.officeId)
     const remote = hostMs.find((m) => m.origin === 'remote')
     if (!remote) {
-      reporter.skip('D3', 'no remote member to remove')
+      reporter.fail('D3', 'the invited member is missing before removal')
     } else {
       const before = hostMs.length
       const del = await api(host, 'DELETE', `/api/teams/${office.officeId}/members/${remote.appId}`)
@@ -417,7 +420,7 @@ async function categoryCD(host, joiners, allNodes) {
         const det = await detailOnAll([host, ...dParts], office.officeId)
         const r = assertConsistentRoster(det, { expectMembers: before - 1 })
         const gone = det.every((d) => !(d.detail?.members ?? []).some((m) => m.appId === remote.appId))
-        return r.ok && gone ? r : null
+        return del.status === 200 && del.json?.success === true && r.ok && gone ? r : null
       }, { timeoutMs: 12_000 })
       reporter[conv ? 'pass' : 'fail']('D3', conv ? `removed ${remote.appId}; ${conv.evidence}` : `removal of ${remote.appId} did not converge (del status=${del.status})`)
     }
@@ -429,14 +432,13 @@ async function categoryCD(host, joiners, allNodes) {
     if (hostMs.length < 2) {
       reporter.skip('D4', 'need >=2 members to set an edge')
     } else {
-      const edges = [{ from: hostMs[0].appId, to: hostMs[1].appId }]
-      const put = await api(host, 'PUT', `/api/teams/${office.officeId}/edges`, { edges })
+      const edge = { fromAppId: hostMs[0].appId, toAppId: hostMs[1].appId, sync: false }
+      await apiOk(host, 'PUT', `/api/teams/${office.officeId}/edges`, { edges: [edge] })
       const conv = await pollUntil(async () => {
         const det = await detailOnAll([host, ...dParts], office.officeId)
-        const sigs = det.map((d) => JSON.stringify((d.detail?.edges ?? []).map((e) => `${e.from ?? e.fromAppId}->${e.to ?? e.toAppId}`).sort()))
-        return sigs.every((s) => s === sigs[0]) && (det[0].detail?.edges ?? []).length >= 1 ? det : null
+        return det.every(({ detail }) => hasOnlyEdge(detail, edge))
       }, { timeoutMs: 12_000 })
-      reporter[conv ? 'pass' : 'partial']('D4', conv ? 'edges agree across nodes' : `edges did not converge (put status=${put.status}); edge propagation may not push to joiners`)
+      reporter[conv ? 'pass' : 'fail']('D4', conv ? 'the requested edge reached every node' : 'nodes did not converge on the requested edge')
     }
   }
 
@@ -449,16 +451,16 @@ async function categoryCD(host, joiners, allNodes) {
     if (hostMs.length < 2) {
       reporter.skip('D5', 'need >=2 members')
     } else {
-      const lead = hostMs[1].appId
-      const edges = [{ from: hostMs[1].appId, to: hostMs[0].appId }]
+      const lead = hostMs.find(member => !member.isLead).appId
+      const edge = { fromAppId: hostMs[1].appId, toAppId: hostMs[0].appId, sync: false }
       await Promise.all([
         apiOk(host, 'PATCH', `/api/teams/${office.officeId}`, { leadAppId: lead }),
-        api(host, 'PUT', `/api/teams/${office.officeId}/edges`, { edges }),
+        apiOk(host, 'PUT', `/api/teams/${office.officeId}/edges`, { edges: [edge] }),
       ])
       const conv = await pollUntil(async () => {
         const det = await detailOnAll([host, ...dParts], office.officeId)
         const leadOk = det.every((d) => d.detail?.team?.leadAppId === lead)
-        const edgeOk = det.every((d) => (d.detail?.edges ?? []).length >= 1)
+        const edgeOk = det.every(({ detail }) => hasOnlyEdge(detail, edge))
         const r = assertConsistentRoster(det)
         return leadOk && edgeOk && r.ok ? det : null
       }, { timeoutMs: 12_000 })
@@ -469,14 +471,13 @@ async function categoryCD(host, joiners, allNodes) {
   if (want('C1')) {
     // Kill joiner-A; host /detail marks that node/member offline within ~13-15s.
     const victim = dParts[0]
-    const victimMembers = (await members(host, office.officeId)).filter((m) => m.origin === 'remote')
-    killNode(victim)
+    if (!killNode(victim)) throw new Error('Could not stop the member owner')
     const offline = await pollUntil(async () => {
       const { json } = await api(host, 'GET', `/api/teams/${office.officeId}/federation/presence`)
       const node = (json?.data?.nodes ?? []).find((n) => n.identity === victim.identityId || n.nodeId === victim.identityId)
-      return node && (node.status === 'offline' || node.status === 'suspect') ? node : null
+      return node?.status === 'offline' ? node : null
     }, { timeoutMs: 20_000, intervalMs: 1500 })
-    reporter[offline ? 'pass' : 'fail']('C1', offline ? `victim node marked ${offline.status} in presence` : 'victim never marked suspect/offline within 20s')
+    reporter[offline ? 'pass' : 'fail']('C1', offline ? `victim node marked ${offline.status} in presence` : 'victim was not confirmed offline within 20s')
     // revive for downstream
     await reviveNode(victim, CLUSTER_DIR)
     await sleep(3000)
@@ -493,19 +494,18 @@ async function categoryCD(host, joiners, allNodes) {
     // Kill + revive joiner; it should auto re-join (office-recovery) and roster
     // recovers. Uses a dedicated office to avoid interference.
     const off = await buildOffice(host, [joiner], 'C4')
-    const beforeCount = (await members(host, off.officeId)).length
-    killNode(joiner)
-    await pollUntil(async () => {
-      const { json } = await api(host, 'GET', `/api/teams/${off.officeId}/federation/presence`)
-      const n = (json?.data?.nodes ?? []).find((x) => x.identity === joiner.identityId)
-      return n && n.status !== 'online' ? n : null
+    const before = (await members(host, off.officeId)).map(member => member.appId)
+    if (!killNode(joiner)) throw new Error('Could not stop the rejoining member owner')
+    const left = await pollUntil(async () => {
+      const presence = await apiOk(host, 'GET', `/api/teams/${off.officeId}/federation/presence`)
+      return presence.nodes.some(node => node.nodeId === joiner.identityId && node.status !== 'online')
     }, { timeoutMs: 20_000 })
-    await reviveNode(joiner, CLUSTER_DIR)
-    const recovered = await pollUntil(async () => {
-      const { json } = await api(host, 'GET', `/api/teams/${off.officeId}/federation/presence`)
-      const online = (json?.data?.nodes ?? []).filter((n) => n.status === 'online').length
-      const cnt = (await members(host, off.officeId)).length
-      return online >= 2 && cnt >= beforeCount ? { online, cnt } : null
+    const revived = await reviveNode(joiner, CLUSTER_DIR)
+    const recovered = left && revived && await pollUntil(async () => {
+      const presence = await apiOk(host, 'GET', `/api/teams/${off.officeId}/federation/presence`)
+      const online = presence.nodes.filter(node => node.status === 'online').length
+      const roster = assertConsistentRoster(await detailOnAll([host, joiner], off.officeId), { expectMembers: before.length })
+      return online >= 2 && roster.ok && before.every(id => roster.perNode[0].members.includes(id)) ? { online, cnt: before.length } : null
     }, { timeoutMs: 45_000, intervalMs: 2000 })
     reporter[recovered ? 'pass' : 'fail']('C4', recovered ? `joiner auto-rejoined: ${recovered.online} online, roster=${recovered.cnt}` : 'joiner did not auto-rejoin within 45s after revive')
   }
@@ -529,16 +529,15 @@ async function categoryCD(host, joiners, allNodes) {
   if (want('C6')) {
     // Kill host (no revive); joiner honestly pauses, no split-brain / self-promote.
     const off = await buildOffice(host, [joiner], 'C6')
-    killNode(host)
-    await sleep(8000)
-    const { json } = await api(joiner, 'GET', `/api/teams/${off.officeId}/federation/presence`)
-    const pres = json?.data
-    // joiner must NOT believe itself authority (no split-brain self-promotion).
-    const selfAuthority = pres?.authority?.isSelf === true
-    const hostNode = (pres?.nodes ?? []).find((n) => n.identity === host.identityId)
-    const hostNotOnline = !hostNode || hostNode.status !== 'online'
-    const ok = !selfAuthority && hostNotOnline
-    reporter[ok ? 'pass' : 'fail']('C6', `joiner role=${pres?.role} selfAuthority=${selfAuthority} hostStatus=${hostNode?.status ?? 'gone'} (expect no self-promotion)`)
+    if (!killNode(host)) throw new Error('Could not stop the office authority')
+    // The survivor must actually observe the outage; a missing response is not a vote.
+    const pres = await pollUntil(async () => {
+      const view = await apiOk(joiner, 'GET', `/api/teams/${off.officeId}/federation/presence`)
+      const peer = view?.nodes.find(node => node.nodeId === host.identityId)
+      return peer?.status === 'offline' || view?.authority?.isSelf === true ? view : null
+    }, { timeoutMs: 25000, intervalMs: 1000 })
+    const ok = pres?.role === 'joined' && pres.authority?.isSelf === false
+    reporter[ok ? 'pass' : 'fail']('C6', `confirmed outage without self-promotion=${ok}; role=${pres?.role} selfAuthority=${pres?.authority?.isSelf}`)
     // revive host for downstream categories
     await reviveNode(host, CLUSTER_DIR)
     await sleep(4000)
@@ -624,59 +623,80 @@ async function categoryEF(host, joiners, hasModel) {
   }
   const parts = joiners.slice(0, Math.min(2, joiners.length))
   const office = await buildOffice(host, parts, 'EF')
+  const marker = `record-${randomUUID()}`
+  const instructions = []
+  if (want('E3') || want('F1')) instructions.push(`Create a task using team_post_task with title "${marker}" assigned to Analyst.`)
+  if (want('F1')) instructions.push(`Use team_post_finding to publish this routing fact: "Analyst owns ${marker}."`)
+  if (want('E3')) instructions.push(`Use team_send to ask Analyst to confirm ownership of ${marker}, including the identifier in the message.`)
+  const request = instructions.length ? { instruction: instructions.join(' ') } : undefined
+  let run
+  if (['E1', 'E2', 'E3', 'E4', 'F1'].some(want)) {
+    run = await apiOk(host, 'POST', `/api/teams/${office.officeId}/run`, request)
+    if (!run?.epochId) throw new Error('The office did not start a run')
+  }
+  const hasTask = detail => detail?.boardEpochId === run.epochId && detail.tasks?.some(task =>
+    task.epochId === run.epochId && task.title === marker && detail.members.some(member => member.appId === task.assigneeAppId && member.memberName === 'Analyst'))
 
   if (want('E1')) {
-    await apiOk(host, 'POST', `/api/teams/${office.officeId}/run`)
     const conv = await pollUntil(async () => {
       const det = await detailOnAll([host, ...parts], office.officeId)
-      const running = det.filter((d) => d.detail?.team?.status === 'running')
-      // epoch id agreement across nodes
-      const epochs = await Promise.all([host, ...parts].map(async (n) => {
-        const e = await api(n, 'GET', `/api/teams/${office.officeId}/epochs`)
-        return (e.json?.data ?? [])[0]?.id
-      }))
-      const epochSame = epochs.every((e) => e && e === epochs[0])
-      return running.length === det.length && epochSame ? { epoch: epochs[0] } : null
+      const running = det.every(({ detail }) => detail?.team?.status === 'running' && detail.team.currentEpochId === run.epochId)
+      const epochs = await Promise.all([host, ...parts].map(node => apiOk(node, 'GET', `/api/teams/${office.officeId}/epochs`)))
+      const epochSame = run.epochId && epochs.every(list => list[0]?.id === run.epochId && list[0].lifecycle === 'run')
+      return running && epochSame ? { epoch: run.epochId } : null
     }, { timeoutMs: 25_000, intervalMs: 1500 })
     reporter[conv ? 'pass' : 'fail']('E1', conv ? `all nodes status=running, epoch=${conv.epoch} byte-identical` : 'run-state/epoch did not agree across nodes')
   }
 
   if (want('E2') || want('E3')) {
-    // Observe member runtime status churn + activity (board) replicate to joiners.
-    const observed = await pollUntil(async () => {
+    let working = false
+    let sourceActivity = false
+    let activity = false
+    await pollUntil(async () => {
       const det = await detailOnAll([host, ...parts], office.officeId)
-      const anyWorking = det.some((d) => (d.detail?.members ?? []).some((m) => m.status === 'working'))
-      const boardNonEmpty = det.some((d) => (d.detail?.tasks ?? []).length > 0 || (d.detail?.findings ?? []).length > 0)
-      return anyWorking || boardNonEmpty ? { det } : null
+      working ||= det.every(({ detail }) => detail?.roster?.some(member => member.status === 'working'))
+      if (want('E3')) {
+        const signatures = det.map(({ detail }) => {
+          if (!hasTask(detail) || !detail.activities?.some(entry => entry.epochId === run.epochId && entry.kind === 'message' &&
+            entry.status === 'sent' && entry.body?.includes(marker) && detail.members.some(member => member.appId === entry.targetAppId && member.memberName === 'Analyst'))) return null
+          const ids = detail.activities.map(entry => entry.id).sort()
+          const tasks = detail.tasks.map(task => task.id).sort()
+          return [...ids, ...tasks].every(Boolean) ? JSON.stringify([ids, tasks]) : null
+        })
+        sourceActivity ||= !!signatures[0]
+        activity ||= !!signatures[0] && signatures.every(signature => signature === signatures[0])
+      }
+      return (!want('E2') || working) && (!want('E3') || activity)
     }, { timeoutMs: 40_000, intervalMs: 2000 })
-    if (want('E2')) reporter[observed ? 'pass' : 'partial']('E2', observed ? 'member working/idle churn visible on nodes' : 'no working status observed within 40s (model may be slow/idle)')
-    if (want('E3')) {
-      const det = await detailOnAll([host, ...parts], office.officeId)
-      const taskCounts = det.map((d) => (d.detail?.tasks ?? []).length)
-      const same = taskCounts.every((c) => c === taskCounts[0])
-      reporter[observed && same ? 'pass' : 'partial']('E3', `activity/task counts per node=[${taskCounts.join(',')}] agree=${same}`)
-    }
+    if (want('E2')) reporter[working ? 'pass' : 'partial']('E2', `working member visible on every node=${working}`)
+    if (want('E3')) reporter[activity ? 'pass' : sourceActivity ? 'fail' : 'partial']('E3',
+      sourceActivity ? `current task and directed activity agree across nodes=${activity}` : 'no marked task and directed message on the host')
   }
 
   if (want('F1')) {
-    const det = await detailOnAll([host, ...parts], office.officeId)
-    const pres = await presenceOnAll([host, ...parts], office.officeId)
-    const r = assertConsistentBoard(det, pres)
-    reporter[r.ok ? 'pass' : 'fail']('F1', r.evidence)
+    const populated = detail => hasTask(detail) && detail.findings?.some(row => row.epochId === run.epochId && row.body?.includes(marker))
+    let sourceBoard = false
+    let last
+    const ready = await pollUntil(async () => {
+      const det = await detailOnAll([host, ...parts], office.officeId)
+      sourceBoard ||= !!populated(det[0]?.detail)
+      if (!sourceBoard || !det.every(({ detail }) => populated(detail))) return false
+      const pres = await presenceOnAll([host, ...parts], office.officeId)
+      last = assertConsistentBoard(det, pres)
+      return last.ok
+    }, { timeoutMs: 40_000, intervalMs: 2000 })
+    reporter[ready ? 'pass' : sourceBoard ? 'fail' : 'partial']('F1', last?.evidence ??
+      (sourceBoard ? 'not every node received the marked task and finding' : 'no marked task and finding on the host'))
   }
 
   if (want('E4')) {
     // Wait for quiescence auto-seal: team.status → idle on all nodes.
     const idle = await pollUntil(async () => {
       const det = await detailOnAll([host, ...parts], office.officeId)
-      return det.every((d) => d.detail?.team?.status === 'idle') ? det : null
+      return det.every(({ detail }) => detail?.team?.status === 'idle' && detail.roster?.length > 0 &&
+        detail.roster.every(member => member.status && member.status !== 'working'))
     }, { timeoutMs: 180_000, intervalMs: 5000 })
-    if (idle) {
-      const stillWorking = idle.some((d) => (d.detail?.members ?? []).some((m) => m.status === 'working'))
-      reporter[!stillWorking ? 'pass' : 'partial']('E4', `all nodes idle; lingering working=${stillWorking}`)
-    } else {
-      reporter.partial('E4', 'run did not auto-seal to idle within 180s (long run or no quiescence)')
-    }
+    reporter[idle ? 'pass' : 'fail']('E4', idle ? 'all teams are idle without working members' : 'not all teams and members rested within 180s')
   }
 
   if (want('E5')) {
@@ -696,28 +716,24 @@ async function categoryG(host, joiner, hasModel) {
   const office = await buildOffice(host, [joiner], 'G')
   const hostMs = await members(host, office.officeId)
   const remote = hostMs.find((m) => m.origin === 'remote')
-  // The run each history read names; G3 reads whichever ran last.
   let historyEpochId = null
 
   if (want('G1')) {
-    if (!remote) {
+    if (!hasModel) {
+      reporter.skip('G1', 'needs a live model to start a run')
+    } else if (!remote) {
       reporter.fail('G1', 'no remote-owned member present')
     } else {
-      // The history route intentionally 400s while a team has ZERO epochs
-      // ("No run has started for this team yet") — that pre-run state is not
-      // what G1 guards. Create an epoch first (run + immediate pause keeps the
-      // office reusable for G2), then assert owner-served consistency.
-      await apiOk(host, 'POST', `/api/teams/${office.officeId}/run`)
-      await sleep(1500)
-      historyEpochId = await latestRunEpochId(host, office.officeId)
-      await apiOk(host, 'POST', `/api/teams/${office.officeId}/pause`).catch(() => {})
-      const chats = await chatOnAll([host, joiner], office.officeId, remote.appId, historyEpochId)
-      const noNotFound = chats.every((c) => !(c.error && /not.?found/i.test(String(c.error))))
-      const bothReturn = chats.every((c) => c.status === 200 && Array.isArray(c.messages))
-      // owner-served: both nodes should yield the same transcript (possibly empty)
-      const lens = chats.map((c) => (c.messages ?? []).length)
-      const same = lens.every((l) => l === lens[0])
-      reporter[bothReturn && noNotFound && same ? 'pass' : 'fail']('G1', `statuses=[${chats.map((c) => c.status).join(',')}] lens=[${lens.join(',')}] noHistoryNotFound=${noNotFound}`)
+      const readers = [host, joiner]
+      const empty = await apiOk(host, 'POST', `/api/teams/${office.officeId}/conversations`, { title: 'Empty member history' })
+      const readable = await pollUntil(async () => {
+        const chats = await chatOnAll(readers, office.officeId, remote.appId, empty.epochId)
+        return chats.length === readers.length && chats.every(chat => chat.status === 200 && !chat.error && Array.isArray(chat.messages) && !chat.messages.length)
+      })
+      historyEpochId = (await apiOk(host, 'POST', `/api/teams/${office.officeId}/run`)).epochId
+      const result = await dispatchAndRead(host, readers, office.officeId, remote.appId, historyEpochId, 'Owner history')
+      await apiOk(host, 'POST', `/api/teams/${office.officeId}/pause`)
+      reporter[readable && result.ok ? 'pass' : 'fail']('G1', `empty history readable=${!!readable}; ${result.why}`)
     }
   }
 
@@ -727,23 +743,21 @@ async function categoryG(host, joiner, hasModel) {
     } else if (!remote) {
       reporter.fail('G2', 'no remote member')
     } else {
-      await apiOk(host, 'POST', `/api/teams/${office.officeId}/run`)
-      await sleep(2000)
-      historyEpochId = await latestRunEpochId(host, office.officeId)
-      const marker = `[G2 history ${randomUUID()}]`
-      const send = await api(host, 'POST', `/api/teams/${office.officeId}/members/${remote.appId}/send`, { message: `${marker} Hello, please reply briefly.`, epochId: historyEpochId })
-      const accepted = send.status === 200 && send.json?.success !== false
-      const persisted = accepted && await pollUntil(async () => {
-        const chats = await chatOnAll([host, joiner], office.officeId, remote.appId, historyEpochId)
-        return consistentReplyAfter(chats, marker)
-      }, { timeoutMs: 90_000, intervalMs: 3000 })
-      reporter[persisted ? 'pass' : 'fail']('G2', persisted ? `current message+assistant reply content-consistent, both nodes read ${persisted.lengths[0]} msgs, replyChars=${persisted.replyChars}` : `no consistent assistant reply after current message (send status=${send.status})`)
+      historyEpochId = (await apiOk(host, 'POST', `/api/teams/${office.officeId}/run`)).epochId
+      const result = await dispatchAndRead(host, [host, joiner], office.officeId, remote.appId, historyEpochId, 'Persistent reply')
+      reporter[result.ok ? 'pass' : 'fail']('G2', result.why)
     }
+  }
+
+  if ((want('G3') || want('G4')) && !historyEpochId) {
+    const conversation = await apiOk(host, 'POST', `/api/teams/${office.officeId}/conversations`, { title: 'History access check' })
+    historyEpochId = conversation.epochId
+    if (!historyEpochId) throw new Error('A real conversation is required to test office history access')
   }
 
   if (want('G3')) {
     if (!remote) {
-      reporter.skip('G3', 'no remote member')
+      reporter.fail('G3', 'no remote member')
     } else {
       // Kill the OWNER (joiner) then GET its history from host. With the owner
       // gone the host must NOT hang: the multi-replica read path serves the
@@ -751,16 +765,16 @@ async function categoryG(host, joiner, hasModel) {
       // offline; fresh-flagged in the pre-confirm window — either way the
       // transcript is served), or, with no replica at all, returns a neutral
       // error. A ~15s hang is the only real failure here.
-      killNode(joiner)
+      const route = `/api/teams/${office.officeId}/chat-messages?appId=${remote.appId}&epochId=${historyEpochId}`
+      const online = await pollUntil(async () => Array.isArray(await apiOk(host, 'GET', route)))
+      if (!online || !killNode(joiner)) throw new Error('Could not establish the transition from readable history to an offline owner')
       await sleep(2000)
       const t0 = Date.now()
-      // A run nobody started here still names a conversation: the read must fail fast and neutrally.
-      const r = await api(host, 'GET', `/api/teams/${office.officeId}/chat-messages?appId=${remote.appId}&epochId=${historyEpochId ?? 'never-ran'}`)
+      const r = await api(host, 'GET', route)
       const dt = Date.now() - t0
       const quick = dt < 12_000
-      const replicaServed =
-        r.status === 200 && r.json && r.json.success === true && Array.isArray(r.json.data)
-      const neutral = r.status === 502 || r.status === 503 || (r.json && r.json.success === false)
+      const replicaServed = r.status === 200 && r.json?.success === true && Array.isArray(r.json.data) && r.json.data.length > 0
+      const neutral = r.status === 502 && r.json?.success === false && /history is temporarily unavailable/i.test(r.json.error)
       reporter[quick && (replicaServed || neutral) ? 'pass' : 'fail'](
         'G3',
         `owner-down history fetch took ${dt}ms status=${r.status} rows=${r.json?.data?.length} stale=${r.json && r.json.stale} (expect <12s + local replica or neutral)`
@@ -773,8 +787,10 @@ async function categoryG(host, joiner, hasModel) {
   if (want('G4')) {
     // Cross-office isolation: request a member of THIS office but using another
     // office's id, or a non-member appId → reject (no transcript leak).
-    const r = await api(host, 'GET', `/api/teams/${office.officeId}/chat-messages?appId=not-a-real-app-id`)
-    const rejected = r.status === 404 || (r.json && r.json.success === false)
+    const own = hostMs.find(member => member.origin !== 'remote')
+    const history = await apiOk(host, 'GET', `/api/teams/${office.officeId}/chat-messages?appId=${own.appId}&epochId=${historyEpochId}`)
+    const r = await api(host, 'GET', `/api/teams/${office.officeId}/chat-messages?appId=not-a-real-app-id&epochId=${historyEpochId}`)
+    const rejected = Array.isArray(history) && r.status === 404 && r.json?.success === false && /not a member/i.test(r.json.error) && r.json.data === undefined
     reporter[rejected ? 'pass' : 'fail']('G4', `non-member appId history request status=${r.status} rejected=${rejected}`)
   }
 }
@@ -789,23 +805,18 @@ async function categoryH(host, joiners, hasModel) {
   }
   const parts = joiners.slice(0, Math.min(2, joiners.length))
   const office = await buildOffice(host, parts, 'H')
-  await apiOk(host, 'POST', `/api/teams/${office.officeId}/run`)
-  await sleep(2000)
-  // Every dispatch below names this run, the conversation it is about.
-  const runEpochId = await latestRunEpochId(host, office.officeId)
+  const { epochId: runEpochId } = await apiOk(host, 'POST', `/api/teams/${office.officeId}/run`)
+  const synchronized = await pollUntil(async () => {
+    const epochs = await Promise.all(parts.map(node => apiOk(node, 'GET', `/api/teams/${office.officeId}/epochs`)))
+    return epochs.every(list => list.some(epoch => epoch.id === runEpochId))
+  })
+  if (!synchronized) throw new Error('The dispatch run did not reach every participating node')
   const hostMs = await members(host, office.officeId)
-  const remoteA = hostMs.find((m) => m.origin === 'remote') // owned by joiner A
-  const localHost = hostMs.find((m) => m.origin !== 'remote' && !m.isLead) ?? hostMs.find((m) => m.origin !== 'remote')
+  const remoteA = hostMs.find(m => m.origin === 'remote' && m.appId === office.broughtAppIds[0])
+  const localHost = hostMs.find(m => m.origin !== 'remote' && !m.isLead)
 
-  async function dispatchAndCheck(senderNode, targetAppId, label) {
-    const marker = `[${label} ${randomUUID()}]`
-    const send = await api(senderNode, 'POST', `/api/teams/${office.officeId}/members/${targetAppId}/send`, { message: `${marker} Please acknowledge briefly.`, epochId: runEpochId })
-    if (send.status !== 200 || send.json?.success === false) return { ok: false, why: `send status=${send.status} err=${send.json?.error}` }
-    const got = await pollUntil(async () => {
-      const chats = await chatOnAll([host, ...parts], office.officeId, targetAppId, runEpochId)
-      return consistentReplyAfter(chats, marker)
-    }, { timeoutMs: 90_000, intervalMs: 3000 })
-    return { ok: !!got, why: got ? `current message+assistant reply content-consistent len=${got.lengths[0]} across nodes, replyChars=${got.replyChars}` : 'no consistent assistant reply after current message within 90s' }
+  function dispatchAndCheck(senderNode, targetAppId, label) {
+    return dispatchAndRead(senderNode, [host, ...parts], office.officeId, targetAppId, runEpochId, label)
   }
 
   if (want('H1')) {
@@ -820,28 +831,37 @@ async function categoryH(host, joiners, hasModel) {
   if (want('H3')) {
     if (parts.length < 2) reporter.skip('H3', 'need 2 joiners for joiner-A → joiner-B dispatch')
     else {
-      const bMembers = (await members(host, office.officeId)).filter((m) => m.origin === 'remote')
-      const targetB = bMembers[1] ?? null
-      if (!targetB) reporter.skip('H3', 'second joiner member not found')
+      const targetB = hostMs.find(m => m.origin === 'remote' && m.appId === office.broughtAppIds[1])
+      if (!targetB) reporter.fail('H3', 'second joiner member not found')
       else { const r = await dispatchAndCheck(parts[0], targetB.appId, 'H3 jA→jB'); reporter[r.ok ? 'pass' : 'fail']('H3', r.why) }
     }
   }
   if (want('H7')) {
-    // Optimistic local echo: send returns success promptly (not gated on round-trip).
-    if (!remoteA) reporter.skip('H7', 'no remote member')
+    if (!remoteA) reporter.fail('H7', 'the invited member is absent')
     else {
+      // The send response can wait for the model. Time receipt on the receiving node instead.
+      const message = `Receipt probe ${randomUUID()}`
       const t0 = Date.now()
-      const send = await api(host, 'POST', `/api/teams/${office.officeId}/members/${remoteA.appId}/send`, { message: 'H7 echo probe', epochId: runEpochId })
-      const dt = Date.now() - t0
-      reporter[send.status === 200 && dt < 20_000 ? 'pass' : 'partial']('H7', `send acked in ${dt}ms status=${send.status} (server-side dispatch ack; true UI optimistic echo is renderer-only)`)
+      const pending = api(host, 'POST', `/api/teams/${office.officeId}/members/${remoteA.appId}/send`, { message, epochId: runEpochId })
+      const received = await pollUntil(async () => {
+        const [owner] = await chatOnAll([parts[0]], office.officeId, remoteA.appId, runEpochId)
+        return owner.status === 200 && !owner.error && Array.isArray(owner.messages) &&
+          owner.messages.some(row => row.role === 'user' && row.content === message)
+      }, { timeoutMs: 20_000, intervalMs: 250 })
+      const elapsed = Date.now() - t0
+      const send = await pending
+      const accepted = send.status === 200 && send.json?.success === true && send.json.data?.ok === true
+      reporter[accepted && received && elapsed < 20_000 ? 'pass' : 'fail']('H7',
+        `owner receipt observed=${!!received} elapsed=${elapsed}ms send accepted=${accepted} status=${send.status}`)
     }
   }
   if (want('H4')) {
     // After epoch seal, a send naming that run must still get a reply (not dropped as epoch-sealed).
-    if (!remoteA) reporter.skip('H4', 'no remote member')
+    if (!remoteA) reporter.fail('H4', 'the invited member is absent')
     else {
-      await api(host, 'POST', `/api/teams/${office.officeId}/pause`) // seal epoch
-      await sleep(2000)
+      await apiOk(host, 'POST', `/api/teams/${office.officeId}/pause`)
+      const paused = await apiOk(host, 'GET', `/api/teams/${office.officeId}/epochs/${runEpochId}/board`)
+      if (paused?.epoch?.id !== runEpochId || !paused.epoch.endedAt) throw new Error('The run was not sealed before contact')
       const r = await dispatchAndCheck(host, remoteA.appId, 'H4 post-seal')
       reporter[r.ok ? 'pass' : 'fail']('H4', `post-seal dispatch: ${r.why}`)
     }
@@ -851,11 +871,10 @@ async function categoryH(host, joiners, hasModel) {
   }
   if (want('H6')) {
     // Joiner sees its OWN member's execution + retained transcript after run.
-    if (!remoteA || parts.length < 1) reporter.skip('H6', 'no remote member')
+    if (!remoteA || parts.length < 1) reporter.fail('H6', 'the invited member is absent')
     else {
-      const chats = await chatOnAll([parts[0]], office.officeId, remoteA.appId, runEpochId)
-      const ok = chats[0]?.status === 200 && Array.isArray(chats[0]?.messages)
-      reporter[ok ? 'pass' : 'fail']('H6', ok ? `joiner reads its own member transcript (len=${chats[0].messages.length})` : `joiner cannot read own member: status=${chats[0]?.status}`)
+      const result = await dispatchAndRead(host, [parts[0]], office.officeId, remoteA.appId, runEpochId, 'Owned transcript')
+      reporter[result.ok ? 'pass' : 'fail']('H6', result.why)
     }
   }
 }
@@ -867,13 +886,13 @@ async function categoryI(host, joiner) {
   if (want('I1') || want('I4')) {
     const off = await buildOffice(host, [joiner], 'I1')
     const remote = (await members(host, off.officeId)).find((m) => m.origin === 'remote')
-    const del = await api(host, 'DELETE', `/api/teams/${off.officeId}/members/${remote.appId}`)
+    await apiOk(host, 'DELETE', `/api/teams/${off.officeId}/members/${remote.appId}`)
     const conv = await pollUntil(async () => {
       const det = await detailOnAll([host], off.officeId)
-      const gone = !(det[0].detail?.members ?? []).some((m) => m.appId === remote.appId)
-      return gone ? det : null
+      const roster = assertConsistentRoster(det)
+      return roster.ok && !roster.perNode[0].members.includes(remote.appId)
     }, { timeoutMs: 12_000 })
-    if (want('I1')) reporter[conv ? 'pass' : 'fail']('I1', conv ? `kicked member removed from host roster (del status=${del.status})` : 'kicked member still present')
+    if (want('I1')) reporter[conv ? 'pass' : 'fail']('I1', conv ? 'kicked member removed from host roster' : 'no confirmed removal from host roster')
     if (want('I4')) {
       // Joiner now has no member in this office → the PERSISTED join-conn must
       // be cleared so the next start does not auto-rejoin an office that kicked
@@ -899,32 +918,32 @@ async function categoryI(host, joiner) {
 
   if (want('I2')) {
     const off = await buildOffice(host, [joiner], 'I2')
-    const leave = await api(joiner, 'POST', `/api/teams/${off.officeId}/leave`)
+    await apiOk(joiner, 'POST', `/api/teams/${off.officeId}/leave`)
     const conv = await pollUntil(async () => {
       const det = await detailOnAll([host], off.officeId)
-      const noRemote = !(det[0].detail?.members ?? []).some((m) => m.origin === 'remote')
-      const { json } = await api(joiner, 'GET', `/api/teams/${off.officeId}/federation/presence`)
-      const joinerGone = json?.data == null || json.data.role == null
-      return noRemote && joinerGone ? true : null
+      const noRemote = assertConsistentRoster(det).ok && det[0].detail.members.every(m => m.origin !== 'remote' && m.appId !== off.broughtAppIds[0])
+      const presence = await apiOk(joiner, 'GET', `/api/teams/${off.officeId}/federation/presence`)
+      const team = await apiOk(joiner, 'GET', `/api/teams/${off.officeId}`)
+      return noRemote && presence === null && team === null
     }, { timeoutMs: 15_000 })
-    reporter[conv ? 'pass' : 'fail']('I2', conv ? `joiner left; both views consistent (leave status=${leave.status})` : 'leave did not converge on both sides')
+    reporter[conv ? 'pass' : 'fail']('I2', conv ? 'joiner left; both views consistent' : 'leave did not converge on both sides')
   }
 
   if (want('I3') || want('I5')) {
     const off = await buildOffice(host, [joiner], 'I3')
-    const dis = await api(host, 'DELETE', `/api/teams/${off.officeId}`)
-    await sleep(4000)
-    // Host team gone; joiner's shadow office torn down.
-    const hostGet = await api(host, 'GET', `/api/teams/${off.officeId}`)
-    const hostGone = hostGet.json?.data == null || hostGet.json?.success === false || hostGet.status === 404
-    const { json: jp } = await api(joiner, 'GET', `/api/teams/${off.officeId}/federation/presence`)
-    const joinerTornDown = jp?.data == null || jp.data.role == null
-    if (want('I3')) reporter[hostGone && joinerTornDown ? 'pass' : 'partial']('I3', `dissolve status=${dis.status}; hostTeamGone=${hostGone}, joinerShadowTorn=${joinerTornDown}`)
+    const teamPath = `/api/teams/${off.officeId}`
+    const joined = await pollUntil(async () => (await apiOk(joiner, 'GET', teamPath))?.id === off.officeId)
+    if (!joined) throw new Error('No joined replica was observed before dissolution')
+    await apiOk(host, 'DELETE', teamPath)
+    const removed = await pollUntil(async () => {
+      const copies = await Promise.all([apiOk(host, 'GET', teamPath), apiOk(joiner, 'GET', teamPath), apiOk(joiner, 'GET', `${teamPath}/federation/presence`)])
+      return copies.every(copy => copy === null)
+    }, { timeoutMs: 15000 })
+    if (want('I3')) reporter[removed ? 'pass' : 'fail']('I3', `dissolution confirmed on both nodes=${!!removed}`)
     if (want('I5')) {
-      // Joiner's OWN local digital human (bench team) must survive dissolution.
-      const localTeams = await api(joiner, 'GET', '/api/teams')
-      const stillHasLocal = (localTeams.json?.data ?? []).length > 0
-      reporter[stillHasLocal && joinerTornDown ? 'pass' : 'partial']('I5', `post-dissolve: joiner local benches intact=${stillHasLocal}, office shadow removed=${joinerTornDown}`)
+      const localTeams = await apiOk(joiner, 'GET', '/api/teams')
+      const stillHasLocal = localTeams.some(team => team.id === off.localTeamIds[0] && team.localMembers.some(member => member.appId === off.broughtAppIds[0]))
+      reporter[stillHasLocal && removed ? 'pass' : 'fail']('I5', `original local team and member intact=${stillHasLocal}, office removed=${!!removed}`)
     }
   }
 }
@@ -956,57 +975,39 @@ async function categoryK(host, joiners, hasModel) {
     if (!hasModel) reporter.skip('K1', '[no-model-ok skipped: no key] concurrent dispatch needs a live model')
     else {
       const off = await buildOffice(host, [joiners[0]], 'K1')
-      await apiOk(host, 'POST', `/api/teams/${off.officeId}/run`)
-      await sleep(2000)
-      const remote = (await members(host, off.officeId)).find((m) => m.origin === 'remote')
-      // Read the RUN's transcript explicitly. A bare read resolves "the open run
-      // epoch", and this run seals while the poll below is still waiting.
-      const runEpochId = (await apiOk(host, 'GET', `/api/teams/${off.officeId}/epochs`)).find((e) => e.lifecycle === 'run')?.id
-      const N = 50
+      const { epochId: runEpochId } = await apiOk(host, 'POST', `/api/teams/${off.officeId}/run`)
+      const remote = (await members(host, off.officeId)).find(m => m.origin === 'remote' && m.appId === off.broughtAppIds[0])
+      if (!remote || !runEpochId) throw new Error('Concurrent dispatch requires a joined member and a run')
+      const tags = Array.from({ length: 50 }, (_, i) => `[${i}-${randomUUID().slice(0, 6)}]`)
+      const inputs = tags.map(tag => `Acknowledge ${tag} in your reply. If several requests arrived, include each tag.`)
       const t0 = Date.now()
-      const sends = await Promise.all(
-        Array.from({ length: N }, (_, i) => api(host, 'POST', `/api/teams/${off.officeId}/members/${remote.appId}/send`, { message: `concurrent #${i}`, epochId: runEpochId })),
-      )
+      const sends = await Promise.all(inputs.map(message =>
+        api(host, 'POST', `/api/teams/${off.officeId}/members/${remote.appId}/send`, { message, epochId: runEpochId })))
       const elapsedMs = Date.now() - t0
-      // Concurrent sends to one member coalesce into the turn already running:
-      // each is delivered or queued behind it, and a queued send gets a null
-      // finalMessage rather than blocking for a reply it didn't cause. Zero
-      // per-send replies is expected; the invariants are no transport error,
-      // no hang, every send accepted, no message lost.
-      const transportOk = sends.every((s) => s.status === 200)
-      const accepted = sends.filter((s) => s.json?.data?.ok).length
-      const alive = (await api(host, 'GET', '/api/teams')).status === 200
-      // Not "all N reach the transcript": whatever is still queued when the
-      // run seals gets discarded by design (see runtime/team/DESIGN.md). The
-      // invariant under concurrency is that every node agrees on what landed.
-      // Compare only once the member is idle on both nodes. While it works, its
-      // owner reads the in-flight reply that replicas withhold until the turn
-      // ends, so the two transcripts differ by design; how long the model keeps
-      // working is not what K1 tests.
+      const receipts = sends.map(send => send.status === 200 && send.json?.success === true ? send.json.data : null)
+      const accepted = receipts.filter(receipt => receipt?.ok === true).length
+      const alive = Array.isArray(await apiOk(host, 'GET', '/api/teams'))
+      // The owner may display an in-flight reply before its replicas do.
       const IDLE_WAIT_MS = 300_000
-      const idle = await pollUntil(async () => {
+      const idle = accepted === inputs.length && await pollUntil(async () => {
         const det = await detailOnAll([host, joiners[0]], off.officeId)
-        return det.every((d) => (d.detail?.members ?? []).some((m) => m.appId === remote.appId && m.status !== 'working'))
+        return det.every(d => d.detail?.roster?.some(m => m.appId === remote.appId && m.status === 'idle'))
           ? true : null
       }, { timeoutMs: IDLE_WAIT_MS, intervalMs: 5000 })
-      let last = -1
+      let last
       const settled = idle && await pollUntil(async () => {
         const chats = await chatOnAll([host, joiners[0]], off.officeId, remote.appId, runEpochId)
-        const sigs = chats.map((c) => JSON.stringify((c.messages ?? []).map((m) => [m.role, m.content])))
-        const consistent = sigs.every((sig) => sig === sigs[0])
-        const delivered = Array.from({ length: N }, (_, i) => sigs[0].includes(`concurrent #${i}`)).filter(Boolean).length
-        const stable = delivered === last && delivered > 0
-        last = delivered
-        return stable && consistent ? { delivered, consistent } : null
+        if (chats.length !== 2 || chats.some(chat => chat.status !== 200 || chat.error || !Array.isArray(chat.messages))) return null
+        const sigs = chats.map(chat => JSON.stringify(chat.messages.map(message => [message.role, message.content])))
+        const consistent = sigs[0] === sigs[1] && chats.every(chat => hasDispatchReplies(chat.messages, inputs, receipts, tags))
+        const stable = consistent && sigs[0] === last
+        last = consistent ? sigs[0] : undefined
+        return stable
       }, { timeoutMs: 120_000, intervalMs: 5000 })
-      const ok = transportOk && alive && accepted === N && !!settled
-      const verdict = !idle
-        ? `member never went idle within ${IDLE_WAIT_MS / 1000}s`
-        : settled ? `${settled.delivered}/${N}` : 'idle on both nodes but transcripts never agreed'
-      reporter[ok ? 'pass' : 'fail']('K1',
-        `${N} concurrent sends: transportOk=${transportOk} accepted=${accepted}/${N} ` +
-        `deliveredAndAgreedAcrossNodes=${verdict} ` +
-        `(the remainder is discarded at run seal by design) elapsed=${elapsedMs}ms alive=${alive}`)
+      const joined = receipts.filter(receipt => receipt?.delivery === 'mid_turn' || receipt?.delivery === 'queued').length
+      reporter[alive && settled ? 'pass' : 'fail']('K1',
+        `accepted=${accepted}/${inputs.length} queuedOrMidTurn=${joined} idle=${!!idle} ` +
+        `allInputsAndRepliesConsistent=${!!settled} elapsed=${elapsedMs}ms alive=${alive}`)
     }
   }
   if (want('K2')) {
@@ -1017,8 +1018,9 @@ async function categoryK(host, joiners, hasModel) {
     else {
       const off = await buildOffice(host, joiners.slice(0, 4), 'K3')
       const det = await detailOnAll([host, ...joiners.slice(0, 4)], off.officeId)
-      const r = assertConsistentRoster(det)
-      reporter[r.ok ? 'pass' : 'fail']('K3', `5-node office roster: ${r.evidence}`)
+      const r = assertConsistentRoster(det, { expectMembers: 6 })
+      const joined = r.ok && off.broughtAppIds.every(id => r.perNode[0].members.includes(id))
+      reporter[joined ? 'pass' : 'fail']('K3', `5-node office roster: ${r.evidence}; all invited members=${joined}`)
     }
   }
   if (want('K4')) {
@@ -1031,7 +1033,7 @@ async function categoryK(host, joiners, hasModel) {
         const inv = await mintInvite(host, off.officeId)
         await joinOffice(j, host, off.officeId, inv.data.token, `K4-${i}`)
         await sleep(800)
-        await api(j, 'POST', `/api/teams/${off.officeId}/leave`)
+        await apiOk(j, 'POST', `/api/teams/${off.officeId}/leave`)
         await sleep(800)
       } catch (err) {
         lastErr = err.message
@@ -1041,7 +1043,7 @@ async function categoryK(host, joiners, hasModel) {
     const det = await detailOnAll([host], off.officeId)
     const r = assertConsistentRoster(det)
     const remoteCount = (det[0].detail?.members ?? []).filter((m) => m.origin === 'remote').length
-    reporter[r.ok ? 'pass' : 'partial']('K4', `after 8 join/leave cycles: ${r.evidence}; lingering remote members=${remoteCount} (expect 0)${lastErr ? `; lastErr=${lastErr}` : ''}`)
+    reporter[r.ok && !lastErr && remoteCount === 0 ? 'pass' : 'fail']('K4', `after 8 join/leave cycles: ${r.evidence}; lingering remote members=${remoteCount} (expect 0)${lastErr ? `; lastErr=${lastErr}` : ''}`)
   }
   if (want('K5')) {
     reporter.skip('K5', 'host+9 (10 nodes) exceeds this run’s cluster size; would need --nodes 10 and heavy CPU; not run by default')
@@ -1053,12 +1055,14 @@ async function categoryK(host, joiners, hasModel) {
     // Multi-office isolation on one host instance: two offices don't cross-pollute.
     const offA = await buildOffice(host, [joiners[0]], 'K7A')
     const offB = await buildOffice(host, joiners[1] ? [joiners[1]] : [], 'K7B')
-    const detA = await detailOnAll([host], offA.officeId)
-    const detB = await detailOnAll([host], offB.officeId)
+    const detA = await detailOnAll([host, joiners[0]], offA.officeId)
+    const detB = await detailOnAll(joiners[1] ? [host, joiners[1]] : [host], offB.officeId)
     const aMembers = new Set((detA[0].detail?.members ?? []).map((m) => m.appId))
     const bMembers = new Set((detB[0].detail?.members ?? []).map((m) => m.appId))
     const overlap = [...aMembers].filter((id) => bMembers.has(id))
-    reporter[overlap.length === 0 ? 'pass' : 'fail']('K7', `two offices isolated: A=${aMembers.size} B=${bMembers.size} members, overlap=${overlap.length}`)
+    const intact = assertConsistentRoster(detA).ok && assertConsistentRoster(detB).ok &&
+      offA.broughtAppIds.every(id => aMembers.has(id)) && offB.broughtAppIds.every(id => bMembers.has(id))
+    reporter[intact && overlap.length === 0 ? 'pass' : 'fail']('K7', `two offices intact=${intact}: A=${aMembers.size} B=${bMembers.size} members, overlap=${overlap.length}`)
   }
 }
 
@@ -1083,12 +1087,13 @@ async function categoryL(host, joiners) {
     // Lead is a remote (joiner) member: set leadAppId to the brought member.
     const off = await buildOffice(host, [joiners[0]], 'L2')
     const remote = (await members(host, off.officeId)).find((m) => m.origin === 'remote')
-    if (!remote) reporter.skip('L2', 'no remote member to promote to lead')
+    if (!remote) reporter.fail('L2', 'the invited member is missing before lead promotion')
     else {
       const patch = await api(host, 'PATCH', `/api/teams/${off.officeId}`, { leadAppId: remote.appId })
       const conv = await pollUntil(async () => {
         const det = await detailOnAll([host, joiners[0]], off.officeId)
-        return det.every((d) => d.detail?.team?.leadAppId === remote.appId) ? det : null
+        return patch.status === 200 && patch.json?.success === true && assertConsistentRoster(det).ok &&
+          det.every(d => d.detail.team.leadAppId === remote.appId && d.detail.members.some(member => member.appId === remote.appId && member.isLead))
       }, { timeoutMs: 12_000 })
       reporter[conv ? 'pass' : 'fail']('L2', conv ? `remote member promoted to lead, converged on both nodes` : `remote-lead did not converge (patch status=${patch.status})`)
     }
@@ -1118,10 +1123,11 @@ async function categoryM(host, joiners) {
     return r.status === 200 && r.json?.success ? (r.json.data ?? []) : null
   }
 
-  if (want('M1')) {
+  let epochId
+  if (want('M1') || want('M2')) {
     // Open a native session ON THE JOINER (a non-authority node), before any run.
     const open = await api(joiner, 'POST', `/api/teams/${office.officeId}/conversations`, { title: 'Cross-node topic' })
-    const epochId = open.json?.data?.epochId
+    if (open.status === 200 && open.json?.success === true) epochId = open.json.data?.epochId
     if (!epochId) {
       reporter.fail('M1', `open-conversation on joiner failed status=${open.status} err=${open.json?.error}`)
     } else {
@@ -1129,7 +1135,7 @@ async function categoryM(host, joiners) {
       const converged = await pollUntil(async () => {
         const lists = await Promise.all(nodes.map(listConversations))
         if (lists.some((l) => l == null)) return null
-        const present = lists.every((l) => l.some((c) => c.epochId === epochId))
+        const present = lists.every(list => list.some(item => item.epochId === epochId && item.label === 'Cross-node topic'))
         return present ? lists : null
       }, { timeoutMs: 20_000, intervalMs: 1500 })
       reporter[converged ? 'pass' : 'fail'](
@@ -1143,17 +1149,13 @@ async function categoryM(host, joiners) {
 
   if (want('M2')) {
     // Rename on the HOST → the new label must converge on the joiner too.
-    const lists = await listConversations(host)
-    const target = (lists ?? [])[0]
-    if (!target) {
-      reporter.skip('M2', 'no conversation to rename (M1 prerequisite)')
+    if (!epochId) {
+      reporter.fail('M2', 'no conversation to rename (M1 prerequisite)')
     } else {
-      await api(host, 'PATCH', `/api/teams/${office.officeId}/conversations/${target.epochId}`, { title: 'Renamed on host' })
+      await apiOk(host, 'PATCH', `/api/teams/${office.officeId}/conversations/${epochId}`, { title: 'Renamed on host' })
       const converged = await pollUntil(async () => {
-        const l = await listConversations(joiner)
-        if (l == null) return null
-        const found = l.find((c) => c.epochId === target.epochId)
-        return found && found.label === 'Renamed on host' ? l : null
+        const lists = await Promise.all(nodes.map(listConversations))
+        return lists.every(list => list?.some(item => item.epochId === epochId && item.label === 'Renamed on host'))
       }, { timeoutMs: 15_000, intervalMs: 1500 })
       reporter[converged ? 'pass' : 'fail']('M2', converged ? 'rename on host converged on the joiner' : 'rename did not converge')
     }
@@ -1163,6 +1165,11 @@ async function categoryM(host, joiners) {
 // ── Results output ────────────────────────────────────────────────────────────
 function writeResults(manifest, hasModel) {
   const t = reporter.tally()
+  const missing = ARGS.only?.filter(id => !reporter.records.some(record => record.id === id)) ?? []
+  if (missing.length || !t.total) {
+    console.error(`No result for requested scenarios: ${missing.join(', ') || 'empty selection'}`)
+    process.exitCode = 1
+  }
   const lines = []
   lines.push('# Decentralized Office · Backend Consistency Test Results (RESULTS)')
   lines.push('')
@@ -1203,12 +1210,10 @@ function writeResults(manifest, hasModel) {
   fs.writeFileSync(out, lines.join('\n'))
   console.log(`\n=== TALLY: total=${t.total} PASS=${t.PASS} FAIL=${t.FAIL} PARTIAL=${t.PARTIAL} SKIP=${t.SKIP} ===`)
   console.log(`=== Wrote ${out} ===`)
-  if (t.FAIL > 0) process.exitCode = 1
+  if (t.FAIL > 0 || t.PARTIAL > 0 || t.PASS === 0) process.exitCode = 1
 }
 
 if (isMain(import.meta.url)) main().catch((err) => {
-  console.error('[run-scenarios] FATAL:', err.stack || err.message)
-  // best-effort stop
-  if (!ARGS.noStart) clusterStop(CLUSTER_DIR)
-  process.exit(1)
+  console.error('[run-scenarios] FATAL:', err)
+  process.exitCode = 1
 })

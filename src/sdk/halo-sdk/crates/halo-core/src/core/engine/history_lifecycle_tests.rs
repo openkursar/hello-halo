@@ -178,7 +178,7 @@ impl Fixture {
 
     fn journal_records(&self) -> Vec<Value> {
         std::fs::read_to_string(&self.path)
-            .unwrap_or_default()
+            .expect("expected a readable session journal")
             .lines()
             .filter(|line| !line.is_empty())
             .map(|line| serde_json::from_str(line).unwrap())
@@ -321,13 +321,22 @@ async fn assistant_origins_install_once_and_stay_out_of_advisory_metadata() {
     let records = fixture.journal_records();
     let origins: Vec<_> = records.iter().filter(|record| record["type"] == "assistant").flat_map(|record| record["message"]["toolContext"]["calls"].as_array().into_iter().flatten()).collect();
     assert_eq!(origins.len(), 2);
-    assert!(origins.iter().any(|call| call.to_string().contains("one")));
-    assert!(origins.iter().any(|call| call.to_string().contains("two")));
-    assert!(records.iter().filter(|record| record["type"] == "assistant_metadata").all(|record| record["message"].get("toolContext").is_none()));
+    for (origin, id) in origins.iter().zip(["one", "two"]) {
+        assert_eq!(origin["id"], id);
+        assert_eq!(origin["input"], json!({"tool":"mcp__records__lookup","arguments":{"value":id}}));
+    }
+    let metadata: Vec<_> = records.iter().filter(|record| record["type"] == "assistant_metadata").collect();
+    assert_eq!(metadata.len(), 3, "one finalization for each of search, lookup batch and answer");
+    for (index, record) in metadata.iter().enumerate() {
+        assert_eq!(record["message"]["id"], format!("response-{index}"));
+        assert!(record["message"].get("toolContext").is_none());
+        assert!(record["message"].get("content").is_none());
+    }
     let history = fixture.session.command("readHistory", json!([])).await.unwrap();
     let grouped: Vec<_> = history.as_array().unwrap().iter().filter_map(|message| message["toolContext"]["calls"].as_array()).collect();
     assert_eq!(grouped.len(), 1);
     assert_eq!(grouped[0].len(), 2);
+    assert_eq!(grouped[0].iter().collect::<Vec<_>>(), origins);
     fixture.close().await;
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -475,7 +484,9 @@ async fn local_commands_record_no_empty_history_without_input_or_over_recorded_h
     let mut used = Fixture::new(directory.clone(), true, json!({})).await;
     used.turn(INPUT).await;
     used.turn("/help").await;
-    assert!(used.journal_records().iter().all(|record| record["type"] != "empty_history"));
+    let records = used.journal_records();
+    assert!(records.iter().any(|record| record["type"] == "user" && record["message"]["content"] == INPUT), "{records:?}");
+    assert!(records.iter().all(|record| record["type"] != "empty_history"));
     std::fs::remove_file(&used.path).unwrap();
     used.turn("/help").await;
     assert!(

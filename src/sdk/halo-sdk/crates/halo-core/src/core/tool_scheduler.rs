@@ -236,13 +236,19 @@ mod tests {
         complete(first);
         let results = tokio::time::timeout(std::time::Duration::from_secs(3), scheduler.finish()).await.unwrap().unwrap();
         assert_eq!(results.len(), 3);
+        assert_eq!(results[0]["toolUseId"], "0");
+        assert_eq!(results[0]["isError"], false);
         assert_eq!(results[0]["content"], "0");
         for (index, result) in results.iter().enumerate().skip(1) {
             assert_eq!(result["toolUseId"], index.to_string());
             assert_eq!(result["isError"], true);
             assert!(result["content"].as_str().unwrap().contains("not executed"));
         }
-        assert!(events.0.lock().unwrap().iter().all(|event| event["tool_use_id"] == "0"));
+        let progress = events.0.lock().unwrap();
+        assert_eq!(progress.len(), 2, "{progress:?}");
+        assert!(progress.iter().all(|event| event["type"] == "tool_progress" && event["tool_use_id"] == "0"));
+        assert!(progress[0].get("elapsed_time_seconds").is_none());
+        assert!(progress[1]["elapsed_time_seconds"].is_number());
         assert!(receiver.try_recv().is_err());
         assert!(!execution.cancellation.is_cancelled());
     }

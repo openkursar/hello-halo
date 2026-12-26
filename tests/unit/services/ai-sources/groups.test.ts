@@ -3,7 +3,7 @@
  * The configuration lives in an in-memory store standing in for config.json.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const store = vi.hoisted(() => ({ value: {} as Record<string, unknown>, saves: 0 }))
 const forgetGroup = vi.hoisted(() => vi.fn())
@@ -53,6 +53,8 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
 })
 
+afterEach(() => { vi.restoreAllMocks() })
+
 describe('creating a group', () => {
   it('stores it beside the accounts, untouched, and returns the new group', () => {
     const before = aiSources().sources
@@ -84,24 +86,20 @@ describe('creating a group', () => {
     [{ members: [{ sourceId: 'a', modelId: 'nope' }] }, 'unknown-model'],
     [{ strategy: 'random' }, 'invalid-strategy'],
   ])('refuses %j with %s and saves nothing', (change, code) => {
-    expect(() => createGroup(input(change))).toThrow(GroupError)
-    try {
-      createGroup(input(change))
-    } catch (error) {
-      expect((error as GroupError).code).toBe(code)
-    }
+    let failure: unknown
+    try { createGroup(input(change)) } catch (error) { failure = error }
+    expect(failure).toBeInstanceOf(GroupError)
+    expect(failure).toMatchObject({ code })
     expect(store.saves).toBe(0)
     expect(aiSources().groups).toBeUndefined()
   })
 
   it('names the model that was refused', () => {
-    try {
-      createGroup(input({ members: [{ sourceId: 'a', modelId: 'm1' }, { sourceId: 'a', modelId: 'nope' }] }))
-      expect.unreachable()
-    } catch (error) {
-      expect((error as GroupError).memberIndex).toBe(1)
-      expect((error as GroupError).message).toBe('One of the models is not offered by its account')
-    }
+    const members = [{ sourceId: 'a', modelId: 'm1' }, { sourceId: 'a', modelId: 'nope' }]
+    expect(() => createGroup(input({ members }))).toThrow(expect.objectContaining({
+      code: 'unknown-model', memberIndex: 1, message: 'One of the models is not offered by its account',
+    }))
+    expect(store.saves).toBe(0)
   })
 
   it('refuses a name another group uses', () => {
@@ -138,12 +136,16 @@ describe('editing a group', () => {
   })
 
   it('may keep its own name', () => {
-    expect(() => updateGroup(group.id, input())).not.toThrow()
+    updateGroup(group.id, input({ strategy: 'spread' }))
+    expect(getGroup(group.id)).toMatchObject({ name: 'Daily', strategy: 'spread', members: input().members })
+    expect(store.saves).toBe(1)
   })
 
   it('keeps a model whose account dropped it from its list, so an unrelated edit still saves', () => {
     store.value = { aiSources: { ...aiSources(), sources: [account('a', { availableModels: [{ id: 'm2', name: 'M2' }] }), account('b')] } }
-    expect(() => updateGroup(group.id, input({ name: 'Renamed' }))).not.toThrow()
+    updateGroup(group.id, input({ name: 'Renamed' }))
+    expect(getGroup(group.id)).toMatchObject({ name: 'Renamed', members: input().members })
+    expect(store.saves).toBe(1)
   })
 
   it('refuses a group that does not exist', () => {
@@ -151,8 +153,9 @@ describe('editing a group', () => {
   })
 
   it('leaves the stored group alone when the change is refused', () => {
+    const before = structuredClone(aiSources())
     expect(() => updateGroup(group.id, input({ members: [] }))).toThrow(GroupError)
-    expect(aiSources().groups).toEqual([group])
+    expect(aiSources()).toEqual(before)
     expect(store.saves).toBe(0)
   })
 })

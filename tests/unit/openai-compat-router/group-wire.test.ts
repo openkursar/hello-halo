@@ -602,6 +602,25 @@ describe('Anthropic refusal routing on the wire', () => {
     expect(text).not.toContain('unterminated')
   })
 
+  it('preserves signed thinking after text on the native Anthropic route', async () => {
+    const wire = [
+      start,
+      anthropicFrame('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
+      anthropicFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'Checking.' } }),
+      anthropicFrame('content_block_stop', { index: 0 }),
+      anthropicFrame('content_block_start', { index: 1, content_block: { type: 'thinking', thinking: '' } }),
+      anthropicFrame('content_block_delta', { index: 1, delta: { type: 'thinking_delta', thinking: 'Reviewing the result.' } }),
+      anthropicFrame('content_block_delta', { index: 1, delta: { type: 'signature_delta', signature: 'signed' } }),
+      anthropicFrame('content_block_stop', { index: 1 }),
+      anthropicFrame('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 10 } }),
+      stop,
+    ]
+    upstreams.set('api.anthropic.com', () => sse(...wire))
+    const { text } = await ask(planOf('native', 'backup'))
+    expect(hosts()).toEqual(['api.anthropic.com'])
+    expect(text).toBe(wire.join(''))
+  })
+
   it('forwards an official Anthropic refusal byte-for-byte', async () => {
     const wire = start + refusal + usage + stop
     upstreams.set('api.anthropic.com', () => sse(wire))
@@ -684,8 +703,10 @@ describe('a group on the wire', () => {
   })
 
   it('moves on when the first upstream cannot be reached', async () => {
+    upstreams.set('backup.test', () => { throw new Error('Connection refused') })
     upstreams.set('claude.test', () => anthropicText('from claude'))
     const { text } = await ask(planOf('backup', 'claude'))
+    expect(hosts()).toEqual(['backup', 'claude'])
     expect(text).toContain('from claude')
   })
 
@@ -725,10 +746,10 @@ describe('a group on the wire', () => {
         const encoder = new TextEncoder()
         controller.enqueue(encoder.encode(openAiChunk({ role: 'assistant', content: '' })))
         controller.enqueue(encoder.encode(openAiChunk({ content: 'half an answ' })))
-        // Erroring a stream throws away what the reader has not taken yet.
-        setTimeout(() => controller.error(new Error('connection reset')), 50)
       },
-    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }))
+      // A zero high-water mark makes this the read after the visible text.
+      pull(controller) { controller.error(new Error('connection reset')) },
+    }, { highWaterMark: 0 }), { status: 200, headers: { 'content-type': 'text/event-stream' } }))
     upstreams.set('claude.test', () => anthropicText('from claude'))
     const { text } = await ask(planOf('openai', 'claude'))
     expect(text).toContain('half an answ')
@@ -794,10 +815,10 @@ describe('a group on the wire', () => {
     })
     upstreams.set('claude.test', () => anthropicText('from claude'))
     const abort = new AbortController()
-    const pending = ask(planOf('openai', 'claude'), { signal: abort.signal }).catch(() => null)
+    const pending = ask(planOf('openai', 'claude'), { signal: abort.signal })
     await reached
     abort.abort()
-    await pending
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
     await vi.waitFor(() => expect(seen[0].signal?.aborted).toBe(true))
     expect(hosts()).toEqual(['openai'])
   })

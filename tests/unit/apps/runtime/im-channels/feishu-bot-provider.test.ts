@@ -463,13 +463,11 @@ describe('FeishuBotProvider — lifecycle', () => {
       appSecret: 'wrong',
     })
     instance.start()
-    await new Promise((r) => setTimeout(r, 0))
-    await new Promise((r) => setTimeout(r, 0))
+    await vi.waitFor(() => expect(instance.getLinkStatus?.()?.lastError).toContain('invalid app secret'))
 
     expect(notifyAppEventMock).toHaveBeenCalledTimes(1)
     // Still being retried, so it reads as connecting with the reason attached.
     expect(instance.getConnectionState?.()).toBe('connecting')
-    expect(instance.getLinkStatus?.()?.lastError).toContain('invalid app secret')
     instance.stop()
     failNextConnect(false)
   })
@@ -1225,16 +1223,25 @@ describe('FeishuBotProvider — proactive push', () => {
     const started = await startInstance()
     started.channel.state = 'reconnecting'
     expect(started.instance.pushToChat('oc_chat', 'ping', 'direct')).toBe(true)
-    await new Promise((r) => setTimeout(r, 0))
-    expect(started.channel.sends[0]).toMatchObject({ to: 'oc_chat', input: { markdown: 'ping' } })
+    await vi.waitFor(() => expect(started.channel.sends).toMatchObject([{ to: 'oc_chat', input: { markdown: 'ping' } }]))
   })
 
-  it('exposes a stable file-send capability', async () => {
-    const started = await startInstance()
-    expect(started.instance.fileCapability).toBeDefined()
-    // Stability matters: a capability that appears and disappears rebuilds the
-    // agent session's tool set and destroys the turn that is starting.
-    expect(started.instance.fileCapability).toBe(started.instance.fileCapability)
+  it('keeps the same file-send capability while reconnecting and after the channel is replaced', async () => {
+    const { instance, channel } = await startInstance()
+    try {
+      const capability = instance.fileCapability
+      expect(capability?.sendFile).toBeTypeOf('function')
+      channel.state = 'reconnecting'
+      expect(instance.getConnectionState?.()).toBe('reconnecting')
+      expect(instance.fileCapability).toBe(capability)
+
+      instance.reconnect()
+      await vi.waitFor(() => expect(latestChannel()).not.toBe(channel))
+      expect(instance.isConnected()).toBe(true)
+      expect(instance.fileCapability).toBe(capability)
+    } finally {
+      instance.stop()
+    }
   })
 })
 

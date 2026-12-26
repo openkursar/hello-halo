@@ -8,10 +8,19 @@
  * developer machine never exercises.
  */
 
-import { mkdtempSync } from 'fs'
-import { tmpdir } from 'os'
-import path from 'path'
+import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// Changing process.platform alone does not change Node's path implementation.
+// Keep filesystem operations native; simulate only shell lookup and PATH syntax.
+vi.mock('path', async importOriginal => {
+  const actual = await importOriginal<typeof import('path')>()
+  return { ...actual, default: {
+    ...actual,
+    dirname: (file: string) => process.platform === 'win32' ? actual.win32.dirname(file) : actual.posix.dirname(file),
+    get delimiter() { return process.platform === 'win32' ? ';' : ':' },
+  } }
+})
 
 const detectGitBash = vi.fn()
 vi.mock('../../../../../src/main/services/git-bash', () => ({
@@ -29,8 +38,6 @@ import { buildDshLaunchSpec } from '../../../../../src/main/services/agent/dsh/r
 import { resolveDshShell } from '../../../../../src/main/services/agent/dsh/runtime/resolve'
 
 const realPlatform = process.platform
-const realPath = process.env.PATH
-const realOverride = process.env.HALO_DSH_NODE
 
 function setPlatform(platform: NodeJS.Platform): void {
   Object.defineProperty(process, 'platform', { value: platform, configurable: true })
@@ -38,9 +45,7 @@ function setPlatform(platform: NodeJS.Platform): void {
 
 afterEach(() => {
   Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true })
-  process.env.PATH = realPath
-  if (realOverride === undefined) delete process.env.HALO_DSH_NODE
-  else process.env.HALO_DSH_NODE = realOverride
+  vi.unstubAllEnvs()
   vi.clearAllMocks()
 })
 
@@ -55,7 +60,7 @@ describe('resolveDshShell', () => {
 
     expect(resolveDshShell()).toEqual({
       path: 'C:\\Program Files\\Git\\bin\\bash.exe',
-      pathPrepend: path.dirname('C:\\Program Files\\Git\\bin\\bash.exe'),
+      pathPrepend: 'C:\\Program Files\\Git\\bin',
     })
   })
 
@@ -78,10 +83,10 @@ describe('buildDshLaunchSpec', () => {
   let dataDir = ''
 
   beforeEach(() => {
-    dataDir = mkdtempSync(path.join(tmpdir(), 'dsh-launch-spec-'))
+    dataDir = globalThis.__HALO_TEST_DIR__
     // Pin the interpreter: which one wins depends on the machine running the
     // suite, and this asserts the environment, not the interpreter choice.
-    process.env.HALO_DSH_NODE = '/stub/node'
+    vi.stubEnv('HALO_DSH_NODE', '/stub/node')
   })
 
   function build(
@@ -97,19 +102,19 @@ describe('buildDshLaunchSpec', () => {
 
   it('prepends the shell directory so the bare name `bash` resolves', () => {
     setPlatform('win32')
-    process.env.PATH = 'C:\\Windows\\System32'
+    vi.stubEnv('PATH', 'C:\\Windows\\System32')
     const bash = 'C:\\Git\\bin\\bash.exe'
     detectGitBash.mockReturnValue({ found: true, path: bash, source: 'system' })
 
     const env = build()
 
     expect(env.DSH_SHELL_PATH).toBe(bash)
-    expect(env.PATH).toBe(`${path.dirname(bash)}${path.delimiter}C:\\Windows\\System32`)
+    expect(env.PATH).toBe('C:\\Git\\bin;C:\\Windows\\System32')
   })
 
   it('names the shell without reordering PATH on POSIX', () => {
     setPlatform('darwin')
-    process.env.PATH = '/opt/homebrew/bin:/usr/bin'
+    vi.stubEnv('PATH', '/opt/homebrew/bin:/usr/bin')
     detectGitBash.mockReturnValue({ found: true, path: '/bin/bash', source: 'system' })
 
     const env = build()
@@ -120,7 +125,7 @@ describe('buildDshLaunchSpec', () => {
 
   it('gives the runtime the session variables it was handed, without touching PATH', () => {
     setPlatform('darwin')
-    process.env.PATH = '/usr/bin'
+    vi.stubEnv('PATH', '/usr/bin')
     detectGitBash.mockReturnValue({ found: true, path: '/bin/bash', source: 'system' })
 
     const env = build({ sessionEnv: { EC_BROKER_COMMAND: '["broker"]' } })
@@ -140,13 +145,11 @@ describe('buildDshLaunchSpec', () => {
   it('passes only the allowlisted ambient variables to the child', () => {
     setPlatform('darwin')
     detectGitBash.mockReturnValue({ found: true, path: '/bin/bash', source: 'system' })
-    process.env.ANTHROPIC_API_KEY = 'must-not-reach-the-model-provider'
-
-    try {
-      expect(build().ANTHROPIC_API_KEY).toBeUndefined()
-    } finally {
-      delete process.env.ANTHROPIC_API_KEY
-    }
+    vi.stubEnv('ANTHROPIC_API_KEY', 'must-not-reach-the-model-provider')
+    vi.stubEnv('LANG', 'fixture-locale')
+    const env = build()
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined()
+    expect(env.LANG).toBe('fixture-locale')
   })
 
   it('routes web search through the same endpoint as the conversation', () => {

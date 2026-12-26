@@ -372,10 +372,13 @@ describe('handleMessagesRequest dispatch', () => {
       res as unknown as ExpressResponse,
     )
 
+    expect(runInterceptors).toHaveBeenCalledOnce()
     expect(proxyFetch).not.toHaveBeenCalled()
     expect(handleKiroRequest).not.toHaveBeenCalled()
     expect(convertAnthropicToOpenAIChat).not.toHaveBeenCalled()
     expect(normalizeSystemPrompt).not.toHaveBeenCalled()
+    expect(res.jsonBody).toBeUndefined()
+    expect(res.ended).toBeUndefined()
   })
 
   it('propagates systemNormalized: a normalized request cannot reuse rawBody', async () => {
@@ -427,7 +430,7 @@ describe('client disconnect propagation', () => {
 
     // Keep the SSE conversion in flight until the test releases it.
     let releaseStream!: () => void
-    streamOpenAIChatToAnthropic.mockImplementation(
+    streamOpenAIChatToAnthropic.mockImplementationOnce(
       () => new Promise<void>((resolve) => { releaseStream = resolve })
     )
 
@@ -437,20 +440,16 @@ describe('client disconnect propagation', () => {
       baseConfig({ apiType: 'chat_completions' }),
       res as unknown as ExpressResponse,
     )
-    // Let fetch resolve and streaming begin.
-    await vi.waitFor(() => expect(streamOpenAIChatToAnthropic).toHaveBeenCalledTimes(1))
-
-    const fetchSignal = proxyFetch.mock.calls[0][1].signal as AbortSignal
-    expect(fetchSignal.aborted).toBe(false)
-
-    res.emit('close')
-    expect(fetchSignal.aborted).toBe(true)
-
-    releaseStream()
-    await done
-    // clearAllMocks does not drop implementations — remove the pending-promise
-    // impl so later tests get the default resolved stream.
-    streamOpenAIChatToAnthropic.mockReset()
+    try {
+      await vi.waitFor(() => expect(streamOpenAIChatToAnthropic).toHaveBeenCalledTimes(1))
+      const fetchSignal = proxyFetch.mock.calls[0][1].signal as AbortSignal
+      expect(fetchSignal.aborted).toBe(false)
+      res.emit('close')
+      expect(fetchSignal.aborted).toBe(true)
+    } finally {
+      releaseStream?.()
+      await done
+    }
   })
 
   it('does not write an error response when the abort came from the client', async () => {

@@ -32,7 +32,7 @@ const { createSession, startConsumer, purgeStaleMcpOAuth } = vi.hoisted(() => ({
 }))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
   createSession,
-  getActiveEngine: vi.fn(() => 'claude'),
+  getActiveEngine: vi.fn(() => 'anthropic'),
 }))
 vi.mock('../../../../src/main/services/agent/session-consumer', () => ({ startConsumer }))
 vi.mock('../../../../src/main/services/agent/conversation-sink', () => ({ createConversationSink: vi.fn() }))

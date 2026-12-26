@@ -57,7 +57,7 @@ async function drain(
   const msgs: SDKMessage[] = [];
   for await (const m of gen) {
     msgs.push(m);
-    if (msgs.length >= limit) break;
+    if (msgs.length > limit) throw new Error(`Query did not end within ${limit} messages`);
   }
   return msgs;
 }
@@ -120,7 +120,8 @@ function makeMockProvider(
       for (const event of events) {
         yield event;
       }
-      yield { type: 'message_delta', stopReason: stopReason as 'end_turn' | 'tool_use', usage: makeUsage() };
+      const finished = !events.some(event => event.type === 'content_block_start' && event.content_block.type === 'tool_use');
+      yield { type: 'message_delta', stopReason: finished ? 'end_turn' : stopReason, usage: makeUsage() };
       yield { type: 'message_stop' };
     },
   };
@@ -258,9 +259,7 @@ describe('queryLoop — basic message flow', () => {
 });
 
 describe('queryLoop — max turns', () => {
-  it('stops after maxTurns is reached', async () => {
-    // Provider always responds with a tool_use, so turns keep going
-    // but we cap at maxTurns=2
+  it('can finish on the last permitted turn after executing a tool', async () => {
     const noop: Tool = {
       name: 'noop',
       description: 'does nothing',
@@ -300,9 +299,9 @@ describe('queryLoop — max turns', () => {
     const config = makeConfig({ maxTurns: 2 });
     const msgs = await drain(queryLoop(config, wrappedProvider, [noop], 'go'));
 
-    const result = msgs.find((m) => m.type === 'result') as Record<string, unknown>;
-    expect(result).toBeTruthy();
-    expect(result.num_turns).toBeLessThanOrEqual(2);
+    expect(callCount).toBe(2);
+    expect(msgs.at(-1)).toMatchObject({ type: 'result', subtype: 'success', num_turns: 2, result: 'finished' });
+    expect(msgs.find(m => m.type === 'user')?.message.content).toMatchObject([{ type: 'tool_result', content: 'done' }]);
   });
 
   it('emits error_max_turns result when turns are exhausted by tool use', async () => {
@@ -339,12 +338,13 @@ describe('queryLoop — max turns', () => {
     };
 
     const config = makeConfig({ maxTurns: 1 });
+    const stream = vi.spyOn(provider, 'createMessageStream');
+    const execute = vi.spyOn(noop, 'execute');
     const msgs = await drain(queryLoop(config, provider, [noop], 'go'), 50);
 
-    const result = msgs.find((m) => m.type === 'result') as Record<string, unknown>;
-    expect(result).toBeTruthy();
-    expect(result.is_error).toBe(true);
-    expect(result.subtype).toBe('error_max_turns');
+    expect(stream).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledOnce();
+    expect(msgs.at(-1)).toMatchObject({ type: 'result', is_error: true, subtype: 'error_max_turns', num_turns: 1 });
   });
 });
 
@@ -405,18 +405,18 @@ describe('queryLoop — tool execution', () => {
     };
 
     const config = makeConfig({ maxTurns: 3 });
+    const stream = vi.spyOn(provider, 'createMessageStream');
     const msgs = await drain(queryLoop(config, provider, [echoTool], 'use echo'));
-
-    // Tool should have been called
     expect(executeSpy).toHaveBeenCalledOnce();
-
-    // Should have a user message (tool results)
-    const userMsg = msgs.find((m) => m.type === 'user');
-    expect(userMsg).toBeTruthy();
-
-    // Should end with a successful result
-    const result = msgs.find((m) => m.type === 'result') as Record<string, unknown>;
-    expect(result?.is_error).toBe(false);
+    expect(executeSpy.mock.calls[0][0]).toEqual({ text: 'hello' });
+    const call = msgs.find(m => m.type === 'assistant')?.message.content.find(b => b.type === 'tool_use');
+    expect(call).toMatchObject({ name: 'echo', id: expect.any(String), input: { text: 'hello' } });
+    const results = msgs.find(m => m.type === 'user')?.message.content;
+    expect(results).toMatchObject([{ type: 'tool_result', tool_use_id: call?.id, content: 'tool output' }]);
+    expect(results?.[0]).not.toHaveProperty('is_error', true);
+    expect(stream).toHaveBeenCalledTimes(2);
+    expect(stream.mock.calls[1][0].messages.at(-1)).toMatchObject({ role: 'user', content: results });
+    expect(msgs.at(-1)).toMatchObject({ type: 'result', is_error: false, num_turns: 2 });
   });
 
   it('handles tool execution errors gracefully', async () => {
@@ -472,18 +472,13 @@ describe('queryLoop — tool execution', () => {
     };
 
     const config = makeConfig({ maxTurns: 3 });
-    // Should not throw — error is wrapped and forwarded to LLM
+    const stream = vi.spyOn(provider, 'createMessageStream');
     const msgs = await drain(queryLoop(config, provider, [failTool], 'use fail'));
-
-    const userMsg = msgs.find((m) => m.type === 'user') as Record<string, unknown> | undefined;
-    expect(userMsg).toBeTruthy();
-    // Tool result should indicate error
-    const content = (userMsg?.message as Record<string, unknown>)?.content as Array<Record<string, unknown>>;
-    const toolResult = content?.find((b) => b.type === 'tool_result');
-    expect(toolResult).toBeTruthy();
-
-    const result = msgs.find((m) => m.type === 'result') as Record<string, unknown>;
-    expect(result?.is_error).toBe(false);
+    const results = msgs.find(m => m.type === 'user')?.message.content;
+    expect(results).toMatchObject([{ type: 'tool_result', is_error: true, content: expect.stringContaining('Tool boom') }]);
+    expect(stream).toHaveBeenCalledTimes(2);
+    expect(stream.mock.calls[1][0].messages.at(-1)).toMatchObject({ role: 'user', content: results });
+    expect(msgs.at(-1)).toMatchObject({ type: 'result', is_error: false, num_turns: 2 });
   });
 });
 
@@ -732,10 +727,12 @@ describe('queryLoop — permission handling', () => {
       permissionMode: 'bypassPermissions',
       canUseTool: canUseToolSpy as unknown as QueryConfig['canUseTool'],
     });
-    await drain(queryLoop(config, provider, [noop], 'go'));
-
-    // canUseTool should NOT be called in bypassPermissions mode
+    const execute = vi.spyOn(noop, 'execute');
+    const msgs = await drain(queryLoop(config, provider, [noop], 'go'));
     expect(canUseToolSpy).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledOnce();
+    expect(msgs.find(m => m.type === 'user')?.message.content).toMatchObject([{ type: 'tool_result', content: 'ok' }]);
+    expect(msgs.at(-1)).toMatchObject({ type: 'result', is_error: false, permission_denials: [] });
   });
 
   it('calls canUseTool in default mode and respects deny', async () => {
@@ -799,49 +796,44 @@ describe('queryLoop — permission handling', () => {
       permissionMode: 'default',
       canUseTool: canUseToolSpy as unknown as QueryConfig['canUseTool'],
     });
+    const execute = vi.spyOn(noop, 'execute');
+    const stream = vi.spyOn(provider, 'createMessageStream');
     const msgs = await drain(queryLoop(config, provider, [noop], 'go'));
-
     expect(canUseToolSpy).toHaveBeenCalledOnce();
-
-    // Tool result should indicate permission denied
-    const userMsg = msgs.find((m) => m.type === 'user') as Record<string, unknown> | undefined;
-    if (userMsg) {
-      const content = (userMsg.message as Record<string, unknown>)?.content as Array<Record<string, unknown>>;
-      const toolResult = content?.find((b) => b.type === 'tool_result');
-      expect(toolResult).toBeTruthy();
-    }
+    expect(execute).not.toHaveBeenCalled();
+    const call = msgs.find(m => m.type === 'assistant')?.message.content.find(b => b.type === 'tool_use');
+    expect(call).toMatchObject({ name: 'noop', id: expect.any(String) });
+    const results = msgs.find(m => m.type === 'user')?.message.content;
+    expect(results).toMatchObject([{
+      type: 'tool_result', tool_use_id: call?.id, is_error: true, content: expect.stringContaining('not allowed'),
+    }]);
+    expect(stream).toHaveBeenCalledTimes(2);
+    expect(stream.mock.calls[1][0].messages.at(-1)).toMatchObject({ role: 'user', content: results });
+    expect(msgs.at(-1)).toMatchObject({
+      type: 'result', is_error: false, permission_denials: [{ tool_name: 'noop', tool_use_id: call?.id, tool_input: {} }],
+    });
   });
 });
 
 describe('queryLoop — cost tracking', () => {
-  it('result message contains non-zero total_cost_usd for Anthropic provider', async () => {
-    // Cost is 0 for our mock provider since pricing lookup may miss test-model
+  it('charges the configured rates once for cumulative stream usage', async () => {
     const provider = makeMockProvider([textStream('hi')]);
-    const config = makeConfig({ maxTurns: 1 });
-
+    const config = makeConfig({ maxTurns: 1, modelPricing: {
+      'test-model': { inputPerMtk: 3, outputPerMtk: 11, cacheCreationPerMtk: 4, cacheReadPerMtk: 1 },
+    } });
     const msgs = await drain(queryLoop(config, provider, [], 'hi'));
-    const result = msgs.find((m) => m.type === 'result') as Record<string, unknown>;
-
-    expect(result).toBeTruthy();
-    expect(typeof result.total_cost_usd).toBe('number');
-    // Cost may be 0 for unknown model, but field must be present
-    expect(result.total_cost_usd).toBeGreaterThanOrEqual(0);
+    expect(msgs.at(-1)).toMatchObject({
+      type: 'result', is_error: false, total_cost_usd: 0.00025,
+      modelUsage: { 'test-model': { input_tokens: 10, output_tokens: 20, total_cost_usd: 0.00025 } },
+    });
   });
 
-  it('result message usage has correct token counts', async () => {
+  it('preserves usage without inventing a price for an unknown model', async () => {
     const provider = makeMockProvider([textStream('hello world')]);
-    const config = makeConfig({ maxTurns: 1 });
-
-    const msgs = await drain(queryLoop(config, provider, [], 'hi'));
-    const result = msgs.find((m) => m.type === 'result') as Record<string, unknown>;
-    const usage = result?.usage as Record<string, unknown> | undefined;
-
-    expect(usage).toBeTruthy();
-    // Usage fields may be camelCase or snake_case depending on provider
-    const inputTokens = (usage?.inputTokens ?? usage?.input_tokens) as number | undefined;
-    const outputTokens = (usage?.outputTokens ?? usage?.output_tokens) as number | undefined;
-    expect(typeof inputTokens === 'number' || inputTokens === undefined).toBe(true);
-    expect(typeof outputTokens === 'number' || outputTokens === undefined).toBe(true);
+    const msgs = await drain(queryLoop(makeConfig({ maxTurns: 1 }), provider, [], 'hi'));
+    expect(msgs.at(-1)).toMatchObject({
+      type: 'result', is_error: false, total_cost_usd: 0, usage: { input_tokens: 10, output_tokens: 20 },
+    });
   });
 });
 
@@ -853,8 +845,14 @@ describe('queryLoop — streaming events', () => {
     const msgs = await drain(queryLoop(config, provider, [], 'hi'));
     const streamEvents = msgs.filter((m) => m.type === 'stream_event');
 
-    // text_delta events should be wrapped as stream_events
-    expect(streamEvents.length).toBeGreaterThan(0);
+    expect(streamEvents.map(m => m.event)).toMatchObject([
+      { type: 'message_start', message: { role: 'assistant', model: 'test-model', id: expect.any(String) } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'hello' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+      { type: 'message_stop' },
+    ]);
   });
 
   it('does not yield stream_event messages when includePartialMessages is false', async () => {
@@ -865,26 +863,26 @@ describe('queryLoop — streaming events', () => {
     const streamEvents = msgs.filter((m) => m.type === 'stream_event');
 
     expect(streamEvents).toHaveLength(0);
+    expect(msgs.at(-1)).toMatchObject({ type: 'result', is_error: false, result: 'hello' });
   });
 });
 
 describe('queryLoop — initial prompt formats', () => {
   it('accepts a string prompt', async () => {
     const provider = makeMockProvider([textStream('ok')]);
+    const stream = vi.spyOn(provider, 'createMessageStream');
     const msgs = await drain(queryLoop(makeConfig({ maxTurns: 1 }), provider, [], 'hello'));
-
-    expect(msgs.find((m) => m.type === 'result')).toBeTruthy();
+    expect(stream.mock.calls[0][0].messages.at(-1)).toMatchObject({ role: 'user', content: 'hello' });
+    expect(msgs.at(-1)).toMatchObject({ type: 'result', is_error: false });
   });
 
   it('accepts a Message array as initial prompt', async () => {
     const provider = makeMockProvider([textStream('ok')]);
-    const msgs = await drain(
-      queryLoop(makeConfig({ maxTurns: 1 }), provider, [], [
-        { role: 'user', content: [{ type: 'text', text: 'hello' }] },
-      ]),
-    );
-
-    expect(msgs.find((m) => m.type === 'result')).toBeTruthy();
+    const stream = vi.spyOn(provider, 'createMessageStream');
+    const input: Message[] = [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }];
+    const msgs = await drain(queryLoop(makeConfig({ maxTurns: 1 }), provider, [], input));
+    expect(stream.mock.calls[0][0].messages.at(-1)).toEqual(input[0]);
+    expect(msgs.at(-1)).toMatchObject({ type: 'result', is_error: false });
   });
 });
 
@@ -1308,9 +1306,12 @@ describe('queryLoop — goal', () => {
         return { content: 'ok', isError: false };
       },
     };
-    const { provider, requests } = makeRecorder([{ events: toolUseStream('noop', {}), stop: 'tool_use' }]);
+    const { provider, requests } = makeRecorder([
+      ...Array.from({ length: 29 }, () => ({ events: toolUseStream('noop', {}), stop: 'tool_use' as const })),
+      { events: textStream('done') },
+    ]);
 
-    await drain(
+    const messages = await drain(
       queryLoop(
         makeConfig({ maxTurns: 30, turnEndChecks: { openWork: false, completion: false } }),
         provider,
@@ -1321,6 +1322,7 @@ describe('queryLoop — goal', () => {
       400,
     );
 
+    expect(messages.at(-1)).toMatchObject({ type: 'result', is_error: false, num_turns: 30 });
     const recitedAt = requests
       .map((r, i) => (JSON.stringify(r.messages[r.messages.length - 1]).includes('Current goal:') ? i : -1))
       .filter((i) => i >= 0);
@@ -1376,72 +1378,29 @@ describe('queryLoop — prompt cache breakpoint', () => {
     return { provider, requests };
   }
 
-  it('injects cache_control on last block when provider supports caching', async () => {
+  it.each([true, false])('annotates only the final block without mutating caller history (caching=%s)', async caching => {
+    const { provider, requests } = makeRecordingProvider(caching, [textStream('Hi')]);
+    const history: Message[] = [{ role: 'user', content: [{ type: 'text', text: 'prefix' }, { type: 'text', text: 'question' }] }];
+    const original = structuredClone(history);
+    const messages = await drain(queryLoop(makeConfig({ maxTurns: 1 }), provider, [], history));
+    expect(messages.at(-1)).toMatchObject({ type: 'result', is_error: false });
+    expect(history).toStrictEqual(original);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].messages.at(-1)?.content).toEqual([
+      { type: 'text', text: 'prefix' },
+      { type: 'text', text: 'question', ...(caching ? { cache_control: { type: 'ephemeral' } } : {}) },
+    ]);
+    if (!caching) expect(JSON.stringify(requests[0].messages)).not.toContain('cache_control');
+  });
+
+  it('converts a string into a cacheable text block for a caching provider', async () => {
     const { provider, requests } = makeRecordingProvider(true, [textStream('Hi')]);
-    const config = makeConfig({ maxTurns: 1 });
-
-    await drain(queryLoop(config, provider, [], 'hello'));
-
-    expect(requests.length).toBeGreaterThan(0);
-    const lastRequest = requests[requests.length - 1];
-    const msgs = lastRequest.messages;
-    expect(msgs.length).toBeGreaterThan(0);
-
-    const lastMsg = msgs[msgs.length - 1];
-    const content = lastMsg.content;
-
-    if (typeof content === 'string') {
-      // String content is allowed — not cached via block annotation
-      // (string messages don't support inline cache_control in Anthropic API)
-    } else {
-      const blocks = content as Array<Record<string, unknown>>;
-      // Find last non-thinking block
-      let targetIdx = blocks.length - 1;
-      while (targetIdx >= 0 && blocks[targetIdx].type === 'thinking') {
-        targetIdx--;
-      }
-      if (targetIdx >= 0) {
-        expect(blocks[targetIdx].cache_control).toEqual({ type: 'ephemeral' });
-      }
-    }
-  });
-
-  it('does NOT inject cache_control when provider does not support caching', async () => {
-    const { provider, requests } = makeRecordingProvider(false, [textStream('Hi')]);
-    const config = makeConfig({ maxTurns: 1 });
-
-    await drain(queryLoop(config, provider, [], 'hello'));
-
-    expect(requests.length).toBeGreaterThan(0);
-    const lastRequest = requests[requests.length - 1];
-    for (const msg of lastRequest.messages) {
-      if (typeof msg.content !== 'string') {
-        for (const block of msg.content as Array<Record<string, unknown>>) {
-          expect(block.cache_control).toBeUndefined();
-        }
-      }
-    }
-  });
-
-  it('does not mutate the original messages array', async () => {
-    const { provider } = makeRecordingProvider(true, [textStream('Hi')]);
-    const config = makeConfig({ maxTurns: 1 });
-
-    // Run the query loop (which builds messages internally)
-    await drain(queryLoop(config, provider, [], 'hello'));
-
-    // No assertion needed — test passes if no TypeError about frozen/sealed objects
-    // and the test runs without errors
-  });
-
-  it('caching still works when message content is a string (no crash)', async () => {
-    const { provider, requests } = makeRecordingProvider(true, [textStream('Hi')]);
-    const config = makeConfig({ maxTurns: 1 });
-
-    await drain(queryLoop(config, provider, [], 'hello'));
-
-    // Verify the query loop completed successfully
-    expect(requests.length).toBeGreaterThan(0);
+    const messages = await drain(queryLoop(makeConfig({ maxTurns: 1 }), provider, [], 'hello'));
+    expect(messages.at(-1)).toMatchObject({ type: 'result', is_error: false });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].messages.at(-1)?.content).toEqual([
+      { type: 'text', text: 'hello', cache_control: { type: 'ephemeral' } },
+    ]);
   });
 });
 
@@ -1497,8 +1456,8 @@ describe('queryLoop — tool scheduling', () => {
       'tool_use',
     );
 
-    await drain(queryLoop(makeConfig({ maxTurns: 2 }), provider, tools, 'go'));
-
+    const messages = await drain(queryLoop(makeConfig({ maxTurns: 2 }), provider, tools, 'go'));
+    expect(messages.at(-1)).toMatchObject({ type: 'result', is_error: false, num_turns: 2 });
     expect(state.peak.get('SafeRead')).toBeGreaterThan(1);
   });
 
@@ -1513,8 +1472,9 @@ describe('queryLoop — tool scheduling', () => {
       'tool_use',
     );
 
-    await drain(queryLoop(makeConfig({ maxTurns: 2 }), provider, tools, 'go'));
-
+    const messages = await drain(queryLoop(makeConfig({ maxTurns: 2 }), provider, tools, 'go'));
+    expect(messages.at(-1)).toMatchObject({ type: 'result', is_error: false, num_turns: 2 });
+    expect(state.peak.get('SafeRead')).toBe(1);
     expect(state.peak.get('Mutator')).toBe(1);
   });
 
@@ -1535,6 +1495,7 @@ describe('queryLoop — tool scheduling', () => {
     const toolResults = msgs.flatMap(message => message.type === 'user' && Array.isArray(message.message.content)
       ? message.message.content.filter(block => block.type === 'tool_result') : []);
 
+    expect(msgs.at(-1)).toMatchObject({ type: 'result', is_error: false, num_turns: 2 });
     expect(toolResults.map(block => block.tool_use_id)).toEqual([
       'toolu_0',
       'toolu_1',
@@ -1544,11 +1505,12 @@ describe('queryLoop — tool scheduling', () => {
 });
 
 describe('queryLoop — project instruction files', () => {
-  it('sends instruction files once, in the per-turn reminder, not in the preset system prompt', async () => {
-    const { mkdtempSync, writeFileSync } = await import('node:fs');
+  it('sends instruction files once, in the per-turn reminder, not in the preset system prompt', async ({ onTestFinished }) => {
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
     const cwd = mkdtempSync(join(tmpdir(), 'halo-sdk-conventions-'));
+    onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
     const marker = 'PROJECT_RULE_MARKER_7f3a';
     writeFileSync(join(cwd, 'AGENTS.md'), marker);
 

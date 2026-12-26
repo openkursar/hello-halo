@@ -36,6 +36,7 @@ describe('downloading an artifact', () => {
   it('stays quiet when the download started', async () => {
     downloadArtifact.mockResolvedValue({ success: true })
     await download('/space/report.docx')
+    expect(downloadArtifact.mock.calls).toEqual([['/space/report.docx']])
     expect(useNotificationStore.getState().toasts).toEqual([])
   })
 })

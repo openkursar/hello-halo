@@ -352,8 +352,7 @@ describe('Tlon source removal', () => {
     })
   })
 
-  it('an unreadable path is not treated as deleted', async () => {
-    if (process.platform === 'win32' || process.getuid?.() === 0) return
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('an unreadable path is not treated as deleted', async () => {
     const kb = createKB({ name: 'Locked' })
     const dir = scratch()
     const sub = path.join(dir, 'locked')
@@ -363,6 +362,7 @@ describe('Tlon source removal', () => {
     await triggerFullIngest(kb.id)
     fs.chmodSync(sub, 0o000)
     try {
+      expect(() => fs.statSync(file)).toThrow(expect.objectContaining({ code: 'EACCES' }))
       expect(await sweepRemovedSourcesAndIndex(kb.id)).toBe(0)
       expect(readHashes(kb.id).files[file]).toBeDefined()
     } finally {
@@ -493,8 +493,7 @@ describe('Tlon source removal', () => {
     })
   })
 
-  it('a record whose text is linked rather than Halo-owned is kept when its source is removed', async () => {
-    if (process.platform === 'win32') return
+  it.skipIf(process.platform === 'win32')('a record whose text is linked rather than Halo-owned is kept when its source is removed', async () => {
     const kb = await kbWithRaw({ 'link.md': 'LINK-TOKEN', 'kept.md': 'KEPT' })
     const record = readHashes(kb.id).files['link.md']
     const textFile = path.join(getKBTextDir(kb.id), record.textPath!)
@@ -508,8 +507,7 @@ describe('Tlon source removal', () => {
     expect(fs.readFileSync(outside, 'utf-8')).toContain('LINK-TOKEN')
   })
 
-  it('a cleanup failure is logged once even when nothing is kept', async () => {
-    if (process.platform === 'win32' || process.getuid?.() === 0) return
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a cleanup failure is logged once even when nothing is kept', async () => {
     const kb = await kbWithRaw({ 'f.md': 'F-TOKEN' })
     fs.rmSync(path.join(getKBRawDir(kb.id), 'f.md'))
     const textDir = getKBTextDir(kb.id)

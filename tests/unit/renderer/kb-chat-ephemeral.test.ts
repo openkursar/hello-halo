@@ -5,7 +5,7 @@
  * page, or clears it.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const env = vi.hoisted(() => ({
   effects: [] as Array<{ run: () => void | (() => void); deps?: unknown[] }>,
@@ -15,7 +15,7 @@ const api = vi.hoisted(() => ({
   createConversation: vi.fn(),
   sendMessage: vi.fn(),
   deleteConversation: vi.fn(),
-  retainConversationDetail: vi.fn(() => () => {}),
+  retainConversationDetail: vi.fn(() => vi.fn()),
   tlon: {},
 }))
 const forgetConversation = vi.hoisted(() => vi.fn())
@@ -67,6 +67,10 @@ beforeEach(() => {
   api.deleteConversation.mockResolvedValue({ success: true })
 })
 
+afterEach(async () => {
+  await useTlonStore.getState().clearChat('kb1')
+})
+
 describe('the knowledge base chat', () => {
   it('runs on an ephemeral conversation', async () => {
     await useTlonStore.getState().sendChatMessage('kb1', 'What is the refund policy?')
@@ -78,11 +82,23 @@ describe('the knowledge base chat', () => {
   it('ending it deletes its conversation and every trace of it in the chat view', async () => {
     await useTlonStore.getState().sendChatMessage('kb1', 'What is the refund policy?')
 
+    expect(api.retainConversationDetail).toHaveBeenCalledWith('conv-1')
+    const release = api.retainConversationDetail.mock.results[0].value
+    expect(release).not.toHaveBeenCalled()
+    expect(useTlonStore.getState().chatSessions.kb1).toMatchObject({
+      conversationId: 'conv-1', generating: true, messages: [{ role: 'user', content: 'What is the refund policy?' }],
+    })
     await useTlonStore.getState().clearChat('kb1')
 
-    expect(api.deleteConversation).toHaveBeenCalledWith('halo-temp', 'conv-1')
+    expect(release).toHaveBeenCalledOnce()
+    expect(api.deleteConversation.mock.calls).toEqual([['halo-temp', 'conv-1']])
     expect(forgetConversation).toHaveBeenCalledWith('conv-1')
-    expect(useTlonStore.getState().chatSessions.kb1?.messages ?? []).toEqual([])
+    expect(useTlonStore.getState().chatSessions.kb1).toMatchObject({ messages: [], generating: false })
+    expect(useTlonStore.getState().chatSessions.kb1.conversationId).toBeUndefined()
+
+    api.createConversation.mockResolvedValueOnce({ success: true, data: { id: 'conv-2' } })
+    await useTlonStore.getState().sendChatMessage('kb1', 'Another question')
+    expect(api.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ conversationId: 'conv-2', message: 'Another question' }))
   })
 
   it('ending a chat that never started changes nothing', async () => {

@@ -19,9 +19,8 @@ vi.mock('electron', () => ({
   }
 }))
 
-import { Readable } from 'node:stream'
 import { streamAnthropicPassthrough, pipeAnthropicPassthrough } from '../../../src/main/openai-compat-router/stream/anthropic-stream'
-import { blockLifecycleViolations, blockStarts, toolCallsAtStop } from './messages-stream-contract'
+import { blockLifecycleViolations, blockStarts, parseSSEEvents, toolCallsAtStop } from './messages-stream-contract'
 
 /** Build a mock Express response that captures written chunks */
 function createMockRes() {
@@ -55,25 +54,6 @@ function upstreamMessage(events: Array<Record<string, unknown>>, stopReason = 't
     { type: 'message_delta', delta: { stop_reason: stopReason, stop_sequence: null }, usage: { output_tokens: 20 } },
     { type: 'message_stop' }
   ].map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('')
-}
-
-/** Parse captured SSE chunks into typed events */
-function parseSSEEvents(chunks: string[]): Array<{ event: string; data: any }> {
-  const body = chunks.join('')
-  const events: Array<{ event: string; data: any }> = []
-  for (const part of body.split('\n\n')) {
-    const lines = part.split('\n')
-    const eventLine = lines.find(l => l.startsWith('event:'))
-    const dataLine = lines.find(l => l.startsWith('data:'))
-    if (!eventLine || !dataLine) continue
-    try {
-      events.push({
-        event: eventLine.slice(7).trim(),
-        data: JSON.parse(dataLine.slice(5).trim())
-      })
-    } catch { /* skip malformed */ }
-  }
-  return events
 }
 
 describe('AnthropicStreamHandler', () => {
@@ -197,7 +177,10 @@ describe('AnthropicStreamHandler', () => {
 
     await streamAnthropicPassthrough(sseToStream(upstream), res, 'test-model')
 
-    expect(blockStarts(parseSSEEvents(chunks))).toEqual(['tool_use@0'])
+    const events = parseSSEEvents(chunks)
+    expect(blockStarts(events)).toEqual(['tool_use@0'])
+    expect(toolCallsAtStop(events)).toEqual([{ name: 'read_file', input: { path: 'a.txt' } }])
+    expect(blockLifecycleViolations(events)).toEqual([])
   })
 
   it('gives the text and the tool call that follow a signed thinking block their own indices', async () => {
@@ -305,9 +288,10 @@ describe('Anthropic passthrough: re-serialize vs raw pipe', () => {
       e.event === 'content_block_delta' && e.data.delta?.type === 'signature_delta'
     )
 
-    // The bug: thinking text is dropped, signature survives.
+    expect(blockLifecycleViolations(events)).toEqual([])
+    expect(events.filter(e => e.data.delta?.type === 'text_delta').map(e => e.data.delta.text)).toEqual(['Let me check.'])
     expect(thinkingDeltas).toHaveLength(0)
-    expect(signatureDeltas).toHaveLength(1)
+    expect(signatureDeltas.map(e => e.data.delta.signature)).toEqual(['sig-abc'])
   })
 
   it('raw pipe path forwards interleaved thinking text verbatim (the fix)', async () => {
@@ -327,8 +311,11 @@ describe('Anthropic passthrough: re-serialize vs raw pipe', () => {
   })
 
   it('raw pipe ends the response on an empty/missing upstream body', async () => {
-    const { res } = createMockRes()
+    const { res, chunks } = createMockRes()
     await pipeAnthropicPassthrough(null, res)
-    expect(res.end).toHaveBeenCalled()
+    expect(parseSSEEvents(chunks)).toMatchObject([{
+      event: 'error', data: { error: { type: 'api_error', message: expect.stringMatching(/empty stream/i) } }
+    }])
+    expect(res.end).toHaveBeenCalledOnce()
   })
 })
