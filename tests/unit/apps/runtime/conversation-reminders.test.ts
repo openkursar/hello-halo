@@ -19,6 +19,7 @@ import {
   setConversationReminders,
   type ConversationReminders,
 } from '../../../../src/main/apps/runtime/reminders'
+import { readReminderTurn } from '../../../../src/shared/apps/conversation-reminders'
 import { ImSessionRegistry } from '../../../../src/main/apps/runtime/im-session-registry'
 
 const APP = 'app-1'
@@ -62,6 +63,22 @@ afterEach(async () => {
 const jobOf = (id: string) => scheduler.getJob(`app-reminder:${id}`)!
 
 describe('setting a reminder', () => {
+  it('counts visible chats across digital humans with one scheduler query', () => {
+    const other = 'app-chat:app-2'
+    for (const conversationId of [MAIN, GROUP, GROUP, other]) {
+      reminders.set({ appId: conversationId === other ? 'app-2' : APP, conversationId, message: 'Private', when: { afterMinutes: 60 } })
+    }
+    reminders.set({ appId: 'offscreen', conversationId: 'hidden', message: 'Not requested', when: { afterMinutes: 60 } })
+    const query = vi.spyOn(scheduler, 'countScheduledJobs')
+    const bodies = vi.spyOn(scheduler, 'listJobs')
+    expect(reminders.counts(['app-2', APP, 'none'])).toEqual([{ [other]: 1 }, { [MAIN]: 1, [GROUP]: 2 }, {}])
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(query.mock.results[0].value).toHaveLength(3)
+    expect(bodies).not.toHaveBeenCalled()
+    expect(reminders.listForApp(APP)).toHaveLength(3)
+    expect(bodies.mock.results[0].value).toHaveLength(3)
+  })
+
   it('keeps it on the scheduler, due when asked, and lists it for its conversation only', () => {
     const reminder = reminders.set({ appId: APP, conversationId: GROUP, message: 'Tell the group the hour is up.', when: { afterMinutes: 60 }, setBy: { id: 'u-1', name: 'Li' } })
 
@@ -151,6 +168,18 @@ describe('a reminder coming due', () => {
     expect(onTime).toBe('[Reminder you set in this conversation at the request of Li on 2026-10-06 10:30 · due 2026-10-06 11:30]\n\nTell the group the hour is up.')
     expect(renderReminderTurn(reminder, NOW + 60 * MIN, NOW + 200 * MIN)).toContain('due 2026-10-06 11:30, delivered late at 2026-10-06 13:50]')
     expect(renderReminderTurn(reminder, NOW + 60 * MIN, NOW + 60 * MIN, 3)).toContain('; it came due 3 more times while this conversation was busy]')
+  })
+
+  it('is read back by the chat as the reminder it is, with or without an IM sender tag, and nothing else is', () => {
+    const reminder = reminders.set({ appId: APP, conversationId: GROUP, message: 'Stand up and stretch.', when: { every: '10m' } })
+    const turn = renderReminderTurn(reminder, NOW + 10 * MIN, NOW + 10 * MIN)
+    expect(readReminderTurn(turn)).toEqual({ message: 'Stand up and stretch.' })
+    expect(readReminderTurn(`<msg-sender id="u-1" name="Li" />\n${turn}`)).toEqual({ message: 'Stand up and stretch.' })
+    expect(readReminderTurn('Remind me every 10 minutes to stand up')).toBeNull()
+    expect(readReminderTurn('[Reminder you set in this conversation')).toBeNull()
+    expect(readReminderTurn('[Reminder you set in this conversation]\n\nAn example')).toBeNull()
+    expect(readReminderTurn(turn.split(']\n\n')[0])).toBeNull()
+    expect(readReminderTurn(renderReminderTurn(reminder, NOW, NOW + 10 * MIN, 3))).toEqual({ message: reminder.message })
   })
 })
 

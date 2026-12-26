@@ -7,7 +7,7 @@ import { migrations as teamMigrations } from '../../../src/main/apps/team/migrat
 import { ActivityStore } from '../../../src/main/apps/runtime/store'
 import { TeamStore } from '../../../src/main/apps/team/store'
 
-const { directory, count } = JSON.parse(process.argv[2]) as { directory: string; count: number }
+const { directory, count, waitingTeamTask } = JSON.parse(process.argv[2]) as { directory: string; count: number; waitingTeamTask?: string }
 const manager = createDatabaseManager(join(directory, '.halo', 'halo.db'))
 const db = manager.getAppDatabase()
 manager.runMigrations(db, 'app_manager', managerMigrations)
@@ -48,6 +48,22 @@ teams.insertTeam({
   escalationRouting: 'user', status: 'waiting_user', currentEpochId: null, createdAt: now, updatedAt: now, hostNodeId: null,
 })
 teams.addMember({ teamId: 'decision-team', appId: 'person-000', memberName: 'person-000', role: 'Researcher', isLead: false, aiProvisioned: false, isSystemCoordinator: false, addedAt: now })
+if (waitingTeamTask) {
+  const teamId = 'decision-team'
+  const epochId = 'launch-decision'
+  const appId = 'person-000'
+  const runId = 'launch-decision-run'
+  teams.insertEpoch({ id: epochId, teamId, title: waitingTeamTask, startedAt: now, endedAt: null, endReason: null, summary: null, lifecycle: 'run', chatKey: null, outcome: null, triggerType: 'manual' })
+  for (let i = 1; i <= 31; i++) {
+    const id = `later-task-${i}`
+    teams.insertEpoch({ id, teamId, title: `Later task ${i}`, startedAt: now + i, endedAt: null, endReason: null, summary: null, lifecycle: 'conversation', chatKey: `native:${id}`, outcome: null, triggerType: 'manual' })
+  }
+  activity.insertRun({ runId, appId, sessionKey: runId, status: 'waiting_user', triggerType: 'manual', startedAt: now })
+  activity.insertEntry({ id: 'launch-approval', appId, runId, type: 'escalation', ts: now + 1, content: {
+    summary: 'Approve the launch date?', teamContext: { teamId, epochId },
+    source: { kind: 'team', appId, teamId, epochId, memberId: appId, teamName: 'Decision team', label: waitingTeamTask },
+  } })
+}
 for (let index = 0; index < 34; index++) {
   const appId = index === 33 ? 'system-coordinator' : 'person-000'
   const runId = `review-run-${index}`

@@ -70,12 +70,12 @@ export function convertAnthropicToOpenAIResponses(
   }
 
   // Issue #181 (Responses-specific nuance): the native OpenAI Responses API
-  // returns usage in `response.completed` unconditionally and silently ignores
-  // `stream_options`. However, translation-style gateways (e.g. litellm) map
+  // rejects `stream_options` (`Unknown parameter: 'stream_options.include_usage'`)
+  // and returns usage in `response.completed` anyway, so the caller tells us
+  // to omit it for that host. Translation-style gateways (e.g. litellm) map
   // the Responses API to Chat Completions internally, where usage is gated by
-  // `stream_options.include_usage`. Injecting it is harmless for the native
-  // API and required for such gateways.
-  if (request.stream) {
+  // `stream_options.include_usage`, so they keep the injection.
+  if (request.stream && !options?.omitStreamOptions) {
     request.stream_options = buildStreamOptionsIncludeUsage()
   }
 

@@ -22,7 +22,7 @@ import { getEndpointUrlError, isValidEndpointUrl } from './api-type'
 import { getUpstreamError } from './error-response'
 import { applyProviderAdapter, type AdapterContext } from './provider-adapters'
 import { deferInputTokensEstimate, fillResponseUsageFallback } from '../utils/usage-estimator'
-import { pickSessionAffinityHeaders, pickSessionId } from '../utils'
+import { isNativeOpenAIHost, pickSessionAffinityHeaders, pickSessionId } from '../utils'
 
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000
 
@@ -712,7 +712,8 @@ export async function handleResponsesRequest(
   const convertOptions = {
     visionOverride: config.visionOverride,
     reasoningEffort: config.reasoningEffort,
-    pickedReasoningEffort: config.pickedReasoningEffort
+    pickedReasoningEffort: config.pickedReasoningEffort,
+    omitStreamOptions: apiType === 'responses' && isNativeOpenAIHost(backendUrl)
   }
   const openaiRequest = apiType === 'responses'
     ? convertAnthropicToOpenAIResponses(requestToSend, convertOptions).request

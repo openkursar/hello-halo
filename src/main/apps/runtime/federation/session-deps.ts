@@ -166,6 +166,7 @@ export function withExternalOrigin(
   local?: {
     teamName?: string
     fromMemberName?: string | null
+    inputAuthor?: import('../../../../shared/types/transcript').TeamInputAuthor
     leadAppId?: string | null
     epoch?: Pick<TeamEpoch, 'chatKey'> | null
   },
@@ -210,7 +211,10 @@ export function withExternalOrigin(
     // A person's own words read as theirs, as the same chat on one machine does;
     // only the authority above is narrowed.
     if (teamContext.personalChat) {
-      return { content: record.content, teamOrigin: { kind: 'human_message' as const, correlationId: teamContext.correlationId } }
+      return { content: record.content, teamOrigin: {
+        kind: 'human_message' as const, correlationId: teamContext.correlationId,
+        ...(!claimsGuest && local?.inputAuthor ? { author: local.inputAuthor } : {}),
+      } }
     }
     // Display only, and bounded: the sender's own words for the card.
     const summary = record.provenance?.metadata?.summary

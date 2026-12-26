@@ -20,7 +20,11 @@ vi.mock('react', async original => ({
 }))
 vi.mock('@/stores/chat.store', () => ({
   useChatStore: (select: (s: typeof state.chat) => unknown) => select(state.chat),
-  usePulseItems: () => [{ conversationId: 'p1', title: 'Pulse', spaceId: 'space-b', updatedAt: '2026-11-02' }]
+  usePulseItems: () => [
+    { conversationId: 'p1', title: 'Pulse', spaceId: 'space-b', updatedAt: '2026-11-02' },
+    { conversationId: 'c1', title: 'Plan', spaceId: 'space-a', updatedAt: '2026-11-01' },
+    { conversationId: 'app-chat:own', appId: 'own', title: '', spaceId: '', updatedAt: '2026-11-01' },
+  ]
 }))
 vi.mock('@/stores/apps.store', () => ({ useAppsStore: (select: (s: { apps: typeof state.apps }) => unknown) => select({ apps: state.apps }) }))
 vi.mock('@/stores/tlon.store', () => ({ useTlonStore: (select: (s: { kbs: [] }) => unknown) => select({ kbs: [] }) }))
@@ -30,7 +34,8 @@ vi.mock('@/stores/space.store', () => ({
 vi.mock('@/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }) }))
 vi.mock('@/utils/people-model', () => import('../../../src/renderer/utils/people-model'))
 
-import { useQuickJumpCandidates } from '../../../src/renderer/components/search/useQuickJumpCandidates'
+import { matchQuickJumps, useQuickJumpCandidates } from '../../../src/renderer/components/search/useQuickJumpCandidates'
+import type { SidebarSnapshot } from '../../../src/renderer/stores/sidebar-candidates.store'
 
 describe('useQuickJumpCandidates', () => {
   it('labels each conversation with the space it comes from', () => {
@@ -47,7 +52,29 @@ describe('useQuickJumpCandidates', () => {
       app('throwaway', { collaborationOnly: true }),
       app('notes', { spec: { type: 'skill', name: 'notes' } }),
     ]
-    const agents = useQuickJumpCandidates().filter(item => item.type === 'agent').map(item => item.appId)
+    const agents = useQuickJumpCandidates().flatMap(item => item.type === 'agent' ? [item.appId] : [])
     expect(agents).toEqual(['own', 'removed'])
+  })
+
+  it('matches active workspace titles, sources and categories once per target, separate from the person', () => {
+    state.apps = [{ id: 'own', status: 'active', spec: { type: 'automation', name: 'Reviewer' } }]
+    const base = { pinned: true, hidden: false, categoryName: 'January release' }
+    const snapshot: SidebarSnapshot = { spaceId: 'space-a', items: [
+      { ...base, key: 'c1', title: 'Plan', source: 'Conversations' },
+      { ...base, key: 'app-chat:own', title: 'Code changes', source: 'Reviewer', appId: 'own' },
+      { ...base, key: 'app-chat:own:local:direct:2', title: 'Bug fixes', source: 'Reviewer', appId: 'own' },
+      { ...base, key: 'team:crew:51', title: 'Recheck', source: 'Roadmap', teamId: 'crew', epochId: '51',
+        targetSpaceId: 'space-b', hidden: true, pinned: false },
+    ] }
+    const items = useQuickJumpCandidates(snapshot)
+    expect(matchQuickJumps(items, ' JANUARY ').map(hit => hit.target)).toEqual(['chat', 'app', 'app', 'team'])
+    expect(matchQuickJumps(items, 'reviewer').map(hit => hit.target)).toEqual(['app', 'app', 'agent'])
+    expect(matchQuickJumps(items, 'plan')).toHaveLength(1)
+    expect(matchQuickJumps(items, 'Roadmap')).toMatchObject([{
+      target: 'team', teamId: 'crew', epochId: '51', listSpaceId: 'space-a', spaceId: 'space-b', hidden: true,
+    }])
+    expect(matchQuickJumps(items, 'Pulse')).toMatchObject([{ target: 'chat', spaceId: 'space-b' }])
+    expect(matchQuickJumps(useQuickJumpCandidates({ ...snapshot, spaceId: 'other' }), 'January')).toEqual([])
+    expect(useQuickJumpCandidates(snapshot, 'recent').map(item => item.title)).toEqual(['Plan'])
   })
 })

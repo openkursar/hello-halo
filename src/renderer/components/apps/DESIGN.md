@@ -141,7 +141,7 @@ phone or remote client switching computers drops them, their reads in flight
 and the tool picked in the store, and ignores what the previous computer still
 answers. The library manages whole tools, never individual versions. A tool
 shipped with Halo or delivered by the administrator reads as "Built-in" and
-can be disabled but not removed. A registered program shows its path and
+can be disabled but not removed. Older mixed installations show the active import as imported. Their detail alone offers to restore the built-in copy, confirming the number of personal copies removed and the destination version without offering a version picker. A registered program shows its path and
 can be re-confirmed after a change; removing it leaves the file untouched.
 The store offers an initial install in `StoreCliToolDetail`; after that, the
 catalog controls upgrades and rollbacks. Both views show the installed copy,

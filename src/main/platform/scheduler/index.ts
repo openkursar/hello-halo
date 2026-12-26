@@ -273,6 +273,10 @@ export async function initScheduler(deps: SchedulerDeps): Promise<SchedulerServi
       return store.listJobs(filter)
     },
 
+    countScheduledJobs(kind, names, field) {
+      return store.countScheduledJobs(kind, names, field)
+    },
+
     // -- Execution --
 
     onJobDue(kind: string, handler: JobDueHandler): void {

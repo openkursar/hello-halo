@@ -135,6 +135,49 @@ test('in its own chat a digital human reads its team live, is refused an unnamed
   })
 })
 
+test('an owner assistant outside the team gets a reply from the named task without joining', acceptance('teams.awareness.own-chat-relay'), async ({ model, window }) => {
+  const token = randomUUID().slice(0, 8)
+  const space = await seedManagedSpace(window, `Owner relay ${token}`)
+  const assistant = await installTeammate(window, space.id, `Assistant ${token}`, `Owner assistant ${token}`)
+  const lead = await installTeammate(window, space.id, `Manager ${token}`, 'Coordinate work.')
+  const tester = await installTeammate(window, space.id, `Tester ${token}`, `Verification specialist ${token}`)
+  const { team, intended, unrelated } = await createAwareTeam(window, {
+    spaceId: space.id, name: `Delivery ${token}`, askerAppId: lead, askerRole: 'Manager', teammateAppId: tester,
+    teammateRole: 'Tester', intendedLabel: 'Release verification', unrelatedLabel: 'Later triage',
+  })
+  const relay = `Verify the release ${token}`
+  const reply = `Verification accepted ${token}`
+  const address = { appId: tester, spaceId: space.id, teamId: team.id }
+  const calls: ModelRequest[] = []
+  model.respond((request): ModelReply => {
+    if (systemOf(request).includes(`Verification specialist ${token}`)) return { text: reply }
+    if (!systemOf(request).includes(`Owner assistant ${token}`)) return { text: 'Unexpected recipient' }
+    calls.push(request)
+    const receipt = request.toolResults.find(result => result.id === 'owner-relay')
+    if (receipt) return { text: !receipt.error && receipt.text.includes(reply) ? reply : 'No confirmation' }
+    return { tools: [modelTool(request, 'Bash', {
+      command: selfApi('POST', `/api/teams/${team.id}/members/${tester}/send`, { message: relay, epochId: intended.epochId }),
+      description: 'Contact the tester in the selected task', timeout: 120000,
+    }, 'owner-relay')] }
+  })
+  const input = { appId: assistant, spaceId: space.id, message: `Ask the tester in ${intended.label} to verify the release.` }
+  const sent = await window.evaluate(input => (window as unknown as { halo: HaloAPI }).halo.appChatSend(input), input)
+  expect(sent.success).toBe(true)
+  const conversationId = (sent.data as { conversationId: string }).conversationId
+  await expect.poll(async () => {
+    const result = await window.evaluate(input => (window as unknown as { halo: HaloAPI }).halo.appChatTranscript(input), { appId: assistant, spaceId: space.id, conversationId })
+    return result.data?.messages.some(message => message.role === 'assistant' && message.content.includes(reply))
+  }, { timeout: 120000 }).toBe(true)
+  expect(hasOperateHalo(calls[0])).toBe(true)
+  const history = await memberTranscript(window, { ...address, epochId: intended.epochId })
+  expect(history.filter(message => message.role === 'user' && message.content.includes(relay))).toHaveLength(1)
+  expect(history.some(message => message.role === 'assistant' && message.content.includes(reply))).toBe(true)
+  expect(await memberTranscript(window, { ...address, epochId: unrelated.epochId })).toEqual([])
+  const detail = await window.evaluate(id => (window as unknown as { halo: HaloAPI }).halo.teamGetDetail(id), team.id)
+  expect(detail.success).toBe(true)
+  expect((detail.data as { members: { appId: string }[] }).members.map(member => member.appId).sort()).toEqual([lead, tester].sort())
+})
+
 test('a digital human lists Operate Halo as always on, with no switch to turn it off', acceptance('teams.awareness.always-on'), async ({ model, window }) => {
   const requests: number[] = []
   model.respond(request => { requests.push(request.sequence); return { text: 'No model work was requested.' } })

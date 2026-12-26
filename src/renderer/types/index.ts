@@ -435,8 +435,11 @@ export interface ConversationMeta {
 // Pulse Types (Task Status & Quick Navigation)
 // ============================================
 
-// Derived task status for a conversation
-export type TaskStatus = 'generating' | 'waiting' | 'completed-unseen' | 'error' | 'idle';
+// Only team tasks can be waiting on another member's owner for a decision.
+export type TaskStatus = 'generating' | 'waiting' | 'completed-unseen' | 'error' | 'waiting-others' | 'idle';
+
+/** What a regular or digital-human conversation can be in. */
+export type ConversationTaskStatus = Exclude<TaskStatus, 'waiting-others'>;
 
 // Item in the Pulse panel
 export interface PulseItem {
@@ -445,7 +448,7 @@ export interface PulseItem {
   appId?: string;
   spaceId: string;
   title: string;
-  status: TaskStatus;
+  status: ConversationTaskStatus;
   starred: boolean;
   updatedAt: string;
   /** ConversationMeta.preview — last message, truncated. */
@@ -487,7 +490,7 @@ export type TaskSource = 'conversation' | 'automation' | 'team';
 
 /** A single entry in the task panel, aggregated from conversations, automation apps and teams. */
 export interface TaskItem {
-  /** Globally unique: `conv:<conversationId>`, `app:<appId>` or `team:<teamId>` */
+  /** Globally unique: `conv:<conversationId>`, `app:<appId>` or `team:<teamId>:<epochId>` */
   key: string;
   source: TaskSource;
   status: TaskItemStatus;
@@ -519,8 +522,10 @@ export interface TaskItem {
   escalationId?: string;
   runId?: string;
 
-  /** Present when source === 'team' — a team with a decision waiting on the user. */
+  /** Present when source === 'team' — a team task that needs the user. */
   teamId?: string;
+  /** Present when source === 'team': the task (`teamTaskKey(teamId, epochId)`). */
+  epochId?: string;
 }
 
 // Full conversation with messages
@@ -620,6 +625,11 @@ export type { ToolCall };
 
 import type { ImageAttachment, ImageMediaType } from '../../shared/types/image-attachment';
 export type { ImageAttachment, ImageMediaType };
+
+export interface QueuedMessage {
+  summary: string;
+  images?: ImageAttachment[];
+}
 
 // Content block types for multi-modal messages (matches Claude API)
 export interface TextContentBlock {

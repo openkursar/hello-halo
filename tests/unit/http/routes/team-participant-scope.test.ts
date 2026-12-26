@@ -18,6 +18,7 @@ const send = vi.fn()
 const stop = vi.fn()
 const collaboration = vi.fn()
 vi.mock('../../../../src/main/apps/team', async () => ({
+  createScopeGate: (await vi.importActual<typeof import('../../../../src/main/apps/team/scope-gate')>('../../../../src/main/apps/team/scope-gate')).createScopeGate,
   getTeamStore: () => store,
   getTeamService: () => ({ listConversations: () => [], sendToMember: (input: unknown) => send(input), stopMember: (input: unknown) => stop(input),
     getCollabForConversation: (id: string) => collaboration(id) }),

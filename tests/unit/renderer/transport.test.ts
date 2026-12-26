@@ -9,6 +9,7 @@
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest'
+import { appsApi } from '../../../src/renderer/api/apps.api'
 import { gitApi } from '../../../src/renderer/api/git.api'
 import { teamApi } from '../../../src/renderer/api/team.api'
 
@@ -26,6 +27,7 @@ import {
   setServerUrl,
   clearServerUrl,
   httpRequest,
+  unsubscribeFromConversation,
 } from '../../../src/renderer/api/transport'
 
 // Track which globals a test installed so afterEach can remove them cleanly.
@@ -186,7 +188,79 @@ describe('getRemoteServerUrl', () => {
   })
 })
 
+describe('team addition responses', () => {
+  const conversationId = 'app-chat:member:team:team:epoch'
+  const input = { appId: 'member', conversationId, message: 'Continue', spaceId: 'space' }
+  const unconfirmed = { success: false, code: 'RESPONSE_UNCONFIRMED' }
+
+  afterEach(() => unsubscribeFromConversation(conversationId))
+
+  it.each(['remote_web', 'mobile_app'])('keeps all three %s POSTs unconfirmed on a JSON gateway timeout without replay', async source => {
+    setGlobal('window', source === 'mobile_app' ? { Capacitor: { isNativePlatform: () => true } } : {})
+    setGlobal('document', { baseURI: 'https://remote.test/' })
+    if (source === 'mobile_app') setServerUrl('https://remote.test')
+    const fetcher = vi.spyOn(globalThis, 'fetch')
+    for (const type of ['application/json', 'application/problem+json']) {
+      fetcher.mockImplementation(async () => Response.json({ error: 'timeout' }, { status: 504, headers: { 'Content-Type': type } }))
+      expect(await appsApi.appChatInject(input)).toEqual(unconfirmed)
+      expect(await appsApi.appChatSend({ ...input, teamContext: { teamId: 'team' } })).toEqual(unconfirmed)
+      expect(await appsApi.appChatSend({ ...input, trackInput: true })).toEqual(unconfirmed)
+      expect(fetcher.mock.calls.map(([url, init]) => {
+        const body = JSON.parse(String(init?.body))
+        return [url, init?.method, body.clientSource, body.trackInput]
+      })).toEqual([
+        ['https://remote.test/api/apps/member/chat/inject', 'POST', source, undefined],
+        ['https://remote.test/api/apps/member/chat/send', 'POST', source, undefined],
+        ['https://remote.test/api/apps/member/chat/send', 'POST', source, true],
+      ])
+      fetcher.mockClear()
+    }
+  })
+
+  it('requires a meaningful result but preserves refusals, delivery decisions and legacy receipts', async () => {
+    setGlobal('window', {})
+    setGlobal('document', { baseURI: 'https://remote.test/' })
+    const fetcher = vi.spyOn(globalThis, 'fetch')
+    for (const body of [null, {}, { success: 'false' }, { success: true, data: { delivered: 'false', conversationId: 'other' } }]) {
+      fetcher.mockImplementation(async () => Response.json(body))
+      expect(await appsApi.appChatInject(input)).toEqual(unconfirmed)
+      expect(await appsApi.appChatSend(input)).toEqual(unconfirmed)
+    }
+    for (const status of [502, 504]) {
+      fetcher.mockImplementation(async () => Response.json({ success: false, error: 'Gateway timeout' }, { status }))
+      expect(await appsApi.appChatInject(input)).toEqual(unconfirmed)
+      expect(await appsApi.appChatSend(input)).toEqual(unconfirmed)
+    }
+    const rejected = { success: false, error: 'Not locally owned' }
+    fetcher.mockImplementation(async () => Response.json(rejected, { status: 403 }))
+    expect(await appsApi.appChatInject(input)).toEqual(rejected)
+    expect(await appsApi.appChatSend(input)).toEqual(rejected)
+    for (const data of [{ delivered: true }, { delivered: false }, { delivered: false, afterTurn: true }]) {
+      fetcher.mockResolvedValueOnce(Response.json({ success: true, data }))
+      expect(await appsApi.appChatInject(input)).toEqual({ success: true, data })
+    }
+    for (const data of [{ conversationId }, { conversationId, correlationId: 'queued' }]) {
+      fetcher.mockResolvedValueOnce(Response.json({ success: true, data }))
+      expect(await appsApi.appChatSend({ ...input, trackInput: true })).toEqual({ success: true, data })
+    }
+  })
+})
+
 describe('HTTP error responses', () => {
+  it('distinguishes missing POST responses from explicit refusals', async () => {
+    setGlobal('window', {})
+    setGlobal('document', { baseURI: 'http://remote.test/' })
+    const fetcher = vi.fn().mockRejectedValueOnce(new TypeError('Disconnected'))
+      .mockResolvedValueOnce(new Response('Gateway error', { status: 502 }))
+      .mockResolvedValueOnce(Response.json({ success: false, error: 'Rejected' }, { status: 400 }))
+    vi.stubGlobal('fetch', fetcher)
+    const send = () => httpRequest('POST', '/api/apps/a/chat/inject', {})
+    expect(await send()).toMatchObject({ success: false, code: 'RESPONSE_UNCONFIRMED' })
+    expect(await send()).toMatchObject({ success: false, code: 'RESPONSE_UNCONFIRMED' })
+    expect(await send()).toEqual({ success: false, error: 'Rejected' })
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
   it.each(['text/html', 'application/json'])('reports a %s chat 413 without mistaking HTML for JSON', async contentType => {
     setGlobal('window', {})
     setGlobal('document', { baseURI: 'http://remote.test/' })

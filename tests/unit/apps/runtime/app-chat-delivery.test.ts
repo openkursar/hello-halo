@@ -60,7 +60,7 @@ vi.mock('../../../../src/main/services/analytics/team-events', () => ({
   trackDigitalHumanCommunication: (input: Record<string, unknown>) => { communication.push(input) },
 }))
 
-import { createAppChatDelivery, isPersonRequest, reportAdmittedCommunication } from '../../../../src/main/apps/runtime/app-chat-delivery'
+import { createAppChatDelivery, createChatInputReceipts, isPersonRequest, reportAdmittedCommunication, trackChatInput } from '../../../../src/main/apps/runtime/app-chat-delivery'
 import { acquireAppWorkspaceChange } from '../../../../src/main/apps/runtime/workspace-admission'
 
 const KEY = 'app-chat:person'
@@ -96,6 +96,107 @@ async function idle(conversationId = KEY): Promise<void> {
 }
 
 describe('digital-human message admission', () => {
+  it('lets the owner take back their message while it waits behind a colleague\'s turn, not after it began', async () => {
+    env.busy = true
+    env.identity = 'colleague'
+    const run = vi.fn(async (_request: AppChatRequest) => {})
+    const delivery = createAppChatDelivery(run)
+    const first = delivery.send(request('use ai-terminal'))
+    const second = delivery.send(request('and keep the logs'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(env.inject).not.toHaveBeenCalled()
+
+    expect(delivery.withdraw(KEY, ' use ai-terminal ')).toBe(true)
+    await first
+    expect(delivery.withdraw(KEY, 'use ai-terminal')).toBe(false)
+
+    await idle()
+    await second
+    expect(run).toHaveBeenCalledOnce()
+    expect(run.mock.calls[0][0].message).toBe('and keep the logs')
+    expect(delivery.withdraw(KEY, 'and keep the logs')).toBe(false)
+    delivery.dispose()
+  })
+
+  it('never labels a combined reply as the result of a reminder alone', async () => {
+    env.busy = true
+    env.identity = 'colleague'
+    const run = vi.fn(async (_request: AppChatRequest) => {})
+    const delivery = createAppChatDelivery(run)
+    const question = delivery.send(request('question'))
+    const reminder = delivery.send(request('notice', { recorded: { content: 'notice', provenance: { source: 'reminder', metadata: { inputMode: 'turn' } } } }))
+    await vi.advanceTimersByTimeAsync(0)
+    await idle()
+    await Promise.all([question, reminder])
+    expect(run).toHaveBeenCalledOnce()
+    expect(run.mock.calls[0][0].recordedMessages?.at(-1)?.provenance).toEqual({ source: 'reminder' })
+    delivery.dispose()
+  })
+
+  it('limits reconnect lookups to recent outcomes in the exact conversation', () => {
+    const receipts = createChatInputReceipts()
+    const key = { conversationId: KEY, correlationId: '0' }
+    receipts.begin(key.conversationId, key.correlationId)
+    vi.advanceTimersByTime(16 * 60_000)
+    expect(receipts.isPending(key)).toBe(true)
+    expect(receipts.isPending({ ...key, conversationId: 'another' })).toBe(false)
+    receipts.remember({ ...key, status: 'failed' })
+    expect(receipts.isPending(key)).toBe(false)
+    expect(receipts.read({ ...key, conversationId: 'another' })).toBeUndefined()
+    expect(receipts.read(key)?.status).toBe('failed')
+    for (let i = 1; i <= 1024; i++) receipts.remember({ ...key, correlationId: String(i), status: 'recorded' })
+    expect(receipts.read(key)).toBeUndefined()
+    const latest = { ...key, correlationId: '1024' }
+    expect(receipts.read(latest)?.status).toBe('recorded')
+    vi.advanceTimersByTime(15 * 60_000)
+    expect(receipts.read(latest)).toBeUndefined()
+  })
+
+  it('distinguishes withdrawn, recorded and failed inputs in a batch whose startup fails', async () => {
+    env.busy = true
+    env.identity = 'colleague'
+    const receipts = vi.fn()
+    const delivery = createAppChatDelivery(async batch => {
+      expect(batch.recordedMessages?.map(item => item.teamOrigin?.correlationId)).toEqual(['one', 'two'])
+      batch.onInputRecorded?.('one')
+      expect(delivery.withdraw(KEY, { correlationId: 'two' })).toBe(false)
+      throw new Error('model initialization failed')
+    })
+    const send = (correlationId: string) => trackChatInput(request('same', {
+      humanInput: true, teamContext: { teamId: 't', epochId: 'e', correlationId, fromAppId: null, wait: false },
+    }), delivery.send, receipts)
+    const results = Promise.allSettled(['one', 'two', 'three'].map(send))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(delivery.withdraw(KEY, { correlationId: 'three' })).toBe(true)
+    await idle()
+    expect((await results).map(item => item.status)).toEqual(['rejected', 'rejected', 'fulfilled'])
+    expect(receipts.mock.calls.map(([item]) => [item.correlationId, item.status])).toEqual([
+      ['three', 'withdrawn'], ['one', 'recorded'], ['two', 'failed'],
+    ])
+    delivery.dispose()
+  })
+
+  it('withdraws only the selected image when two queued messages have no text', async () => {
+    env.busy = true
+    env.identity = 'colleague'
+    const run = vi.fn(async (_request: AppChatRequest) => {})
+    const delivery = createAppChatDelivery(run)
+    const send = (id: string) => delivery.send(request('', {
+      humanInput: true,
+      teamContext: { teamId: 't', epochId: 'e', correlationId: id, fromAppId: null, wait: false, kind: 'human_message' },
+      images: [{ id, type: 'image', mediaType: 'image/png', data: 'aA==' }],
+    }))
+    const sent = [send('first'), send('second')]
+    await vi.advanceTimersByTimeAsync(0)
+    expect(delivery.withdraw(KEY, { correlationId: 'unknown' })).toBe(false)
+    expect(delivery.withdraw(KEY, { correlationId: 'first' })).toBe(true)
+    await idle()
+    await Promise.all(sent)
+    expect(run).toHaveBeenCalledOnce()
+    expect(run.mock.calls[0][0].images?.map(image => image.id)).toEqual(['second'])
+    delivery.dispose()
+  })
+
   it('neither injects nor opens buffered input during scoped maintenance, then drains after release', async () => {
     env.busy = true
     env.identity = 'owner'

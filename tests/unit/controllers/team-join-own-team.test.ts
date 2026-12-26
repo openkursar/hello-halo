@@ -51,7 +51,11 @@ vi.mock('electron', () => ({
   powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
   shell: { openPath: vi.fn(), showItemInFolder: vi.fn() },
 }))
-vi.mock('../../../src/main/apps/team', () => ({ getTeamStore: () => ref.store, getTeamService: () => null }))
+vi.mock('../../../src/main/apps/team', async original => ({
+  ...await original<typeof import('../../../src/main/apps/team')>(),
+  getTeamStore: () => ref.store,
+  getTeamService: () => null,
+}))
 vi.mock('../../../src/main/apps/manager', () => ({
   getAppManager: () => ({ getApp: (id: string) => ref.apps.get(id) ?? null }),
 }))

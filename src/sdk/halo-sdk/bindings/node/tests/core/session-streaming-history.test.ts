@@ -172,6 +172,50 @@ describe('session compact persistence', () => {
     expect(restored).not.toContain('ORIGINAL_DETAIL');
   });
 
+  it('compacts an exhausted context window instead of lowering output or replaying completed work', async () => {
+    const requests: ProviderRequest[] = [];
+    const source = provider(async function* (request) {
+      requests.push(request);
+      if (requests.length === 1) {
+        yield* toolResponse();
+        yield { type: 'message_delta', stopReason: 'tool_use' };
+        yield { type: 'message_stop' };
+        return;
+      }
+      if (requests.length === 3) {
+        throw new ProviderError('max_tokens must be between 1 and 4096 (context window exhausted)', { statusCode: 400 });
+      }
+      yield* textResponse();
+    });
+    const summary = 'The change was recorded once. Only report the result.';
+    const summarize = vi.fn<LlmProvider['createMessage']>(async () => ({ id: 'summary', model: 'test',
+      content: [{ type: 'text', text: summary }], stopReason: 'end_turn', usage: { input_tokens: 20, output_tokens: 10 } }));
+    source.createMessage = summarize;
+    const execute = vi.fn(async () => ({ content: archivedText }));
+    const { session, resume } = await fixture(source, execute, {
+      strictResume: true, maxOutputTokens: 8192, thinking: compactOptions.thinking, turnEndChecks: compactOptions.turnEndChecks,
+    });
+    await session.send('Record the change once.');
+    expect((await drain(session)).at(-1)).toMatchObject({ is_error: false });
+    const latest = 'Report the result without another change.';
+    await session.send(latest);
+    const output = await drain(session);
+    expect(output.at(-1)).toMatchObject({ is_error: false });
+    expect(output.filter(event => event.type === 'system' && event.subtype === 'compact_boundary')).toHaveLength(1);
+    expect(summarize).toHaveBeenCalledOnce();
+    expect(summarize.mock.calls[0][0].messages).toEqual(expect.arrayContaining(requests[2].messages));
+    expect(requests).toHaveLength(4);
+    expect(requests[3].maxTokens).toBe(8192);
+    const recovered = JSON.stringify(requests[3].messages);
+    expect(recovered).toContain(summary);
+    expect(recovered).toContain(latest);
+    const reopened = await resume(source);
+    await reopened.send('Continue after restart.');
+    expect((await drain(reopened)).at(-1)).toMatchObject({ is_error: false });
+    expect(requests[4].messages.slice(0, -2)).toEqual(requests[3].messages);
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
   it('resumes after server overflow and two empty summaries without replaying a completed tool', async () => {
     const requests: ProviderRequest[] = [];
     const source = provider(async function* (request) {

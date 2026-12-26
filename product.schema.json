@@ -222,6 +222,23 @@
         }
       }
     },
+    "helpLinks": {
+      "type": "object",
+      "description": "Where Settings › About › Help, the crash screen and in-app doc links send people. Omit to use the public docs site and the GitHub issue tracker; builds whose machines cannot reach them point these at their own pages. Each link must be an http(s) address; anything else is ignored.",
+      "properties": {
+        "docsUrl": {
+          "type": "string",
+          "description": "Root of the user docs site, laid out like the public one. Doc page paths are appended, e.g. '<docsUrl>digital-humans/wecom-name-resolution.html'; a missing trailing slash is added.",
+          "examples": ["https://hello-halo.cc/docs/"]
+        },
+        "feedbackUrl": {
+          "type": "string",
+          "description": "Where to report a problem.",
+          "examples": ["https://github.com/openkursar/hello-halo/issues"]
+        }
+      },
+      "additionalProperties": false
+    },
     "browserPolicy": {
       "type": "object",
       "description": "Browser network access policy. Controls which domains the embedded browser can navigate to. Omit for unrestricted access (default).",

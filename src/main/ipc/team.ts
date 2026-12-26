@@ -12,6 +12,10 @@ import type { TeamService } from '../apps/team'
 import type { OfficeScope } from '../apps/federation/index'
 import type {
   CreateTeamInput,
+  TeamListNativeTasksInput,
+  TeamArchiveInput,
+  TeamConversationQuery,
+  TeamModelCheckInput,
   UpdateTeamInput,
   TeamMemberInput,
   UpdateTeamMemberInput,
@@ -19,6 +23,7 @@ import type {
   ProposedMember,
   TeamRunTrigger,
   TeamTriggerInput,
+  TeamOutputFilter,
 } from '../../shared/apps/team-types'
 import type { ImageAttachment } from '../../shared/types/image-attachment'
 
@@ -47,6 +52,10 @@ async function handle<T>(label: string, fn: (service: TeamService) => Promise<T>
 }
 
 export function registerTeamIpc(): void {
+  ipcMain.handle(TEAM_IPC.listNativeTasks, async (_e, input: TeamListNativeTasksInput) =>
+    handle('team:list-native-tasks', (s) => s.listNativeTasks(input))
+  )
+
   ipcMain.handle(TEAM_IPC.list, async (_e, spaceId?: string) =>
     handle('team:list', (s) => s.listTeamItems(spaceId))
   )
@@ -131,6 +140,12 @@ export function registerTeamIpc(): void {
 
   ipcMain.handle(TEAM_IPC.listArtifacts, async (_e, teamId: string) =>
     handle('team:list-artifacts', (s) => s.listArtifacts(teamId))
+  )
+
+  ipcMain.handle(TEAM_IPC.listOutputs, async (_e, input: { teamId: string; offset?: number; limit?: number } & TeamOutputFilter) =>
+    handle('team:list-outputs', (s) => s.listOutputs(input.teamId, {
+      offset: input.offset, limit: input.limit, since: input.since, text: input.text, textEpochIds: input.textEpochIds,
+    }))
   )
 
   // ── team:chat-messages — a member's team-channel chat history for ONE run ──
@@ -219,8 +234,8 @@ export function registerTeamIpc(): void {
   )
 
   // ── Conversations (office-shared session objects) ─────────────────────────
-  ipcMain.handle(TEAM_IPC.listConversations, async (_e, teamId: string) =>
-    handle('team:list-conversations', (s) => s.listConversations(teamId))
+  ipcMain.handle(TEAM_IPC.listConversations, async (_e, teamId: string, query?: TeamConversationQuery) =>
+    handle('team:list-conversations', (s) => s.listConversations(teamId, query))
   )
   ipcMain.handle(TEAM_IPC.openConversation, async (_e, input: { teamId: string; title?: string; memberAppId?: string }) =>
     handle('team:open-conversation', (s) => s.openConversation(input.teamId, input.title, input.memberAppId))
@@ -232,13 +247,17 @@ export function registerTeamIpc(): void {
   )
   ipcMain.handle(
     TEAM_IPC.archiveConversation,
-    async (_e, input: { teamId: string; epochId: string }) =>
-      handle('team:archive-conversation', (s) => s.archiveConversation(input.teamId, input.epochId))
+    async (_e, input: TeamArchiveInput) =>
+      handle('team:archive-conversation', (s) => s.archiveConversation(input.teamId, input.epochId, input.expectedEnd))
   )
 
   // ── team:list-epochs — run history (newest first) ─────────────────────────
   ipcMain.handle('team:list-epochs', async (_e, teamId: string) =>
     handle('team:list-epochs', (s) => s.listEpochs(teamId))
+  )
+
+  ipcMain.handle('team:check-models', async (_e, input: TeamModelCheckInput) =>
+    handle('team:check-models', (s) => s.checkTaskModels(input.teamId, input.epochId, input.activityIds))
   )
 
   // ── team:epoch-board — tasks/findings/roster snapshot for a past run ──────

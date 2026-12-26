@@ -24,6 +24,7 @@ import { ServerConnectPage } from './pages/ServerConnectPage'
 import type { ServerAddedInfo } from './pages/ServerConnectPage'
 import { ServerListPage } from './pages/ServerListPage'
 import { useServerStore } from './stores/server.store'
+import { useCategoryIdentity } from './hooks/useCategoryIdentity'
 import type { ServerEntry } from './stores/server.store'
 import { clearPendingServerUrl, setAuthToken } from './api/transport'
 import { SearchPanel } from './components/search/SearchPanel'
@@ -52,6 +53,7 @@ import type { IngestProgressEvent } from '../shared/types/tlon'
 import type { ToastPayload } from '../shared/types/notification'
 import type { ApiRetryState } from '../shared/types/api-retry'
 import { openWorkNotification, type WorkNavigationTarget } from './utils/people-navigation'
+import { isViewingTeamTask } from './utils/team-conversation-navigation'
 import { openSearchResultConversation } from './utils/conversation-navigation'
 import { useTeamStore } from './stores/team.store'
 import { canvasLifecycle } from './services/canvas-lifecycle'
@@ -82,7 +84,9 @@ const RAIL_VIEWS: AppView[] = ['space', 'settings', 'apps', 'tlon', 'store', 'sp
 // Sits next to the current page inside its Suspense boundary, so it mounts
 // once that page has rendered, never while only its loading fallback shows.
 function BootSplashRelease() {
-  useEffect(() => dismissBootSplash(), [])
+  useEffect(() => {
+    dismissBootSplash()
+  }, [])
   return null
 }
 
@@ -178,6 +182,7 @@ export default function App() {
 
   const { t } = useTranslation()
   const { view, config, initialize, setMcpStatus, navigate, completeDeferredGitBashCheck, completeGitBashSetup } = useAppStore()
+  useCategoryIdentity(!!config)
   const isTaskPanelOpen = useTaskPanelStore(s => s.isOpen)
   const platform = usePlatform()
   const isMacElectron = isElectron() && platform.isMac
@@ -923,6 +928,8 @@ export default function App() {
   useEffect(() => {
     const unsub = api.onNotificationToast((data) => {
       const { id, title, body, bodyFormat, variant, duration, appId, entryId, teamId, epochId, runId, action } = data as ToastPayload
+      // The person is already looking at this task; the message is right in front of them.
+      if (teamId && epochId && isViewingTeamTask(teamId, epochId)) return
 
       // A declared link action wins over app deep-navigation: the sender asked
       // for a specific destination, which appId can only approximate. Routing

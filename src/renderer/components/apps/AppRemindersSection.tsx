@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { X } from 'lucide-react'
 import { api } from '../../api'
+import { useAppRemindersStore } from '../../stores/app-reminders.store'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
 import type { ConversationReminderView } from '../../../shared/apps/conversation-reminders'
 import { formatCronHumanReadable, formatFrequency } from './schedule-utils'
@@ -42,9 +43,9 @@ export function AppRemindersSection({ appId }: { appId: string }) {
   const [cancelling, setCancelling] = useState<string | null>(null)
 
   const load = useCallback(async () => {
-    const res = await api.appListReminders(appId)
-    setLoadFailed(!res.success)
-    setReminders(res.success && res.data ? res.data : [])
+    const list = await useAppRemindersStore.getState().load(appId)
+    setLoadFailed(list === null)
+    setReminders(list ?? [])
   }, [appId])
 
   useEffect(() => {

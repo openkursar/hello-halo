@@ -12,11 +12,16 @@ import { invalidateTeamSessionHistory, loadTeamSessionHistory, matchesTeamHistor
 
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { Loader2, LockKeyhole, MessageSquareMore } from 'lucide-react'
+import { Loader2, MessageSquareMore } from 'lucide-react'
+import { LockedComposer } from './LockedComposer'
+import { AutomationAvatar } from '../apps/AutomationAvatar'
+import { ChangesScopeContext, type ChangesScope } from '../chat/changes-scope'
 import { api } from '../../api'
 import { injectTeamSessionMessage } from './session-input'
+import { useWaitingAfterTurn, WaitingAfterTurnPanel } from './WaitingAfterTurn'
 import { mergeArrivingMessages, withoutLiveInputs, withStoppedInputs } from '../../utils/live-inputs'
 import { usePeopleViewStore } from '../../stores/people-view.store'
+import { useNotificationStore } from '../../stores/notification.store'
 import { useChatStore } from '../../stores/chat.store'
 import { useAppsStore } from '../../stores/apps.store'
 import { useSelectionAcceptsImages } from '../../hooks/useSelectionAcceptsImages'
@@ -30,7 +35,8 @@ import { useBrowserToolCalls } from '../chat/useBrowserToolCalls'
 import { InterruptedBubble } from '../chat/InterruptedBubble'
 import { TurnErrorBubble } from '../chat/TurnErrorBubble'
 import { isUnfinishedReply } from '../chat/TeamTurnNotice'
-import { InputArea } from '../chat/InputArea'
+import { InputArea, restoreUnsentInput } from '../chat/InputArea'
+import { useConversationReferenceScope } from '../references'
 import { useConversationDetail } from '../../hooks/useConversationDetail'
 import { useTranslation } from '../../i18n'
 import type { Message, Thought, ImageAttachment } from '../../types'
@@ -60,14 +66,24 @@ export interface TeamSessionChatProps {
   readonly?: boolean
   /** Persistent explanation shown where the composer would normally be. */
   readonlyMessage?: string
+  /** Where the reader can go instead, inside the locked composer. */
+  readonlyAction?: React.ReactNode
   placeholder?: string
   emptyTitle?: string
   emptyContent?: React.ReactNode
   emptyHint?: string
+  /** Center the empty state in the message area instead of near the top — for a bare prompt that leads to the composer. */
+  emptyCentered?: boolean
   /** Rendered above the messages (offline banner, IM notice, etc). */
   topSlot?: React.ReactNode
   /** Rendered directly above the input (e.g. an "away" hint or active-door card). */
   aboveInput?: React.ReactNode
+  /** Navigation beside the composer, including read-only and offline surfaces. */
+  composerAdjacentSlot?: React.ReactNode
+  /** Label above each reply, naming the digital human that wrote it. */
+  senderName?: string
+  /** Plain inputs in a remote transcript are not the viewer's own. */
+  remoteInputs?: boolean
   /**
    * Draft mode: when `epochId` is null, this lazily creates the conversation on
    * the FIRST send and returns its epoch id — so the user lands on a ready input
@@ -81,16 +97,23 @@ export interface TeamSessionChatProps {
   renderMessages?: (messages: Message[], liveThoughts: Thought[], endingShownBelow?: string) => React.ReactNode
   isBackgroundTurn?: (messages: Message[]) => boolean
   draftKey?: string
+  createdDraft?: (epochId: string) => { key: string; referenceKey: string }
 }
 
 type LoadState = 'loading' | 'loaded' | 'error' | 'empty'
 
 export function TeamSessionChat({
   appId, spaceId, teamId, epochId, isRemote, ownerName, reachability = 'online',
-  readonly = false, readonlyMessage, placeholder, emptyTitle, emptyHint, emptyContent, topSlot, aboveInput, ensureEpochId, toolbarSlot, renderMessages, renderAfterStreaming, isBackgroundTurn, draftKey,
+  readonly = false, readonlyMessage, readonlyAction, placeholder, emptyTitle, emptyHint, emptyContent, emptyCentered = false, topSlot, aboveInput, composerAdjacentSlot, senderName, remoteInputs, ensureEpochId, toolbarSlot, renderMessages, renderAfterStreaming, isBackgroundTurn, draftKey, createdDraft,
 }: TeamSessionChatProps) {
   const { t } = useTranslation()
+  // Named outside the sentences it fills, so the string extractor finds it.
+  const thisTeammate = t('This teammate')
   const conversationId = buildTeamSessionKey(appId, teamId, epochId ?? 'none')
+  const changesScope = useMemo<ChangesScope | null>(
+    () => (!isRemote && spaceId && epochId ? { spaceId, conversationId } : null),
+    [isRemote, spaceId, epochId, conversationId]
+  )
 
   useConversationDetail(conversationId)
 
@@ -111,6 +134,8 @@ export function TeamSessionChat({
     () => (peekTeamSessionHistory(appId, spaceId, teamId, epochId ?? '')?.length ? 'loaded' : 'loading')
   )
   const [isStale, setIsStale] = useState(false)
+  /** The owner's computer is offline and this one holds no copy of the transcript. */
+  const [ownerUnreachable, setOwnerUnreachable] = useState(false)
   /**
    * A send that arrived but started no turn, so no reply is coming on this
    * screen. Deliberately not routed through `setSessionError`: that is the error
@@ -130,20 +155,24 @@ export function TeamSessionChat({
     pendingQuestion, error, errorType, textBlockVersion, apiRetry, liveInputs,
   } = session
 
-  const quietMessages = isGenerating ? withoutLiveInputs(messages, liveInputs ?? []) : messages
+  const quietMessages = useMemo(() => isGenerating && liveInputs?.length ? withoutLiveInputs(messages, liveInputs) : messages,
+    [isGenerating, messages, liveInputs])
   const backgroundTurn = isBackgroundTurn?.(quietMessages) ?? false
   // A turn this view does not stream shows only what the owner added to it.
   const ownAdditions = useMemo(() => (liveInputs ?? [])
     .filter(({ message }) => message.source === 'injection')
     .map(({ message }) => ({ message, textBlockVersion: 0, textOffset: 0 })), [liveInputs])
-  const visibleMessages = backgroundTurn && isGenerating ? withoutLiveInputs(messages, ownAdditions) : quietMessages
-  const lastAssistant = visibleMessages.findLast(message => message.role === 'assistant')
+  const visibleMessages = useMemo(() => backgroundTurn && isGenerating ? withoutLiveInputs(messages, ownAdditions) : quietMessages,
+    [backgroundTurn, isGenerating, messages, ownAdditions, quietMessages])
+  const latestReply = visibleMessages.findLastIndex(message => message.role === 'assistant')
+  const lastAssistant = latestReply >= 0 ? visibleMessages[latestReply] : undefined
   const unfinished = isUnfinishedReply(error)
   const savedInterruption = unfinished && lastAssistant &&
     (isUnfinishedReply(lastAssistant.error) || !!lastAssistant.metadata?.teamTurnTimeoutMs) &&
     session.turnStartedAt !== undefined && Date.parse(lastAssistant.timestamp) >= session.turnStartedAt
+  // The notice after a stop says how the latest reply ended, so that reply's own note steps aside meanwhile.
   const interruptedNoticeShown = !isGenerating && !!error && !unfinished && errorType === 'interrupted'
-  const latestReply = interruptedNoticeShown ? lastAssistant : undefined
+  const endedReply = interruptedNoticeShown ? lastAssistant : undefined
   const hasLiveInputs = isGenerating && (backgroundTurn ? ownAdditions : liveInputs ?? []).length > 0
   const follower = useStickToBottom({ live: isGenerating && !backgroundTurn })
   // What the person opened in each reply's work, kept as the running reply is replaced by its saved one.
@@ -152,6 +181,19 @@ export function TeamSessionChat({
   // The steps just streamed stand in for the finished reply's while they load, if its work was left open.
   const streamedThoughts = !isGenerating && latestReplyId && workView.carriedOpen(latestReplyId) && thoughts.length > 0 ? thoughts : undefined
   const { scroller, scrollToBottom, detach, isFollowing } = follower
+  const referenceScope = useConversationReferenceScope()
+
+  // A reveal scrolls up to one of these messages; following would pull it back down.
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
+  useEffect(() => {
+    const onNavigate = (event: Event) => {
+      const { messageId } = (event as CustomEvent<{ messageId: string }>).detail
+      if (messagesRef.current.some(message => message.id === messageId)) detach()
+    }
+    window.addEventListener('search:navigate-to-message', onNavigate)
+    return () => window.removeEventListener('search:navigate-to-message', onNavigate)
+  }, [detach])
 
   const streamingBrowserToolCalls = useBrowserToolCalls(thoughts)
 
@@ -201,6 +243,7 @@ export function TeamSessionChat({
     seqCursorRef.current = 0
     ownTurnRef.current = false
     setIsStale(false)
+    setOwnerUnreachable(false)
     setDeliveredNoReply(null)
   }, [appId, epochId])
 
@@ -252,11 +295,12 @@ export function TeamSessionChat({
       if (generation !== historyGeneration.current) return
       if (res.success && res.data) {
         setIsStale(res.stale === true)
+        setOwnerUnreachable(false)
         const batch = (res.data as Message[]) ?? []
         const seqOf = (m: Message): number | undefined => (m as { seq?: number }).seq
-        const maxSeq = batch.reduce((hi, m) => Math.max(hi, seqOf(m) ?? 0), cursor)
+        const maxSeq = batch.reduce((hi, m) => Math.max(hi, seqOf(m) ?? 0), 0)
         if (incremental) {
-          if (batch.length > 0) setMessages(prev => mergeTeamSessionHistory(prev, batch))
+          setMessages(prev => mergeTeamSessionHistory(prev, batch))
           seqCursorRef.current = maxSeq
           setLoadState('loaded')
         } else if (draftCommit && batch.length === 0) {
@@ -273,6 +317,7 @@ export function TeamSessionChat({
         }
       } else {
         console.warn('[TeamSessionChat] History rejected', { teamId, appId, epochId, error: res.error })
+        if (res.error === 'history-owner-unreachable') setOwnerUnreachable(true)
         if (!silent) failedRefresh()
       }
     } catch (err) {
@@ -287,6 +332,13 @@ export function TeamSessionChat({
     void loadMessages()
     return () => { historyGeneration.current++ }
   }, [loadMessages])
+
+  const prevReachability = useRef(reachability)
+  useEffect(() => {
+    const back = prevReachability.current !== reachability && reachability !== 'offline'
+    prevReachability.current = reachability
+    if (back && (ownerUnreachable || isStale)) void loadMessages()
+  }, [reachability, ownerUnreachable, isStale, loadMessages])
 
   const prevGen = useRef(isGenerating)
   useEffect(() => {
@@ -319,6 +371,15 @@ export function TeamSessionChat({
   useEffect(() => api.onAgentInputStopped(event => {
     if (event.conversationId === conversationId) setMessages(prior => withStoppedInputs(prior, event.messages))
   }), [conversationId])
+
+  const waitingAfter = useWaitingAfterTurn({ appId, conversationId, messages, isGenerating, turnStartedAt: session.turnStartedAt, enabled: !isRemote && !readonly && !!epochId })
+  useLayoutEffect(() => {
+    // Once the panel owns an input, a withdrawal must not uncover its old bubble.
+    const replaced = new Set(waitingAfter.waiting.flatMap(item => item.optimisticId ? [item.optimisticId] : []))
+    if (!replaced.size || !messagesRef.current.some(message => replaced.has(message.id))) return
+    ownTurnRef.current = false
+    setMessages(prior => prior.filter(message => !replaced.has(message.id)))
+  }, [waitingAfter.waiting])
 
   const markSendFailed = useCallback((messageId: string, reason: string) => {
     // The turn never started: release the latch, or the next turn started
@@ -368,7 +429,7 @@ export function TeamSessionChat({
     // A new send answers the previous one's notice, whatever it said.
     setDeliveredNoReply(null)
     const userMsg: Message = {
-      id: `pending-user-${Date.now()}`,
+      id: `pending-user-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       role: 'user',
       content,
       timestamp: new Date().toISOString(),
@@ -388,14 +449,35 @@ export function TeamSessionChat({
       markSendFailed(userMsg.id, reason)
       return false
     }
-    const teamContext = { teamId, epochId: eid, correlationId: `user-${Date.now()}`, fromAppId: null, wait: false }
+    if (!isRemote) {
+      const created = !epochId ? createdDraft?.(eid) : undefined
+      const key = created?.key ?? draftKey ?? inputIdentity.current.key
+      const item = { content, images, references, at: Date.now(), optimisticId: userMsg.id }
+      const tracked = waitingAfter.send(convId, item, async isCurrent => {
+        const res = await api.appChatSend({ appId, spaceId, message: content, images, thinkingEnabled, conversationId: convId, references, trackInput: true }).catch(() => {
+          console.warn('[TeamSessionChat] Could not confirm submission', { conversationId: convId })
+          return { success: false as const, code: 'RESPONSE_UNCONFIRMED' as const, error: undefined }
+        })
+        if (!res.success) {
+          if (res.code === 'RESPONSE_UNCONFIRMED') return { unconfirmed: true }
+          if (isCurrent()) {
+            ownTurnRef.current = false
+            setMessages(prior => prior.filter(message => message.id !== userMsg.id))
+            useChatStore.getState().setSessionError(convId, res.error || t('Failed to send message'))
+          }
+          return false
+        }
+        if (isCurrent()) requestAnimationFrame(() => scrollToBottom('auto'))
+        return res.data?.correlationId ? res.data : true
+      }, () => restoreUnsentInput(key, created?.referenceKey ?? referenceScope?.conversationId ?? key, item))
+      if (!tracked) return handleFailure(t('Too many messages are waiting. Try again after some have been handled.'))
+      return tracked
+    }
 
     try {
-      const res = isRemote
-        ? await api.teamSendToMember({ teamId, appId, epochId: eid, message: content, images, thinkingEnabled, ...(references ? { spaceId, references } : {}) })
-        : await api.appChatSend({ appId, spaceId, message: content, images, thinkingEnabled, conversationId: convId, teamContext, ...(references ? { references } : {}) })
+      const res = await api.teamSendToMember({ teamId, appId, epochId: eid, message: content, images, thinkingEnabled, ...(references ? { spaceId, references } : {}) })
 
-      const remoteResult = isRemote && res.success
+      const remoteResult = res.success
         ? (res.data as { ok?: boolean; reason?: string; delivery?: 'queued' | 'mid_turn' } | undefined)
         : undefined
       // Accepted, but no turn starts from this surface now — the message is
@@ -430,8 +512,7 @@ export function TeamSessionChat({
           t('Delivered. {{owner}} picked it up inside the work in progress; a reply will arrive as a separate message.', { owner })
         )
       }
-      const failed = isRemote ? !res.success || remoteResult?.ok === false : !res.success
-      if (failed) {
+      if (!res.success || remoteResult?.ok === false) {
         const remoteReason = (): string => {
           switch (remoteResult?.reason) {
             case 'TIMEOUT': return t('No reply from {{owner}} in time — they may be busy. Try again shortly.', { owner })
@@ -443,32 +524,44 @@ export function TeamSessionChat({
         }
         const reason = res.code === 'PAYLOAD_TOO_LARGE'
           ? res.error || t('Failed to send message')
-          : isRemote ? remoteReason() : String(res.error || t('Failed to send message'))
+          : remoteReason()
         return handleFailure(reason)
       }
       requestAnimationFrame(() => scrollToBottom('auto'))
       return true
-    } catch (err) {
-      const reason = isRemote
-        ? t('Couldn\u2019t reach {{owner}} just now — your message was not delivered. Try again when they\u2019re back online.', { owner: ownerName || t('this teammate') })
-        : String((err as Error).message || t('Failed to send message'))
-      return handleFailure(reason)
+    } catch {
+      return handleFailure(t('Couldn\u2019t reach {{owner}} just now — your message was not delivered. Try again when they\u2019re back online.', { owner: ownerName || t('this teammate') }))
     }
-  }, [appId, spaceId, teamId, conversationId, epochId, ensureEpochId, isRemote, ownerName, resetSession, scrollToBottom, markSendFailed, t])
+  }, [appId, spaceId, teamId, conversationId, epochId, ensureEpochId, isRemote, ownerName, resetSession, scrollToBottom, markSendFailed, draftKey, createdDraft, referenceScope?.conversationId, waitingAfter.send, t])
 
-  const handleInject = useCallback(async (content: string, references?: ContentReference[]) => {
-    if (isRemote || readonly || !epochId) return false
-    try {
-      return await injectTeamSessionMessage(
-        { appId, conversationId, message: content, ...(references?.length ? { references } : {}) },
-        () => handleSend(content, undefined, undefined, references?.length ? { references } : undefined)
-      )
-    } catch (error) {
-      useChatStore.getState().setSessionError(conversationId,
-        error instanceof Error ? error.message : t('Failed to add message'))
-      return false
+  const handleInject = useCallback((content: string, references?: ContentReference[], images?: ImageAttachment[]) => {
+    if (isRemote || readonly || !epochId) return false as const
+    const key = draftKey ?? inputIdentity.current.key
+    const item = { content, images, references, at: Date.now() }
+    const warn = (body?: string) => {
+      const title = t('Failed to add message')
+      useNotificationStore.getState().show({ title, body: body === title ? undefined : body, variant: 'warning', duration: 8000 })
     }
-  }, [appId, conversationId, epochId, isRemote, readonly, handleSend, t])
+    const submit = async (servesOther?: 'guest' | 'colleague') => {
+      const res = await api.appChatSend({ appId, spaceId, message: content, images, conversationId, references, trackInput: true })
+      if (!res.success && res.code === 'RESPONSE_UNCONFIRMED') return { unconfirmed: true }
+      if (!res.success) throw new Error(res.error || t('Failed to send message'))
+      return { ...res.data, servesOther }
+    }
+    const result = waitingAfter.send(conversationId, item, isCurrent => injectTeamSessionMessage(
+      { appId, conversationId, message: content, references, images },
+      submit,
+      submit,
+      isCurrent,
+    ).catch(error => {
+      if (error?.code === 'RESPONSE_UNCONFIRMED') return { unconfirmed: true }
+      console.warn('[TeamSessionChat] Addition rejected', { conversationId })
+      if (isCurrent()) warn(error instanceof Error ? error.message : undefined)
+      return false
+    }), () => restoreUnsentInput(key, referenceScope?.conversationId ?? key, item))
+    if (!result) warn(t('Too many messages are waiting. Try again after some have been handled.'))
+    return result
+  }, [appId, spaceId, conversationId, epochId, isRemote, readonly, waitingAfter.send, draftKey, referenceScope?.conversationId, t])
 
   const handleStop = useCallback(async () => {
     // Settle the UI first and unconditionally. The abort may be swallowed
@@ -534,10 +627,15 @@ export function TeamSessionChat({
     onAnswerQuestion={readonly ? undefined : handleAnswerQuestion}
     apiRetry={apiRetry}
     onStop={handleStop}
+    senderName={senderName}
+    remoteInputs={remoteInputs}
   />
 
+  const showEmpty = loadState === 'empty' && !epochId && !hasStreaming && !showRelayedTranscript
+  const centerEmpty = showEmpty && emptyCentered
+
   return (
-    <>
+    <ChangesScopeContext.Provider value={changesScope}>
       {loadState === 'loading' && topSlot && <div className="shrink-0 overflow-y-auto px-4 py-3">{topSlot}</div>}
       {loadState === 'loading' ? (
         <div className="flex flex-1 items-center justify-center text-muted-foreground">
@@ -546,12 +644,13 @@ export function TeamSessionChat({
         </div>
       ) : (
         <div ref={epochId ? follower.scrollerRef : undefined} tabIndex={-1} className="flex-1 overflow-y-auto focus:outline-none" onScroll={handleScroll}>
-          <div ref={epochId ? follower.contentRef : undefined} className="mx-auto max-w-3xl px-4 py-5">
+          <div ref={epochId ? follower.contentRef : undefined} className={`mx-auto py-5 ${composerAdjacentSlot ? 'max-w-[calc(var(--chat-reading-width)+3rem)] animate-member-swap px-6' : 'max-w-3xl px-4'}${centerEmpty ? ' flex min-h-full flex-col' : ''}`}>
             <WorkViewMemoryProvider memory={workView}>
             {topSlot}
 
-            {loadState === 'empty' && !epochId && !hasStreaming && !showRelayedTranscript && (
-              <div className="py-10 sm:py-16">
+            {showEmpty && (
+              // Centered sits a little above the middle: the member strip and composer weigh down the bottom.
+              <div className={centerEmpty ? 'flex flex-1 flex-col justify-center pb-12' : 'py-10 sm:py-16'}>
                 {emptyContent ?? <div className="flex flex-col items-center justify-center gap-1 text-center">
                 <p className="text-sm text-muted-foreground">{emptyTitle ?? t('No work yet in this team.')}</p>
                 {emptyHint && <p className="text-xs text-muted-foreground/60">{emptyHint}</p>}
@@ -559,7 +658,18 @@ export function TeamSessionChat({
               </div>
             )}
 
-            {loadState === 'error' && !hasStreaming && !showRelayedTranscript && (
+            {loadState === 'error' && ownerUnreachable && !hasStreaming && !showRelayedTranscript && (
+              <div className={`flex flex-col items-center justify-center px-4 text-center ${senderName ? 'min-h-[55vh]' : 'py-16'}`}>
+                {senderName && <span className="mb-4 flex opacity-65 grayscale-[.6]"><AutomationAvatar name={senderName} size={44} /></span>}
+                <p className="text-sm text-muted-foreground">
+                  {ownerName
+                    ? t('{{owner}}’s computer is offline. This chat will appear once it’s back online.', { owner: ownerName })
+                    : t('The owner’s computer is offline. This chat will appear once it’s back online.')}
+                </p>
+              </div>
+            )}
+
+            {loadState === 'error' && !ownerUnreachable && !hasStreaming && !showRelayedTranscript && (
               <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
                 <p className="text-sm text-muted-foreground">{t('Couldn\u2019t load the chat history right now.')}</p>
                 <button
@@ -579,18 +689,26 @@ export function TeamSessionChat({
               </div>
             )}
 
-            {(loadState !== 'error' || messages.length > 0) && (renderMessages ? renderMessages(visibleMessages, hasStreaming ? thoughts : [], latestReply?.id) : visibleMessages.map((message, index) => (
+            {(loadState !== 'error' || messages.length > 0) && (renderMessages ? renderMessages(visibleMessages, hasStreaming ? thoughts : [], endedReply?.id) : visibleMessages.map((message, index) => (
               <div key={message.clientKey ?? message.id} className={transcriptRowClass(message)}>
                 {showsTimeLabel(message, previousDrawn(visibleMessages, index)) && <TranscriptTimeLabel timestamp={message.timestamp} />}
-                <MessageRow message={message} hideBrowserLiveView hideTerminalOpen endingShownBelow={interruptedNoticeShown && message === latestReply}
-                  streamedThoughts={message.id === latestReplyId ? streamedThoughts : undefined} />
+                <MessageRow message={message} hideBrowserLiveView hideTerminalOpen senderName={senderName} remoteInputs={remoteInputs} actionsOnHover={index !== latestReply}
+                  endingShownBelow={message === endedReply} streamedThoughts={message.id === latestReplyId ? streamedThoughts : undefined} />
               </div>
             )))}
 
             {(hasStreaming || hasLiveInputs || showRelayedTranscript || pendingQuestion) && <div className="mt-4">{readonlyQuestion ?? (backgroundTurn
-              ? (pendingQuestion || hasLiveInputs) && <StreamingSection streamingContent="" isStreaming={false} thoughts={[]} isThinking={false} textBlockVersion={0} liveInputs={hasLiveInputs ? ownAdditions : undefined} showBrowserViewButton={false} pendingQuestion={pendingQuestion} onAnswerQuestion={handleAnswerQuestion} />
+              ? (pendingQuestion || hasLiveInputs) && <StreamingSection streamingContent="" isStreaming={false} thoughts={[]} isThinking={false} textBlockVersion={0} liveInputs={hasLiveInputs ? ownAdditions : undefined} showBrowserViewButton={false} pendingQuestion={pendingQuestion} onAnswerQuestion={handleAnswerQuestion} senderName={senderName} remoteInputs={remoteInputs} />
               : streamingSection)}</div>}
             {hasStreaming && renderAfterStreaming?.(thoughts)}
+            {waitingAfter.waiting.length > 0 && <div className="pb-4">
+              <WaitingAfterTurnPanel waiting={waitingAfter.waiting} servesOther={waitingAfter.servesOther} onWithdraw={waitingAfter.withdraw} onRestore={item => {
+                const key = draftKey ?? inputIdentity.current.key
+                if (!restoreUnsentInput(key, referenceScope?.conversationId ?? key, item)) return false
+                waitingAfter.remove(item.key)
+                return true
+              }} />
+            </div>}
 
             {showRelayedTranscript && !backgroundTurn && (
               <p className="pb-4 pt-1 text-center text-xs text-muted-foreground/60">
@@ -646,48 +764,25 @@ export function TeamSessionChat({
         </div>
       )}
 
-      {/* Input region — a read-only surface keeps its permission boundary visible. */}
-      {readonly ? <div className="shrink-0 border-t border-border p-3">
-        <div role="status" className="flex min-h-11 items-center gap-2 rounded-xl bg-secondary/60 px-3 py-2 text-xs text-muted-foreground">
-          <LockKeyhole size={14} className="shrink-0" />
-          <span className="min-w-0 flex-1">{readonlyMessage ?? t('This conversation is read-only.')}</span>
-          {/* Read-only means this person may not WRITE here, not that they may
-              not interrupt. A teammate's turn runs on its owner's machine and
-              this is the only screen that shows it, so without this the work
-              visibly running in front of someone cannot be stopped by anyone. */}
-          {isGenerating && (
-            <button
-              onClick={handleStop}
-              className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-destructive/10 px-2 text-destructive transition-colors hover:bg-destructive/20 active:bg-destructive/30"
-              title={t('Stop generation')}
-            >
-              <span className="h-2.5 w-2.5 rounded-sm border-2 border-current" />
-              <span className="hidden sm:inline">{t('Stop')}</span>
-            </button>
-          )}
-        </div>
-      </div> : reachability === 'offline' ? (
-        <div className="shrink-0 border-t border-border p-3">
-          <div className="rounded-xl border border-halo-warning/30 bg-halo-warning/5 px-4 py-3">
-            <p className="text-sm font-medium text-foreground">
-              {t('{{name}} is offline right now.', { name: ownerName || t('This teammate') })}
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {t('Messages can’t reach them while their machine is disconnected. Wait for them to come back online, then continue here.')}
-            </p>
-          </div>
-        </div>
+      {composerAdjacentSlot && <div className="shrink-0 min-w-0 px-6"><div className="mx-auto max-w-chat">{composerAdjacentSlot}</div></div>}
+      {/* Input region — when sending is impossible the composer stays, locked, with the reason inside.
+          Read-only means this person may not write here, not that they may not interrupt: a teammate's
+          turn runs on its owner's machine and this is the only screen that shows it. */}
+      {readonly ? <LockedComposer roomy={!!composerAdjacentSlot} reason={readonlyMessage ?? t('This conversation is read-only.')} action={readonlyAction} onStop={isGenerating ? handleStop : undefined} />
+      : reachability === 'offline' ? (
+        <LockedComposer roomy={!!composerAdjacentSlot} reason={`${t('{{name}} is offline right now.', { name: ownerName || thisTeammate })} ${t('Messages can’t reach them while their machine is disconnected. Wait for them to come back online, then continue here.')}`} />
       ) : (
-        <div className="shrink-0 p-3">
+        <div className={composerAdjacentSlot ? 'shrink-0' : 'shrink-0 p-3'}>
           {reachability === 'away' && (
             <p className="mb-2 px-1 text-xs text-halo-warning">
-              {t('{{owner}} seems to have stepped away — replies may take a moment.', { owner: ownerName || t('This teammate') })}
+              {t('{{owner}} seems to have stepped away — replies may take a moment.', { owner: ownerName || thisTeammate })}
             </p>
           )}
           {aboveInput}
           <InputArea
             key={inputIdentity.current.key}
-            draftKey={draftKey}
+            draftKey={draftKey ?? inputIdentity.current.key}
+            referenceKey={referenceScope?.conversationId}
             toolbarSlot={toolbarSlot}
             hideToolsetControls
             hideKnowledgeControls
@@ -695,12 +790,16 @@ export function TeamSessionChat({
             onInject={isRemote ? undefined : handleInject}
             onStop={handleStop}
             isGenerating={isGenerating}
-            placeholder={placeholder ?? t('Type a message…')}
-            isCompact
+            placeholder={isGenerating && waitingAfter.servesOther
+              ? waitingAfter.servesOther === 'guest'
+                ? t('It is working on a guest’s request — what you send now is handled after it')
+                : t('It is working on a colleague’s request — what you send now is handled after it')
+              : placeholder ?? t('Type a message…')}
+            isCompact={!composerAdjacentSlot}
             imagesViaOcr={!!memberModel && !acceptsImages}
           />
         </div>
       )}
-    </>
+    </ChangesScopeContext.Provider>
   )
 }

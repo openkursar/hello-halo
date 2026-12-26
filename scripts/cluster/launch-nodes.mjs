@@ -222,6 +222,10 @@ function ensureProductJson() {
         }
       }
     }
+    const identity = product.enterpriseIdentity
+    if (typeof identity?.provider === 'string' && identity.provider) {
+      identity.provider = path.relative(destDir, path.resolve(PROJECT_ROOT, identity.provider))
+    }
     fs.writeFileSync(destProductJson, JSON.stringify(product, null, 2))
   } catch (err) {
     WARN('Failed to prepare out/main/product.json:', err.message)

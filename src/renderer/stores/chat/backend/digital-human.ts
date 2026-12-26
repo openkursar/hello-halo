@@ -8,11 +8,13 @@
  * is instant and a finished turn settles where it streamed.
  */
 import { api, createEmptySessionState } from '../internal'
+import { categoryStorageKey, forgetCategoryRow } from '../../conversation-categories.store'
 import type { Conversation, Message, Thought } from '../internal'
 import type { AppChatTranscriptPage } from '../../../../shared/apps/app-types'
 import type { ContentReference } from '../../../../shared/types/content-reference'
-import { messageSummaryText } from '../../../../shared/content-reference'
+import type { QueuedMessage } from '../../../types'
 import i18n from '../../../i18n'
+import { useNotificationStore } from '../../notification.store'
 import { cacheConversation, cacheLoadedThoughts } from './cache'
 import { digitalHumanAppId } from './kind'
 import { createPendingUserMessage, prependOlder, reconcileTranscript } from './reconcile'
@@ -258,19 +260,23 @@ async function stop(ctx: BackendContext, conversationId: string): Promise<void> 
   }
 }
 
-async function inject(ctx: BackendContext, conversationId: string, message: string, references?: ContentReference[]): Promise<boolean> {
+async function inject(ctx: BackendContext, conversationId: string, message: string, queued: QueuedMessage, references?: ContentReference[]): Promise<boolean> {
+  const { images } = queued
   const target = resolve(ctx, conversationId)
   if (!target) throw new Error(`No digital human for ${conversationId}`)
-  const response = await api.appChatInject({ appId: target.appId, conversationId, message, ...(references?.length ? { references } : {}) })
-  if (!response.success) throw new Error(response.error || i18n.t('Failed to add message'))
+  const response = await api.appChatInject({ appId: target.appId, conversationId, message, ...(references?.length ? { references } : {}), ...(images?.length ? { images } : {}) })
+  if (!response.success) {
+    useNotificationStore.getState().show({ title: i18n.t('Failed to add message'), body: response.error, variant: 'warning', duration: 8000 })
+    throw new Error(response.error || i18n.t('Failed to add message'))
+  }
   if (response.data?.delivered !== false) return true
-  ctx.get().dequeueMessage(conversationId, messageSummaryText(message, references))
+  ctx.get().dequeueMessage(conversationId, queued)
   // The user stopped the turn this was meant for: false hands the text back to
   // the composer instead of starting the work they just halted.
   if (response.data?.stopped) return false
   // The turn ended between the click and delivery: the text still has to go
   // somewhere, and a fresh turn is where it belongs.
-  return send(ctx, conversationId, { content: message, ...(references?.length ? { options: { references } } : {}) })
+  return send(ctx, conversationId, { content: message, images, ...(references?.length ? { options: { references } } : {}) })
 }
 
 async function settleTurn(ctx: BackendContext, ref: ConversationRef, turnId: number): Promise<void> {
@@ -410,6 +416,7 @@ async function clear(ctx: BackendContext, ref: ConversationRef): Promise<boolean
  * The default session cannot be deleted — clearing it is the equivalent.
  */
 export async function deleteAppChatSession(ctx: BackendContext, ref: ConversationRef & { appId: string }): Promise<boolean> {
+  const categoryKey = categoryStorageKey(ref.spaceId)
   try {
     const response = await api.appSessionDelete(ref.appId, ref.spaceId, ref.conversationId)
     if (!response.success) return false
@@ -418,6 +425,7 @@ export async function deleteAppChatSession(ctx: BackendContext, ref: Conversatio
     return false
   }
   ctx.get().forgetConversation(ref.conversationId)
+  if (categoryKey === categoryStorageKey(ref.spaceId)) forgetCategoryRow(ref.spaceId, ref.conversationId)
   return true
 }
 

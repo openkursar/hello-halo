@@ -59,6 +59,9 @@ for (const trigger of ['manual', 'auto'] as const) {
       for (const member of script.created) {
         const transcript = await window.evaluate(input => (globalThis as unknown as { halo: HaloAPI }).halo.appChatTranscript(input), { appId: member.handle, spaceId: turn.spaceId, conversationId: buildTeamSessionKey(member.handle, scope.teamId, scope.epochId) })
         expect(transcript.success).toBe(true)
+        const followups = transcript.data!.messages.filter(message => message.content.includes('COMPACTION_FOLLOWUP:'))
+        expect(followups).toHaveLength(1)
+        expect(followups[0]).toMatchObject({ role: 'system', source: 'team-message' })
         expect(transcript.data!.messages.some(message => message.role === 'assistant' && message.content.includes('COMPACTION_REPORT_'))).toBe(true)
       }
       await info.attach('collaboration-compaction-recovery', { body: JSON.stringify({ trigger, before, after, created: script.created, recovered: script.recovered, summaries: script.summaries, rejected: script.rejected, errors: script.errors }), contentType: 'application/json' })

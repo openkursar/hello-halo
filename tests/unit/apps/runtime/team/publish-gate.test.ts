@@ -41,6 +41,7 @@ vi.mock('../../../../../src/main/services/agent/resolved-sdk', async () =>
 import { createDatabaseManager } from '../../../../../src/main/platform/store/database-manager'
 import type { DatabaseManager } from '../../../../../src/main/platform/store/types'
 import { TeamStore } from '../../../../../src/main/apps/team/store'
+import { createParticipantService } from '../../../../../src/main/apps/team/participant-service'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../../src/main/apps/team/migrations'
 import { createBlackboard } from '../../../../../src/main/apps/runtime/team/blackboard'
 import { createTeamMcpServer } from '../../../../../src/main/apps/runtime/team/team-tools'
@@ -134,6 +135,7 @@ describe('team tools publish gate', () => {
       selfIsLead: true,
       bus: {} as MessageBus,
       blackboard: createBlackboard({ store }),
+      participants: createParticipantService({ store, getRuntime: () => null }),
       callerWorkDir: workDir,
       callerTeamFolder: { shared: teamShared, self: teamSelf },
       teamFolders: {
@@ -337,6 +339,45 @@ describe('team tools publish gate', () => {
   })
 
   describe('team_update_task', () => {
+    it('uses the same full ID for assignee validation, status, activity and receipt', async () => {
+      const taskId = seedTask(PEER_APP_ID, 'abcdef12-1234-4567-8888-010203040506')
+      writeFileSync(join(teamShared, 'analyst', 'review.md'), 'review')
+      const res = await call(TEAM_TOOL_NAMES.updateTask, { taskId: 'ABCDEF12', status: 'done', resultRef: 'team:analyst/review.md' })
+      expect(res.isError).toBeUndefined()
+      expect(res.content[0].text).toContain(taskId)
+      expect(store.getTaskById(taskId)).toMatchObject({ status: 'done', resultRef: 'team:analyst/review.md' })
+      expect(store.listActivityByEpoch(TEAM_ID, EPOCH_ID)).toMatchObject([{ kind: 'task_update', refId: taskId, status: 'done' }])
+    })
+
+    it('refuses ambiguous prefixes without a write, then accepts an exact ID', async () => {
+      const first = seedTask(APP_ID, 'abcdef12-1234-4567-8888-010203040506')
+      const second = seedTask(APP_ID, 'abcdef12-1234-4567-8888-010203040507')
+      const update = (taskId: string) => call(TEAM_TOOL_NAMES.updateTask, { taskId, status: 'done' })
+      const res = await update('abcdef12')
+      expect(res.isError).toBe(true)
+      expect(res.content[0].text).toContain('team_read_board')
+      expect(store.listActivityByEpoch(TEAM_ID, EPOCH_ID)).toEqual([])
+      expect((await update(first)).isError).toBeUndefined()
+      expect(store.getTaskById(second)?.status).toBe('in_progress')
+    })
+
+    it('never updates another conversation or a closed board', async () => {
+      const epoch = store.getEpochById(EPOCH_ID)!
+      store.insertEpoch({ ...epoch, id: 'elsewhere' })
+      const foreign = '12345678-1234-4567-8888-010203040506'
+      const local = seedTask(APP_ID, 'abcdef12-1234-4567-8888-010203040506')
+      store.insertTask({ ...store.getTaskById(local)!, id: foreign, epochId: 'elsewhere' })
+      const update = (taskId: string) => call(TEAM_TOOL_NAMES.updateTask, { taskId, status: 'done' })
+      expect((await update(foreign)).isError).toBe(true)
+      expect((await update('12345678')).isError).toBe(true)
+      store.endEpoch(EPOCH_ID, Date.now(), 'completed', null)
+      expect((await update(local)).isError).toBe(true)
+      expect((await update('abcdef12')).isError).toBe(true)
+      expect(store.getTaskById(foreign)?.status).toBe('in_progress')
+      expect(store.getTaskById(local)?.status).toBe('in_progress')
+      expect(store.listActivityByEpoch(TEAM_ID, EPOCH_ID)).toEqual([])
+    })
+
     it('attaches a valid resultRef in relative form', async () => {
       const taskId = seedTask()
       writeFileSync(join(workDir, 'design.md'), 'hello')

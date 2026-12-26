@@ -21,6 +21,66 @@ import { getAppManager } from '../manager'
 import { reportingTeamName } from '../team'
 import { trackDigitalHumanCommunication } from '../../services/analytics/team-events'
 
+type InputReceipt = import('../../../shared/apps/app-types').AppChatInputReceipt
+
+const RECEIPT_TTL_MS = 15 * 60_000
+const MAX_RECEIPTS = 1024
+
+/** A dispatched input can leave the queue before it has a final receipt. */
+export function createChatInputReceipts() {
+  const pending = new Map<string, string>()
+  const entries = new Map<string, { receipt: InputReceipt; expires: number }>()
+  return {
+    begin(conversationId: string, correlationId: string) {
+      pending.set(correlationId, conversationId)
+    },
+    isPending({ conversationId, correlationId }: Omit<InputReceipt, 'status'>) {
+      return pending.get(correlationId) === conversationId
+    },
+    remember(receipt: InputReceipt) {
+      pending.delete(receipt.correlationId)
+      if (entries.size >= MAX_RECEIPTS) entries.delete(entries.keys().next().value!)
+      entries.set(receipt.correlationId, { receipt, expires: Date.now() + RECEIPT_TTL_MS })
+    },
+    read({ conversationId, correlationId }: Omit<InputReceipt, 'status'>): InputReceipt | undefined {
+      const entry = entries.get(correlationId)
+      if (!entry || entry.receipt.conversationId !== conversationId) return
+      if (entry.expires > Date.now()) return entry.receipt
+      entries.delete(correlationId)
+    },
+  }
+}
+
+/** A reply can fail long after the input was recorded. Only an unclaimed input is safe to recover. */
+export async function trackChatInput(
+  request: AppChatRequest,
+  submit: (request: AppChatRequest) => Promise<void>,
+  publish: (receipt: InputReceipt) => void,
+): Promise<void> {
+  const conversationId = request.conversationId!
+  const correlationId = request.teamContext!.correlationId
+  let settled = false
+  const settle = (status: InputReceipt['status']) => {
+    if (settled) return
+    settled = true
+    try { publish({ conversationId, correlationId, status }) }
+    catch (error) { console.error(`[AppChatDelivery] Receipt failed: conversation=${conversationId} status=${status}`, error) }
+  }
+  try {
+    await submit({
+      ...request,
+      onInputRecorded: () => settle('recorded'),
+      onInputRejected: () => settle('failed'),
+      onMessageAccepted: () => settle('recorded'),
+      onWithdrawn: () => settle('withdrawn'),
+    })
+    settle('recorded')
+  } catch (error) {
+    settle('failed')
+    throw error
+  }
+}
+
 interface PendingChatMessage {
   request: AppChatRequest
   resolve(): void
@@ -34,6 +94,7 @@ interface ChatDelivery {
 }
 
 const STOPPED_UNREAD = 'stopped before it was read'
+const WITHDRAWN = 'withdrawn by its sender'
 
 /** The owner's own words to this chat; anything a teammate, a reminder, a guest or another machine sent is not. */
 export function isPersonRequest(request: AppChatRequest): boolean {
@@ -158,7 +219,7 @@ function unwrittenInput(request: AppChatRequest): UnwrittenStoppedInput {
     images: request.images,
     provenance: request.recorded?.provenance,
     references: request.references,
-    teamOrigin: team ? { kind: team.kind ?? 'human_message', correlationId: team.correlationId } : undefined,
+    teamOrigin: team ? { kind: team.kind ?? 'human_message', correlationId: team.correlationId, author: request.teamInputAuthor } : undefined,
   }
 }
 
@@ -244,7 +305,11 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
       const observations: AppChatRoundHandle[] = []
       if (!injectIntoAppChatBatch(conversationId, messages.map(({ request }) => ({
         text: formatCanvasContext(request.canvasContext) + request.message,
-        recorded: request.recorded,
+        recorded: request.teamInputAuthor && request.teamContext ? {
+          ...request.recorded,
+          content: request.recorded?.content ?? request.message,
+          teamOrigin: { kind: request.teamContext.kind, correlationId: request.teamContext.correlationId, author: request.teamInputAuthor },
+        } : request.recorded,
         references: request.references,
         images: request.images,
         recordedMessages: request.recordedMessages,
@@ -308,6 +373,8 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
           }
         }
       }
+      const recordedCallbacks = requests.length > 1 && requests.some(item => item.onInputRecorded)
+        ? new Map(requests.map(item => [item.teamContext?.correlationId, item.onInputRecorded])) : undefined
       const request: AppChatRequest = requests.length === 1 ? first : {
         ...first,
         message: requests.map(item => formatCanvasContext(item.canvasContext) + item.message).join('\n\n'),
@@ -318,12 +385,16 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
         recordedMessages: requests.flatMap(item => item.inputRecorded ? [] : item.recordedMessages ?? [{
           content: item.recorded?.content ?? item.message,
           images: item.images,
-          provenance: item.recorded?.provenance,
+          // A batched reply also answers the other inputs, even if the reminder came last.
+          provenance: item.recorded?.provenance?.source === 'reminder'
+            ? { source: 'reminder' as const } : item.recorded?.provenance,
           references: item.references,
-          teamOrigin: item.teamContext,
+          teamOrigin: item.teamContext && { kind: item.teamContext.kind, correlationId: item.teamContext.correlationId, author: item.teamInputAuthor },
         }]),
         inputRecorded: undefined,
         recordedInputIds: requests.flatMap(item => item.recordedInputIds ?? []),
+        onInputRecorded: recordedCallbacks ? correlationId => recordedCallbacks.get(correlationId)?.(correlationId) : undefined,
+        onInputRejected: () => notify(item => item.onInputRejected?.()),
         onMessageAccepted: () => notify(item => item.onMessageAccepted?.()),
         onProgress: event => notify(item => item.onProgress?.(event)),
         onWorkProgress: requests.find(item => item.onWorkProgress)?.onWorkProgress,
@@ -351,7 +422,8 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
     getCoalescingKey: job => job.messages.length === 1 ? job.messages[0].request.coalescingKey : undefined,
     onDiscard: (job, reason) => {
       for (const message of job.messages) {
-        if (reason === 'superseded' || reason === 'no longer valid' || reason === STOPPED_UNREAD) message.resolve()
+        if (reason === WITHDRAWN) message.request.onWithdrawn?.()
+        if (reason === 'superseded' || reason === 'no longer valid' || reason === STOPPED_UNREAD || reason === WITHDRAWN) message.resolve()
         else message.reject(new Error(`Pending chat message cancelled: ${reason}`))
       }
     },
@@ -407,6 +479,32 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
       const outlivesStop = (request: AppChatRequest): boolean => !!request.refreshBeforeDelivery || !!request.teamContext
       gate.discardJobs((key, job) => key === conversationId && !job.messages.some(({ request }) => outlivesStop(request)),
         'conversation stopped or cleared')
+    },
+    /**
+     * The person takes back their own message while it still waits behind the
+     * running turn (one serving someone else). Only a message nothing has read
+     * or recorded yet: once its turn opened it is the conversation's, and this
+     * answers false. Only older clients select by text, latest first.
+     */
+    withdraw(conversationId: string, selector: string | { correlationId: string }): boolean {
+      const waiting = gate.bufferedJobs(conversationId)
+      const target = [...waiting].reverse().find(job => {
+        if (job.messages.length !== 1) return false
+        const { request } = job.messages[0]
+        if (!isPersonRequest(request) || request.inputRecorded) return false
+        return typeof selector === 'string'
+          ? !!selector.trim() && request.message.trim() === selector.trim()
+          : request.teamContext?.correlationId === selector.correlationId
+      })
+      if (!target) return false
+      const request = target.messages[0].request
+      let taken = false
+      gate.discardJobs((key, job) => {
+        if (taken || key !== conversationId || job.messages.length !== 1 || job.messages[0].request !== request) return false
+        taken = true
+        return true
+      }, WITHDRAWN)
+      return taken
     },
     /**
      * A person stopped this chat: their own messages still waiting are void and

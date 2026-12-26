@@ -1,6 +1,7 @@
 import type { RouteModuleMeta } from './_meta-types'
 
 const APP_ID = '<appId — a member appId from GET /api/teams/:teamId/detail>'
+const READ_OUTPUT = 'A remote path identifies a file on the publishing computer, not a local copy. The published ref is scoped to the team and task.'
 
 /**
  * Only the routes that decide who may reach this machine stay internal:
@@ -14,14 +15,17 @@ const APP_ID = '<appId — a member appId from GET /api/teams/:teamId/detail>'
 export const MODULE: RouteModuleMeta = {
   file: 'team',
   routes: {
+    'GET /api/teams/native-tasks': { expose: 'internal' },
+    'POST /api/teams/:teamId/epochs/:epochId/check-models': { expose: 'internal' },
     'GET /api/teams': {
       expose: 'ai',
       group: 'team',
       summary: 'List saved teams, optionally only those owned by one space',
-      returns: '{success:true,data:[{id,name,status:"idle"|"running"|"waiting_user"|"error",memberCount,hasWaitingUser,waitingCount?,leadAppId,localMembers:[{appId,memberName,isLead}],hostNodeId?,updatedAt}]}',
+      returns: '{success:true,data:[{id,name,status:"idle"|"running"|"waiting_user"|"error",memberCount,hasWaitingUser,waitingCount?,leadAppId,localMembers:[{appId,memberName,isLead}],roster:[{appId,memberName,isLead}],hostNodeId?,updatedAt}]}',
       notes: [
         'Optional query: ?spaceId=. Omitting it lists every space, which is what the Halo app shows; pass $HALO_SPACE_ID to narrow it, and say which of the two you did.',
         'Only saved teams appear in this directory. Work inside a conversation is managed through its current collaboration tools.',
+        'memberCount includes the lead.',
         'hostNodeId set means the team is hosted on someone else\'s computer and was joined from here — it can be read and its members messaged, but not edited or run.',
       ].join('\n'),
     },
@@ -108,14 +112,24 @@ export const MODULE: RouteModuleMeta = {
       group: 'team',
       summary: 'List files each member produced in the current or latest run',
       returns: '{success:true,data:[{appId,memberName,spaceId,epochId,artifacts:[{name,type:"file"|"folder",path,relativePath,size?,createdAt}]}]}',
-      notes: 'For a specific past run use GET /api/teams/:teamId/epochs/:epochId/artifacts. Read a file with your own file tools at its path.',
+      notes: `For a specific past run use GET /api/teams/:teamId/epochs/:epochId/artifacts. relativePath is the published ref. ${READ_OUTPUT}`,
+    },
+    'POST /api/teams/:teamId/artifacts/download-ticket': { expose: 'internal' },
+    'POST /api/teams/:teamId/outputs/search': { expose: 'internal' },
+    'GET /api/teams/:teamId/outputs': {
+      expose: 'ai',
+      group: 'team',
+      summary: 'List every file a team produced across its work, newest first',
+      query: '?offset=0&limit=30&since=<ms>&q=<text>',
+      returns: '{success:true,data:{outputs:[{epochId,appId,memberName,ref,name,path,at}],total}}',
+      notes: `limit defaults to 30 (max 100). since keeps files last declared at or after that time; q matches file and member names; total counts the filtered set. epochId names the work the file came from. ${READ_OUTPUT}`,
     },
     'GET /api/teams/:teamId/conversations': {
       expose: 'ai',
       group: 'team',
       summary: 'List a team\'s conversations (its tasks and chats), newest first',
-      returns: '{success:true,data:[{epochId,teamId,kind:"native"|"im"|"member"|"run"|"collab",label,readonly,completed,memberAppId?,channel?,summary?,startedAt,lastActivityAt,active?,waitingUser?}]}',
-      notes: 'Each one has its own context; a member message, transcript read or stop names one by epochId. completed:true means it has ended (finished or archived). active:true means a member is working in it right now.',
+      returns: '{success:true,data:[{epochId,teamId,kind:"native"|"im"|"member"|"run"|"collab",label,readonly,completed,memberAppId?,channel?,summary?,startedAt,lastActivityAt,active?,waitingUser?,endedManually?,endedBy?}]}',
+      notes: 'Optional query: epochIds (JSON array, at most 100) reads just those; limit (1-500) pages newest first, and the next page passes cursor="<lastActivityAt>:<epochId>" of the last row. Without them every conversation is returned. Each one has its own context; a member message, transcript read or stop names one by epochId. completed:true means it has ended (finished or archived); endedManually:true means a person ended it by hand, and endedBy names who. active:true means a member is working in it right now.',
     },
     'POST /api/teams/:teamId/conversations': {
       expose: 'ai',
@@ -135,12 +149,13 @@ export const MODULE: RouteModuleMeta = {
       notes: 'Send "title": null to go back to the derived label.',
       impact: 'reversible',
     },
+    'POST /api/teams/:teamId/conversations/:epochId/archive-check': { expose: 'internal' },
     'DELETE /api/teams/:teamId/conversations/:epochId': {
       expose: 'ai',
       group: 'team',
       summary: 'Archive (close) a team conversation',
       returns: '{success:true}',
-      notes: 'The conversation stays in run history (GET /api/teams/:teamId/epochs) but can no longer take messages.',
+      notes: 'Ending an open task records a manual end, not a successful outcome. The conversation stays in run history (GET /api/teams/:teamId/epochs); a person\'s new message reopens it.',
       impact: 'irreversible',
     },
     'GET /api/teams/:teamId/epochs': {
@@ -165,6 +180,7 @@ export const MODULE: RouteModuleMeta = {
       expose: 'ai',
       group: 'team',
       summary: 'List files produced during one run',
+      notes: `relativePath is the published ref. ${READ_OUTPUT}`,
       returns: '{success:true,data:[{appId,memberName,spaceId,epochId,artifacts:[...]}]}',
     },
     'PATCH /api/teams/:teamId': {

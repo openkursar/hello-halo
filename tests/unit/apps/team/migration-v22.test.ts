@@ -16,7 +16,7 @@ const legacyTables = [
 const addedTables = [
   'team_participants', 'collaboration_requests', 'collaboration_request_heads',
   'collaboration_request_sources', 'collaboration_source_bindings',
-  'collaboration_recipient_fences', 'collaboration_recipient_epochs',
+  'collaboration_recipient_fences', 'collaboration_recipient_epochs', 'team_epoch_arrivals',
 ]
 
 /** Columns later migrations append to the legacy tables; rows that predate them must hold NULL there. */
@@ -131,7 +131,7 @@ describe('temporary participant migrations on populated v21 storage', () => {
 
     manager.runMigrations(db, MIGRATION_NAMESPACE, migrations)
 
-    expect(db.prepare('SELECT version FROM _migrations WHERE namespace = ?').get(MIGRATION_NAMESPACE)).toEqual({ version: 29 })
+    expect(db.prepare('SELECT version FROM _migrations WHERE namespace = ?').get(MIGRATION_NAMESPACE)).toEqual({ version: 33 })
     // The reporting migration only adds defaulted columns; every legacy value stays.
     expect(withoutReportingColumns(legacySnapshot(db))).toEqual(before)
     for (const table of addedTables) expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual([])

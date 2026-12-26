@@ -236,6 +236,19 @@ describe('isReasoningModelById', () => {
     expect(isReasoningModelById('gpt-5-thinking-2026-01-01')).toBe(true)
   })
 
+  it('classifies GPT-5.x / GPT-6.x and chat-latest as reasoning', () => {
+    expect(isReasoningModelById('gpt-5')).toBe(true)
+    expect(isReasoningModelById('gpt-5.2')).toBe(true)
+    expect(isReasoningModelById('gpt-6')).toBe(true)
+    expect(isReasoningModelById('gpt-6.2-astra')).toBe(true)
+    expect(isReasoningModelById('chat-latest')).toBe(true)
+  })
+
+  it('keeps the family boundary for GPT-5/6', () => {
+    expect(isReasoningModelById('gpt-60')).toBe(false)
+    expect(isReasoningModelById('gpt-5x')).toBe(false)
+  })
+
   it('rejects the gpt-4o-1 false-positive trap', () => {
     // Exercises the same token-boundary guard as the converter-level test
     // above, but at the detector level.

@@ -3,13 +3,14 @@
  * skill, an MCP server), so moving to a sibling is one click instead of a
  * round trip through the card wall. Callers keep a stable order: rows must not
  * shift under the cursor while switching. Resizable by its right edge and
- * folds to an icon strip (by button, or by dragging it narrow); width and
- * fold state are one preference shared by every detail page.
+ * folds to an icon strip when dragged narrow (the strip has an expand button;
+ * the full list has no fold button); width and fold state are one preference
+ * shared by every detail page.
  */
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronLeft, ChevronRight, Loader2, Search } from 'lucide-react'
+import { ChevronRight, Loader2, Search } from 'lucide-react'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useTranslation } from '../../i18n'
 import { cn } from '../../lib/utils'
@@ -88,7 +89,12 @@ export function DetailSwitcher({
       if (useAppsPageStore.getState().switcherCollapsed !== shouldCollapse) {
         useAppsPageStore.setState({ switcherCollapsed: shouldCollapse })
       }
-      if (shouldCollapse) return
+      if (shouldCollapse) {
+        // Folding keeps the width it had before the drag for when it expands.
+        dragWidthRef.current = null
+        setDragWidth(null)
+        return
+      }
       const clamped = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, next))
       dragWidthRef.current = clamped
       setDragWidth(clamped)
@@ -262,19 +268,10 @@ export function DetailSwitcher({
 
   return (
     <div ref={containerRef} className="relative flex flex-shrink-0 flex-col border-r border-border-faint" style={{ width }}>
-      <div className="flex items-center gap-2 px-3 pt-3 pb-2">
+      <div className="flex h-7 items-center px-3 pt-3 pb-2 box-content">
         <span className="flex-1 text-xs font-medium text-subtle-foreground">
           {title} <span className="tabular-nums">{items.length}</span>
         </span>
-        <button
-          type="button"
-          onClick={() => setCollapsed(true)}
-          title={t('Collapse')}
-          aria-label={t('Collapse')}
-          className="flex h-7 w-7 items-center justify-center rounded-sm text-faint-foreground hover:bg-secondary hover:text-foreground transition-colors ease-halo"
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </button>
       </div>
       {(controlledQuery !== undefined || items.length >= SEARCH_MIN_ITEMS) && (
         <div className="px-2.5 pb-2">

@@ -50,9 +50,10 @@ async function capture(page: Page, info: TestInfo, name: string, subject: Locato
 
 type RecordKind = 'local' | 'legacy' | 'remote-member'
 
-async function savedMember(page: Page, app: ElectronApplication, kind: RecordKind, locale: Locale, joined = false) {
-  await openTeamWorkbench(app, page)
-  if (joined) {
+async function savedMember(page: Page, app: ElectronApplication, kind: RecordKind, locale: Locale, joinedSurface?: 'room' | 'execution') {
+  // IM tasks keep the execution record in team details; native tasks open the homepage conversation.
+  await openTeamWorkbench(app, page, joinedSurface === 'execution' ? { readonlyKind: 'im' } : {})
+  if (joinedSurface) {
     const detail = await page.evaluate(async () => {
       const result = await (globalThis as unknown as { halo: HaloAPI }).halo.teamGetDetail('render-team')
       if (!result.success || !result.data) throw new Error('The fixture team could not be read')
@@ -63,9 +64,6 @@ async function savedMember(page: Page, app: ElectronApplication, kind: RecordKin
       ipcMain.removeHandler('team:get-detail')
       ipcMain.handle('team:get-detail', () => ({ success: true, data: team }))
     }, detail)
-    await page.getByRole('button', { name: 'Back to teams', exact: true }).click()
-    await page.getByRole('button', { name: /Workbench review/ }).click()
-    await page.getByRole('navigation', { name: 'Tasks', exact: true }).getByRole('button', { name: /Product research/ }).click()
   }
   const member = kind === 'remote-member' ? { id: 'remote', name: 'Remote Analyst' } : { id: 'research', name: 'Research' }
   const question = locale === 'en' ? 'Which notes should we review before Friday?' : '周五前需要先核对哪些记录？'
@@ -82,25 +80,36 @@ async function savedMember(page: Page, app: ElectronApplication, kind: RecordKin
     ipcMain.removeHandler('team:chat-messages')
     ipcMain.handle('team:chat-messages', (_event, { appId, epochId }) => ({ success: true, data: appId === id && epochId === 'epoch-0' ? rows : [] }))
   }, { ...member, kind, question, excerpt, duration: 12 * minute, error: kind === 'legacy' ? retired : timeoutError })
-  if (locale !== 'en') {
-    await page.evaluate(locale => localStorage.setItem('halo-locale', locale), locale)
-    await page.reload()
-    await page.getByRole('button', { name: text(locale, 'Digital Humans'), exact: true }).first().click()
-    const teams = page.getByRole('button', { name: /^团队/ })
-    const back = page.getByRole('button', { name: text(locale, 'Back to teams'), exact: true })
-    await expect(teams.or(back).first()).toBeVisible()
-    if (await back.isVisible()) await back.click()
+  const panel = page.getByRole('region', { name: text(locale, 'Task details'), exact: true })
+  // The task panel may already have cached member histories before the fixture replaced them.
+  await page.evaluate(locale => localStorage.setItem('halo-locale', locale), locale)
+  await page.reload()
+  await page.getByRole('button', { name: text(locale, 'Digital Humans'), exact: true }).first().click()
+  const teams = page.getByRole('button', { name: /^Teams\b|^团队/ }).first()
+  const heading = page.getByRole('heading', { name: 'Workbench review', exact: true, level: 1 })
+  await expect(heading.or(teams).first()).toBeVisible()
+  if (!await heading.isVisible()) {
     await teams.click()
-    const card = page.getByRole('button', { name: /Workbench review/ })
-    await expect(card.or(back).first()).toBeVisible()
-    if (await back.isVisible()) await back.click()
-    await card.click()
-    await page.getByRole('navigation', { name: text(locale, 'Tasks'), exact: true }).getByRole('button', { name: /Product research/ }).click()
+    const card = page.getByRole('button', { name: /Workbench review/ }).first()
+    await expect(heading.or(card).first()).toBeVisible()
+    if (!await heading.isVisible()) await card.click()
   }
-  const memberButton = page.getByRole('button', { name: text(locale, 'View {{name}}’s work in this task').replace('{{name}}', member.name), exact: true })
+  if (!await panel.isVisible()) await page.getByRole('button', { name: /Product research/ }).first().click()
+  if (joinedSurface === 'execution') {
+    await panel.getByRole('region', { name: 'Team scene' }).getByRole('button', { name: /^Research · / }).click()
+    await panel.getByRole('button', { name: 'Execution record', exact: true }).click()
+    await panel.locator('summary').filter({ hasText: notice(locale, member.name, 12) }).click()
+    const reply = panel.locator('[data-message-id="member-reply"]')
+    await expect(reply.getByText(excerpt, { exact: true })).toBeVisible()
+    return { room: panel, reply, name: member.name }
+  }
+  await panel.getByRole('button', { name: text(locale, 'Open conversation'), exact: true }).click()
+  const room = page.getByRole('region', { name: text(locale, 'Conversation'), exact: true })
+  const rail = room.getByRole('group', { name: text(locale, 'Team members'), exact: true })
+  const memberButton = rail.getByRole('button', { name: new RegExp(`^${member.name}( · |$)`) })
   await memberButton.click()
+  await expect(memberButton).toHaveAttribute('aria-pressed', 'true')
   await page.mouse.move(0, 0)
-  const room = page.getByRole('region', { name: text(locale, 'Task room'), exact: true })
   const reply = room.locator('[data-message-id]').filter({ has: page.getByText(excerpt, { exact: true }) }).last()
   await expect(reply).toBeVisible()
   return { room, reply, name: member.name }
@@ -142,21 +151,16 @@ for (const record of ['legacy', 'remote-member'] as const) {
     await expect(room).not.toContainText(retired)
     await expect(room).not.toContainText(timeoutError)
     if (record === 'legacy') await expect(room).not.toContainText(/time limit|timed out/i)
-    else await expect(room.getByRole('status').filter({ hasText: /Only Taylor can send messages/ })).toBeVisible()
+    else {
+      await expect(room.getByRole('textbox')).toHaveCount(0)
+      await expect(room.getByText('Remote Analyst is Taylor’s digital human. To ask it something, tell Lead.', { exact: true })).toBeVisible()
+    }
   })
 }
 
 for (const surface of ['room', 'execution'] as const) {
   desktop(`a local member in a joined office opens its limit from ${surface}`, ui('teams.turn-limit.joined-office', { surface }), async ({ managementApp, window }) => {
-    const { room, reply, name } = await savedMember(window, managementApp.app, 'local', 'en', true)
-    let work = reply
-    if (surface === 'execution') {
-      await room.getByRole('button', { name: 'Task activity', exact: true }).click()
-      await window.getByRole('dialog', { name: 'Task activity', exact: true }).getByRole('button', { name, exact: true }).click()
-      const drawer = window.getByRole('dialog', { name: 'Task execution', exact: true })
-      await drawer.locator('summary').filter({ hasText: notice('en', name, 12) }).click()
-      work = drawer.locator('[data-message-id="member-reply"]')
-    }
+    const { reply: work, name } = await savedMember(window, managementApp.app, 'local', 'en', surface)
     await expect(work.getByText(notice('en', name, 12), { exact: true })).toBeVisible()
     await work.getByRole('button', { name: adjust, exact: true }).click()
     await expect(window.getByRole('spinbutton', { name: label, exact: true })).toBeFocused()
@@ -228,23 +232,25 @@ application('a collaborator reaches the actual configured limit and the lead lea
     const elapsed = Date.now() - started
     expect(elapsed).toBeGreaterThanOrEqual(limit)
     const sentence = notice('en', name, 5)
-    const summary = page.getByRole('group', { name: scope.name, exact: true })
-    await expect(summary.getByText(sentence, { exact: true })).toBeVisible()
-    const leadNotice = page.getByRole('button').filter({ hasText: sentence })
-    await expect(leadNotice).toHaveCount(1)
-    await expect(leadNotice).toBeVisible()
+    const report = `${name} — reached the team member turn time limit (5 minutes)`
+    await expect.poll(() => model.exchanges.filter(({ request }) => request.lastUserText.includes(report)).length, { timeout: 30_000 }).toBe(1)
+    await expect(page.getByText('I will leave the remaining notes for later.', { exact: true })).toBeVisible()
+    const summary = page.getByRole('group', { name: 'Team members', exact: true })
+    const memberButton = summary.getByRole('button', { name: /^Reviewer · .*It didn’t finish in time$/ })
+    await expect(memberButton).toBeVisible()
+    const progress = summary.getByRole('button', { name: /1 ran into a problem · 0\/1 tasks done · View team progress/ })
+    await expect(progress).toBeVisible()
     await expect(page.getByText(/Chat session ended before the reply completed\.|This team member reached the time limit for one turn\./)).toHaveCount(0)
     await info.attach('member-timeout', { body: JSON.stringify({ member: member!.name, limit, elapsed, recordedLimits: await stored(), memberRequest }), contentType: 'application/json' })
-    await summary.getByRole('button', { name: 'View team', exact: true }).click()
-    const room = page.getByRole('region', { name: 'Task room', exact: true })
-    await expect(room).toBeVisible()
-    const memberButton = page.getByRole('button', { name: `View ${name}’s work in this task`, exact: true })
-    await expect(page.getByRole('complementary', { name: 'Members', exact: true }).getByText(sentence, { exact: true })).toBeVisible()
+    await progress.click()
+    await page.getByRole('button', { name: /^Collaboration record/ }).click()
+    const record = page.getByRole('article').filter({ hasText: 'Member report' }).filter({ hasText: sentence })
+    await expect(record.getByText(sentence, { exact: true })).toBeVisible()
     await memberButton.click()
-    const execution = room.locator('details > summary').filter({ hasText: sentence })
-    await expect(execution).toBeVisible()
-    await execution.click()
-    const action = room.getByRole('button', { name: adjust, exact: true })
+    const room = page.getByRole('region', { name: 'Conversation', exact: true })
+    const savedReply = room.locator('[data-message-id]').filter({ hasText: sentence })
+    await expect(savedReply.getByText(sentence, { exact: true })).toBeVisible()
+    const action = savedReply.getByRole('button', { name: adjust, exact: true })
     await expect(action).toBeVisible()
     await action.click()
     const setting = page.getByRole('spinbutton', { name: label, exact: true })

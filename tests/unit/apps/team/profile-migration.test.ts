@@ -143,16 +143,24 @@ test('rewinding a current profile drops the tables a v19 profile never had, so t
       INSERT INTO installed_apps VALUES ('lead-person', '{"name":"Retained lead"}');`)
     manager.runMigrations(db, 'app_team', migrations)
     db.exec(`
-      INSERT INTO teams (id, name, owning_space_id, goal, lead_app_id, created_at, updated_at)
-      VALUES ('main-team', 'Retained team', 'owned-space', 'Retain team work', 'lead-person', 1000, 1000);
+      INSERT INTO teams (id, name, owning_space_id, goal, lead_app_id, created_at, updated_at, roster_revision)
+      VALUES ('main-team', 'Retained team', 'owned-space', 'Retain team work', 'lead-person', 1000, 1000, 1);
       INSERT INTO team_epochs (id, team_id, started_at, ended_at, end_reason, lifecycle, chat_key, task_status, task_title, task_created_by, task_entry_app_id, task_updated_at)
-      VALUES ('old-task', 'main-team', 1000, 1100, 'completed', 'conversation', 'native:old-task', 'completed', 'Old completed work', 'retained-owner', 'lead-person', 1100);`)
+      VALUES ('old-task', 'main-team', 1000, 1100, 'ended', 'conversation', 'native:old-task', 'completed', 'Old completed work', 'retained-owner', 'lead-person', 1100);
+      INSERT INTO collaboration_recipient_epochs (team_id, epoch_id, incarnation)
+      VALUES ('main-team', 'old-task', 'original');`)
     const prepared = prepareLegacyTeamDatabase(db, {
       teamId: 'main-team', spaceId: 'owned-space', leadId: 'lead-person', memberId: 'lead-person', epochId: 'old-task', conversationId: 'old-conversation',
     }, 2000)
     assert.equal(prepared.old.version, legacyTeamVersion)
+    const recoveryObjects = db.prepare(`SELECT name FROM sqlite_master WHERE name IN
+      ('team_turn_failures', 'team_confirm_recovery', 'team_late_failure') ORDER BY name`).pluck()
+    assert.deepEqual(recoveryObjects.all(), [])
     manager.runMigrations(db, 'app_team', migrations)
-    assert.equal(readTeamMigration(file).version, currentTeamVersion)
-    assert.deepEqual(readTeamMigration(file).foreignKeyViolations, [])
+    assert.deepEqual(recoveryObjects.all(), [])
+    const current = readTeamMigration(file)
+    assert.equal(current.version, currentTeamVersion)
+    assert.deepEqual(current.tables, expectedTeamRows(prepared.old.tables))
+    assert.deepEqual(current.foreignKeyViolations, [])
   } finally { manager.closeAll(); rmSync(directory, { recursive: true, force: true }) }
 })

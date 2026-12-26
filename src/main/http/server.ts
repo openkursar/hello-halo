@@ -25,6 +25,7 @@ import { initWebSocket, shutdownWebSocket, getClientCount } from './websocket'
 import { getInvitePage } from './invite-page'
 import { isSkillRequest, parseSkillBody } from './skills-body'
 import { isChatRequest, parseChatBody } from './chat-body'
+import { isTeamOutputSearch, parseTeamOutputSearch } from './team-search-body'
 import { serveRendererAssets } from './renderer-assets'
 import { getTeamStore } from '../apps/team'
 import { getLocalIdentity } from './identity/index'
@@ -211,7 +212,8 @@ export async function startHttpServer(
   // Middleware
   const parseJson = express.json()
   expressApp.use((req, res, next) =>
-    isSkillRequest(req.path) || isChatRequest(req.method, req.path) ? next() : parseJson(req, res, next))
+    isSkillRequest(req.path) || isChatRequest(req.method, req.path) || isTeamOutputSearch(req.method, req.path)
+      ? next() : parseJson(req, res, next))
   expressApp.use(express.urlencoded({ extended: true }))
 
   // CORS for remote access
@@ -269,6 +271,7 @@ export async function startHttpServer(
   // Auth middleware for API routes
   expressApp.use('/api', authMiddleware)
   expressApp.use(parseChatBody)
+  expressApp.use(parseTeamOutputSearch)
   expressApp.use('/api/skills', parseSkillBody)
 
   // Register API routes

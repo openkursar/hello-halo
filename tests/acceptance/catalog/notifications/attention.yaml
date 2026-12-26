@@ -24,8 +24,8 @@ promises:
 scenarios:
   - id: notifications.attention.team
     title:
-      en: Open a waiting team from Tasks
-      zh: 从任务面板打开等待中的团队
+      en: Open a pending team decision from Tasks
+      zh: 从任务面板直达团队任务中的待答问题
     verifies:
       - target
     platforms: &a1
@@ -39,14 +39,16 @@ scenarios:
     mode: none
     automation: automated
     preconditions:
-      - en: A seeded team is waiting for its owner.
-        zh: 预置团队正在等待主人。
+      - en: A member asks me for a decision in a run where nobody has sent a human message. More than thirty newer tasks in the same space need no attention.
+        zh: 团队成员在一项还没有人发言的运行任务中提出了需要我决定的问题，同一空间还有三十多项更新的任务不需要处理。
     steps:
-      - en: Open Tasks and select the team entry.
-        zh: 打开任务面板并选择团队项。
+      - en: Open Tasks, select the task marked as needing my reply for that team and answer the question.
+        zh: 打开任务面板，选择该团队中标记为需要我回复的任务并回答问题。
     expected:
-      - en: The correct team workbench opens, with navigation back to teams.
-        zh: 正确团队工作台打开，并能返回团队列表。
+      - en: The task conversation opens directly with the member who asked selected and the answer field for that question focused.
+        zh: 直接进入对应的任务对话，已选中提问的成员，光标落在该问题的答复框中。
+      - en: Answering removes the entry from Tasks without adding the run to the Home list.
+        zh: 回答后该条目从任务面板消失，运行任务不会因此加入首页列表。
   - id: notifications.attention.status
     title:
       en: Follow a task as its status changes

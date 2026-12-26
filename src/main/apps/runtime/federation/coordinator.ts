@@ -128,7 +128,7 @@ export interface FederationCoordinatorDeps {
    * third node and it never arrived. It must stay distinguishable from a turn
    * that ran and produced nothing, or the original sender is told it was answered.
    */
-  onWake?: (request: SerializedWakeRequest, receipts: WakeReceiptSink) => Promise<{ finalMessage: string | null; undelivered?: { reason: string } }> | void
+  onWake?: (request: SerializedWakeRequest, receipts: WakeReceiptSink, from: NodeId) => Promise<{ finalMessage: string | null; undelivered?: { reason: string } }> | void
   onReceiptWait?: (correlationId: string, ms: number, from: NodeId) => void
   /** Current authority, including after an election; queried again while metadata catches up. */
   getWakeAuthority?: () => NodeId | null
@@ -1023,7 +1023,7 @@ export function createFederationCoordinator(
     console.log(`${LOG_TAG} wake admitted office=${officeId} app=${msg.request.appId}`)
     let running: ReturnType<NonNullable<FederationCoordinatorDeps['onWake']>>
     const receipts = receiptSink(from, msg.correlationId, msg.request.acceptsReceiptWait === true)
-    try { running = onWake!(msg.request, receipts) } catch (error) {
+    try { running = onWake!(msg.request, receipts, from) } catch (error) {
       receipts.complete({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
       return
     }

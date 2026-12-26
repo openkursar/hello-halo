@@ -66,7 +66,7 @@ import { getEnabledAuthProviderConfigs, loadAuthProvidersAsync } from './auth-lo
 import { loadProductConfig, getOrganizationModelProviderTypes } from '../../foundation/product-config'
 import { decryptString } from '../../foundation/secure-storage.service'
 import { MASK_SENTINEL } from '../../foundation/config-encryption'
-import { normalizeApiUrl, resetGroupSource, type RequestCredentials } from '../../openai-compat-router'
+import { normalizeApiUrl, resolveOpenAIWireEndpoint, resetGroupSource, type RequestCredentials } from '../../openai-compat-router'
 import { analytics } from '../analytics/analytics.service'
 import { AnalyticsEvents } from '../analytics/types'
 import { CatalogReadSlots, CatalogSchedule } from './catalog-schedule'
@@ -601,13 +601,20 @@ class AISourceManager {
       url = `http://${url}`
     }
     // The native Anthropic SDK appends /v1/messages; routed APIs need the full endpoint.
+    let apiType = source.apiType
     if (!isAnthropic) {
       url = normalizeApiUrl(url, source.apiType === 'anthropic_passthrough' ? 'anthropic_passthrough' : 'openai')
+      // GPT-5.x/GPT-6.x are Responses-first on OpenAI's own API. A user who
+      // configured only the common base URL — or the default
+      // /v1/chat/completions — must still reach /v1/responses.
+      const wire = resolveOpenAIWireEndpoint(url, model, source.apiType)
+      url = wire.url
+      apiType = wire.apiType ?? source.apiType
     }
 
     const config: BackendRequestConfig = { url, key: normalizeApiKey(source.apiKey), model }
-    if (!isAnthropic && source.apiType) {
-      config.apiType = source.apiType
+    if (!isAnthropic && apiType) {
+      config.apiType = apiType
     }
     this.stampVisionCapability(source, config)
     return config

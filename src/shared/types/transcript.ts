@@ -87,6 +87,7 @@ export type TranscriptRole = 'user' | 'assistant' | 'system'
 /**
  * How a message entered the conversation. Absent = an ordinary turn.
  * - `injection`: user text folded into an in-flight turn
+ * - `reminder`: a scheduled reminder returning to the chat that set it
  * - `cross-conversation`: delivered by another conversation; stored as
  *   `role: 'system'` so it can never read as the owner speaking
  * - `cross-conversation-notice`: system notice written into the sending
@@ -103,6 +104,7 @@ export type TranscriptRole = 'user' | 'assistant' | 'system'
  *   continues from this transcript instead; never sent to an IM party
  */
 export type TranscriptSource =
+  | 'reminder'
   | 'injection'
   | 'cross-conversation'
   | 'cross-conversation-notice'
@@ -141,12 +143,26 @@ export interface TokenUsage {
   contextWindow: number
 }
 
+export interface TeamInputAuthor {
+  nodeId: string
+  displayName: string
+}
+
+/** The transcript attribution of a team input, independent of its execution authority. */
+export interface TeamInputOrigin {
+  kind?: import('../apps/team-types').TeamTriggerContext['kind']
+  correlationId: string
+  author?: TeamInputAuthor
+}
+
 /**
  * Provenance a writer may attach to a stored message. Flat on purpose: it is
  * the shape space conversations already persist, and digital-human transcripts
  * store it verbatim beside `_source`.
  */
 export interface TranscriptProvenanceMetadata {
+  /** Display-only snapshot of the operator of a team input. Never grants authority. */
+  teamInputAuthor?: TeamInputAuthor
   /**
    * Cross-conversation delivery. The title is a snapshot taken at delivery
    * time — the source may since be renamed or deleted.
@@ -154,7 +170,10 @@ export interface TranscriptProvenanceMetadata {
   fromConversationId?: string
   fromConversationTitle?: string
   summary?: string
-  /** Audit trail only: the `waitForReply` correlation and forward-chain depth. */
+  /**
+   * The `waitForReply` correlation and forward-chain depth. On a team delivery
+   * the correlation is also its team activity's, which the renderer matches.
+   */
   correlationId?: string
   forwardDepth?: number
   /** Team delivery. `fromMemberName` is null for system-authored notices. */

@@ -9,10 +9,13 @@
  * - findings append-only ordering
  * - epoch start/end and current-epoch lookup
  *
- * Uses :memory: databases for speed and isolation.
+ * Uses isolated databases, file-backed only for restart coverage.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createDatabaseManager } from '../../../../src/main/platform/store/database-manager'
 import type { DatabaseManager } from '../../../../src/main/platform/store/types'
 import { TeamStore } from '../../../../src/main/apps/team/store'
@@ -25,6 +28,7 @@ import type {
   BlackboardFinding,
   TeamEpoch,
   TeamToolAudit,
+  NativeTaskScope,
 } from '../../../../src/main/apps/team/types'
 
 // ============================================
@@ -195,6 +199,233 @@ describe('TeamStore', () => {
     })
   })
 
+  describe('native homepage task scope', () => {
+    it('includes joined tasks only through local members and excludes external and temporary work', () => {
+      store.insertTeam(makeTeam())
+      store.insertTeam(makeTeam({ id: 'joined', name: 'Joined', owningSpaceId: 'office', hostNodeId: 'host' }))
+      store.insertTeam(makeTeam({ id: 'temp', name: 'Temporary', ephemeral: true }))
+      store.addMember(makeMember({ teamId: 'joined', appId: 'local', origin: 'remote', ownerNodeId: 'SELF' }))
+      store.addMember(makeMember({ teamId: 'joined', appId: 'other', memberName: 'other', origin: 'remote', ownerNodeId: 'elsewhere' }))
+      for (const [id, teamId, chatKey] of [['native', 'team-1', 'native:a'], ['joined-task', 'joined', 'native:b'], ['temporary', 'temp', 'native:c'], ['im', 'team-1', 'im:group']]) {
+        store.insertEpoch(makeEpoch({ id, teamId, chatKey, lifecycle: 'conversation', startedAt: 100 }), 'event')
+      }
+      expect(store.listNativeTaskEpochs(SPACE_A, ['local'], 10).map(row => row.id).sort()).toEqual(['joined-task', 'native'])
+      expect(store.listNativeTaskEpochs(SPACE_B, ['other'], 10)).toEqual([])
+      expect(store.listNativeTaskEpochs(SPACE_B, ['local'], 10).map(row => row.id)).toEqual(['joined-task'])
+      expect(store.listNativeTaskEpochs(SPACE_A, [], 10).map(row => row.id)).toEqual(['native'])
+      store.insertEpoch(makeEpoch({ id: 'newer', chatKey: 'native:new', lifecycle: 'conversation', startedAt: 200 }), 'event')
+      const ids = ['native', 'joined-task', 'temporary', 'im', 'missing', 'native']
+      expect(store.listNativeTaskEpochs(SPACE_A, ['local'], 10, undefined, ids).map(row => row.id).sort()).toEqual(['joined-task', 'native'])
+      expect(store.listNativeTaskEpochs(SPACE_A, [], 1, undefined, ids).map(row => row.id)).toEqual(['native'])
+      expect(store.listNativeTaskEpochs(SPACE_B, ['other'], 10, undefined, ids)).toEqual([])
+      expect(store.listNativeTaskEpochs(SPACE_B, ['local'], 10, undefined, ids).map(row => row.id)).toEqual(['joined-task'])
+      expect(store.listNativeTaskEpochs(SPACE_A, ['local'], 10, undefined, [])).toEqual([])
+      expect(store.listNativeTaskEpochs(SPACE_A, ['local'], 1, undefined, ids)).toHaveLength(1)
+    })
+
+    it('lists a joined team in the spaces holding its local members, before it has any conversation', () => {
+      store.insertTeam(makeTeam())
+      store.insertTeam(makeTeam({ id: 'joined', name: 'Joined', owningSpaceId: 'office', hostNodeId: 'host' }))
+      store.insertTeam(makeTeam({ id: 'temp', name: 'Temporary', ephemeral: true }))
+      store.addMember(makeMember({ teamId: 'joined', appId: 'local', origin: 'remote', ownerNodeId: 'SELF' }))
+      store.addMember(makeMember({ teamId: 'joined', appId: 'other', memberName: 'other', origin: 'remote', ownerNodeId: 'elsewhere' }))
+      expect(store.listStandingTeams(SPACE_A, ['local']).map(team => team.id).sort()).toEqual(['joined', 'team-1'])
+      expect(store.listStandingTeams(SPACE_B, ['local']).map(team => team.id)).toEqual(['joined'])
+      // Only someone else's member: not this space's team.
+      expect(store.listStandingTeams(SPACE_B, ['other'])).toEqual([])
+      expect(store.listStandingTeams(SPACE_A).map(team => team.id)).toEqual(['team-1'])
+      expect(store.listStandingTeams().map(team => team.id).sort()).toEqual(['joined', 'team-1'])
+    })
+
+    describe('mine scope', () => {
+      const NOW = 10 * 24 * 3600_000
+      const WEEK = 7 * 24 * 3600_000
+      const scope = (overrides?: Partial<NativeTaskScope>): NativeTaskScope => ({ viewer: 'me', involvedSince: NOW - WEEK, attentionEpochIds: [], involvedAppIds: ['mine-app'], ...overrides })
+      const task = (id: string, createdBy: string | null, lastActivityAt: number, teamId = 'team-1') =>
+        store.insertEpoch(makeEpoch({
+          id, teamId, chatKey: `native:${id}`, lifecycle: 'conversation', startedAt: lastActivityAt, lastActivityAt,
+          workItem: createdBy === null ? undefined : { id, teamId, createdAt: lastActivityAt, title: id, status: 'open', createdBy, entryAppId: null, updatedAt: lastActivityAt },
+        }), 'event')
+      const ids = (s: NativeTaskScope, limit = 20) => store.listNativeTaskEpochs(SPACE_A, ['mine-app'], limit, undefined, undefined, s).map(row => row.id)
+
+      it('excludes 10,000 past failures but keeps old unresolved work and a new decision', () => {
+        const db = dbManager.getAppDatabase()
+        db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+          INSERT INTO team_epochs (id, team_id, started_at, ended_at, end_reason, lifecycle, chat_key, task_status, task_created_by)
+          SELECT 'old-' || i, 'team-1', 1, 2, 'completed', 'conversation', 'native:' || i, 'completed', 'me' FROM n;
+          INSERT INTO team_activity (id, team_id, epoch_id, kind, actor_app_id, subject, status, created_at)
+          SELECT 'failure-' || id, team_id, id, 'reply', 'mine-app', 'error', 'error', 1 FROM team_epochs;`)
+        task('open', 'me', 1)
+        task('answered', 'me', 1)
+        const failure = { teamId: 'team-1', kind: 'reply' as const, actorAppId: 'mine-app', targetAppId: 'lead', subject: '',
+          status: 'undelivered' as const, createdAt: 1, body: null, refId: null, correlationId: 'same' }
+        for (const epochId of ['open', 'answered']) store.insertActivity({ ...failure, epochId, id: epochId })
+        store.insertActivity({ ...failure, epochId: 'answered', id: 'ack', status: 'ok', createdAt: 2 })
+        store.insertActivity({ ...failure, epochId: 'open', id: 'legacy', status: 'ok', createdAt: 2, body: 'not sent' })
+        expect(ids(scope({ attentionSince: NOW }))).toEqual(['open'])
+        expect(ids(scope({ attentionSince: NOW, attentionEpochIds: ['old-500'] }))).toEqual(['open', 'old-500'])
+      })
+
+      it('recovers only late arrivals after reopening an upgraded database, even after snapshot replay', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'team-arrivals-'))
+        const file = join(dir, 'halo.db')
+        const v30 = migrations.filter(migration => migration.version <= 30)
+        const now = vi.spyOn(Date, 'now')
+        let manager = createDatabaseManager(file)
+        try {
+          const db = manager.getAppDatabase()
+          manager.runMigrations(db, MIGRATION_NAMESPACE, v30)
+          const legacy = new TeamStore(db)
+          legacy.insertTeam(makeTeam({ hostNodeId: 'host' }))
+          legacy.addMember(makeMember({ appId: 'mine-app' }))
+          const native = (id: string) => makeEpoch({ id, lifecycle: 'conversation', chatKey: `native:${id}`, startedAt: 90 })
+          legacy.insertEpoch(native('late'))
+          legacy.insertEpoch({ ...native('read'), endedAt: 150, endReason: 'completed' })
+          manager.runMigrations(db, MIGRATION_NAMESPACE, migrations)
+          const replica = new TeamStore(db)
+          const query = (source: TeamStore, since: number, apps = ['mine-app']) =>
+            source.listNativeTaskEpochs(SPACE_A, apps, 20, undefined, undefined, scope({ attentionSince: since }))
+          expect(query(replica, 100).map(row => row.id)).toEqual(['read'])
+          expect(query(replica, 300)).toEqual([])
+          const completed = { ...native('late'), endedAt: 200, endReason: 'completed' as const }
+          now.mockReturnValue(350)
+          replica.upsertEpoch(completed)
+          manager.closeAll()
+
+          manager = createDatabaseManager(file)
+          const reopened = manager.getAppDatabase()
+          expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, v30)).toThrow(/schema v33.*up to v30/)
+          manager.runMigrations(reopened, MIGRATION_NAMESPACE, migrations)
+          const restored = new TeamStore(reopened)
+          expect(query(restored, 300, [])).toEqual([])
+          expect(query(restored, 300)).toMatchObject([{ id: 'late', endedAt: 200, lastActivityAt: 90 }])
+          now.mockReturnValue(450)
+          restored.upsertEpoch(completed)
+          restored.upsertEpoch(restored.getEpochById('read')!)
+          expect(query(restored, 400)).toEqual([])
+          expect(query(restored, 300).map(row => row.id)).toEqual(['late'])
+          restored.purgeJoinedOffice('team-1')
+          expect(reopened.prepare('SELECT * FROM team_epoch_arrivals').all()).toEqual([])
+        } finally {
+          now.mockRestore()
+          manager.closeAll()
+          rmSync(dir, { recursive: true, force: true })
+        }
+      })
+
+      it('seeks by arrival time and looks up only candidate epochs instead of walking team history', () => {
+        const db = dbManager.getAppDatabase()
+        const prepare = vi.spyOn(db, 'prepare')
+        ids(scope({ attentionSince: NOW }))
+        const sql = prepare.mock.calls.find(([query]) => query.includes('team_epoch_arrivals'))?.[0]
+        prepare.mockRestore()
+        const plan = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all({
+          teamId: 'team-1', since: NOW, busy: '[]', attention: '[]', viewer: 'me', involved: '[]', involvedSince: NOW - WEEK, limit: 20,
+        }) as { detail: string }[]
+        const steps = plan.map(row => row.detail).join('\n')
+        expect(steps).toMatch(/SEARCH team_epoch_arrivals .*\(team_id=\? AND arrived_at>\?\)/)
+        expect(steps).toMatch(/SEARCH candidate .*\(id=\?\)/)
+      })
+
+      it('includes a late replica update without changing the remote completion time', () => {
+        task('late', 'me', NOW - 100)
+        task('read', 'me', NOW - 100)
+        const query = scope({ attentionSince: NOW })
+        expect(ids(query)).toEqual([])
+        store.upsertEpoch({ ...store.getEpochById('late')!, endedAt: NOW - 50, endReason: 'completed' })
+        expect(ids(query)).toEqual(['late'])
+        expect(store.getEpochById('late')?.endedAt).toBe(NOW - 50)
+        expect(ids(scope({ attentionSince: Date.now() + 1 }))).toEqual([])
+      })
+
+      beforeEach(() => {
+        store.insertTeam(makeTeam())
+        store.addMember(makeMember({ appId: 'mine-app', memberName: 'mine' }))
+      })
+
+      it('keeps tasks the viewer started and drops other people\u2019s', () => {
+        task('mine', 'me', NOW)
+        task('theirs', 'someone', NOW)
+        expect(ids(scope())).toEqual(['mine'])
+      })
+
+      it('keeps a task a decision is waiting on the viewer for', () => {
+        task('theirs', 'someone', NOW)
+        expect(ids(scope({ attentionEpochIds: ['theirs'] }))).toEqual(['theirs'])
+      })
+
+      it('keeps involved tasks only inside the recency window', () => {
+        task('recent', 'someone', NOW - 1000)
+        task('stale', 'someone', NOW - WEEK - 1000)
+        store.insertActivity({ id: 'a1', teamId: 'team-1', epochId: 'recent', kind: 'message', actorAppId: 'mine-app', targetAppId: 'their-app', subject: 's', body: 'b', refId: null, correlationId: null, status: 'ok', createdAt: NOW - 1000 })
+        store.insertActivity({ id: 'a2', teamId: 'team-1', epochId: 'stale', kind: 'message', actorAppId: 'mine-app', targetAppId: 'their-app', subject: 's', body: 'b', refId: null, correlationId: null, status: 'ok', createdAt: NOW - WEEK - 1000 })
+        expect(ids(scope())).toEqual(['recent'])
+      })
+
+      it('counts an assignee on the board as involvement', () => {
+        task('assigned', 'someone', NOW)
+        store.insertTask(makeTask({ id: 't', epochId: 'assigned', assigneeAppId: 'mine-app', createdByAppId: 'their-app' }))
+        expect(ids(scope())).toEqual(['assigned'])
+      })
+
+      it('treats a task without a recorded creator as the viewer\u2019s only when no other person is on the team', () => {
+        task('legacy', null, NOW)
+        expect(ids(scope())).toEqual(['legacy'])
+        store.insertTeam(makeTeam({ id: 'shared', name: 'Shared' }))
+        store.addMember(makeMember({ teamId: 'shared', appId: 'friend', memberName: 'friend', origin: 'remote', ownerNodeId: 'elsewhere' }))
+        task('legacy-shared', null, NOW, 'shared')
+        expect(ids(scope())).toEqual(['legacy'])
+      })
+
+      it('fills a page with the viewer\u2019s tasks despite newer tasks of others', () => {
+        for (let i = 0; i < 5; i++) task(`other-${i}`, 'someone', NOW + 100 + i)
+        task('mine-1', 'me', NOW)
+        task('mine-2', 'me', NOW - 1)
+        expect(ids(scope(), 2)).toEqual(['mine-1', 'mine-2'])
+      })
+
+      it('does not scope a lookup by id', () => {
+        task('theirs', 'someone', NOW)
+        const rows = store.listNativeTaskEpochs(SPACE_A, ['mine-app'], 5, undefined, ['theirs'])
+        expect(rows.map(row => row.id)).toEqual(['theirs'])
+      })
+
+      it('counts a reply by the viewer\u2019s digital human kept in another space, within teams this space lists', () => {
+        // A joined team this space lists through 'here-app'; only 'away-app', kept
+        // in another space, replied in the task.
+        store.insertTeam(makeTeam({ id: 'joined', name: 'Joined', owningSpaceId: 'office', hostNodeId: 'host' }))
+        store.addMember(makeMember({ teamId: 'joined', appId: 'here-app', memberName: 'here', origin: 'remote', ownerNodeId: 'SELF' }))
+        store.addMember(makeMember({ teamId: 'joined', appId: 'away-app', memberName: 'away', origin: 'remote', ownerNodeId: 'SELF' }))
+        task('replied', 'someone', NOW, 'joined')
+        store.insertActivity({ id: 'r1', teamId: 'joined', epochId: 'replied', kind: 'reply', actorAppId: 'away-app', targetAppId: 'their-app', subject: 's', body: null, refId: null, correlationId: 'message', status: 'ok', createdAt: NOW })
+        const listed = (involvedAppIds: string[]) => store.listNativeTaskEpochs(SPACE_B, ['here-app'], 20, undefined, undefined, scope({ involvedAppIds })).map(row => row.id)
+        expect(listed(['here-app'])).toEqual([])
+        expect(listed(['here-app', 'away-app'])).toEqual(['replied'])
+        // A space with none of the team's members still does not list the team.
+        expect(store.listNativeTaskEpochs(SPACE_B, ['unrelated'], 20, undefined, undefined, scope({ involvedAppIds: ['unrelated', 'away-app'] }))).toEqual([])
+      })
+    })
+
+    it('reads which of the given digital humans took part in each task, latest first', () => {
+      store.insertTeam(makeTeam())
+      for (const id of ['e1', 'e2']) store.insertEpoch(makeEpoch({ id, chatKey: `native:${id}`, lifecycle: 'conversation', startedAt: 1 }), 'event')
+      const act = (id: string, epochId: string, actorAppId: string, targetAppId: string | null, createdAt: number) =>
+        store.insertActivity({ id, teamId: 'team-1', epochId, kind: 'reply', actorAppId, targetAppId, subject: 's', body: null, refId: null, correlationId: 'message', status: 'ok', createdAt })
+      act('x1', 'e1', 'a', 'other', 10)
+      act('x2', 'e1', 'other', 'b', 30)
+      act('x3', 'e1', 'a', 'other', 20)
+      act('x4', 'e2', 'other', 'zzz', 40)
+      store.insertTask(makeTask({ id: 'bt', epochId: 'e2', assigneeAppId: 'b', createdByAppId: 'other' }))
+      const rows = store.listNativeTaskParticipation('team-1', ['e1', 'e2'], ['a', 'b'])
+      expect(rows.filter(row => row.epochId === 'e1')).toEqual([
+        { epochId: 'e1', appId: 'b', lastAt: 30 },
+        { epochId: 'e1', appId: 'a', lastAt: 20 },
+      ])
+      expect(rows.filter(row => row.epochId === 'e2').map(row => row.appId)).toEqual(['b'])
+      expect(store.listNativeTaskParticipation('team-1', ['e1'], [])).toEqual([])
+    })
+  })
+
   describe('migrations', () => {
     it('uses the frozen app_team namespace', () => {
       expect(MIGRATION_NAMESPACE).toBe('app_team')
@@ -215,6 +446,50 @@ describe('TeamStore', () => {
         'team_epochs',
       ]) {
         expect(names).toContain(t)
+      }
+    })
+
+    it.each([29, 30, 31, 32])('upgrades a v%i copy, preserves old rows and refuses an older reader', version => {
+      const dir = mkdtempSync(join(tmpdir(), 'team-upgrade-'))
+      const file = join(dir, 'halo.db')
+      const previous = migrations.filter(migration => migration.version <= version)
+      let manager = createDatabaseManager(file)
+      try {
+        const db = manager.getAppDatabase()
+        manager.runMigrations(db, MIGRATION_NAMESPACE, previous)
+        const legacy = new TeamStore(db)
+        legacy.insertTeam(makeTeam())
+        legacy.insertEpoch(makeEpoch({ lifecycle: 'conversation', chatKey: 'native:task' }))
+        db.exec(`INSERT INTO team_activity (id, team_id, epoch_id, kind, actor_app_id, status, created_at) VALUES
+          ('failure', 'team-1', 'epoch-1', 'reply', 'app-1', 'error', 10),
+          ('unsent', 'team-1', 'epoch-1', 'turn_end', 'app-1', 'ok', 20)`)
+        if (version === 32) {
+          db.exec(`CREATE TABLE team_member_last_success (app_id TEXT PRIMARY KEY);
+            INSERT INTO team_member_last_success VALUES ('app-1');
+            CREATE VIEW team_turn_failures AS SELECT id FROM team_activity;
+            CREATE TRIGGER team_late_failure AFTER INSERT ON team_activity BEGIN SELECT 1; END;
+            CREATE TRIGGER team_confirm_recovery AFTER INSERT ON team_activity BEGIN SELECT 1; END;
+            INSERT INTO team_activity (id, team_id, epoch_id, kind, actor_app_id, status, created_at, ref_id)
+              VALUES ('turn-recovered:failure', 'team-1', 'epoch-1', 'turn_recovered', 'app-1', 'ok', 30, 'failure')`)
+        }
+        manager.runMigrations(db, MIGRATION_NAMESPACE, migrations)
+        manager.closeAll()
+        manager = createDatabaseManager(file)
+        const reopened = manager.getAppDatabase()
+        manager.runMigrations(reopened, MIGRATION_NAMESPACE, migrations)
+        expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, previous)).toThrow(/schema v33/)
+        expect(reopened.pragma('foreign_key_check')).toEqual([])
+        expect(reopened.prepare('SELECT COUNT(*) FROM team_activity').pluck().get()).toBe(version === 32 ? 3 : 2)
+        expect(reopened.prepare(`SELECT name FROM sqlite_master WHERE name IN
+          ('team_turn_failures', 'team_late_failure', 'team_confirm_recovery')`).all()).toEqual([])
+        if (version === 32) expect(reopened.prepare('SELECT app_id FROM team_member_last_success').pluck().get()).toBe('app-1')
+        const restored = new TeamStore(reopened)
+        expect(restored.listRecentActivityByEpoch('team-1', 'epoch-1', 1).map(row => row.id)).toEqual(['failure'])
+        expect(restored.countActivityByEpoch('team-1', 'epoch-1')).toBe(1)
+        expect(restored.listActivityOfFailedEpochs('team-1', ['epoch-1']).map(row => row.id)).toEqual(['failure'])
+      } finally {
+        manager.closeAll()
+        rmSync(dir, { recursive: true, force: true })
       }
     })
 
@@ -507,6 +782,54 @@ describe('TeamStore', () => {
     })
   })
 
+  describe('team outputs', () => {
+    beforeEach(() => {
+      store.insertFinding(makeFinding({ id: 'f1', epochId: 'e1', authorAppId: 'a', ref: 'plan.md', createdAt: 100 }))
+      store.insertFinding(makeFinding({ id: 'f2', epochId: 'e1', authorAppId: 'b', ref: 'plan.md', createdAt: 300 }))
+      store.insertFinding(makeFinding({ id: 'f3', epochId: 'e2', authorAppId: 'a', ref: 'plan.md', createdAt: 200 }))
+      store.insertFinding(makeFinding({ id: 'f4', epochId: 'e2', authorAppId: 'a', ref: null, createdAt: 900 }))
+      store.insertTask(makeTask({ id: 't1', epochId: 'e2', assigneeAppId: 'b', resultRef: 'report.xlsx', updatedAt: 400 }))
+      store.insertTask(makeTask({ id: 't2', epochId: 'e2', assigneeAppId: null, resultRef: 'orphan.md', updatedAt: 999 }))
+      store.insertFinding(makeFinding({ id: 'other', teamId: 'team-2', epochId: 'x', ref: 'theirs.md', createdAt: 999 }))
+    })
+
+    it('lists each run\u2019s file once, newest first, under its latest declaration', () => {
+      const { rows, total } = store.listOutputRefs('team-1', { offset: 0, limit: 10 })
+      expect(total).toBe(3)
+      expect(rows).toEqual([
+        { epochId: 'e2', appId: 'b', ref: 'report.xlsx', at: 400 },
+        { epochId: 'e1', appId: 'b', ref: 'plan.md', at: 300 },
+        { epochId: 'e2', appId: 'a', ref: 'plan.md', at: 200 },
+      ])
+    })
+
+    it('pages without changing the total, and narrows to the given producers', () => {
+      expect(store.listOutputRefs('team-1', { offset: 1, limit: 1 })).toEqual({ rows: [{ epochId: 'e1', appId: 'b', ref: 'plan.md', at: 300 }], total: 3 })
+      expect(store.listOutputRefs('team-1', { offset: 0, limit: 10, producers: ['a'] })).toEqual({
+        rows: [{ epochId: 'e2', appId: 'a', ref: 'plan.md', at: 200 }, { epochId: 'e1', appId: 'a', ref: 'plan.md', at: 100 }],
+        total: 2,
+      })
+    })
+
+    it('filters by time after taking each file\u2019s latest declaration', () => {
+      const { rows, total } = store.listOutputRefs('team-1', { offset: 0, limit: 10, since: 300 })
+      expect(total).toBe(2)
+      expect(rows.map(row => row.ref)).toEqual(['report.xlsx', 'plan.md'])
+    })
+
+    it('matches text against the file name, the producer\u2019s name and title-matched tasks', () => {
+      store.addMember(makeMember({ appId: 'b', memberName: 'Analyst' }))
+      store.insertFinding(makeFinding({ id: 'f5', epochId: 'e3', authorAppId: 'a', ref: '/Users/report-owner/notes_v1.md', createdAt: 500 }))
+      const refs = (filter: { text: string; textEpochIds?: string[] }) =>
+        store.listOutputRefs('team-1', { offset: 0, limit: 10, ...filter }).rows.map(row => `${row.epochId}:${row.ref}`)
+      expect(refs({ text: 'REPORT' })).toEqual(['e2:report.xlsx'])
+      expect(refs({ text: 'analyst' })).toEqual(['e2:report.xlsx', 'e1:plan.md'])
+      expect(refs({ text: 'nothing', textEpochIds: ['e1'] })).toEqual(['e1:plan.md'])
+      expect(refs({ text: '_v' })).toEqual(['e3:/Users/report-owner/notes_v1.md'])
+      expect(refs({ text: '%' })).toEqual([])
+    })
+  })
+
   // ===========================================================================
   // team_epochs
   // ===========================================================================
@@ -608,6 +931,20 @@ describe('TeamStore', () => {
       expect(store.getEpochById('epoch-1')!.workItem!.status).toBe('open')
     })
 
+    it('seals a manual end even when the task clock is ahead and an open snapshot arrives late', () => {
+      store.insertTeam(makeTeam())
+      store.insertEpoch(makeEpoch({ startedAt: 100 }))
+      store.updateWorkItem('epoch-1', { createdBy: 'owner' })
+      const open = store.getEpochById('epoch-1')!
+      const at = open.workItem!.updatedAt - 1
+      store.endEpoch(open.id, at, 'ended', null)
+      const sealed = store.getEpochById(open.id)!
+      expect(sealed).toMatchObject({ endedAt: at, endReason: 'ended', workItem: { status: 'completed', endedBy: null } })
+      expect(sealed.workItem!.updatedAt).toBeGreaterThan(open.workItem!.updatedAt)
+      store.upsertEpoch(open)
+      expect(store.getEpochById(open.id)).toEqual(sealed)
+    })
+
     it('does not let an older or legacy replica erase task metadata', () => {
       store.insertTeam(makeTeam())
       store.insertEpoch(makeEpoch())
@@ -618,6 +955,31 @@ describe('TeamStore', () => {
       const { workItem, ...legacy } = old
       store.upsertEpoch(legacy)
       expect(store.getEpochById(old.id)!.workItem!.title).toBe('New title')
+    })
+
+    it('keeps the real start of an epoch a joiner shadowed on arrival, whichever side sends it on', () => {
+      store.insertTeam(makeTeam())
+      store.insertEpoch(makeEpoch({ startedAt: 5000 }))
+      const shadow = store.getEpochById('epoch-1')!
+      store.upsertEpoch({ ...shadow, startedAt: 1000 })
+      expect(store.getEpochById('epoch-1')!.startedAt).toBe(1000)
+      store.upsertEpoch(shadow)
+      expect(store.getEpochById('epoch-1')!.startedAt).toBe(1000)
+    })
+
+    it('carries a person\u2019s first turn into a run across replicas, keeping the earliest and never clearing it', () => {
+      store.insertTeam(makeTeam())
+      store.insertEpoch(makeEpoch({ lifecycle: 'run' }))
+      expect(store.markRunHumanTurn('epoch-1', 5000)).toBe(true)
+      expect(store.markRunHumanTurn('epoch-1', 6000)).toBe(false)
+      const stamped = store.getEpochById('epoch-1')!
+      expect(stamped.firstHumanTurnAt).toBe(5000)
+      store.upsertEpoch({ ...stamped, firstHumanTurnAt: 4000 })
+      expect(store.getEpochById('epoch-1')!.firstHumanTurnAt).toBe(4000)
+      store.upsertEpoch({ ...stamped, firstHumanTurnAt: null })
+      expect(store.getEpochById('epoch-1')!.firstHumanTurnAt).toBe(4000)
+      store.upsertEpoch({ ...stamped, id: 'replica', firstHumanTurnAt: 7000 })
+      expect(store.getEpochById('replica')!.firstHumanTurnAt).toBe(7000)
     })
 
     it('cannot revive cleared context with a delayed replica but accepts explicit completed-task resume', () => {
@@ -634,6 +996,16 @@ describe('TeamStore', () => {
       store.upsertEpoch({ ...completed, endedAt: null, endReason: null,
         workItem: { ...completed.workItem!, status: 'open', updatedAt: completed.workItem!.updatedAt + 1 } })
       expect(store.getEpochById('resume')).toMatchObject({ endedAt: null, workItem: { status: 'open' } })
+    })
+
+    it('keeps a replicated epoch id scoped to its original team', () => {
+      store.insertTeam(makeTeam())
+      store.insertTeam(makeTeam({ id: 'team-2', name: 'Another team' }))
+      store.insertEpoch(makeEpoch({ title: 'Original' }))
+      const original = store.getEpochById('epoch-1')!
+      store.upsertEpoch(makeEpoch({ teamId: 'team-2', title: 'Other', endedAt: 200, endReason: 'cleared' }))
+      expect(store.getEpochById('epoch-1')).toEqual(original)
+      expect(store.listEpochsByTeam('team-2')).toEqual([])
     })
 
     it('ignores foreign task metadata without aborting replica application', () => {

@@ -4,7 +4,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { formatRunStart } from '../../../../src/renderer/utils/format-time'
+import { formatFullTime, formatListTime, formatRunStart } from '../../../../src/renderer/utils/format-time'
 
 const TIME = { hour: '2-digit', minute: '2-digit' } as const
 const DAY = { month: '2-digit', day: '2-digit' } as const
@@ -83,5 +83,35 @@ describe('formatRunStart', () => {
 
   it('still reads an unreadable time as it did, without throwing', () => {
     expect(formatRunStart(Number.NaN, NOW, 'en')).toBe(written(Number.NaN, NOW, 'en'))
+  })
+})
+
+const tr = (text: string, vars?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, key) => String(vars?.[key]))
+const now = new Date(2026, 11, 1, 9, 0).getTime()
+const at = (...parts: [number, number, number, number?, number?]) => new Date(parts[0], parts[1], parts[2], parts[3] ?? 0, parts[4] ?? 0).getTime()
+
+describe('formatListTime', () => {
+  it('says how long ago within the day', () => {
+    expect(formatListTime(now - 30e3, tr, now)).toBe('just now')
+    expect(formatListTime(now - 12 * 60e3, tr, now)).toBe('12m ago')
+    expect(formatListTime(now - 3 * 3600e3, tr, now)).toBe('3h ago')
+  })
+
+  it('counts calendar days up to a week back', () => {
+    expect(formatListTime(at(2026, 10, 30, 8), tr, now)).toBe('Yesterday')
+    expect(formatListTime(at(2026, 10, 26, 18), tr, now)).toBe('5d ago')
+    expect(formatListTime(at(2026, 10, 24, 12), tr, now)).toBe('7d ago')
+  })
+
+  it('gives the date past a week, with the year once it is another year', () => {
+    expect(formatListTime(at(2026, 10, 11, 12), tr, now, 'zh-CN')).toBe('11月11日')
+    expect(formatListTime(at(2026, 10, 11, 12), tr, now, 'en-US')).toBe('Nov 11')
+    expect(formatListTime(at(2025, 10, 5, 12), tr, now, 'zh-CN')).toBe('2025年11月5日')
+  })
+
+  it('keeps the whole moment for the hover', () => {
+    expect(formatFullTime(at(2026, 10, 11, 14, 29), 'zh-CN')).toContain('14:29')
+    expect(formatFullTime(at(2026, 10, 11, 14, 29), 'zh-CN')).toContain('2026')
+    expect(formatListTime(Number.NaN, tr, now)).toBe('')
   })
 })

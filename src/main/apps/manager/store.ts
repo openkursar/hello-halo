@@ -470,6 +470,12 @@ export class AppManagerStore {
     return row ? rowToInstalledApp(row) : null
   }
 
+  listAppLocations(spaceId?: string): Array<{ id: string; spaceId: string; name: string; status: AppStatus }> {
+    const statement = this.db.prepare(`SELECT id, space_id AS spaceId, spec_id AS name, status FROM installed_apps
+      WHERE ${spaceId === undefined ? 'space_id IS NOT NULL' : 'space_id = @spaceId'}`)
+    return statement.all({ spaceId: spaceId ?? null }) as Array<{ id: string; spaceId: string; name: string; status: AppStatus }>
+  }
+
   /**
    * List all installed Apps, optionally filtered.
    *

@@ -154,6 +154,31 @@ describe('getBackendConfig — API key path', () => {
     expect(bc!.model).toBe('gpt-4o')
   })
 
+  it('routes GPT-6 models on the native OpenAI host to /v1/responses', () => {
+    seed({ currentId: 's1', sources: [apiKeySource({ apiUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-astra' })] })
+    const bc = new AISourceManager().getBackendConfig()
+    expect(bc).not.toBeNull()
+    expect(bc!.url).toBe('https://api.openai.com/v1/responses')
+    expect(bc!.apiType).toBe('responses')
+  })
+
+  it('rewrites the common /v1/chat/completions URL for GPT-5.x', () => {
+    seed({
+      currentId: 's1',
+      sources: [apiKeySource({ apiUrl: 'https://api.openai.com/v1/chat/completions', model: 'gpt-5.4' })]
+    })
+    const bc = new AISourceManager().getBackendConfig()
+    expect(bc!.url).toBe('https://api.openai.com/v1/responses')
+    expect(bc!.apiType).toBe('responses')
+  })
+
+  it('keeps third-party gateway endpoints for GPT-6 ids', () => {
+    seed({ currentId: 's1', sources: [apiKeySource({ apiUrl: 'https://gateway.example.com/v1', model: 'gpt-6' })] })
+    const bc = new AISourceManager().getBackendConfig()
+    expect(bc!.url).toBe('https://gateway.example.com/v1/chat/completions')
+    expect(bc!.apiType).toBeUndefined()
+  })
+
   it.each([
     { provider: 'openai', apiType: undefined, url: 'https://api.example.com/v4/chat/completions' },
     { provider: 'anthropic', apiType: undefined, url: 'https://api.example.com/v4/' },

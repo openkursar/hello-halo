@@ -118,9 +118,9 @@ export function diffCard(window: Page, title: string): Locator {
  * its card exists.
  */
 export async function showFileDiff(window: Page, title: string): Promise<void> {
-  // Switching repositories re-renders the stack: give the selected card a
-  // moment to mount before deciding that the file list has to select it.
-  await expect.poll(() => diffCardPaths(window), { timeout: 2500 }).toContain(title).catch(() => {})
+  // During a repository switch the file-list toggle can outlive the panel.
+  // Wait for the new stack before deciding whether a selection is needed.
+  await expect.poll(() => diffCardPaths(window)).not.toHaveLength(0)
   if ((await diffCardPaths(window)).includes(title)) {
     await expect(diffCard(window, title)).toBeVisible()
     return
@@ -189,6 +189,10 @@ export function commentCard(window: Page, name: string | RegExp): Locator {
  */
 export async function commentOnWord(window: Page, line: Locator, word: string, note: string): Promise<void> {
   await doubleClickWord(window, line, word)
+  await commentOnSelection(window, note)
+}
+
+export async function commentOnSelection(window: Page, note: string): Promise<void> {
   await selectionBar(window).getByRole('button', { name: 'Comment' }).click()
   const box = window.getByRole('textbox', { name: 'Comment' })
   await expect(box).toBeFocused()

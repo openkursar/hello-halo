@@ -26,7 +26,6 @@
  * so its completion belongs in the conversation.
  */
 
-import type { TeamTriggerContext } from '../../../shared/apps/team-types'
 import { TEAM_TURN_TIMEOUT_ERROR } from '../../../shared/apps/team-turn-timeout'
 import type { StreamResult } from '../../services/agent/stream-processor'
 import type { TurnSink } from '../../services/agent/turn-sink'
@@ -326,13 +325,14 @@ class AppChatSink implements TurnSink {
   writeUserMessage(
     text: string,
     images?: ImageAttachment[],
-    teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'>,
+    teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin,
     provenance?: TranscriptProvenance,
     references?: ContentReference[]
   ): TranscriptMessage {
     const written = this.getWriter()?.writeTrigger(text, images, teamOrigin, provenance, references)
     const metadata = {
       ...(teamOrigin ? { teamTriggerKind: teamOrigin.kind ?? 'human_message', correlationId: teamOrigin.correlationId } : {}),
+      ...(teamOrigin?.author ? { teamInputAuthor: teamOrigin.author } : {}),
       ...provenance?.metadata,
       ...(references?.length ? { references } : {}),
     }
@@ -374,7 +374,7 @@ class AppChatSink implements TurnSink {
     images?: ImageAttachment[],
     provenance?: TranscriptProvenance,
     references?: ContentReference[],
-    teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'>
+    teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin
   ): void {
     this.markInputsStopped([this.writeUserMessage(text, images, teamOrigin, provenance, references)])
   }

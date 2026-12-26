@@ -12,7 +12,8 @@ import {
 import type {
   ApiResponse,
 } from './_shared'
-import type { ActivityEntry, AutomationAppState, AvailableSkill, EscalationAnswerPayload, InstalledApp, PendingDecisionQuery, AppChatEngineMetadata, AppChatTranscriptPage } from '../../shared/apps/app-types'
+import type { ActivityEntry, AutomationAppState, AvailableSkill, EscalationAnswerPayload, InstalledApp, PendingDecisionQuery, AppChatEngineMetadata, AppChatTranscriptPage, AppChatInjectRequest, AppChatInjectResult } from '../../shared/apps/app-types'
+import { parseTeamSessionKey } from '../../shared/apps/im-keys'
 import type { AppSpec } from '../../shared/apps/spec-types'
 import type { CapabilityInventory } from '../../shared/apps/capability-inventory'
 import type { AppSpaceChangePreview } from '../../shared/apps/app-environment'
@@ -21,7 +22,7 @@ import type { CanvasContext } from '../../shared/types/canvas-context'
 import type { ContentReference } from '../../shared/types/content-reference'
 import type { ReasoningEffortLevel } from '../../shared/constants/reasoning-effort'
 import type { MemoryStatus } from '../../shared/types/memory'
-import type { ConversationReminderView } from '../../shared/apps/conversation-reminders'
+import type { ConversationReminderView, ReminderCounts } from '../../shared/apps/conversation-reminders'
 import type { Thought, TranscriptMessage } from '../../shared/types/transcript'
 import { isCapacitor } from './transport'
 import { ensureExtendedServicesReady } from './bootstrap-ready'
@@ -421,6 +422,11 @@ export const appsApi = {
     return httpRequest('POST', `/api/apps/${appId}/memory/consolidate`)
   },
 
+  appReminderCounts: async (appIds: string[]): Promise<ApiResponse<ReminderCounts[]>> => {
+    if (isElectron()) return window.halo.appReminderCounts(appIds)
+    return httpRequest('POST', '/api/apps/reminder-counts', { appIds })
+  },
+
   appListReminders: async (appId: string): Promise<ApiResponse<ConversationReminderView[]>> => {
     if (isElectron()) {
       return window.halo.appListReminders(appId)
@@ -445,7 +451,7 @@ export const appsApi = {
   // App Chat
   // conversationId addresses a specific native/local session; omit for the app's
   // native default session.
-  appChatSend: async (request: { appId: string; spaceId: string; message: string; images?: ImageAttachment[]; thinkingEnabled?: boolean; reasoningEffort?: ReasoningEffortLevel; canvasContext?: CanvasContext; references?: ContentReference[]; conversationId?: string; teamContext?: unknown }): Promise<ApiResponse<{ conversationId: string }>> => {
+  appChatSend: async (request: { appId: string; spaceId: string; message: string; images?: ImageAttachment[]; thinkingEnabled?: boolean; reasoningEffort?: ReasoningEffortLevel; canvasContext?: CanvasContext; references?: ContentReference[]; conversationId?: string; teamContext?: unknown; trackInput?: boolean }): Promise<ApiResponse<import('../../shared/apps/app-types').AppChatSendReceipt>> => {
     // Subscribe to agent events so remote/Capacitor clients receive streaming updates.
     // The view also subscribes on mount (via useConversationDetail), but the API-level
     // subscription mirrors sendMessage's pattern and ensures coverage if the API is
@@ -459,11 +465,17 @@ export const appsApi = {
     }
     // A body field, not a custom header: an older host must still parse the
     // request, and CORS preflight cannot reject it. Attribution only.
-    return httpRequest('POST', `/api/apps/${request.appId}/chat/send`, {
+    const { conversationId } = request
+    return httpRequest<import('../../shared/apps/app-types').AppChatSendReceipt>('POST', `/api/apps/${request.appId}/chat/send`, {
       ...request,
       clientSource: isCapacitor() ? 'mobile_app' : 'remote_web',
-    } as unknown as Record<string, unknown>)
+    } as unknown as Record<string, unknown>, conversationId && parseTeamSessionKey(conversationId)
+      ? receipt => receipt?.conversationId === conversationId
+      : undefined)
   },
+
+  remoteChatReceipts: async (keys: import('../../shared/apps/app-types').AppChatInputKey[]): Promise<ApiResponse<import('../../shared/apps/app-types').AppChatInputReceipt[]>> =>
+    httpRequest('POST', '/api/apps/chat/receipts', { keys }),
 
   appChatStop: async (appId: string, conversationId?: string): Promise<ApiResponse> => {
     if (isElectron()) {
@@ -475,19 +487,29 @@ export const appsApi = {
   // Add a message to the turn a digital human is running. delivered is false when
   // no turn was in flight to take it — the caller sends it as a new message —
   // and stopped says the user stopped that turn, so the text goes back to them.
-  appChatInject: async (input: { appId: string; conversationId: string; message: string; references?: ContentReference[] }): Promise<ApiResponse<{ delivered: boolean; stopped?: boolean }>> => {
+  appChatInject: async (input: AppChatInjectRequest): Promise<ApiResponse<AppChatInjectResult>> => {
     if (isElectron()) {
       return window.halo.appChatInject(input)
     }
-    return httpRequest('POST', `/api/apps/${input.appId}/chat/inject`, {
+    return httpRequest<AppChatInjectResult>('POST', `/api/apps/${input.appId}/chat/inject`, {
       conversationId: input.conversationId,
       message: input.message,
       ...(input.references ? { references: input.references } : {}),
+      ...(input.images ? { images: input.images } : {}),
       clientSource: isCapacitor() ? 'mobile_app' : 'remote_web',
-    })
+    }, parseTeamSessionKey(input.conversationId) ? result => typeof result?.delivered === 'boolean' : undefined)
   },
 
-  appChatStatus: async (appId: string, conversationId?: string): Promise<ApiResponse<{ isGenerating: boolean; conversationId: string }>> => {
+  // Take back a message still waiting behind a turn that serves someone else
+  // (`afterTurn` from appChatInject); withdrawn is false once its turn began.
+  appChatWithdraw: async (input: import('../../shared/apps/app-types').AppChatWithdrawRequest): Promise<ApiResponse<import('../../shared/apps/app-types').AppChatWithdrawResult>> => {
+    if (isElectron()) {
+      return window.halo.appChatWithdraw(input)
+    }
+    return httpRequest('POST', `/api/apps/${input.appId}/chat/withdraw`, { conversationId: input.conversationId, message: input.message, correlationId: input.correlationId })
+  },
+
+  appChatStatus: async (appId: string, conversationId?: string): Promise<ApiResponse<{ isGenerating: boolean; conversationId: string; servesOther?: 'colleague' | 'guest' }>> => {
     if (isElectron()) {
       return window.halo.appChatStatus(appId, conversationId)
     }
@@ -619,6 +641,9 @@ export const appsApi = {
   },
 
   // App Event Listeners
+  onAppChatReceipt: (callback: (data: import('../../shared/apps/app-types').AppChatInputReceipt) => void) =>
+    onEvent('app:chat-receipt', callback),
+
   onAppStatusChanged: (callback: (data: unknown) => void) =>
     onEvent('app:status_changed', callback),
 

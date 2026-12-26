@@ -13,11 +13,12 @@ interface TaskStatusDotProps {
 
 // Colour alone tells the states apart; no animation, so a long list of busy
 // conversations costs nothing to render.
-const STATUS_CLASS: Record<Exclude<TaskStatus, 'idle'>, string> = {
+export const TASK_STATUS_COLOR_CLASS: Record<Exclude<TaskStatus, 'idle'>, string> = {
   'generating': 'pulse-dot-generating',
   'waiting': 'pulse-dot-waiting',
   'completed-unseen': 'pulse-dot-completed',
   'error': 'pulse-dot-error',
+  'waiting-others': 'pulse-dot-waiting-others',
 }
 
 export function TaskStatusDot({ status, size = 'sm', className = '' }: TaskStatusDotProps) {
@@ -30,7 +31,7 @@ export function TaskStatusDot({ status, size = 'sm', className = '' }: TaskStatu
 
   return (
     <span
-      className={`pulse-dot ${STATUS_CLASS[status]} ${className}`}
+      className={`pulse-dot ${TASK_STATUS_COLOR_CLASS[status]} ${className}`}
       style={{ width: dimension, height: dimension }}
       aria-label={status}
     />

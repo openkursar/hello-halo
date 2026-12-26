@@ -7,12 +7,16 @@ const { session } = vi.hoisted(() => ({ session: {
   thoughts: [{ id: 'private-thought', type: 'thinking', content: 'PRIVATE_BACKGROUND_THOUGHT' }],
   isThinking: false, textBlockVersion: 1, liveInputs: [] as any[], pendingQuestion: undefined as any,
 } }))
-vi.mock('../../../src/renderer/api', () => ({ api: {} }))
+const input = vi.hoisted(() => ({
+  appChatInject: vi.fn(), appChatSend: vi.fn(), onAppChatReceipt: vi.fn((_receive: (receipt: unknown) => void) => () => {}),
+  setSessionError: vi.fn(), composer: vi.fn(), restore: vi.fn(() => true),
+}))
+vi.mock('../../../src/renderer/api', () => ({ api: input }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }), default: { t: (text: string) => text } }))
 vi.mock('../../../src/renderer/stores/chat.store', () => ({
   useChatStore: Object.assign((selector: (state: any) => unknown) => selector({
     getSession: () => session, resetSession: () => {}, answerQuestion: () => {},
-  }), { getState: () => ({ getSession: () => session }) }),
+  }), { getState: () => ({ getSession: () => session, setSessionError: input.setSessionError }) }),
 }))
 vi.mock('../../../src/renderer/stores/people-view.store', () => ({
   usePeopleViewStore: { getState: () => ({ transcriptPositions: {} }) },
@@ -29,10 +33,13 @@ vi.mock('../../../src/renderer/components/chat/transcript', () => ({
   useStickToBottom: () => ({ scrollerRef: { current: null }, contentRef: { current: null },
     scroller: null, scrollToBottom: () => {}, detach: () => {}, isFollowing: () => true }),
   transcriptRowClass: () => '', captureTranscriptPosition: () => null, restoreTranscriptPosition: () => false,
+  showsTimeLabel: () => false, previousDrawn: () => undefined,
 }))
 vi.mock('../../../src/renderer/components/chat/useBrowserToolCalls', () => ({ useBrowserToolCalls: () => [] }))
 vi.mock('../../../src/renderer/components/chat/MessageRow', () => ({ MessageRow: () => null }))
-vi.mock('../../../src/renderer/components/chat/InputArea', () => ({ InputArea: () => null }))
+vi.mock('../../../src/renderer/components/chat/InputArea', () => ({ restoreUnsentInput: input.restore, InputArea: (props: unknown) => { input.composer(props); return 'EDITABLE_COMPOSER' } }))
+vi.mock('../../../src/renderer/api/transport', () => ({ isElectron: () => true }))
+vi.mock('../../../src/renderer/components/references', () => ({ useConversationReferenceScope: () => null }))
 vi.mock('../../../src/renderer/components/chat/CompactNotice', () => ({ CompactNotice: () => null }))
 vi.mock('../../../src/renderer/components/chat/InterruptedBubble', () => ({ InterruptedBubble: () => null }))
 vi.mock('../../../src/renderer/components/chat/StreamingSection', async () => {
@@ -47,6 +54,7 @@ vi.mock('../../../src/renderer/components/chat/StreamingSection', async () => {
 })
 
 import { TeamSessionChat } from '../../../src/renderer/components/team/TeamSessionChat'
+import { useNotificationStore } from '../../../src/renderer/stores/notification.store'
 
 const render = (background = true) => renderToStaticMarkup(createElement(TeamSessionChat, {
   appId: 'member', spaceId: 'space', teamId: 'team', epochId: 'epoch', isRemote: false,
@@ -54,6 +62,8 @@ const render = (background = true) => renderToStaticMarkup(createElement(TeamSes
 }))
 
 beforeEach(() => {
+  vi.clearAllMocks()
+  session.isGenerating = true
   session.streamingContent = 'PRIVATE_BACKGROUND_OUTPUT'
   session.thoughts = [{ id: 'private-thought', type: 'thinking', content: 'PRIVATE_BACKGROUND_THOUGHT' }]
   session.liveInputs = [{ message: { id: 'arrival', role: 'user', source: 'injection', content: 'OWNER_ADDITION', timestamp: 'now' },
@@ -62,6 +72,63 @@ beforeEach(() => {
 })
 
 describe('team input during background work', () => {
+  it('keeps a rejected ordinary send recoverable after acknowledgement without replacing a new draft', async () => {
+    session.isGenerating = false
+    render(false)
+    const composer = input.composer.mock.calls.at(-1)![0]
+    const images = [{ type: 'image', id: 'image', mediaType: 'image/png', data: 'aA==' }]
+    const references = [{ id: 'r', source: { kind: 'terminal', title: 'output' }, quote: 'result' }]
+    const key = { conversationId: composer.draftKey, correlationId: 'rejected' }
+    input.appChatSend.mockResolvedValueOnce({ success: true, data: key })
+    vi.stubGlobal('requestAnimationFrame', vi.fn())
+    try {
+      await composer.onSend('question', images, false, { references })
+      expect(input.appChatSend).toHaveBeenCalledWith(expect.objectContaining({ trackInput: true, images, references, conversationId: key.conversationId }))
+      expect(render(false)).not.toContain('After this turn')
+      input.onAppChatReceipt.mock.calls[0][0]({ ...key, status: 'failed' })
+      expect(render(false)).toContain('Not sent')
+      expect(input.restore).not.toHaveBeenCalled()
+      expect(input.appChatSend).toHaveBeenCalledOnce()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it.each([false, true])('returns refused additions to the composer without ending the running turn (queued: %s)', async queued => {
+    input.appChatInject.mockResolvedValueOnce(queued
+      ? { success: true, data: { delivered: false, afterTurn: true, servesOther: 'guest' } }
+      : { success: false, error: 'Image not supported' })
+    if (queued) input.appChatSend.mockResolvedValueOnce({ success: false, error: 'Mailbox unavailable' })
+    render()
+    const composer = input.composer.mock.calls.at(-1)![0]
+    expect(composer.draftKey).toBeTruthy()
+    const images = [{ type: 'image', id: 'image', mediaType: 'image/png', data: 'aA==' }]
+    await composer.onInject('addition', undefined, images)
+    expect(input.restore).toHaveBeenCalledWith(composer.draftKey, composer.draftKey, expect.objectContaining({ content: 'addition', images }))
+    expect(input.setSessionError).not.toHaveBeenCalled()
+    expect(useNotificationStore.getState().toasts.map(toast => toast.body)).toEqual([queued ? 'Mailbox unavailable' : 'Image not supported'])
+    useNotificationStore.getState().clear()
+  })
+
+  it.each(['readonly', 'offline'] as const)('keeps member navigation available on a %s surface without an editable composer', mode => {
+    const html = renderToStaticMarkup(createElement(TeamSessionChat, {
+      appId: 'member', spaceId: 'space', teamId: 'team', epochId: 'epoch', isRemote: true,
+      readonly: mode === 'readonly', reachability: mode === 'offline' ? 'offline' : 'online',
+      composerAdjacentSlot: 'MEMBER_NAVIGATION',
+    }))
+    expect(html).toContain('MEMBER_NAVIGATION')
+    expect(html).not.toContain('EDITABLE_COMPOSER')
+  })
+
+  it('does not expose answer controls for a read-only background decision', () => {
+    session.pendingQuestion = { status: 'pending', questions: [] }
+    const html = renderToStaticMarkup(createElement(TeamSessionChat, {
+      appId: 'member', spaceId: 'space', teamId: 'team', epochId: 'epoch', isRemote: true,
+      readonly: true, isBackgroundTurn: () => true,
+    }))
+    expect(html).toContain('Read only')
+    expect(html).not.toContain('OWNER_QUESTION')
+    expect(html).not.toContain('EDITABLE_COMPOSER')
+  })
+
   it('shows the original input while keeping background output, thoughts and captured text hidden', () => {
     const html = render()
     expect(html).toContain('OWNER_ADDITION')

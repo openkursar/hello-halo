@@ -15,8 +15,9 @@
  */
 
 import { forwardRef, useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { ConversationRemindersMark } from '../apps/ConversationReminders'
 import { useShallow } from 'zustand/react/shallow'
-import type { ReactNode } from 'react'
+import type { ComponentType, ReactNode } from 'react'
 import { SquareCheckBig, Code, Bot, FileText, BookOpen, AlertCircle } from 'lucide-react'
 import brandMarkAnimated from '../../assets/brand/halo-mark-animated.svg'
 import { useSpaceStore } from '../../stores/space.store'
@@ -29,6 +30,7 @@ import { useChatStore, selectActiveConversationId, conversationKind, digitalHuma
 import { useAppsStore } from '../../stores/apps.store'
 import { useOnboardingStore } from '../../stores/onboarding.store'
 import { useTaskPanelStore } from '../../stores/taskPanel.store'
+import { useCollabMemberViewStore, type CollabMemberFocus } from '../../stores/collab-member-view.store'
 import { MessageList } from './MessageList'
 import type { MessageListHandle, MessageListProps } from './MessageList'
 import { InputArea } from './InputArea'
@@ -39,7 +41,6 @@ import { useActiveGroup } from '../../hooks/useActiveGroup'
 import { useActiveModelTarget } from '../../hooks/useActiveModelTarget'
 import { useSelectionAcceptsImages } from '../../hooks/useSelectionAcceptsImages'
 import { useConversationMentionCandidates } from './cross-conversation'
-import { TeamCollabPanel } from './team-collab'
 import { ScrollToBottomButton } from './ScrollToBottomButton'
 import { AutomationAvatar } from '../apps/AutomationAvatar'
 import {
@@ -84,9 +85,14 @@ interface ChatViewProps {
   isCompact?: boolean
   isVisible?: boolean
   promptSlot?: HTMLElement | null
+  collaboration: {
+    Bar: ComponentType<{ spaceId: string; conversationId?: string; onOpenMember: (appId: string, focus?: CollabMemberFocus) => void }>
+    MemberView: ComponentType<{ spaceId: string; conversationId: string; appId: string; focus?: CollabMemberFocus; onSelect: (appId: string) => void; onReturn: () => void }>
+  }
 }
 
-export function ChatView({ isCompact = false, isVisible = true, promptSlot }: ChatViewProps) {
+export function ChatView({ isCompact = false, isVisible = true, collaboration, promptSlot }: ChatViewProps) {
+  const { Bar: TeamCollabBar, MemberView: TeamCollabMemberView } = collaboration
   const { t } = useTranslation()
   const { currentSpace } = useSpaceStore()
   // Subscriptions are per field on purpose. The chat store is the shared
@@ -173,6 +179,13 @@ export function ChatView({ isCompact = false, isVisible = true, promptSlot }: Ch
   }, [isOnboarding])
 
   const messageListRef = useRef<MessageListHandle>(null)
+
+  const collabView = useCollabMemberViewStore(state => state.view)
+  const collabMemberAppId = collabView && collabView.conversationId === activeConversationId ? collabView.appId : null
+  const openCollabMember = useCallback((appId: string, focus?: CollabMemberFocus) => {
+    if (activeConversationId) useCollabMemberViewStore.getState().open(activeConversationId, appId, focus)
+  }, [activeConversationId])
+  const closeCollabMember = useCollabMemberViewStore(state => state.close)
 
   // Scroll-to-bottom button visibility — driven by MessageList's at-bottom state
   const [showScrollButton, setShowScrollButton] = useState(false)
@@ -341,6 +354,7 @@ export function ChatView({ isCompact = false, isVisible = true, promptSlot }: Ch
   const selectedAppId = selectedAppChat?.appId ?? null
   const digitalHumanSelector = useMemo<DigitalHumanSelectorConfig | undefined>(() => currentSpaceId ? {
     current: selectedAppId,
+    currentName: activeAppId === selectedAppId ? activeAppName : undefined,
     options: digitalHumanOptions,
     locked: digitalHumanSelectorLocked,
     onChange: (appId, conversationId) => {
@@ -356,7 +370,7 @@ export function ChatView({ isCompact = false, isVisible = true, promptSlot }: Ch
         selectAppChatConversation(currentSpaceId, appId, conversationId ?? getAppChatConversationId(appId))
       }
     },
-  } : undefined, [currentSpaceId, selectedAppId, digitalHumanOptions, digitalHumanSelectorLocked, clearAppChatSelection, selectAppChatConversation])
+  } : undefined, [currentSpaceId, selectedAppId, activeAppId, activeAppName, digitalHumanOptions, digitalHumanSelectorLocked, clearAppChatSelection, selectAppChatConversation])
 
   const composerEngineId = isGenerating ? engineId : (isDigitalHuman ? activeApp?.userOverrides.engineId : requestedEngine) ?? engineId
   const sendWithGoal = useCallback(
@@ -491,10 +505,10 @@ export function ChatView({ isCompact = false, isVisible = true, promptSlot }: Ch
     }
   }, [activeConversationId, stopGeneration])
 
-  const handleInject = useCallback(async (content: string, references?: ContentReference[]) => {
+  const handleInject = useCallback(async (content: string, references?: ContentReference[], images?: ImageAttachment[]) => {
     // Not added: false has the composer put back what it took.
     if (!activeConversationId) return false
-    return injectMessage(activeConversationId, content, references)
+    return injectMessage(activeConversationId, content, references, images)
   }, [activeConversationId, injectMessage])
 
 
@@ -584,6 +598,7 @@ export function ChatView({ isCompact = false, isVisible = true, promptSlot }: Ch
       goal={goalComposer}
       toolbarSlot={orgTools}
       sendSlot={sendControls}
+      leadingSlot={isDigitalHuman && activeAppId && activeConversationId ? <ConversationRemindersMark appId={activeAppId} conversationId={activeConversationId} /> : undefined}
       imagesViaOcr={!acceptsImages}
     />
     </>
@@ -614,6 +629,10 @@ export function ChatView({ isCompact = false, isVisible = true, promptSlot }: Ch
       `}
       data-chat-area
     >
+      {collabMemberAppId && currentSpaceId && activeConversationId ? (
+        <TeamCollabMemberView spaceId={currentSpaceId} conversationId={activeConversationId} appId={collabMemberAppId} focus={collabView?.focus}
+          onSelect={openCollabMember} onReturn={closeCollabMember} />
+      ) : <>
       {/* Messages area wrapper - relative for button positioning */}
       <div className="flex-1 relative overflow-hidden">
         {/* MessageList owns the scroll container. This wrapper itself isn't
@@ -676,16 +695,9 @@ export function ChatView({ isCompact = false, isVisible = true, promptSlot }: Ch
                 promptSlot={promptSlot}
                 onAtBottomStateChange={handleAtBottomStateChange}
                 onLoadEarlier={hasEarlier ? handleLoadEarlier : undefined}
-                footerExtra={isDigitalHuman
-                  ? (
-                    <>
-                      <TeamCollabPanel conversationId={activeConversationId ?? undefined} />
-                      {realMessages.length > 0 && !isGenerating && activeConversationId
-                        ? <ClearChatControl conversationId={activeConversationId} />
-                        : null}
-                    </>
-                  )
-                  : <TeamCollabPanel conversationId={activeConversationId ?? undefined} />}
+                footerExtra={isDigitalHuman && realMessages.length > 0 && !isGenerating && activeConversationId
+                  ? <ClearChatControl conversationId={activeConversationId} />
+                  : undefined}
               />
             </ConversationReferenceScope>
           )}
@@ -698,8 +710,11 @@ export function ChatView({ isCompact = false, isVisible = true, promptSlot }: Ch
         />
       </div>
 
-      {/* Input area */}
+      {currentSpaceId && <div className={`shrink-0 min-w-0 ${isCompact ? 'px-3' : 'px-6'}`}>
+        <div className={isCompact ? '' : 'mx-auto max-w-chat'}><TeamCollabBar spaceId={currentSpaceId} conversationId={activeConversationId ?? undefined} onOpenMember={openCollabMember} /></div>
+      </div>}
       {inputArea}
+      </>}
     </div>
   )
 }
@@ -835,7 +850,7 @@ function EmptyState({
         {/* A digital human shows its own face (same seed as the conversation
             list); a plain conversation shows the brand mark. */}
         {avatarName
-          ? <span className="avatar-alive flex"><AutomationAvatar name={avatarName} size={44} /></span>
+          ? <span className="flex"><AutomationAvatar name={avatarName} size={44} /></span>
           : <img src={brandMarkAnimated} alt="" aria-hidden="true" className="w-10 h-10" />}
         <p className="mt-4 text-sm text-muted-foreground">
           {message ?? t('Continue the conversation here')}

@@ -32,7 +32,7 @@ import { app, powerMonitor } from 'electron'
 import { dirname, join } from 'path'
 import { registerSecurityHandlers } from '../ipc/security'
 import { enableRemoteAccess, enableTunnel } from '../services/remote'
-import { applyAutoLaunchDefault, getConfig, getFederationGatewayUrl, migrateCredentialEncryption, setCredentialFailureNotifier, getTeamFolderRoot } from '../foundation/config.service'
+import { applyAutoLaunchDefault, areTaskCompletionNotificationsEnabled, getConfig, getFederationGatewayUrl, migrateCredentialEncryption, setCredentialFailureNotifier, getTeamFolderRoot } from '../foundation/config.service'
 import { getProductConfigPath, loadProductConfig } from '../foundation/product-config'
 import { isServerMode } from '../foundation/runtime-mode'
 import { registerBrowserHandlers } from '../ipc/browser'
@@ -47,7 +47,7 @@ import { registerPerfHandlers } from '../ipc/perf'
 import { registerGitBashHandlers, initializeGitBashOnStartup } from '../ipc/git-bash'
 import { cleanupAllCaches } from '../services/artifact-cache.service'
 import { flushSpaceActivity } from '../services/space.service'
-import { onConversationDeleted, isConversationGone, deleteEphemeralConversations } from '../services/conversation.service'
+import { onConversationDeleted, isConversationGone, deleteEphemeralConversations, cachedConversationTitle, onConversationRenamed } from '../services/conversation.service'
 import { disposeSearchContext } from '../services/web-search'
 import {
   initConversationInterop,
@@ -63,6 +63,7 @@ import { setRequestCredentialResolver } from '../openai-compat-router'
 import { initSpaceMemoryConsolidation, disposeSpaceMemoryConsolidation } from '../services/memory-consolidation'
 import { markExtendedServicesReady } from './state'
 import { getMainWindow, sendToRenderer } from '../foundation/window.service'
+import { notifyAppEvent } from '../services/notification.service'
 import { initializeHealthSystem, setSessionCleanupFn } from '../services/health'
 import { closeAllV2Sessions, initializeSdkRuntime, closeSdkRuntime, requestSessionRebuild, getHeadlessElectronPath } from '../services/agent'
 import { initCliTools, onDidChangePreparation } from '../services/cli-tools'
@@ -83,6 +84,7 @@ import { combinedDisposable } from '../platform/event'
 import { initMemory } from '../platform/memory'
 import { watchAppSignals } from '../platform/refresh'
 import { initAppManager, shutdownAppManager, getAppManager } from '../apps/manager'
+import { createSavedModelCheck } from '../services/saved-model-check'
 import { initAppRuntime, shutdownAppRuntime, getEventRouter, getActivityStore, getImSessionRegistry, isNativeChatGone, onNativeChatDeleted, createDigitalHumanConversationSource, createRunConversationSource, deliverRunCollaborationSource, releaseTeamEpochSessions, getAppRuntime, beginWorkspaceRecovery, setWorkspaceInitialization } from '../apps/runtime'
 import { initTeamStore, shutdownTeamStore, getTeamStore, initTeamService, shutdownTeamService, getTeamService, collabReportOwnership, releaseCollaboration, releaseCollaborationsOfApp } from '../apps/team'
 import { captureDissolvedTeamRoster, reportTeamRoster } from '../apps/team/roster-reporting'
@@ -95,9 +97,9 @@ import { setFederationInbound, sendFederationFrameToClient, sendFederationFrameT
 import { createFederationManager, setFederationManager, getFederationManager, makeLocationAwareSessionDeps, resolveMemberOwnerNode, withOwnerResolvedSpace, withExternalOrigin, createRelayCapture, createLocationAwareBlackboard, WsFederationClient, classifyArtifactFetchFailure, projectReplicaApplied } from '../apps/runtime/federation'
 import { getRemoteAccessStatus } from '../services/remote'
 import type { OwnerStatus, MemberWriteRecord, ArtifactRef } from '../apps/runtime/federation'
-import { SELF_NODE_ID, TEAM_EVENTS, buildTeamSessionKey } from '../../shared/apps/team-types'
+import { SELF_NODE_ID, TEAM_EVENTS, buildTeamSessionKey, isLegacyActivity } from '../../shared/apps/team-types'
 import type { BlackboardTask, BlackboardFinding, TaskStatus, TeamActivity, TeamUpdatedEvent, TeamEpoch, TeamCheck, TeamOfficeStatusKind, TeamVersionMismatch } from '../../shared/apps/team-types'
-import { parseTeamSessionKey, parseTeamChatKey, nativeChatAppId, isSpaceConversationId } from '../../shared/apps/im-keys'
+import { parseTeamSessionKey, parseTeamChatKey, parseSpaceCollabChatKey, spaceCollabChatKey, nativeChatAppId, isSpaceConversationId } from '../../shared/apps/im-keys'
 import { bindConversationLifecycle } from '../services/agent'
 import { disposeJoinedOfficeWork, createTeamRuntime, setActiveTeamRuntime, getActiveTeamRuntime, releaseTeamMailOnTurnStart, createTeamTriggerScheduler, createDefaultSessionDeps, createTeamArtifactReader, createTeamMemberRecordReader, createTeamArtifactOpener, createLocalArtifactResolver, createLocalArtifactPathResolver, createMemberWorkDirResolver, RemoteArtifactError, pruneSharedFileCopies, defaultSharedCopyRoot, teamFolderDir, deliverOwnedCollaborationSource, observeOwnedCollaborationSources, createConversationWorkHost } from '../apps/runtime/team'
 import { readTeamMemberMessages, isAppChatConversationGenerating, sendAppChatMessage } from '../apps/runtime/app-chat'
@@ -440,6 +442,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       }
 
       const emitBlackboard = (payload: Record<string, unknown>) => {
+        if (payload.kind === 'activity' && isLegacyActivity(payload.activity as TeamActivity)) return
         broadcastToAll(TEAM_EVENTS.blackboard, payload)
         sendToRenderer(TEAM_EVENTS.blackboard, payload)
       }
@@ -492,6 +495,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       }
 
       const applyAuthorityMemberWrite = (record: MemberWriteRecord) => {
+        let replicatedPayload = record.payload
         try {
           if (record.op === 'post_task') {
             const task = record.payload as unknown as BlackboardTask
@@ -520,13 +524,21 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
             teamStore.insertActivity(activity)
             emitBlackboard({ teamId: record.teamId, epochId: activity.epochId, kind: 'activity', activity })
           } else if (record.op === 'epoch_upsert') {
-            // A joiner-created conversation/run epoch (P0-1): apply the shared row,
-            // then fall through to routeAuthorityWrite so it re-replicates to every
-            // node's session list. team:updated makes open detail views refresh.
-            const epoch = record.payload as unknown as TeamEpoch
-            teamStore.upsertEpoch(epoch)
-            applyClosedTaskLocally(record.teamId, epoch.id)
             const team = teamStore.getTeamById(record.teamId)
+            const epoch = record.payload as unknown as TeamEpoch
+            if (epoch.teamId !== record.teamId || epoch.id !== record.epochId) {
+              console.warn('[Bootstrap] Ignored inconsistent epoch write', { teamId: record.teamId, epochId: record.epochId })
+              return
+            }
+            teamStore.upsertEpoch(epoch)
+            // A delayed member snapshot can lose the merge. Publish the same row used for cleanup.
+            const merged = teamStore.getEpochById(epoch.id)
+            if (merged?.teamId !== record.teamId) {
+              console.warn('[Bootstrap] No matching epoch after member write', { teamId: record.teamId, epochId: record.epochId })
+              return
+            }
+            replicatedPayload = merged as unknown as Record<string, unknown>
+            applyClosedTaskLocally(record.teamId, merged)
             const payload: TeamUpdatedEvent = {
               teamId: record.teamId,
               ...(team ? { team } : {}),
@@ -550,7 +562,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           teamId: record.teamId,
           epochId: record.epochId,
           op: record.op,
-          payload: record.payload,
+          payload: replicatedPayload,
           ...(record.taskId ? { taskId: record.taskId } : {}),
         })
       }
@@ -580,7 +592,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       // Owner-side transcript serialization, shared by the pull path
       // (readMemberHistory) and the proactive session-feed replication
       // (readOwnedTranscript) so both surfaces always agree. seq is the 1-based
-      // ordinal in the append-only transcript — stable across reads, so viewers
+      // ordinal in the transcript, stable once a turn ends, so viewers
       // pull/replicate only the tail. Carries the thoughts/tool trace so a remote
       // viewer's backfill shows the same thinking the live relay did.
       const serializeTeamTranscript = (teamId: string, appId: string, epochId: string, sinceSeq?: number) => {
@@ -590,6 +602,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           seq: start + i + 1,
           role: m.role,
           content: m.content,
+          ...(m.role === 'user' && m.metadata?.teamInputAuthor ? { teamInputAuthor: m.metadata.teamInputAuthor } : {}),
           ...(m.thoughts ? { thoughts: m.thoughts } : {}),
           ...(m.thoughtsSummary ? { thoughtsSummary: m.thoughtsSummary } : {}),
           ...(m.timestamp ? { ts: Date.parse(m.timestamp) || undefined } : {}),
@@ -617,6 +630,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         // handshake. Null (unknown/unauthenticated client) skips the assertion.
         getSessionIdentity: (clientId) => getSessionIdentity(clientId),
         getLocalNodeId: () => getLocalIdentity().id,
+        serveModelCheck: (item, localOnly) => getTeamService()?.serveModelCheck(item, localOnly) ?? Promise.resolve(false),
         makeAuthProof,
         // Address book: what this node advertises so peers can dial it after a
         // transport loss. Null while remote access is off — the node can then
@@ -697,7 +711,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         // (which does not exist) and is silently never written — the cause of
         // "history-not-found" on a viewer and a member's reply flashing then
         // vanishing with no record on either side.
-        runLocalTurn: async (request) => {
+        runLocalTurn: async (request, inputAuthor) => {
           // This path runs a member's turn WITHOUT passing through the kernel's
           // wakeTarget, so none of its status pushes fire. The other side learns
           // through the roster round-trip; this machine — the one whose own
@@ -734,6 +748,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
                 withOwnerResolvedSpace(
                   withExternalOrigin(request, {
                     teamName: team?.name,
+                    inputAuthor,
                     fromMemberName: request.teamContext.fromAppId
                       ? teamStore.getMember(teamId, request.teamContext.fromAppId, request.teamContext.epochId)?.memberName ?? null
                       : null,
@@ -865,7 +880,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           const projection = projectReplicaApplied(officeId, applied, (taskId) => teamStore.getTaskById(taskId))
           for (const epochId of projection.epochIds) {
             const epoch = teamStore.getEpochById(epochId)
-            if (epoch?.endReason === 'cleared' || epoch?.workItem?.status === 'completed') applyClosedTaskLocally(officeId, epochId)
+            if (epoch) applyClosedTaskLocally(officeId, epoch)
           }
           for (const event of projection.boardEvents) emitBlackboard(event as unknown as Record<string, unknown>)
           if (projection.refresh) {
@@ -1067,8 +1082,15 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
 
     // Human name for an IM chatKey ("{instanceId}:{chatType}:{chatId}"): resolve
     // the running IM instance + session so a conversation labels as the chat's
-    // real name, not a raw id. Null for native / member chatKeys.
+    // real name, not a raw id. A collaboration room names itself after its space
+    // conversation. Null for native / member chatKeys.
     const describeTeamChatKey = (teamId: string, chatKey: string): string | null => {
+      const collabConversationId = parseSpaceCollabChatKey(chatKey)
+      if (collabConversationId !== null) {
+        const spaceId = teamStore.getTeamById(teamId)?.owningSpaceId
+        if (!spaceId || !isSpaceConversationId(collabConversationId)) return null
+        return cachedConversationTitle(spaceId, collabConversationId)?.trim() || null
+      }
       const parsed = parseTeamChatKey(chatKey)
       if (!parsed) return null
       const lead = teamStore.getTeamById(teamId)?.leadAppId
@@ -1102,9 +1124,9 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         }
       })
     }
-    function applyClosedTaskLocally(teamId: string, epochId: string): void {
-      const epoch = teamStore?.getEpochById(epochId)
-      if (epoch?.teamId !== teamId || (epoch.endReason !== 'cleared' && epoch.workItem?.status !== 'completed')) return
+    function applyClosedTaskLocally(teamId: string, epoch: TeamEpoch): void {
+      if (epoch.teamId !== teamId || (epoch.endReason !== 'cleared' && epoch.workItem?.status !== 'completed')) return
+      const epochId = epoch.id
       closeTaskDecisions(teamId, epochId)
       void getActiveTeamRuntime()?.applyClosedTask(teamId, epochId).catch(error => {
         console.error('[Team] Replicated task teardown failed', { teamId, epochId, error })
@@ -1134,6 +1156,10 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       createTeamRuntime({
         store: teamStore,
         session: teamSessionDeps,
+        localInputAuthor: () => {
+          const { id, displayName } = getLocalIdentity()
+          return { nodeId: id, displayName }
+        },
         readArtifact: readTeamArtifact,
         readMemberRecord: readTeamMemberRecord,
         turnTimeoutMs: getConfig().agent?.teamTurnTimeoutMs,
@@ -1174,6 +1200,14 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           sendToRenderer(TEAM_EVENTS.updated, payload)
         },
         teamFolderRoot,
+        taskEndNotice: {
+          viewerIdentity: () => getLocalIdentity().id,
+          completionEnabled: areTaskCompletionNotificationsEnabled,
+          notify: (title, body, target) => {
+            if (appManager.getApp(target.appId)?.userOverrides?.notificationLevel === 'none') return false
+            notifyAppEvent(title, body, target)
+          },
+        },
         // A space coordinator's "inbox" is its space conversation: member
         // replies and turn-end notices land there through the conversation
         // delivery layer (join compatible work, otherwise start a separate turn). A full
@@ -1271,6 +1305,11 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       store: teamStore,
       isConversationBusy: isNativeConversationBusy,
       getViewerIdentity: () => getLocalIdentity().id,
+      checkLocalModel: createSavedModelCheck(appId => {
+        const app = appManager.getApp(appId)
+        return app ? app.userOverrides : false
+      }),
+      checkRemoteModel: (item, owner) => getFederationManager()?.checkRemoteModel(item, owner) ?? Promise.resolve(false),
       getConversationMember: (teamId, chatKey) => {
         const parsed = parseTeamChatKey(chatKey)
         if (!parsed) return undefined
@@ -1394,6 +1433,12 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
     // one, so hidden member apps can never outlive the work they were made for.
     if (teamService) {
       const release = (conversationId: string): void => releaseCollaboration(teamStore, teamService, conversationId)
+      onConversationRenamed((spaceId, conversationId, title) => {
+        const team = teamStore.getCollabTeamByConversation(conversationId)
+        if (!team || team.owningSpaceId !== spaceId) return
+        const epoch = teamStore.getLatestConversationEpoch(team.id, spaceCollabChatKey(conversationId))
+        if (epoch && epoch.title !== title) teamStore.renameEpoch(epoch.id, title)
+      })
       onConversationDeleted((_spaceId, conversationId) => release(conversationId))
       onNativeChatDeleted(release)
       appManager.onAppUninstalled((app) => releaseCollaborationsOfApp(teamStore, teamService, app))
