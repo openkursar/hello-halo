@@ -4,7 +4,7 @@
  * I/O, no Electron.
  */
 
-import { describeModelVision, resolveModelVision } from './constants/model-capabilities'
+import { describeModelVision, resolveModelAudioInput, resolveModelVision } from './constants/model-capabilities'
 import { isAnthropicProvider } from './constants/providers'
 import {
   AVAILABLE_MODELS,
@@ -344,6 +344,7 @@ export function getGroupEnvelopeSignature(group: AIGroup, sources: readonly AISo
       override?.contextWindow, override?.maxOutputTokens, override?.vision,
       override?.reasoningEffort, override?.thinking, override?.adaptiveThinking,
       model?.capabilities?.contextWindow, model?.capabilities?.maxOutputTokens, model?.supportsVision,
+      source && resolveModelAudioInput(source, member.modelId),
     ]
   })
   parts.sort((a, b) => `${a[0]}\u0000${a[1]}`.localeCompare(`${b[0]}\u0000${b[1]}`))

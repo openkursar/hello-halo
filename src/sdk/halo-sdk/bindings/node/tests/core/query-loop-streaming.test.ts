@@ -317,6 +317,42 @@ describe('streaming tool execution', () => {
     expect(messages.at(-1)).toMatchObject({ type: 'result', is_error: true });
   });
 
+  it('keeps completed ordered media in the owner checkpoint on consumer close without replay', async () => {
+    const retained: SDKMessage[] = [];
+    const { provider, requests } = scriptedProvider(async function* (request) {
+      yield* toolCall('Clip');
+      await waitForAbort(request.providerOptions!.signal as AbortSignal);
+    });
+    const contentBlocks = [{ type: 'text' as const, text: '00:04' }, {
+      type: 'audio' as const, source: { type: 'base64' as const, media_type: 'audio/wav' as const, data: 'YQ==' },
+    }];
+    const execute = vi.fn(async () => ({ content: 'legacy', contentBlocks, isError: false }));
+    const generator = queryLoop(config(), provider, [tool('Clip', execute)], 'Read the clip.', {
+      onToolResultMessage: message => { retained.push(message); },
+    });
+    for await (const message of generator) {
+      if (message.type === 'tool_progress' && message.elapsed_time_seconds !== undefined) break;
+    }
+    expect(execute).toHaveBeenCalledOnce();
+    expect(requests).toHaveLength(1);
+    expect(results(retained)).toEqual([expect.objectContaining({ content: contentBlocks, tool_use_id: 'call-0' })]);
+  });
+
+  it('does not bypass the tool text budget with ordered captions or untrusted content blocks', async () => {
+    const { provider, requests } = scriptedProvider(async function* () { yield* toolCall('Clip'); });
+    const messages = await collect(queryLoop(config(), provider, [tool('Clip', async () => ({
+      content: 'short', isError: false, contentBlocks: [
+        { type: 'text', text: 'x'.repeat(2000) },
+        { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data: 'YQ==' } },
+      ],
+    }))], 'Read the clip.'));
+    const output = results(messages)[0].content;
+    expect(typeof output).toBe('string');
+    expect(output.length).toBeLessThanOrEqual(1000);
+    expect(output).toContain('Media omitted');
+    expect(JSON.stringify(requests[1].messages)).not.toContain('YQ==');
+  });
+
   it('retains a completed side effect when the consumer closes before receiving results', async () => {
     const retained: SDKMessage[] = [];
     const { provider } = scriptedProvider(async function* (request) {

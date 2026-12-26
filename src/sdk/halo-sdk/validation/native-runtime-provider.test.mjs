@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -8,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const compiled = process.env.SDK_BEHAVIOR_TEST_ROOT ?? fileURLToPath(new URL('../dist', import.meta.url));
 const entry = pathToFileURL(join(compiled, 'native/index.js')).href;
-const { createNativeRuntime } = await import(entry);
+const { createNativeRuntime, getSessionMessages } = await import(entry);
 
 async function endpoint() {
   const requests = [], payloads = [];
@@ -73,7 +74,39 @@ async function consume(events) {
   assert.equal(result?.result, 'Fixture reply.');
 }
 
-test('a newer image journal refuses fallback, anchored writes and session ID reuse before model work', async () => {
+for (const [contextWindow, count] of [[256000, 14], [16000, 12], [32000, 24]]) {
+  test(`unavailable audio does not displace images or trigger summaries at ${contextWindow}`, { timeout: 30000 }, async () => {
+    await fixture(async ({ runtime, options, root, selected }) => {
+      const directory = join(root, 'state', 'projects', root.replace(/[^a-z0-9]/gi, '-'));
+      await mkdir(directory, { recursive: true });
+      const file = join(directory, 'switch.jsonl');
+      const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } };
+      const audio = { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data: 'A'.repeat(count === 14 ? 3840060 : 128) } };
+      const rows = [image, image, ...Array(count).fill(audio)].map((part, index) => JSON.stringify({
+        mediaVersion: 1, type: 'user', uuid: `sample-${index}`, message: { role: 'user', content: [part] },
+      }) + '\n');
+      await writeFile(file, rows);
+      const config = { ...options, resume: 'switch', strictResume: true, contextWindow, maxTokens: 1024, persistSession: true,
+        apiKey: 'fixture', anthropicBaseUrl: selected.url, boundActiveMedia: true, anthropicMaxRequestBytes: 50 * 1024 * 1024 };
+      const send = async settings => {
+        const session = await runtime.createSession(settings);
+        try { await session.send('Compare.'); await consume(session.stream()); }
+        finally { await session[Symbol.asyncDispose](); }
+        return selected.payloads.at(-1).body.messages.flatMap(message => message.content);
+      };
+      const visual = await send(config);
+      assert.equal(selected.requests.length, 1);
+      assert.equal(visual.filter(block => block.type === 'image').length, 2);
+      assert.equal(visual.filter(block => block.type === 'audio').length, 0);
+      const audible = await send({ ...config, contextWindow: 256000, anthropicLoopbackAudio: true });
+      assert.ok(audible.some(block => block.type === 'audio' && block.source.data === audio.source.data));
+      assert.ok(selected.payloads.every(item => item.bytes <= config.anthropicMaxRequestBytes));
+      assert.ok((await readFile(file, 'utf8')).startsWith(rows.join('')));
+    });
+  });
+}
+
+test('a newer media journal refuses fallback, anchored writes and session ID reuse before model work', async () => {
   const { isResumeHistoryError } = await import(entry);
   await fixture(async ({ runtime, options, root, ambient }) => {
     const directory = join(root, 'state', 'projects', root.replace(/[^a-z0-9]/gi, '-'));
@@ -81,7 +114,7 @@ test('a newer image journal refuses fallback, anchored writes and session ID reu
     const file = join(directory, 'review.jsonl');
     const saved = [
       { type: 'user', uuid: 'before', message: { role: 'user', content: 'Hello' } },
-      { mediaVersion: 1, type: 'assistant', message: { role: 'assistant', content: 'Hello' } },
+      { mediaVersion: 2, type: 'assistant', message: { role: 'assistant', content: 'Hello' } },
     ].map(record => JSON.stringify(record)).join('\n') + '\n';
     await writeFile(file, saved);
     for (const target of [{ sessionId: 'review' }, { resume: 'review', resumeSessionAt: 'before' },
@@ -113,6 +146,44 @@ test('native runtime sessions and queries honor explicit provider configuration 
       path: type === 'anthropic' ? '/v1/messages' : '/v1/chat/completions',
       key: type === 'anthropic' ? `synthetic-${type}-key` : `Bearer synthetic-${type}-key`, model: 'configured-model',
     }))));
+  });
+});
+
+test('native media clones are exclusive, session-local and independent of journal replay', { timeout: 10_000 }, async () => {
+  await fixture(async ({ runtime, options, root, selected }) => {
+    const config = { ...options, persistSession: true, apiKey: 'fixture', anthropicBaseUrl: selected.url };
+    const session = await runtime.createSession(config);
+    const other = await runtime.createSession(config);
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: bytes.toString('base64') } };
+    const destination = join(root, 'display.png');
+    const afterClose = join(root, 'closed.png');
+    try {
+      await session.send({ role: 'user', content: [image, { type: 'text', text: 'Describe.' }] });
+      await consume(session.stream());
+      await other.send('Reply.');
+      await consume(other.stream());
+      assert.notEqual(session.sessionId, other.sessionId);
+      assert.equal(other.tryCloneMedia(digest, bytes.length, destination), false);
+      assert.equal(session.tryCloneMedia(digest, bytes.length + 1, destination), false);
+      await assert.rejects(readFile(destination), { code: 'ENOENT' });
+      assert.equal(session.tryCloneMedia(digest, bytes.length, destination), process.platform === 'darwin');
+      if (process.platform === 'darwin') {
+        assert.deepEqual(await readFile(destination), bytes);
+        await writeFile(destination, 'edited');
+        assert.equal(session.tryCloneMedia(digest, bytes.length, destination), false);
+        assert.equal(await readFile(destination, 'utf8'), 'edited');
+      } else {
+        await assert.rejects(readFile(destination), { code: 'ENOENT' });
+      }
+    } finally {
+      await Promise.all([session[Symbol.asyncDispose](), other[Symbol.asyncDispose]()]);
+    }
+    assert.equal(session.tryCloneMedia(digest, bytes.length, afterClose), false);
+    await assert.rejects(readFile(afterClose), { code: 'ENOENT' });
+    const history = await getSessionMessages(session.sessionId, { cwd: options.cwd, env: options.env });
+    assert.equal(history[0].message.content.find(block => block.type === 'image').source.data, image.source.data);
   });
 });
 

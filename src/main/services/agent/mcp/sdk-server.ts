@@ -32,6 +32,7 @@ export function tool<Schema extends Record<string, z.ZodTypeAny>>(
     annotations?: Record<string, unknown>
     searchHint?: string
     alwaysLoad?: boolean
+    advertisedInputSchema?: Partial<Record<keyof Schema, z.ZodTypeAny>>
   }
 ): SdkMcpToolDefinition {
   const meta: Record<string, unknown> = {}
@@ -42,6 +43,7 @@ export function tool<Schema extends Record<string, z.ZodTypeAny>>(
     name,
     description,
     inputSchema,
+    advertisedInputSchema: extras?.advertisedInputSchema,
     annotations: extras?.annotations,
     _meta: Object.keys(meta).length > 0 ? meta : undefined,
     handler,
@@ -71,6 +73,11 @@ export function createSdkMcpServer(options: {
     async callTool(toolName: string, args: Record<string, unknown>, extra?: { signal?: AbortSignal }) {
       const registeredTool = registered.find((candidate) => candidate.definition.name === toolName)
       if (!registeredTool) return undefined
+      const { definition } = registeredTool
+      if (definition.advertisedInputSchema && args && Object.keys(args).some(key => !Object.hasOwn(definition.inputSchema, key))) {
+        console.warn(`[Agent][mcp] unknown argument rejected server=${name} tool=${toolName}`)
+        return { isError: true, content: [{ type: 'text', text: `Unknown argument for ${toolName}. Use the listed parameters.` }] }
+      }
       const parsed = await safeParseAsync(registeredTool.schema, args)
       if (!parsed.success) {
         console.warn(`[Agent][mcp] tool arguments rejected server=${name} tool=${toolName}`)
@@ -80,8 +87,11 @@ export function createSdkMcpServer(options: {
     },
     listTools() {
       return registered.map((registeredTool) => {
-        registeredTool.jsonSchema ??= toJsonSchemaCompat(registeredTool.schema, { strictUnions: true, pipeStrategy: 'input' })
         const { definition } = registeredTool
+        registeredTool.jsonSchema ??= toJsonSchemaCompat(
+          definition.advertisedInputSchema ? objectFromShape(definition.advertisedInputSchema) : registeredTool.schema,
+          { strictUnions: true, pipeStrategy: 'input' }
+        )
         return {
           name: definition.name,
           description: definition.description,

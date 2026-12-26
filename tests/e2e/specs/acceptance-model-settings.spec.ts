@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 import {
-  test, expect, modelSettingsAcceptance, aiSection, providerField,
+  test, expect, modelSettingsAcceptance, aiSection, captureConnection, providerField,
   readProviderConfiguration, sourceCard, type ProviderGatewayRequest,
 } from '../fixtures/acceptance-model-settings'
 import { listManagedConversations, readManagedConversation } from '../fixtures/acceptance-management'
@@ -78,7 +78,7 @@ function beyondModelList(requests: ProviderGatewayRequest[]) {
   return requests.filter(request => !(request.method === 'GET' && request.path.endsWith('/models')))
 }
 
-test('a custom provider saved through settings supplies the connection check and a real chat after restart', modelSettingsAcceptance('models.accounts.custom'), async ({ providerGateway, managementApp, window }) => {
+test('a custom provider saved through settings supplies the connection check and a real chat after restart', modelSettingsAcceptance('models.accounts.custom'), async ({ providerGateway, managementApp, window }, info) => {
   const name = 'Local configured provider'
   const endpoint = providerGateway.url('primary')
   const pastedUrl = `\u200B ${endpoint}\u00A0\uFEFF`
@@ -88,6 +88,8 @@ test('a custom provider saved through settings supplies the connection check and
   await expect(aiSection(window).getByRole('button', { name: 'Fetch Models', exact: true })).toBeEnabled()
   await fetchAndChoose(window, 'gpt-4o-mini')
   await successfulConnection(window)
+  await expect(providerField(window, 'API URL')).toHaveValue(pastedUrl)
+  await captureConnection(window, info, 'settings', providerField(window, 'API Key'), providerField(window, 'API URL'))
   await providerField(window, 'API URL').fill(pastedUrl)
   await saveProvider(window, name)
   await expect.poll(() => readProviderConfiguration(managementApp.profile).sources.length).toBe(1)

@@ -70,6 +70,19 @@ beforeEach(async () => {
 afterEach(async () => { await sdk.closeSdkRuntime() })
 
 describe('session-owned engine registry', () => {
+  it('does not turn a failed native flush into permission to delete session files', async () => {
+    await sdk.initSdk()
+    const session = await sdk.createSession({ engineId: 'halo', model: 'test' })
+    const original = await state.modules.get('halo')![0].createSession.mock.results[0].value
+    original.flush.mockRejectedValueOnce(new Error('write failed'))
+    session.close()
+    await expect(session.flush()).rejects.toThrow('write failed')
+    await Promise.all([session.flush(), session.flush()])
+    expect(original.flush).toHaveBeenCalledTimes(2)
+    expect(original.close).toHaveBeenCalledOnce()
+    expect(sdk.getSdkDiagnostics().engines.find(entry => entry.engineId === 'halo')?.borrowers).toBe(0)
+  })
+
   it.each(['', '/old-automatic-selection'])('starts and continues ordinary upgrades without probing CC (%s)', async selectedPath => {
     state.configured = 'anthropic'
     state.selectedPath = selectedPath

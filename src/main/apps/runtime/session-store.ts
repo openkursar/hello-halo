@@ -34,17 +34,18 @@ import type {
 import { pageTranscript, withThoughtsUnloaded } from '../../../shared/transcript'
 import type { TranscriptUpdate, TranscriptUpdateMessage } from '../../../shared/transcript-update'
 import { createStampedLru } from '../../platform/file-cache'
-import { convertEventsToTranscript, type ConvertedTranscript, type ConvertOptions, type StoredEvent, type TranscriptChanges, type TranscriptCheckpoint, type TranscriptSeed } from './session-transcript'
+import { convertEventsToTranscript, SAVED_MEDIA_FILE_NAME, type ConvertedTranscript, type ConvertOptions, type StoredEvent, type TranscriptChanges, type TranscriptCheckpoint, type TranscriptSeed } from './session-transcript'
 import { LineIndex, scanJsonlLines, withFileDescriptor } from './session-file-reader'
-import { withToolResultImageFiles } from '../../services/agent/tool-result-images'
+import { withToolResultImageFiles } from '../../services/agent/transcript'
 
 // ============================================
 // Writer
 // ============================================
 
 export interface SessionWriter {
+  readonly toolImagesDir?: string
   /**
-   * Append a raw SDK stream event. Images in its tool results are stored as
+   * Append a raw SDK stream event. Media in its tool results is stored as
    * files beside the transcript (`transcriptImagesDir`) and referenced from the
    * line; the event itself is not changed.
    */
@@ -151,6 +152,7 @@ export function openSessionWriter(spacePath: string, appId: string, runId: strin
   }
 
   return {
+    toolImagesDir: imagesDir,
     writeEvent(event: Record<string, unknown>): void {
       appendLine({ _ts: new Date().toISOString(), ...withToolResultImageFiles(event, imagesDir) } as StoredEvent)
     },
@@ -811,17 +813,11 @@ export function copySessionJsonl(
   return true
 }
 
-const SAVED_IMAGE_FILE_NAME = /^[0-9a-f]{16}\.(png|jpg|gif|webp)$/
-
-/**
- * Give a copied transcript its own names for the saved images. A saved image
- * never changes once written, so a hard link serves (no bytes copied, however
- * many images); a filesystem without links gets a copy.
- */
+/** Saved media is immutable, so forks can share bytes until the last copy is removed. */
 function shareSavedImages(from: string, to: string): void {
   mkdirSync(to, { recursive: true })
   for (const name of readdirSync(from)) {
-    if (!SAVED_IMAGE_FILE_NAME.test(name)) continue
+    if (!SAVED_MEDIA_FILE_NAME.test(name)) continue
     const target = join(to, name)
     if (existsSync(target)) continue
     try {

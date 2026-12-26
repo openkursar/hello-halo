@@ -2,6 +2,14 @@ import { isDeepStrictEqual } from 'node:util'
 import type { AnthropicContentBlock } from '../types'
 import { MODEL_RESPONSE_INTEGRITY } from '../../../shared/constants/model-response-integrity'
 
+/** Only locally detected failures may carry a replay decision through private response handling. */
+export class ToolInputError extends Error {
+  constructor(reason: keyof typeof MODEL_RESPONSE_INTEGRITY) {
+    super(MODEL_RESPONSE_INTEGRITY[reason])
+    this.name = 'ToolInputError'
+  }
+}
+
 export function toolInputObject(value: unknown): Record<string, unknown> | undefined {
   if (typeof value === 'string') {
     try {
@@ -23,7 +31,7 @@ export function sameToolInput(current: string, snapshot: string): boolean {
 export function requireToolInput(value: unknown): Record<string, unknown> {
   if (value == null || value === '') return {}
   const input = toolInputObject(value)
-  if (!input) throw new Error(MODEL_RESPONSE_INTEGRITY.invalid)
+  if (!input) throw new ToolInputError('invalid')
   return input
 }
 
@@ -32,7 +40,7 @@ export function validateToolCalls(content: AnthropicContentBlock[]): void {
   for (const block of content) {
     if (block.type !== 'tool_use') continue
     if (typeof block.id !== 'string' || !block.id.trim() || typeof block.name !== 'string' || !block.name.trim() || ids?.has(block.id)) {
-      throw new Error(MODEL_RESPONSE_INTEGRITY.inconsistent)
+      throw new ToolInputError('inconsistent')
     }
     ids ??= new Set()
     ids.add(block.id)

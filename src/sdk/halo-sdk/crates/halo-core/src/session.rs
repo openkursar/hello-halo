@@ -207,6 +207,17 @@ impl NativeSession {
     pub fn id(&self) -> &str {
         &self.session_id
     }
+    pub fn try_clone_media(&self, digest: &str, size: usize, destination: &std::path::Path) -> bool {
+        if self.lifetime.is_cancelled() || self.options["persistSession"] == false
+            || self.options["nativeQuery"] == true || !destination.is_absolute()
+            || self.session_id.is_empty() || self.session_id.contains(['/', '\\'])
+            || matches!(self.session_id.as_str(), "." | "..")
+        {
+            return false;
+        }
+        let journal = crate::history::transcript_path(self.id(), &self.options);
+        crate::history::try_clone_media(&journal, digest, size, destination)
+    }
     pub(crate) fn forward_log(&self, record: Value) {
         if self
             .output

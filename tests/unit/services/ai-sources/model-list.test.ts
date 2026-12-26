@@ -347,6 +347,7 @@ describe('fetchModelList', () => {
       id: '~z-ai/glm-flash-latest',
       name: 'Z.ai: GLM Flash Latest',
       supportsVision: true,
+      audioInput: false,
       capabilities: { contextWindow: 1310720, maxOutputTokens: 131072 }
     })
   })

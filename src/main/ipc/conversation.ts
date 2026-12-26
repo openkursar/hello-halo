@@ -8,14 +8,13 @@ import {
   getConversation,
   getConversationFrom,
   withImageFiles,
-  deleteConversation,
   addMessage,
   updateLastMessage,
   getMessageThoughts,
   toggleStarConversation
 } from '../services/conversation.service'
-import { closeV2Session, resolveDefaultEngine } from '../services/agent'
-import { updateConversation as updateConversationSettings } from '../controllers/conversation.controller'
+import { resolveDefaultEngine } from '../services/agent'
+import { deleteConversation, updateConversation as updateConversationSettings } from '../controllers/conversation.controller'
 import { conversationRpc } from '../../shared/rpc/contracts/conversation.contract'
 import { registerRawRpcHandlers } from './rpc'
 
@@ -70,16 +69,8 @@ export function registerConversationHandlers(): void {
 
     // Delete a conversation
     deleteConversation: async (spaceId: string, conversationId: string) => {
-      try {
-        // Close the conversation's CC session (idempotent) so the subprocess
-        // dies with the record instead of lingering until the idle sweep.
-        closeV2Session(conversationId)
-        const result = deleteConversation(spaceId, conversationId)
-        return { success: true, data: result }
-      } catch (error: unknown) {
-        const err = error as Error
-        return { success: false, error: err.message }
-      }
+      const result = await deleteConversation(spaceId, conversationId)
+      return result.error ? { success: false, error: result.error } : { success: true, data: result.success }
     },
 
     // Add a message to a conversation

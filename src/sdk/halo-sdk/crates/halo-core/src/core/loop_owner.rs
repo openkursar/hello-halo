@@ -67,6 +67,9 @@ pub trait LoopOwner: Send + Sync {
     async fn compact(&self, _messages: &[Value], _summary: &str) -> Result<()> {
         Ok(())
     }
+    fn bound_live_media(&self, _messages: &mut [Value], _audio: bool, _harness: &crate::harness::ResolvedHarness) -> usize {
+        0
+    }
     async fn history_replaced(&self, _messages: &[Value]) -> Result<()> {
         Ok(())
     }

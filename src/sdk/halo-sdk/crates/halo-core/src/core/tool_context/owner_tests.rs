@@ -191,7 +191,10 @@ async fn damaged_new_journals_cannot_downgrade_to_legacy() {
             "missing-field" => raw = format!("{}\n",json!({"toolContextVersion":1,"type":"user","message":{"role":"user","content":"Definition removed."}})),
             "invalid-definition" => {let mut found = discovery(&item,true).remove(1); found["toolContext"]["discoveries"][0]["definitions"][0]["version"] = json!("wrong"); raw.push_str(&format!("{}\n",json!({"type":"user","message":found})));},
             "truncated" => raw.truncate(raw.len()-8),
-            "retained-bound" => {for index in 0..4096 {raw.push_str(&format!("{}\n",json!({"type":"user","message":{"role":"user","content":format!("message-{index}")}})));}},
+            "retained-bound" => {
+                let line = format!("{}\n", json!({"type":"user","message":{"role":"user","content":"x".repeat(1024 * 1024)}}));
+                for _ in 0..65 { raw.push_str(&line); }
+            },
             "resumed-tail" => {journal.set_tool_context_mode().await; journal.append("user",json!({"role":"user","content":"A later plain turn."}),"plain",None,true).await.unwrap(); let full = std::fs::read_to_string(&path).unwrap(); let lines = full.lines().collect::<Vec<_>>(); let first: Value = serde_json::from_str(lines[0]).unwrap(); let second: Value = serde_json::from_str(lines[1]).unwrap(); assert_eq!(first["toolContextRecord"],true); assert_eq!(second["toolContextRecord"],false); assert_eq!(second["toolContextVersion"],2); assert!(!crate::history::read_report(&path,None).await.unwrap().tool_context_damaged); raw = format!("{}\n",lines[1]);},
             "v2-without-baseline" => raw.push_str(&format!("{}\n",json!({"type":"compact_checkpoint","checkpointVersion":2,"uuid":"bad","summary":"Summary","messages":[{"role":"user","content":"State missing."}]}))),
             _ => raw.push_str(&format!("{}\n",json!({"type":"compact_checkpoint","checkpointVersion":1,"uuid":"bad","summary":"Summary","messages":[baseline(&empty)]})))

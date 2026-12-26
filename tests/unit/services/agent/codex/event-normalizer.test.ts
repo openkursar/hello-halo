@@ -72,6 +72,24 @@ describe('CodexEventNormalizer (app-server protocol)', () => {
     })
   })
 
+  it('preserves ordered MCP media blocks while plain text still reads as lines', () => {
+    const n = createNormalizer()
+    n.handle(ServerNotifications.TurnStarted, { threadId: 't', turnId: 'r1' })
+    const result = (id: string, content: unknown[]) => {
+      const frames = n.handle(ServerNotifications.ItemCompleted, {
+        threadId: 't', turnId: 'r1', itemId: id,
+        item: { id, type: 'mcpToolCall', server: 'test', tool: 'clip', result: { content } },
+      })
+      return frames.find(frame => frame.type === 'user').message.content[0].content
+    }
+    const caption = { type: 'text', text: 'caption' }
+    const audio = { type: 'audio', data: 'YXVkaW8=', mimeType: 'audio/wav' }
+    const image = { type: 'image', data: 'ZnJhbWU=', mimeType: 'image/png' }
+    expect(result('mixed', [caption, audio, image])).toEqual([caption, audio, image])
+    expect(result('audio', [audio])).toEqual([audio])
+    expect(result('text', [caption, caption])).toBe('caption\ncaption')
+  })
+
   it('maps command_execution to tool_use Bash + tool_result', () => {
     const n = createNormalizer()
     n.handle(ServerNotifications.TurnStarted, { threadId: 't', turnId: 'r1' })

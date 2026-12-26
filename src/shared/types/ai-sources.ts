@@ -156,6 +156,8 @@ export interface ModelOption extends ModelPresentation {
   description?: string
   /** Whether the catalog explicitly declares image input support. */
   supportsVision?: boolean
+  /** A declared input list without audio is false; no list is unknown. */
+  audioInput?: boolean
   /** Numeric limits reported by the provider's model catalog. */
   capabilities?: CatalogModelCapability
   /** The person typed this id; a refresh never withdraws or replaces it. */
@@ -455,6 +457,7 @@ export interface OAuthSourceConfig {
   modelNames?: Record<string, string>
   modelCapabilities?: Record<string, CatalogModelCapability>
   modelVision?: Record<string, boolean>
+  modelAudioInput?: Record<string, boolean>
   modelPresentation?: Record<string, ModelPresentation>
   modelCatalogCache?: ModelCatalogCache
   accessToken?: string
@@ -545,6 +548,8 @@ export interface BackendRequestConfig {
    * converter then falls back to its own id heuristic (`supportsVisionById`).
    */
   visionOverride?: boolean
+  /** Only true when both the model and its wire protocol accept audio input. */
+  audioInput?: boolean
   /**
    * Reasoning effort the user set for this model in Settings > Provider >
    * Model Config. Forwarded to the OpenAI-compat converters, which shape it

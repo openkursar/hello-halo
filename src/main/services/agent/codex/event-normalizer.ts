@@ -898,7 +898,7 @@ function assistantWithBlocks(content: any[], messageId: string | null): any[] {
   }]
 }
 
-function userWithToolResult(toolUseId: string, content: string, isError: boolean): any {
+function userWithToolResult(toolUseId: string, content: string | Record<string, unknown>[], isError: boolean): any {
   return {
     type: 'user',
     message: {
@@ -992,7 +992,7 @@ function isItemErrored(item: ThreadItem): boolean {
   return Boolean((item as any).error)
 }
 
-function extractToolOutput(item: ThreadItem, state: BlockState): string {
+function extractToolOutput(item: ThreadItem, state: BlockState): string | Record<string, unknown>[] {
   if (item.type === 'commandExecution') {
     const ex = item as CommandExecutionItem
     return ex.aggregatedOutput ?? state.output
@@ -1004,8 +1004,10 @@ function extractToolOutput(item: ThreadItem, state: BlockState): string {
     }
     const content = m.result?.content
     if (Array.isArray(content)) {
+      // The transcript writer needs the original media blocks, not their JSON text.
+      if (content.some(block => block?.type === 'image' || block?.type === 'audio')) return content
       return content.map((b) => {
-        if ((b as any).type === 'text') return String((b as any).text || '')
+        if (b?.type === 'text') return String(b.text || '')
         return JSON.stringify(b)
       }).join('\n')
     }

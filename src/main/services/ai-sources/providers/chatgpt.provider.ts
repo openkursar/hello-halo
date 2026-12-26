@@ -392,10 +392,7 @@ function cachedCatalog(config: OAuthSourceConfig): CatalogModel[] {
     slug,
     display_name: config.modelNames?.[slug] ?? slug,
     visibility: 'list',
-    context_window: config.modelCapabilities?.[slug]?.contextWindow,
-    input_modalities: config.modelVision?.[slug] === undefined
-      ? undefined
-      : config.modelVision[slug] ? ['text', 'image'] : ['text']
+    context_window: config.modelCapabilities?.[slug]?.contextWindow
   }))
 }
 
@@ -419,12 +416,15 @@ function toModelOptions(models: CatalogModel[]): {
   modelNames: Record<string, string>
   modelCapabilities: Record<string, { contextWindow?: number }>
   modelVision: Record<string, boolean>
+  modelAudioInput: Record<string, boolean>
 } {
   const modelCapabilities: Record<string, { contextWindow?: number }> = {}
   const modelVision: Record<string, boolean> = {}
+  const modelAudioInput: Record<string, boolean> = {}
   for (const model of models) {
     if (model.input_modalities) {
       modelVision[model.slug] = model.input_modalities.includes('image')
+      modelAudioInput[model.slug] = model.input_modalities.includes('audio')
     }
     if (typeof model.context_window === 'number' && model.context_window > 0) {
       modelCapabilities[model.slug] = { contextWindow: model.context_window }
@@ -434,7 +434,8 @@ function toModelOptions(models: CatalogModel[]): {
     availableModels: models.map((model) => model.slug),
     modelNames: Object.fromEntries(models.map((model) => [model.slug, model.display_name || model.slug])),
     modelCapabilities,
-    modelVision
+    modelVision,
+    modelAudioInput
   }
 }
 
@@ -470,8 +471,15 @@ function mergeCatalog(remote: CatalogModel[]): CatalogModel[] {
 
 function degradedCatalog(config: OAuthSourceConfig): Partial<AISourcesConfig> {
   const overlay = cachedCatalog(config)
+  const models = toModelOptions(mergeCatalog(overlay))
   return {
-    [CHATGPT_PROVIDER_ID]: { ...toModelOptions(mergeCatalog(overlay)), degraded: true, catalogReconciled: true }
+    [CHATGPT_PROVIDER_ID]: {
+      ...models,
+      modelVision: { ...config.modelVision, ...models.modelVision },
+      modelAudioInput: { ...config.modelAudioInput, ...models.modelAudioInput },
+      degraded: true,
+      catalogReconciled: true
+    }
   } as unknown as Partial<AISourcesConfig>
 }
 
@@ -798,6 +806,7 @@ class ChatGPTProvider implements OAuthAISourceProvider {
         _modelNames: Record<string, string>
         _modelCapabilities?: Record<string, { contextWindow?: number }>
         _modelVision?: Record<string, boolean>
+        _modelAudioInput?: Record<string, boolean>
         _modelCatalogCache?: ModelCatalogCache
         _catalogDegraded?: boolean
         _defaultModel: string
@@ -815,6 +824,7 @@ class ChatGPTProvider implements OAuthAISourceProvider {
         _modelNames: models.modelNames,
         _modelCapabilities: models.modelCapabilities,
         _modelVision: models.modelVision,
+        _modelAudioInput: models.modelAudioInput,
         _modelCatalogCache: models.modelCatalogCache,
         _catalogDegraded: models.degraded,
         _defaultModel: CODEX_DEFAULT_MODEL

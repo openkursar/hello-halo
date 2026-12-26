@@ -53,6 +53,10 @@ fn checkpoint(messages: &[Value], summary: &str) -> Value {
 }
 
 async fn load_resume(root: &Path, id: &str, strict: bool) -> crate::error::Result<Vec<Value>> {
+    prepare_resume(resume_config(root, id, strict)).await.map(|(_, messages)| messages)
+}
+
+fn resume_config(root: &Path, id: &str, strict: bool) -> Value {
     let mut config = options(root);
     config.as_object_mut().unwrap().extend(json!({
         "resume":id,"strictResume":strict,"model":"history-fixture","persistSession":false,
@@ -61,6 +65,10 @@ async fn load_resume(root: &Path, id: &str, strict: bool) -> crate::error::Resul
         "tools":[],"skillCatalog":[],"settingSources":[],"collaboration":false,
         "systemPrompt":"History fixture.","thinking":{"type":"disabled"}
     }).as_object().unwrap().clone());
+    config
+}
+
+async fn prepare_resume(config: Value) -> crate::error::Result<(String, Vec<Value>)> {
     let session = crate::session::NativeSession::new(config)?;
     let loaded = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -78,7 +86,7 @@ async fn load_resume(root: &Path, id: &str, strict: bool) -> crate::error::Resul
             }
         }
         let history = session.command("readHistory", json!([])).await?;
-        Ok(history.as_array().unwrap().clone())
+        Ok((session.session_id.clone(), history.as_array().unwrap().clone()))
     })
     .await;
     session.close();
@@ -384,6 +392,270 @@ async fn restoration_keeps_the_latest_handover_and_its_complete_tool_exchange() 
 }
 
 #[tokio::test]
+async fn inline_images_do_not_displace_the_tool_baseline_within_the_restore_budget() {
+    let directory = Directory::new();
+    let baseline = json!({"type":"user","toolContextVersion":2,"message":{
+        "role":"user","isMeta":true,"content":"Available services.","toolContext":{
+            "version":2,"baselineAttachment":true,"baseline":{"version":1,"generation":"fixture",
+            "discoveryEntries":true,"directory":"Available services.","definitions":[]}
+        }
+    }});
+    let path = write_records(&directory.0, "media", &[baseline.clone()]);
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"A".repeat(2 * 1024 * 1024)}});
+    let first = json!({"type":"user","message":{"role":"user","content":[image]}});
+    writeln!(file, "{first}").unwrap();
+    for i in 0..24 {
+        let call = json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":i.to_string(),"name":"Read","input":{}}]}});
+        let result = json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":i.to_string(),"content":[image]}]}});
+        writeln!(file, "{call}\n{result}").unwrap();
+    }
+    drop(file);
+    let report = super::read_report(&path, None).await.unwrap();
+    assert_eq!((report.omitted, report.damaged), (0, 0));
+    assert!(report.tool_context && !report.tool_context_damaged);
+    assert_eq!(report.messages[0], baseline["message"]);
+    assert_eq!(report.messages[1], first["message"]);
+    assert_eq!(report.messages.len(), 50);
+    for pair in report.messages[2..].chunks_exact(2) {
+        assert_eq!(pair[0]["content"][0]["id"], pair[1]["content"][0]["tool_use_id"]);
+        assert!(pair[1]["content"][0]["content"][0] == image);
+    }
+}
+
+#[tokio::test]
+async fn discovery_baseline_survives_more_than_one_checkpoint_of_small_records() {
+    let directory = Directory::new();
+    let baseline = json!({"type":"user","toolContextVersion":2,"message":{
+        "role":"user","isMeta":true,"content":"Available services.","toolContext":{
+            "version":2,"baselineAttachment":true,"baseline":{"version":1,"generation":"fixture",
+            "discoveryEntries":true,"directory":"Available services.","definitions":[]}
+        }
+    }});
+    let path = write_records(&directory.0, "long-discovery", &[baseline.clone()]);
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    for index in 0..4097 {
+        writeln!(file, "{}", json!({"toolContextVersion":2,"toolContextRecord":false,"type":"user","uuid":index.to_string(),"message":{"role":"user","content":index.to_string()}})).unwrap();
+    }
+    drop(file);
+    assert_eq!(super::read_session_tool_context_mode("long-discovery", options(&directory.0)).await.unwrap(), "deferred");
+    let report = super::read_report(&path, None).await.unwrap();
+    assert_eq!((report.omitted, report.damaged), (0, 0));
+    assert_eq!(report.messages.len(), 4098);
+    assert_eq!(report.messages[0], baseline["message"]);
+    assert_eq!(report.messages.last().unwrap()["content"], "4096");
+    let original = std::fs::read(&path).unwrap();
+    let mut forks = Vec::new();
+    for anchor in [None, Some("4095")] {
+        let mut config = resume_config(&directory.0, "long-discovery", true);
+        config["persistSession"] = json!(true);
+        config["forkSession"] = json!(true);
+        if let Some(id) = anchor { config["resumeSessionAt"] = json!(id); }
+        let (branch, _) = prepare_resume(config).await.unwrap();
+        assert_ne!(branch, "long-discovery");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        forks.push((branch, 4098 - usize::from(anchor.is_some())));
+    }
+    std::fs::remove_file(&path).unwrap();
+    for (branch, count) in forks {
+        let opts = options(&directory.0);
+        assert_eq!(super::read_session_tool_context_mode(&branch, opts.clone()).await.unwrap(), "deferred");
+        let saved = super::read_report(&super::transcript_path(&branch, &opts), None).await.unwrap();
+        assert_eq!(saved.messages.as_slice(), &report.messages[..count]);
+        load_resume(&directory.0, &branch, true).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn legacy_media_over_the_window_keeps_the_baseline_pairs_and_latest_samples() {
+    let directory = Directory::new();
+    let baseline = json!({"type":"user","toolContextVersion":2,"message":{
+        "role":"user","isMeta":true,"content":"Available services.","toolContext":{
+            "version":2,"baselineAttachment":true,"baseline":{"version":1,"generation":"fixture",
+            "discoveryEntries":true,"directory":"Available services.","definitions":[]}
+        }
+    }});
+    let path = write_records(&directory.0, "legacy-large", &[baseline.clone()]);
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let audio = json!({"type":"audio","source":{"type":"base64","media_type":"audio/wav","data":"YWJj"}});
+    writeln!(file, "{}", json!({"type":"user","message":{"role":"user","content":[audio]}})).unwrap();
+    let data = "A".repeat(4 * 1024 * 1024);
+    for index in 0..17 {
+        let call = json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read","id":index.to_string(),"input":{}}]}});
+        let result = json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":index.to_string(),"content":[{"type":"text","text":format!("frame-{index}")},{"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}]}]}});
+        writeln!(file, "{call}\n{result}").unwrap();
+    }
+    drop(file);
+    assert_eq!(super::read_session_tool_context_mode("legacy-large", options(&directory.0)).await.unwrap(), "deferred");
+    let report = super::read_report(&path, None).await.unwrap();
+    assert_eq!((report.omitted, report.damaged), (0, 0));
+    assert!(!report.tool_context_damaged);
+    assert_eq!(report.messages[0], baseline["message"]);
+    assert_eq!(report.messages[1]["content"][0], audio);
+    assert_eq!(report.messages.len(), 36);
+    for (index, pair) in report.messages[2..].chunks_exact(2).enumerate() {
+        let result = &pair[1]["content"][0];
+        assert_eq!(pair[0]["content"][0]["id"], result["tool_use_id"]);
+        assert_eq!(result["content"][0]["text"], format!("frame-{index}"));
+        if index < 2 {
+            assert!(result["content"][1]["text"].as_str().unwrap().contains("omitted"));
+        } else {
+            assert_eq!(result["content"][1]["source"]["data"].as_str(), Some(data.as_str()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn legacy_empty_image_does_not_block_a_durable_branch_with_other_images() {
+    let directory = Directory::new();
+    let good = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}});
+    let empty = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":""},"cache_control":{"type":"ephemeral"}});
+    let message = json!({"role":"user","content":[{"type":"text","text":"before"},empty,good,{"type":"text","text":"after"}]});
+    let path = write_records(&directory.0, "legacy-empty", &[json!({"type":"user","message":message})]);
+    let original = std::fs::read(&path).unwrap();
+    let active = load_resume(&directory.0, "legacy-empty", true).await.unwrap();
+    let mut config = resume_config(&directory.0, "legacy-empty", true);
+    config["persistSession"] = json!(true);
+    config["forkSession"] = json!(true);
+    config["harnessText"] = json!({"models":{"history-fixture":{"context.images.empty":"Empty image fixture."}}});
+    let (branch, inherited) = prepare_resume(config.clone()).await.unwrap();
+    assert_ne!(branch, "legacy-empty");
+    assert_eq!(active[0]["content"][1], empty);
+    let mut expected = active;
+    expected[0]["content"][1] = json!({"type":"text","text":"Empty image fixture.","cache_control":{"type":"ephemeral"}});
+    assert_eq!(inherited, expected);
+    assert_eq!(inherited[0]["content"][2], good);
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(load_resume(&directory.0, &branch, true).await.unwrap(), expected);
+    config["resume"] = json!(branch);
+    let (second, inherited) = prepare_resume(config).await.unwrap();
+    assert_ne!(second, branch);
+    assert_eq!(inherited, expected);
+    let first = super::transcript_path(&branch, &options(&directory.0));
+    std::fs::remove_file(&first).unwrap();
+    std::fs::remove_dir_all(super::assets::directory(&first)).unwrap();
+    assert_eq!(load_resume(&directory.0, &second, true).await.unwrap(), expected);
+}
+
+#[tokio::test]
+async fn empty_image_compatibility_does_not_admit_damaged_media_into_a_branch() {
+    let directory = Directory::new();
+    let mut config = resume_config(&directory.0, "bad-inheritance", true);
+    config["persistSession"] = json!(true);
+    config["forkSession"] = json!(true);
+    for (versioned, kind, source) in [
+        (true, "image", json!({"type":"base64","media_type":"image/png","data":""})),
+        (true, "image", json!({"type":"journal_asset","media_type":"image/png","sha256":"broken","bytes":0})),
+        (false, "image", json!({"type":"base64","media_type":"image/png","data":"invalid!"})),
+        (false, "audio", json!({"type":"base64","media_type":"audio/wav","data":""})),
+    ] {
+        let mut entry = json!({"type":"user","message":{"role":"user","content":[{"type":kind,"source":source}]}});
+        if versioned { entry["mediaVersion"] = json!(1); }
+        write_records(&directory.0, "bad-inheritance", &[entry]);
+        let error = prepare_resume(config.clone()).await.unwrap_err();
+        assert_eq!(error.code, "RESUME_HISTORY_UNAVAILABLE");
+        assert_eq!(error.details.unwrap()["reason"], "incomplete");
+    }
+}
+
+#[tokio::test]
+async fn branch_keeps_original_media_beyond_the_active_replay_window() {
+    let directory = Directory::new();
+    let opts = options(&directory.0);
+    let source = super::Journal::new("source", &opts).await.unwrap();
+    let original = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"YWJj"}});
+    source.append("user", json!({"role":"user","content":[original]}), "first", None, true).await.unwrap();
+    let path = super::transcript_path("source", &opts);
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let data = "A".repeat(4 * 1024 * 1024);
+    for index in 0..16 {
+        writeln!(file, "{}", json!({"type":"user","uuid":index.to_string(),"message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":data}}]}})).unwrap();
+    }
+    drop(file);
+    let mut config = resume_config(&directory.0, "source", true);
+    config["persistSession"] = json!(true);
+    config["forkSession"] = json!(true);
+    let (branch, live) = prepare_resume(config).await.unwrap();
+    assert!(live[0]["content"][0]["text"].as_str().unwrap().contains("omitted"));
+    drop(live);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir_all(super::assets::directory(&path)).unwrap();
+    let destination = super::transcript_path(&branch, &opts);
+    let mut checkpoint: Value = serde_json::from_slice(&std::fs::read(&destination).unwrap()).unwrap();
+    assert_eq!(checkpoint["messages"].as_array().unwrap().len(), 17);
+    let digest = checkpoint["messages"][0]["content"][0]["source"]["sha256"].as_str().unwrap();
+    assert_eq!(super::assets::load(&destination, digest, 3).await.unwrap(), b"abc");
+    checkpoint["messages"].as_array_mut().unwrap().truncate(1);
+    super::media::replay(&destination, checkpoint["messages"].as_array_mut().unwrap()).await.unwrap();
+    assert_eq!(checkpoint["messages"][0]["content"][0], original);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_rollback_refuses_replaced_session_or_media_directories() {
+    for replace_session in [true, false] {
+        let directory = Directory::new();
+        let path = directory.0.join("branch.jsonl");
+        let mut pending = super::PendingFork::reserve(&path).await.unwrap();
+        let media = super::assets::directory(&path);
+        let replaced = if replace_session { path.with_extension("") } else { media.clone() };
+        std::fs::rename(&replaced, directory.0.join("moved")).unwrap();
+        std::fs::create_dir_all(&media).unwrap();
+        let unrelated = media.join("a".repeat(64));
+        std::fs::write(&unrelated, "unrelated").unwrap();
+        assert!(pending.0.take().unwrap().rollback().is_err());
+        assert_eq!(std::fs::read_to_string(unrelated).unwrap(), "unrelated");
+    }
+}
+
+#[tokio::test]
+async fn cancelled_forks_release_only_their_own_unpublished_media() {
+    let directory = Directory::new();
+    let path = directory.0.join("branch.jsonl");
+    let sidecar = path.with_extension("");
+    let pending = super::PendingFork::reserve(&path).await.unwrap();
+    super::assets::store(&path, b"fixture").await.unwrap();
+    assert!(super::PendingFork::reserve(&path).await.is_err());
+    assert!(sidecar.is_dir());
+    drop(pending);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while tokio::fs::try_exists(&sidecar).await.unwrap() { tokio::task::yield_now().await; }
+    }).await.unwrap();
+    std::fs::create_dir(&sidecar).unwrap();
+    let unrelated = sidecar.join("untouched");
+    std::fs::write(&unrelated, "unrelated").unwrap();
+    assert!(super::PendingFork::reserve(&path).await.is_err());
+    assert_eq!(std::fs::read_to_string(unrelated).unwrap(), "unrelated");
+}
+
+#[tokio::test]
+async fn oversized_inherited_boundary_fails_without_appending_to_the_source() {
+    let directory = Directory::new();
+    let path = write_records(&directory.0, "large-text", &[
+        json!({"type":"user","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YWJj"}}]}}),
+        json!({"type":"user","uuid":"anchor","message":{"role":"user","content":"x".repeat(17 * 1024 * 1024)}}),
+        json!({"type":"user","uuid":"later","message":{"role":"user","content":"after"}}),
+    ]);
+    let size = std::fs::metadata(&path).unwrap().len();
+    for fork in [true, false] {
+        let mut config = resume_config(&directory.0, "large-text", true);
+        config["persistSession"] = json!(true);
+        config["forkSession"] = json!(fork);
+        config["resumeSessionAt"] = json!("anchor");
+        let error = prepare_resume(config).await.unwrap_err();
+        assert_eq!(error.code, "RESUME_HISTORY_UNAVAILABLE");
+        assert_eq!(error.details.unwrap()["reason"], "incomplete");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
+        if fork {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while std::fs::read_dir(path.parent().unwrap()).unwrap().count() != 1 { tokio::task::yield_now().await; }
+            }).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn bounded_tail_restores_main_and_sidechain_checkpoints() {
     let directory = Directory::new();
     let messages = vec![json!({"role":"user","content":"tail summary"})];
@@ -405,8 +677,12 @@ async fn bounded_tail_restores_main_and_sidechain_checkpoints() {
         file.set_len(70 * 1024 * 1024).unwrap();
         let mut record = checkpoint(&messages, "tail summary");
         record["isSidechain"] = json!(sidechain);
+        let offset = file.metadata().unwrap().len() + 1;
         write!(file, "\n{record}\n").unwrap();
         drop(file);
+        let mut opened = tokio::fs::File::open(&path).await.unwrap();
+        let size = opened.metadata().await.unwrap().len();
+        assert_eq!(super::checkpoint_offset(&mut opened, size, 0, sidechain, false).await.unwrap(), Some(offset));
         let report = super::read_report(&path, None).await.unwrap();
         assert_eq!(report.messages, messages, "sidechain={sidechain}");
         assert_eq!(
@@ -415,6 +691,39 @@ async fn bounded_tail_restores_main_and_sidechain_checkpoints() {
             "sidechain={sidechain}"
         );
     }
+}
+
+#[tokio::test]
+async fn forward_replay_applies_a_checkpoint_outside_the_recent_probe() {
+    let directory = Directory::new();
+    let summary = json!({"role":"user","content":"saved"});
+    let path = write_records(&directory.0, "older-checkpoint", &[
+        json!({"type":"user","message":{"role":"user","content":"old"}}),
+        checkpoint(std::slice::from_ref(&summary), "saved"),
+        json!({"type":"user","message":{"role":"user","content":"x".repeat(super::CHECKPOINT_PROBE_BYTES as usize)}}),
+    ]);
+    let report = super::read_report(&path, None).await.unwrap();
+    assert_eq!((report.damaged, report.omitted), (0, 0));
+    assert_eq!(report.messages.len(), 2);
+    assert_eq!(report.messages[0], summary);
+}
+
+#[tokio::test]
+async fn a_damaged_tail_checkpoint_cannot_hide_the_previous_checkpoint_or_the_gap() {
+    let directory = Directory::new();
+    let summary = json!({"role":"user","content":"saved"});
+    let mut bad = checkpoint(std::slice::from_ref(&summary), "invalid");
+    bad["messages"] = json!([]);
+    let path = write_records(&directory.0, "checkpoint-gap", &[
+        json!({"type":"user","message":{"role":"user","content":"first"}}),
+        json!({"type":"user","message":{"role":"user","content":"x".repeat(super::SCAN_CHUNK)}}),
+        checkpoint(std::slice::from_ref(&summary), "saved"),
+        bad,
+    ]);
+    let report = super::read_report(&path, None).await.unwrap();
+    assert_eq!(report.messages, vec![summary]);
+    assert_eq!((report.damaged, report.omitted), (1, 0));
+    assert_eq!(load_resume(&directory.0, "checkpoint-gap", true).await.unwrap_err().code, "RESUME_HISTORY_UNAVAILABLE");
 }
 
 #[tokio::test]
@@ -436,7 +745,7 @@ async fn oversized_checkpoint_does_not_replace_readable_history() {
 }
 
 #[tokio::test]
-async fn checkpoint_history_still_obeys_the_retained_message_limit() {
+async fn a_full_checkpoint_does_not_displace_its_prefix_on_the_next_turn() {
     let directory = Directory::new();
     let messages = (0..4096)
         .map(|index| json!({"role":"user","content":format!("kept-{index}")}))
@@ -450,14 +759,23 @@ async fn checkpoint_history_still_obeys_the_retained_message_limit() {
         ],
     );
     let report = super::read_report(&path, None).await.unwrap();
-    assert_eq!(report.omitted, 1);
+    assert_eq!((report.omitted, report.damaged), (0, 0));
     assert_eq!(report.messages.len(), 4097);
-    assert!(report.messages[0]["content"]
-        .as_str()
-        .unwrap()
-        .contains("omitted"));
-    assert_eq!(report.messages[1]["content"], "kept-1");
+    assert_eq!(&report.messages[..4096], messages.as_slice());
     assert_eq!(report.messages.last().unwrap()["content"], "later turn");
+}
+
+#[tokio::test]
+async fn checkpoint_probe_is_bounded_on_a_long_uncompacted_journal() {
+    let directory = Directory::new();
+    let path = write_transcript(&directory.0, "uncompacted", "");
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(super::MAX_RESTORE_SCAN).unwrap();
+    drop(file);
+    let mut file = tokio::fs::File::open(&path).await.unwrap();
+    assert_eq!(super::checkpoint_offset(&mut file, super::MAX_RESTORE_SCAN, 0, false, false).await.unwrap(), None);
+    let position = tokio::io::AsyncSeekExt::stream_position(&mut file).await.unwrap();
+    assert!(position >= super::MAX_RESTORE_SCAN - super::CHECKPOINT_PROBE_BYTES);
 }
 
 #[tokio::test]
@@ -523,6 +841,152 @@ async fn page_stops_before_a_sparse_trailing_record() {
 }
 
 #[tokio::test]
+async fn media_round_trips_in_order_and_damaged_audio_does_not_hide_other_frames() {
+    let root = Directory::new();
+    let opts = options(&root.0);
+    let journal = super::Journal::new("ordered", &opts).await.unwrap();
+    let path = super::transcript_path("ordered", &opts);
+    let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"YWJj"}});
+    let audio = json!({"type":"audio","source":{"type":"base64","media_type":"audio/wav","data":"ZGVm"}});
+    let message = json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"view","content":[
+        {"type":"text","text":"0s"},image,audio,{"type":"text","text":"1s"},image
+    ]}]});
+    journal.append("user", message.clone(), "one", None, true).await.unwrap();
+    journal.checkpoint(std::slice::from_ref(&message), "saved").await.unwrap();
+    journal.append("user", json!({"role":"user","content":"continue"}), "two", None, true).await.unwrap();
+    let lines = std::fs::read_to_string(&path).unwrap();
+    assert!(lines.lines().all(|line| line.starts_with("{\"mediaVersion\":1,")));
+    assert!(!lines.contains("base64"));
+    let dir = super::assets::directory(&path);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    let mut active = vec![message.clone()];
+    assert_eq!(journal.bound_live_media(&mut active, 8, true, &crate::harness::baseline()), 1);
+    let parts = &active[0]["content"][0]["content"];
+    assert_eq!(parts[1]["type"], "text");
+    assert_eq!(parts[2], audio);
+    assert_eq!(parts[4], image);
+    let before = super::read_report(&path, None).await.unwrap();
+    assert_eq!(before.messages[0], message);
+    let entry: Value = serde_json::from_str(lines.lines().next().unwrap()).unwrap();
+    let digest = entry["message"]["content"][0]["content"][2]["source"]["sha256"].as_str().unwrap();
+    std::fs::write(dir.join(digest), b"xyz").unwrap();
+    let after = super::read_report(&path, None).await.unwrap();
+    let content = &after.messages[0]["content"][0]["content"];
+    assert_eq!(content[1], image);
+    assert_eq!(content[4], image);
+    assert_eq!(content[2]["type"], "text");
+    assert_eq!(after.messages[1]["content"], "continue");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), lines);
+}
+
+#[tokio::test]
+async fn invalid_versioned_media_refuses_recovery_without_downgrading_to_empty_history() {
+    let root = Directory::new();
+    let entry = json!({"mediaVersion":1,"type":"user","message":{"role":"user","content":[
+        {"type":"image","source":{"type":"journal_asset","sha256":"broken","bytes":3}}
+    ]}});
+    write_records(&root.0, "bad-ref", &[entry]);
+    for error in [
+        super::read_session_tool_context_mode("bad-ref", options(&root.0)).await.unwrap_err(),
+        load_resume(&root.0, "bad-ref", true).await.unwrap_err(),
+        load_resume(&root.0, "bad-ref", false).await.unwrap_err(),
+    ] {
+        assert_eq!(error.code, "RESUME_HISTORY_UNAVAILABLE");
+        assert_eq!(error.details.unwrap()["reason"], "incomplete");
+    }
+}
+
+#[tokio::test]
+async fn unsupported_media_is_not_a_legacy_resume_or_a_user_supplied_reference() {
+    let root = Directory::new();
+    let path = write_transcript(&root.0, "future", "{\"mediaVersion\":2,\"type\":\"user\"}\n");
+    for strict in [true, false] {
+        assert_eq!(load_resume(&root.0, "future", strict).await.unwrap_err().code, "UNSUPPORTED_MEDIA_VERSION");
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap().lines().count(), 1);
+    let journal = super::Journal::new("untrusted", &options(&root.0)).await.unwrap();
+    let fake = json!({"role":"user","content":[{"type":"image","source":{"type":"journal_asset","sha256":"0".repeat(64),"bytes":3}}]});
+    assert_eq!(journal.append("user", fake.clone(), "bad", None, false).await.unwrap_err().code, "INVALID_MEDIA_RECORD");
+    let mut opts = options(&root.0);
+    opts["persistSession"] = json!(false);
+    let ephemeral = super::Journal::new("ephemeral", &opts).await.unwrap();
+    ephemeral.set_media_mode().await;
+    assert_eq!(ephemeral.append("user", fake, "bad", None, false).await.unwrap_err().code, "INVALID_MEDIA_RECORD");
+    let image = json!({"type":"image","source":{"type":"base64","data":"YWJj"}});
+    let mut messages = vec![json!({"role":"user","content":[image,image]})];
+    assert_eq!(ephemeral.bound_live_media(&mut messages, 4, true, &crate::harness::baseline()), 0);
+    assert_eq!(messages[0]["content"][0], image);
+}
+
+#[tokio::test]
+async fn newer_media_is_not_recovered_as_legacy_history() {
+    let directory = Directory::new();
+    let root = &directory.0;
+    let legacy = json!({"type":"user","uuid":"old","message":{"role":"user","content":"hello","mediaVersion":2}});
+    let current = json!({"mediaVersion":1,"type":"assistant","message":{"role":"assistant","content":"reply"}});
+    write_records(root, "known", &[legacy.clone(), current]);
+    assert_eq!(load_resume(root, "known", true).await.unwrap().len(), 2);
+    let opts = options(root);
+    let fork = execute("forkSession", &opts, json!({"sessionId":"known"})).await;
+    let messages = execute("getSessionMessages", &opts, fork).await;
+    assert_eq!(messages[0]["message"]["mediaVersion"].as_f64(), Some(2.0));
+    assert_eq!(messages[1]["message"]["content"], "reply");
+
+    let token = CancellationToken::new();
+    let payload = json!({"sessionId":"media"});
+    for record in [
+        json!({"mediaVersion":2,"type":"user","message":{"role":"user","content":"new"}}).to_string(),
+        json!({"type":"assistant_metadata","mediaVersion":null}).to_string(),
+        json!({"type":"compact_checkpoint","mediaVersion":2}).to_string(),
+        r#"{"mediaVersion":2,"type":"user"#.to_owned(),
+        r#" { "mediaVersion" : 2, "type":"user"#.to_owned(),
+    ] {
+        let text = format!("{legacy}\n{record}");
+        let path = write_transcript(root, "media", &text);
+        for strict in [false, true] {
+            let error = load_resume(root, "media", strict).await.unwrap_err();
+            assert_eq!(error.code, "UNSUPPORTED_MEDIA_VERSION");
+            assert!(error.message.contains("Upgrade"));
+        }
+        for operation in ["forkSession", "getSessionMessages"] {
+            let error = admin::execute(operation, &opts, &payload, &token).await.unwrap_err();
+            assert_eq!(error.code, "UNSUPPORTED_MEDIA_VERSION");
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+    }
+}
+
+#[tokio::test]
+async fn media_versions_are_checked_only_on_rows_encountered_by_a_page() {
+    let directory = Directory::new();
+    let token = CancellationToken::new();
+    let user = json!({"type":"user","message":{"role":"user","content":"first"}});
+    let future = json!({"type":"user","mediaVersion":2,"message":{"role":"user","content":"future"}});
+    let path = write_records(&directory.0, "page", &[user.clone(), future, user]);
+    let first = page::read(&path, "page", &json!({"limit":1}), &token).await.unwrap();
+    assert_eq!(first[0]["message"]["content"], "first");
+    let error = page::read(&path, "page", &json!({"offset":2,"limit":1}), &token).await.unwrap_err();
+    assert_eq!(error.code, "UNSUPPORTED_MEDIA_VERSION");
+
+    let reply = json!({"type":"assistant","responseUuid":"r","message":{"role":"assistant","content":"partial"}});
+    let metadata = json!({"type":"assistant_metadata","responseUuid":"r","mediaVersion":2});
+    write_records(&directory.0, "page", &[reply, metadata]);
+    let error = page::read(&path, "page", &json!({"limit":1}), &token).await.unwrap_err();
+    assert_eq!(error.code, "UNSUPPORTED_MEDIA_VERSION");
+}
+
+#[tokio::test]
+async fn oversized_future_media_is_not_mistaken_for_an_ordinary_line_limit() {
+    let directory = Directory::new();
+    let path = write_transcript(&directory.0, "oversized", r#"{"mediaVersion":2,"type":"user"#);
+    std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(super::MAX_LINE_BYTES + 1).unwrap();
+    let error = page::read(&path, "oversized", &json!({}), &CancellationToken::new()).await.unwrap_err();
+    assert_eq!(error.code, "UNSUPPORTED_MEDIA_VERSION");
+    let error = super::read_session_tool_context_mode("oversized", options(&directory.0)).await.unwrap_err();
+    assert_eq!(error.code, "UNSUPPORTED_MEDIA_VERSION");
+}
+
+#[tokio::test]
 async fn multi_image_record_fits_the_restoration_and_page_budgets() {
     let directory = Directory::new();
     let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"A".repeat(6 * 1024 * 1024)}});
@@ -546,35 +1010,6 @@ async fn multi_image_record_fits_the_restoration_and_page_budgets() {
         .len(),
         1
     );
-}
-
-#[tokio::test]
-async fn newer_media_is_not_recovered_as_legacy_history() {
-    let directory = Directory::new();
-    let root = &directory.0;
-    let legacy = json!({"type":"user","uuid":"old","message":{"role":"user","content":"hello","mediaVersion":1}});
-    write_records(root, "legacy", &[legacy.clone()]);
-    assert_eq!(load_resume(root, "legacy", true).await.unwrap().len(), 1);
-    for record in [
-        json!({"mediaVersion":1,"type":"user","message":{"role":"user","content":"new"}}).to_string(),
-        json!({"type":"assistant_metadata","mediaVersion":null}).to_string(),
-        json!({"type":"compact_checkpoint","mediaVersion":2}).to_string(),
-        r#"{"mediaVersion":1,"type":"user"#.to_owned(),
-    ] {
-        let text = format!("{legacy}\n{record}");
-        let path = write_transcript(root, "media", &text);
-        for strict in [false, true] {
-            let error = load_resume(root, "media", strict).await.unwrap_err();
-            assert_eq!(error.code, super::UNSUPPORTED_MEDIA_VERSION);
-            assert!(error.message.contains("Upgrade"));
-        }
-        for operation in ["forkSession", "getSessionMessages"] {
-            let error = admin::execute(operation, &options(root), &json!({"sessionId":"media"}),
-                &CancellationToken::new()).await.unwrap_err();
-            assert_eq!(error.code, super::UNSUPPORTED_MEDIA_VERSION);
-        }
-        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
-    }
 }
 
 #[tokio::test]
@@ -802,19 +1237,15 @@ async fn nonstrict_resume_keeps_readable_history_and_allows_a_missing_transcript
 async fn bounded_restore_renders_only_its_own_omission_notice_for_the_selected_model() {
     let directory = Directory::new();
     let original = "[Earlier conversation was omitted from active memory to stay within the history size limit. The original transcript remains on disk. Do not assume missing details.]";
-    let mut lines = String::new();
-    for index in 0..=super::MAX_HISTORY_MESSAGES {
-        let text = if index == super::MAX_HISTORY_MESSAGES {
-            original
-        } else {
-            "Earlier input."
-        };
-        lines.push_str(&serde_json::to_string(&json!({"type":"user","uuid":index.to_string(),"message":{"role":"user","content":text}})).unwrap());
-        lines.push('\n');
-    }
-    let path = write_transcript(&directory.0, "bounded", &lines);
+    let path = write_transcript(&directory.0, "bounded", "");
+    let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    file.set_len(super::MAX_RESTORE_SCAN + 1).unwrap();
+    writeln!(file, "\n{}", json!({"type":"user","message":{"role":"user","content":original}})).unwrap();
+    drop(file);
     let baseline = super::read_report(&path, None).await.unwrap();
     assert!(baseline.omitted > 0);
+    assert_eq!(load_resume(&directory.0, "bounded", true).await.unwrap_err().code, "RESUME_HISTORY_UNAVAILABLE");
+    assert_eq!(super::read_session_tool_context_mode("bounded", options(&directory.0)).await.unwrap_err().code, "RESUME_HISTORY_UNAVAILABLE");
     assert_eq!(baseline.messages[0]["content"], original);
     let harness = crate::harness::Harness::from_config(&json!({"models":{
         "first":{"context.history.bounded_omission":"First model omission notice."},
@@ -1137,7 +1568,10 @@ async fn page_and_fork_limits_fail_without_publishing_an_incomplete_copy() {
         .collect::<String>();
     let file = write_transcript(&directory.0, "many", &rows);
     let report = super::read_report(&file, None).await.unwrap();
-    assert!(report.messages.len() <= 4097);
+    assert_eq!((report.omitted, report.damaged), (0, 0));
+    assert_eq!(report.messages.len(), 6000);
+    assert_eq!(report.messages[0]["content"], "message-0");
+    assert_eq!(load_resume(&directory.0, "many", true).await.unwrap(), report.messages);
     assert_eq!(report.messages.last().unwrap()["content"], "message-5999");
     let earlier = super::read_report(&file, Some("record-3")).await.unwrap();
     assert!(earlier.anchor_found);

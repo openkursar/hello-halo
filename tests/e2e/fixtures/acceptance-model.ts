@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
+import { responsesMessages, scriptedResponse } from './acceptance-responses'
 
 export interface ModelToolCall {
   id: string
@@ -9,7 +10,7 @@ export interface ModelToolCall {
 
 export interface ModelRequest {
   sequence: number
-  protocol: 'anthropic' | 'openai'
+  protocol: 'anthropic' | 'openai' | 'responses'
   body: Record<string, any>
   messages: Array<Record<string, any>>
   tools: string[]
@@ -108,7 +109,7 @@ export function createModelGate() {
 }
 
 function normalizeRequest(body: Record<string, any>, protocol: ModelRequest['protocol'], sequence: number): ModelRequest {
-  const messages = Array.isArray(body.messages) ? body.messages : []
+  const messages = protocol === 'responses' ? responsesMessages(body.input) : Array.isArray(body.messages) ? body.messages : []
   const tools = (body.tools ?? []).map((tool: Record<string, any>) => tool.name ?? tool.function?.name).filter((name: unknown): name is string => typeof name === 'string')
   const toolResults = messages.flatMap((message: Record<string, any>) => {
     if (message.role === 'tool') return [{ id: String(message.tool_call_id), text: contentText(message.content), error: false }]
@@ -130,7 +131,7 @@ async function readJson(request: IncomingMessage, limitMiB: number) {
   return { body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, any>, size }
 }
 
-export async function startAcceptanceModel(limitMiB = 24) {
+export async function startAcceptanceModel(limitMiB = 24, catalog: readonly { id: string; input_modalities?: string[] }[] = [{ id: 'gpt-4o' }]) {
   const exchanges: ModelExchange[] = []
   const errors: string[] = []
   const responses = new Set<ServerResponse>()
@@ -151,7 +152,7 @@ export async function startAcceptanceModel(limitMiB = 24) {
   async function serve(request: IncomingMessage, response: ServerResponse) {
     const route = new URL(request.url ?? '/', 'http://127.0.0.1').pathname
     if (request.method === 'GET' && route.endsWith('/models')) {
-      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ object: 'list', data: [{ id: 'gpt-4o', object: 'model', created: 0, owned_by: 'acceptance' }] }))
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ object: 'list', data: catalog.map(entry => ({ ...entry, object: 'model', created: 0, owned_by: 'acceptance' })) }))
       return
     }
     if (request.method === 'POST' && route.endsWith('/messages/count_tokens')) {
@@ -159,11 +160,12 @@ export async function startAcceptanceModel(limitMiB = 24) {
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ input_tokens: 100 }))
       return
     }
-    if (request.method !== 'POST' || (!route.endsWith('/messages') && !route.endsWith('/chat/completions'))) {
+    const isResponses = route.endsWith('/responses')
+    if (request.method !== 'POST' || (!isResponses && !route.endsWith('/messages') && !route.endsWith('/chat/completions'))) {
       throw new Error(`Unexpected scripted model endpoint: ${request.method} ${route}`)
     }
     const { body, size } = await readJson(request, limitMiB)
-    const normalized = normalizeRequest(body, route.endsWith('/messages') ? 'anthropic' : 'openai', exchanges.length + 1)
+    const normalized = normalizeRequest(body, isResponses ? 'responses' : route.endsWith('/messages') ? 'anthropic' : 'openai', exchanges.length + 1)
     const exchange: ModelExchange = { request: normalized, startedAt: new Date().toISOString(), completed: false, cancelled: false }
     exchanges.push(exchange)
     const reply = await handler(normalized, size)
@@ -189,9 +191,10 @@ export async function startAcceptanceModel(limitMiB = 24) {
     const refusalDetails = reply.refusal
       ? { type: 'refusal', category: reply.refusal.category ?? null, explanation: reply.refusal.explanation ?? null }
       : null
-    if (body.stream === false) {
+    const scripted = isResponses ? scriptedResponse(id, model, reply) : undefined
+    if (body.stream === false || (isResponses && !body.stream)) {
       if (reply.hold) throw new Error('A held response requires streaming')
-      const message = normalized.protocol === 'anthropic'
+      const message = scripted ? scripted.completed : normalized.protocol === 'anthropic'
         ? { id, type: 'message', role: 'assistant', model, content, stop_reason: reply.refusal ? 'refusal' : calls.length ? 'tool_use' : 'end_turn', stop_sequence: null, ...(refusalDetails ? { stop_details: refusalDetails } : {}), usage: { input_tokens: 100, output_tokens: 20 } }
         : { id, object: 'chat.completion', created: 0, model, choices: [{ index: 0, message: { role: 'assistant', content: reply.text ?? null, ...(calls.length ? { tool_calls: calls.map(call => ({ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input) } })) } : {}) }, finish_reason: calls.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } }
       exchange.completed = true
@@ -208,6 +211,15 @@ export async function startAcceptanceModel(limitMiB = 24) {
     response.flushHeaders()
     const event = (type: string, value: unknown) => response.write(`event: ${type}\ndata: ${JSON.stringify(value)}\n\n`)
     const chunk = (delta: unknown, finishReason: string | null = null) => response.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 0, model, choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`)
+    if (scripted) {
+      const complete = scripted.stream(event)
+      if (reply.hold) await Promise.race([reply.hold, closed])
+      if (response.destroyed) return
+      complete()
+      exchange.completed = true
+      response.end()
+      return
+    }
     if (normalized.protocol === 'anthropic') {
       event('message_start', { type: 'message_start', message: { id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 0 } } })
       for (const [index, block] of content.entries()) {

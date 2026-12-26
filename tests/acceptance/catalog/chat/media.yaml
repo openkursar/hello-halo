@@ -1,0 +1,212 @@
+version: 1
+id: chat.media
+module: chat
+title:
+  en: Inspect local recordings on demand
+  zh: 按需查看本地录音和视频
+story:
+  en: In a desktop space chat I can ask about a particular passage, return to it and distinguish it from an updated recording.
+  zh: 在桌面空间对话中，我能指定要看的片段，回看原来的内容，并区分后来更新的文件。
+basis: documented
+references:
+  - src/main/services/media-reader/types.ts
+  - src/main/services/agent/toolsets/DESIGN.md
+  - src/shared/constants/model-capabilities.ts
+  - src/main/openai-compat-router/converters/messages.ts
+  - src/main/openai-compat-router/converters/content-blocks.ts
+  - src/renderer/components/chat/tool-result/ToolResultImages.tsx
+  - tests/e2e/specs/acceptance-media.spec.ts
+promises:
+  selection:
+    en: The model receives the requested passage with its timing, not an automatic upload of the recording.
+    zh: 模型按请求收到带有时间信息的片段，不会自动收到整份录制文件。
+  continuity:
+    en: A fresh read reflects a replacement at the same path. Restarting preserves the earlier evidence separately from the replacement.
+    zh: 重读同一路径能看到替换后的内容；重启后原来的片段与替换后的片段仍能区分。
+  sound:
+    en: A sound recording can be heard without a picture.
+    zh: 纯录音无需视频画面也能读取声音。
+  limits:
+    en: A model without audio input can still see the pictures and learns that sound is unavailable.
+    zh: 不支持声音输入的模型仍可看到画面，并明确得知无法读取声音。
+  presets:
+    en: A recognized vision model can inspect video frames without a manual override, even when its account lists only a model name.
+    zh: 即使账户目录只列出模型名称，已知视觉模型也无需手动开启视觉就能查看视频画面。
+  catalog:
+    en: When my custom Chat Completions endpoint lists both image and audio input, its model can receive both in one timed excerpt.
+    zh: 自定义 Chat Completions 端点明确列出画面和声音输入后，模型能在同一次读取中收到带时间标记的画面和声音。
+  discovery:
+    en: Without giving timestamps, I can locate a brief flash, a small light changing and the start of a sound. Even a text-only model can receive these local findings without receiving pictures or audio.
+    zh: 不必先提供时间点，我也能定位短暂闪光、局部灯光变化和声音的起点。即使是纯文本模型，也能收到本地分析结果，无需接收画面或声音。
+  verification:
+    en: A model with picture and sound input can check the detected moments and the affected area against the original recording.
+    zh: 支持画面和声音输入的模型能按检测到的时间点和区域回看原片、复听声音。
+  stop:
+    en: I can stop the response about a recording and continue in the same chat.
+    zh: 我能停止针对录制内容的回复，并在原对话继续交流。
+scenarios:
+  - id: chat.media.review
+    title: Review two versions of a clip across a restart
+    verifies: [selection, continuity]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, media-runtime]
+    preconditions: &clipSetup
+      - Use an isolated desktop space and a two-second red-to-blue video with a 440 Hz tone.
+    steps: &reviewSteps
+      - Ask about the passage from 0.25 to 1.75 seconds, sampling frames one second apart.
+      - Replace the file with the colors reversed and the tone doubled. Ask again, restart, open the first reply's work and follow up without reading the file again.
+    expected: &reviewResults
+      - The initial request carries no recording. Each read delivers the corresponding timed frames and sound, with each label next to its content.
+      - The earlier work still shows both pictures and an audio entry. The follow-up receives both original results in the same conversation.
+    notes: Only the model endpoint is scripted. This checks media delivery, not a vendor model's interpretation or playback controls.
+  - id: chat.media.packaged-review
+    title: Review two versions of a clip across a restart in the packaged desktop app
+    verifies: [selection, continuity]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, packaged-app]
+    preconditions: *clipSetup
+    steps: *reviewSteps
+    expected: *reviewResults
+    notes: Both launches must use the packaged app with its bundled decoder. This does not exercise installer or signing flows.
+  - id: chat.media.events
+    title: Locate brief picture and sound changes without supplying timestamps
+    verifies: [discovery, verification, selection]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, media-runtime]
+    variants: &eventModels
+      model: [multimodal, text-only]
+    preconditions: &eventSetup
+      - Use a four-second clip at 24 fps with one white frame, a yellow light near the upper right for two frames and a delayed 660 Hz tone.
+    steps: &eventSteps
+      - Ask in a desktop space chat when the flash, light change and sound occurred, without giving any times or positions.
+      - On the multimodal route, use the reported moments and region to request a full frame, cropped frames and a short sound excerpt. Revisit the last illuminated frame using its returned timestamp.
+    expected: &eventResults
+      - Both routes get text findings locating the flash at 0.875 s, the light at 2.125 s and the sound near 3.12 s. No media accompanies discovery or reaches the text-only model.
+      - The multimodal follow-up delivers the white frame, the yellow light in the indicated crop and the 660 Hz tone. The last illuminated frame still shows yellow on reread. The chat reports the discovered times.
+    notes: The scripted endpoint follows the returned findings. This does not test a live model's choice of tools or interpretation.
+  - id: chat.media.packaged-events
+    title: Locate and check brief picture and sound changes in the packaged desktop app
+    verifies: [discovery, verification, selection]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, packaged-app]
+    variants: *eventModels
+    preconditions: *eventSetup
+    steps: *eventSteps
+    expected: *eventResults
+    notes: Uses the packaged app and its bundled decoder, with only the model endpoint scripted.
+  - id: chat.media.audio
+    title: Listen to an excerpt of a sound-only recording
+    verifies: [sound, selection]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, media-runtime]
+    steps:
+      - Ask for the middle 1.5 seconds of a two-second M4A tone.
+    expected:
+      - The timed sound reaches the model without a picture and the reply completes.
+  - id: chat.media.fallback
+    title: Review a video on a model without audio input
+    verifies: [limits]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, media-runtime]
+    steps:
+      - Ask for pictures and sound together, then ask for sound alone on a vision-only route.
+    expected:
+      - The first read provides the pictures. Both reads explain the audio limitation, point to local timing analysis and require permission for slow transcription unless already authorized. Neither sends audio bytes.
+    notes: Scripted legacy calls verify the feedback supplied to the model, not whether a live model follows it.
+  - id: chat.media.switch-replay
+    title: Change models and reopen a conversation without sending unsupported recordings
+    verifies: [continuity, limits, sound]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, media-runtime]
+    steps:
+      - Read a recording with sound. In the same chat choose a vision-only model, then a text-only model, and ask about the passage each time.
+      - Restart the app, follow up on the text model, then return to the original model without reading the file again.
+    expected:
+      - The vision model receives pictures but no audio. The text model receives no media. The original model can still use both pictures and sound after restart.
+  - id: chat.media.vision-presets
+    title: Inspect video on a recognized vision model without overriding image input
+    verifies: [presets, selection, limits]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, media-runtime]
+    variants:
+      model: [glm-5.4, MiniMax-M4, kimi-k3.1-pro, deepseek-v4.1-flash]
+    preconditions: *clipSetup
+    steps:
+      - Use a local Chat Completions account whose refreshed catalog lists only the requested model ID. Open the model card without editing it and ask about the middle 1.5 seconds of the clip with sound.
+    expected:
+      - The card identifies image support. The named model receives red and blue frames with their respective times, plus an audio limitation notice and no audio bytes.
+    notes: A scripted endpoint checks delivery, not vendor interpretation.
+  - id: chat.media.claude-messages
+    title: Inspect video on a custom Claude Messages endpoint without sending sound
+    verifies: [selection, limits]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, media-runtime]
+    preconditions: *clipSetup
+    steps:
+      - Ask for the middle 1.5 seconds with sound using a custom account serving standard Claude Messages on loopback.
+    expected:
+      - The matching tool result contains a red frame at 0.25 seconds and a blue one at 1.25 seconds, with an explicit audio limitation and no audio data on the wire.
+  - id: chat.media.chat-audio
+    title: Inspect pictures and sound on a custom Chat Completions account
+    verifies: [catalog, selection]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, media-runtime]
+    preconditions: *clipSetup
+    steps:
+      - Refresh a local gateway catalog declaring text, image and audio input for a custom model. Ask it to examine the middle 1.5 seconds with sound.
+    expected:
+      - The selected model receives the red and blue frames followed by the 440 Hz sound excerpt in Chat Completions format. Each item follows its own time label.
+  - id: chat.media.stop
+    title: Interrupt a streamed reply about a clip and ask another question
+    verifies: [stop]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, media-runtime]
+    steps:
+      - After the model receives a video excerpt, stop its streaming response and ask a follow-up.
+    expected:
+      - The first response is cancelled and the new reply completes in the same chat.
+    notes: Stops the response after media delivery, not a decoder in flight.

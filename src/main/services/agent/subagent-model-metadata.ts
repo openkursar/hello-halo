@@ -87,7 +87,11 @@ export async function prepareSubagentModelMetadata(
       targetKind: credentials.isGroup ? 'pool' : 'single',
       contextWindow: capabilities.contextWindow,
       maxOutputTokens: capabilities.maxOutputTokens,
-      modalities: (credentials.visionOverride ?? credentials.supportsVision) ? ['text', 'image'] : ['text'],
+      modalities: [
+        'text',
+        ...((credentials.visionOverride ?? credentials.supportsVision) ? ['image' as const] : []),
+        ...(engineId === 'halo' && credentials.audioInput ? ['audio' as const] : []),
+      ],
       reasoning: {
         default: defaultReasoning,
         modes,

@@ -619,10 +619,14 @@ export interface Options {
   anthropicBaseUrl?: string;
   /**
    * Optional positive UTF-8 JSON byte limit for the built-in Anthropic transport.
-   * Omit older base64 images on the wire to fit or recover from HTTP 413;
-   * never remove the newest image or change session history. Off by default.
+   * Omit older base64 images and audio on the wire to fit or recover from HTTP 413;
+   * retain the newest of each kind and leave session history intact. Off by default.
    */
   anthropicMaxRequestBytes?: number;
+  /** Release older persisted media from active memory above the configured Messages request limit. */
+  boundActiveMedia?: boolean;
+  /** Enable audio blocks for a private Messages endpoint on a numeric loopback address only. */
+  anthropicLoopbackAudio?: boolean;
   /**
    * Optional request identity injected into every Anthropic API request.
    * When provided, custom headers, a system-prompt prefix block, and

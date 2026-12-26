@@ -32,7 +32,7 @@ import zlib from 'node:zlib'
 import { Readable } from 'node:stream'
 import { ProxyAgent } from 'proxy-agent'
 import { getConfig, onNetworkConfigChange } from '../foundation/config.service'
-import { isHttpLoggingEnabled, logHttpRequest, logHttpResponse, logHttpResponseBody } from '../foundation/logging'
+import { isHttpLoggingEnabled, logHttpRequest, logHttpResponse, logHttpResponseBody, type HttpStreamLog } from '../foundation/logging'
 import { PRIVATE_IPV4_RANGES, chromiumBypassRules, compileBypassList, effectiveProxyOnly, proxyBypassList, proxyIsOnInternet, serverProxyUrl, type ProxySettings } from './proxy-policy'
 import { ORIGIN_BOUND_HEADERS } from '../../shared/credential-headers'
 import { proxyRequiredMessage, type ProxyRequiredReason } from '../../shared/constants/proxy-required'
@@ -333,7 +333,20 @@ export function isProxyRequiredError(error: unknown): error is ProxyRequiredErro
   return error instanceof ProxyRequiredError
 }
 
+/** Request-local diagnostics for a caller already consuming a streaming response. */
+export interface StreamDiagnostics {
+  log: HttpStreamLog
+  started: number
+  headersMs: number
+  route: 'direct' | 'proxy'
+  status: number
+  requestId?: string
+  signal?: AbortSignal | null
+}
+
 export interface ProxyFetchOptions {
+  /** Replaces the response preview on success; never called for private requests. */
+  onStreamDiagnostics?: (diagnostics: StreamDiagnostics) => void
   /** Do not persist this request or its response in developer HTTP diagnostics. */
   privateDiagnostics?: boolean
   /** The request belongs to an account that must not connect directly when Settings requires a proxy. */
@@ -675,7 +688,8 @@ async function sendFollowingRedirects(
   init: RequestInit,
   firstRoute: string | null,
   guarded: boolean,
-  quiet: boolean
+  quiet: boolean,
+  diagnostics?: { route: 'direct' | 'proxy' }
 ): Promise<Response> {
   const mode = init.redirect ?? 'follow'
   let hopUrl = url
@@ -691,6 +705,15 @@ async function sendFollowingRedirects(
     hopUrl = next.url
     hopInit = next.init
     route = (await resolveFetchRoute(hopUrl, guarded)).proxy
+    if (diagnostics) diagnostics.route = route ? 'proxy' : 'direct'
+  }
+}
+
+// Gateways control these fields; accept only recognizable request ID formats.
+function upstreamRequestId(headers: Headers): string | undefined {
+  for (const name of ['x-request-id', 'request-id', 'openai-request-id']) {
+    const id = headers.get(name)
+    if (id && /^(?:req_[A-Za-z0-9]{8,64}|[a-f\d]{32}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})$/i.test(id)) return id
   }
 }
 
@@ -723,8 +746,10 @@ export async function proxyFetch(
   const logging = !options?.privateDiagnostics && isHttpLoggingEnabled()
 
   // Developer HTTP logging — no-op when disabled (isHttpLoggingEnabled is O(1))
+  let streamLog: HttpStreamLog | undefined
   if (logging) {
-    logHttpRequest({
+    streamLog = logHttpRequest({
+      stream: !!options?.onStreamDiagnostics,
       method,
       url: urlStr,
       headers: headersToRecord(init?.headers),
@@ -732,20 +757,23 @@ export async function proxyFetch(
     })
   }
 
-  const startTime = logging ? Date.now() : 0
+  const startTime = logging ? performance.now() : 0
+  const diagnostics: Pick<StreamDiagnostics, 'route'> | undefined = streamLog
+    ? { route: proxyUrl ? 'proxy' : 'direct' } : undefined
   const quiet = options?.privateDiagnostics === true
   const followed = init?.redirect !== 'manual' && (privateBypass || carriesCredential(init))
   const response = followed
-    ? await sendFollowingRedirects(urlStr, init ?? {}, proxyUrl, guarded, quiet)
+    ? await sendFollowingRedirects(urlStr, init ?? {}, proxyUrl, guarded, quiet, diagnostics)
     : await sendHop(url, init, proxyUrl, guarded, quiet)
 
   // Log response summary (status, duration)
-  if (logging) {
-    const durationMs = Date.now() - startTime
+  if (logging && (!streamLog || streamLog.enabled())) {
+    const durationMs = Math.round(performance.now() - startTime)
     const resHeaders: Record<string, string> = {}
     response.headers.forEach((v, k) => { resHeaders[k] = v })
 
     logHttpResponse({
+      streamId: streamLog?.id,
       method,
       url: urlStr,
       status: response.status,
@@ -754,8 +782,15 @@ export async function proxyFetch(
       headers: resHeaders,
     })
 
-    void logResponsePreview(response, method, urlStr)
-      .catch(() => logHttpResponseBody(method, urlStr, '[Diagnostic preview unavailable: body could not be opened]'))
+    if (streamLog && diagnostics && response.ok) {
+      options?.onStreamDiagnostics?.({
+        log: streamLog, started: startTime, headersMs: durationMs, route: diagnostics.route,
+        status: response.status, requestId: upstreamRequestId(response.headers), signal: init?.signal,
+      })
+    } else {
+      void logResponsePreview(response, method, urlStr)
+        .catch(() => logHttpResponseBody(method, urlStr, '[Diagnostic preview unavailable: body could not be opened]'))
+    }
   }
 
   return response

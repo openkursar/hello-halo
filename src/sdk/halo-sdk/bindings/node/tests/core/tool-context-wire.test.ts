@@ -231,6 +231,40 @@ function assertPublicWire(request: WireRequest) {
 }
 
 describe('tool context through native provider HTTP encoding', () => {
+  it.each(['audio', 'default', 'chat'] as const)('preserves ordered MCP media and gates audio on %s', async route => {
+    const wire = await endpoint(route === 'chat' ? 'chat' : 'messages', [search, invoke, done]);
+    const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aSu8AAAAASUVORK5CYII=';
+    const audio = Buffer.from('audio fixture').toString('base64');
+    const handler = vi.fn(async () => ({ content: [
+      { type: 'text', text: '00:00' }, { type: 'image', mimeType: 'image/png', data: image },
+      { type: 'text', text: '00:05' }, { type: 'audio', mimeType: 'audio/wav', data: audio },
+      { type: 'text', text: '00:10' }, { type: 'image', mimeType: 'image/png', data: image },
+    ] }));
+    const { options } = await fixture(wire.provider, {
+      anthropicLoopbackAudio: route !== 'default',
+      mcpServers: { crm: createSdkMcpServer({ name: 'crm', tools: [tool('lookup', lookupDescription, schema, handler)] }) },
+    });
+    const events = await run(options);
+    expect(handler).toHaveBeenCalledOnce();
+    const expected = [
+      { type: 'text', text: '00:00' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image } },
+      { type: 'text', text: '00:05' }, { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data: audio } },
+      { type: 'text', text: '00:10' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: image } },
+    ];
+    expect(events.filter(event => event.type === 'user').flatMap(event => event.message.content))
+      .toContainEqual(expect.objectContaining({ tool_use_id: invoke.id, content: expected }));
+    const request = wire.requests[2];
+    if (route === 'audio') {
+      const parts = request.messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
+      expect(withoutCacheMarkers(parts)).toContainEqual(expect.objectContaining({ tool_use_id: invoke.id, content: expected }));
+    } else {
+      expect(JSON.stringify(request)).not.toContain(audio);
+      expect(resultText(request, invoke.id)).toContain('Audio omitted');
+    }
+    expect(resultText(request, invoke.id)).not.toContain(audio);
+    expect(resultText(request, invoke.id)).not.toContain(image);
+  });
+
   it.each(['messages', 'chat'] as const)('keeps %s hook context inside the existing search result string', async protocol => {
     const wire = await endpoint(protocol, [search, invoke, done]);
     const { options, handler } = await fixture(wire.provider, { hooks: {

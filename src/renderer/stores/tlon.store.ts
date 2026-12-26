@@ -61,6 +61,25 @@ interface TlonChatSession {
  */
 const TLON_CHAT_SPACE = 'halo-temp'
 
+async function deleteKbChat(conversationId: string): Promise<boolean> {
+  try {
+    const result = await api.deleteConversation(TLON_CHAT_SPACE, conversationId)
+    if (result.success && result.data !== false) {
+      useChatStore.getState().forgetConversation(conversationId)
+      return true
+    }
+    console.warn(`[TlonStore] Temporary chat deletion refused conversation=${conversationId}`)
+  } catch (error) {
+    console.error(`[TlonStore] Temporary chat deletion failed conversation=${conversationId}`, error)
+  }
+  useNotificationStore.getState().show({
+    title: i18n.t('Could not delete this conversation. Please try again.'),
+    variant: 'error',
+    duration: 5000,
+  })
+  return false
+}
+
 /**
  * Ingest emits an event per file and listRaw re-hashes files on disk, so an
  * unthrottled pull-per-event is O(n²) IO during a big batch. At most one pull
@@ -614,12 +633,18 @@ export const useTlonStore = create<TlonState>((set, get) => ({
     // Ensure a backing conversation exists (created lazily on first send).
     let conversationId = prev?.conversationId
     if (!conversationId) {
+      const creating = { messages: prev?.messages ?? [], generating: true }
+      set(state => ({ chatSessions: { ...state.chatSessions, [kbId]: creating } }))
       const kbName = get().kbs.find(k => k.id === kbId)?.name || 'Knowledge base'
       try {
         const res = await api.createConversation(TLON_CHAT_SPACE, i18n.t('Ask: {{name}}', { name: kbName }), undefined, { ephemeral: true })
         conversationId = (res.success && res.data) ? (res.data as Conversation).id : undefined
       } catch (err) {
         console.error('[TlonStore] sendChatMessage createConversation error:', err)
+      }
+      if (get().chatSessions[kbId] !== creating) {
+        if (conversationId) await deleteKbChat(conversationId)
+        return
       }
       if (!conversationId) {
         const errMsg: TlonChatMessage = {
@@ -665,10 +690,11 @@ export const useTlonStore = create<TlonState>((set, get) => ({
         message: content,
         knowledgeBaseId: kbId,
       })
-      if (!res.success) {
+      if (!res.success && get().chatSessions[kbId]?.conversationId === conversationId) {
         get().pushAssistantError(kbId, (res.error as string) || i18n.t('Failed to reach the model.'))
       }
     } catch (err) {
+      if (get().chatSessions[kbId]?.conversationId !== conversationId) return
       console.error('[TlonStore] sendChatMessage error:', err)
       get().pushAssistantError(kbId, i18n.t('Failed to reach the model.'))
     }
@@ -676,21 +702,13 @@ export const useTlonStore = create<TlonState>((set, get) => ({
 
   clearChat: async (kbId) => {
     const session = get().chatSessions[kbId]
-    if (!session?.conversationId && !session?.messages.length) return
+    if (!session) return
     clearChatWatchdog(kbId)
     releaseKbChatDetail(kbId)
-    const conversationId = session?.conversationId
-    set(state => ({
-      chatSessions: { ...state.chatSessions, [kbId]: { messages: [], generating: false } },
-    }))
-    if (conversationId) {
-      try {
-        await api.deleteConversation(TLON_CHAT_SPACE, conversationId)
-      } catch (err) {
-        console.error('[TlonStore] clearChat error:', err)
-      }
-      // The chat view mirrored this conversation's turns from the shared agent events.
-      useChatStore.getState().forgetConversation(conversationId)
+    const cleared = { messages: [], generating: false }
+    set(state => ({ chatSessions: { ...state.chatSessions, [kbId]: cleared } }))
+    if (session.conversationId && !await deleteKbChat(session.conversationId) && get().chatSessions[kbId] === cleared) {
+      set(state => ({ chatSessions: { ...state.chatSessions, [kbId]: { ...session, generating: false, status: undefined } } }))
     }
   },
 
@@ -788,6 +806,7 @@ export const useTlonStore = create<TlonState>((set, get) => ({
     } catch (err) {
       console.error('[TlonStore] finalizeChatTurn error:', err)
     }
+    if (get().chatSessions[kbId]?.conversationId !== conversationId) return
     if (!answer) {
       get().pushAssistantError(kbId, i18n.t('No answer was produced.'))
       return
@@ -805,7 +824,7 @@ export const useTlonStore = create<TlonState>((set, get) => ({
     }
     set(state => {
       const session = state.chatSessions[kbId]
-      if (!session) return {}
+      if (session?.conversationId !== conversationId) return {}
       const assistantMsg: TlonChatMessage = {
         id: uuidv4(),
         role: 'assistant',

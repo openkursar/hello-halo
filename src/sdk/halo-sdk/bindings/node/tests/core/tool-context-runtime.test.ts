@@ -340,6 +340,36 @@ describe('tool discovery execution boundary', () => {
     expect(JSON.stringify(requests[2].messages)).toContain(image);
   });
 
+  it('restores ordered audio for a capable provider after a text-only turn without re-execution', async () => {
+    const audio = Buffer.from('audio receipt').toString('base64');
+    const handler = vi.fn(async () => ({ content: [
+      { type: 'text', text: '00:04' }, { type: 'audio', mimeType: 'audio/mpeg', data: audio },
+      { type: 'text', text: '00:09' },
+    ] }));
+    const { options, requests } = await fixture([[search()], [invoke()], [done]], {
+      mcpServers: { crm: createSdkMcpServer({ name: 'crm', tools: [tool('lookup', 'Read a clip.',
+        { type: 'object', properties: { customer: { type: 'string' } } }, handler)] }) },
+    });
+    const session = await sessionFor(options);
+    await session.send('Find a clip.');
+    expect((await collect(session.stream())).at(-1)).toMatchObject({ is_error: false });
+    expect(JSON.stringify(requests[2].messages)).not.toContain(audio);
+    expect(JSON.stringify(requests[2].messages)).toContain('Audio omitted');
+    await session.close();
+    const next = provider([[done]]);
+    const capabilities = next.llm.capabilities();
+    next.llm.capabilities = () => ({ ...capabilities, audioInput: true });
+    const resumed = await sessionFor({ ...options, provider: next.llm, resume: session.sessionId, strictResume: true });
+    await resumed.send('Review it.');
+    expect((await collect(resumed.stream())).at(-1)).toMatchObject({ is_error: false });
+    const blocks = next.requests[0].messages.flatMap(message => Array.isArray(message.content) ? message.content : []);
+    expect(blocks).toContainEqual(expect.objectContaining({ type: 'tool_result', tool_use_id: 'invoke', content: [
+      { type: 'text', text: '00:04' }, { type: 'audio', source: { type: 'base64', media_type: 'audio/mpeg', data: audio } },
+      { type: 'text', text: '00:09' },
+    ] }));
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
   it('restores committed definitions from the journal without repeating search', async () => {
     const { options, handler } = await fixture([[search()], [done]]);
     const session = await sessionFor(options);

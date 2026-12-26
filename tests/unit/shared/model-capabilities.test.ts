@@ -202,6 +202,36 @@ describe('supportsVisionById — production parity snapshot', () => {
   })
 })
 
+describe('image input by documented model id', () => {
+  it.each([
+    'DeepSeek-V4.1-Flash-1214', 'deepseek-ai/DeepSeek-V4.1-Flash-1214', 'deepseek-v4.1-flash[1m]',
+    'glm-5.4', 'Pro/zai-org/GLM-5.4', 'glm-5.4[1m]',
+    'MiniMax-M4', 'minimax/MiniMax-M4-Highspeed', 'MiniMaxAI/MiniMax-M4',
+    'moonshotai/kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed',
+    'anthropic/claude-opus-5-5', 'claude-sonnet-5-5[1m]', 'claude-haiku-5-5',
+    'qwen4-max', 'Qwen/Qwen4-35B-A3B',
+    'google/gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-4-live',
+  ])('states support for %s without overriding the account', id => {
+    expect(describeModelVision(null, id)).toBe(true)
+    expect(supportsVisionById(id)).toBe(true)
+    expect(resolveModelVision({ availableModels: [{ id, name: id, supportsVision: false }] }, id)).toBe(false)
+    expect(resolveModelVision({ modelOverrides: { [id]: { vision: false } } }, id)).toBe(false)
+  })
+
+  it.each([
+    'deepseek-v4.1-pro', 'deepseek-v4.1-flashx', 'glm-5.40', 'glm-5.4-text',
+    'minimax-m40', 'minimax-m4-text', 'deepseek-proxy/GLM-5.4', 'google/gemini-4-live-translate',
+  ])('does not extend image input to %s', id => {
+    expect(supportsVisionById(id)).toBe(false)
+  })
+
+  it('does not invent a model preset or assert support for an unknown sibling', () => {
+    expect(findModelPresetMatch('qwen4-max')).toBeNull()
+    expect(describeModelVision(null, 'qwen4-maxx')).toBeUndefined()
+    expect(describeModelVision(null, 'gemini-4-carbon-copy')).toBeUndefined()
+  })
+})
+
 describe('DeepSeek Flash vision variants', () => {
   it.each([
     'deepseek-flash', 'deepseek-v4.1-flash', 'deepseek-v4-flash',

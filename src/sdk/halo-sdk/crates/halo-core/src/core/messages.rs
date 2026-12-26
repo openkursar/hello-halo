@@ -26,6 +26,7 @@ pub struct PairingChanges {
     pub late_results: usize,
     pub missing_results: usize,
     pub empty_responses: usize,
+    pub has_audio: bool,
 }
 fn missing(
     waiting: &mut Map<String, Value>,
@@ -67,6 +68,7 @@ pub fn repair_with_harness(
                     }
                     waiting.insert(id.into(), block.clone());
                 }
+                changes.has_audio |= block["type"] == "audio";
                 kept.push(block.clone());
             }
             let mut message = message.clone();
@@ -98,6 +100,10 @@ pub fn repair_with_harness(
                     }
                     continue;
                 }
+            }
+            if !changes.has_audio {
+                changes.has_audio = block["type"] == "audio" || (block["type"] == "tool_result"
+                    && block["content"].as_array().is_some_and(|parts| parts.iter().any(|part| part["type"] == "audio")));
             }
             accepted.push(block);
         }

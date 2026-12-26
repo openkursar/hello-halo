@@ -19,6 +19,7 @@ import { existsSync, readdirSync, realpathSync, rmSync } from 'fs'
 import { copyFile, cp, link, mkdir, readdir, rename, rm, stat, utimes } from 'fs/promises'
 import { join } from 'path'
 import { resolveClaudeConfigDir } from '../../foundation/config.service'
+import { whileCopyingHistory } from './conversation-history'
 
 const PROJECT_DIR_MAX_LENGTH = 200
 
@@ -146,6 +147,10 @@ export async function copyStoredSessions(
   configDir = resolveClaudeConfigDir(),
   sessionIds?: ReadonlySet<string>,
 ): Promise<number> {
+  return whileCopyingHistory(() => copyProjectHistory(fromWorkDir, toWorkDir, configDir, sessionIds))
+}
+
+async function copyProjectHistory(fromWorkDir: string, toWorkDir: string, configDir: string, sessionIds?: ReadonlySet<string>): Promise<number> {
   if (sessionIds) {
     for (const id of sessionIds) {
       if (!SESSION_ID.test(id)) throw new Error('Stored session copy refused an invalid session identifier')
@@ -160,6 +165,8 @@ export async function copyStoredSessions(
     const source = join(projects, dir)
     if (!existsSync(source)) continue
     const entries = await readdir(source, { withFileTypes: true })
+    // Publish journals only after their referenced media and collaborator directories.
+    entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()))
     for (const target of targets) {
       if (source === target) continue
       await mkdir(target, { recursive: true })

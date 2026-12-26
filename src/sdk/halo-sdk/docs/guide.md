@@ -161,6 +161,15 @@ smaller attempts, preferring to keep the latest image-bearing message intact.
 Neither path changes recorded history or re-executes tools. Other providers
 ignore this setting.
 
+On macOS a host holding an active `NativeSdkSession` can use
+`session.tryCloneMedia(sha256, bytes, destination)` to request a copy-on-write
+snapshot of a persisted media block. Supply the lowercase SHA-256 of its decoded
+bytes, their length, and an unused absolute staging path in a trusted directory.
+The method is synchronous, does not overwrite files and returns `false` when
+cloning is unavailable. Verify the copy against the original block before use;
+fall back to writing the original bytes. The copy has an independent lifetime.
+Never accept a destination or digest from an untrusted tool as authorization.
+
 Anthropic-specific beta selection lives in `crates/halo-core/src/llm/anthropic_request.rs`. Ordinary
 caching and `output_config.effort` use stable request fields without an automatic
 beta header. Adaptive thinking also does not add the legacy interleaved-thinking
@@ -808,6 +817,37 @@ The following operations are unsupported:
   compaction is unaffected. Hosts may provide their own slash-command handler.
 - `listSessions({ includeWorktrees: true })` rejects worktree enumeration.
   List each working directory explicitly with `cwd` instead.
+
+### Reading large messages
+
+`getSessionMessages` and `getArchivedRecordMessages` normally return embedded
+images and audio as base64. A page has a 64 MiB budget including restored media.
+For a `RangeError` with code `HISTORY_PAGE_RANGE` due to page size, reduce
+`limit`. If **one message alone** exceeds the budget, `HISTORY_MESSAGE_RANGE`
+reports its zero-based `offset` and `mediaBlockCount`. Keep the same directory
+and system-message filter and read that message one block at a time:
+
+```ts
+const page = { cwd, offset, limit: 1 };
+const [header] = await getSessionMessages(sessionId, { ...page, mediaBlock: 'omit' });
+if (header) {
+  for (let i = 0; i < header.mediaBlockCount!; i++) {
+    const [part] = await getSessionMessages(sessionId, { ...page, mediaBlock: i });
+    if (!part || part.uuid !== header.uuid) throw new Error('History changed');
+    await consume(part.message); // Process before loading the next block.
+  }
+}
+```
+
+For an archive, use `getArchivedRecordMessages(sessionId, agentId, options)`
+for both reads. `mediaBlock` requires `limit: 1`. The zero-based index counts
+embedded images and audio in content order, including those inside tool results
+and older inline records. URLs do not count. Each response preserves text and
+block positions; unselected media have `source: { type: 'omitted', media_type? }`
+without payloads or storage identifiers. `mediaBlockCount` appears only with
+this option. Invalid selectors and out-of-range indices for an existing message
+raise `HISTORY_MEDIA_RANGE`. A missing or damaged asset raises `MEDIA_UNAVAILABLE`
+when selected; other blocks remain readable. An absent message returns `[]`.
 
 ### Collaboration ownership
 

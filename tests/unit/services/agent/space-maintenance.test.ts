@@ -5,6 +5,7 @@ import { once } from 'node:events'
 const mocks = vi.hoisted(() => ({
   createSession: vi.fn(), startConsumer: vi.fn(),
   hasSpace: vi.fn(() => true), credentials: vi.fn(),
+  tempChat: vi.fn(), removeHistory: vi.fn(), hasHistory: vi.fn(),
   getConversation: vi.fn(() => ({ id: 'conversation', messages: [] })),
 }))
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp', getAppPath: () => '/tmp', getVersion: () => '0.0.0', isPackaged: false } }))
@@ -28,10 +29,15 @@ vi.mock('../../../../src/main/services/agent/knowledge-context', () => ({ resolv
 vi.mock('../../../../src/main/services/agent/toolsets/broker', () => ({ automaticToolsetsKey: () => '', setSessionInvalidator: vi.fn(), buildCreationTimeServers: () => ({}) }))
 vi.mock('../../../../src/main/services/agent/toolsets/capability-index', () => ({ buildToolsetSection: () => '' }))
 vi.mock('../../../../src/main/services/agent/toolsets/state', () => ({ dropConversationState: vi.fn(), getOpenToolsets: () => [] }))
-vi.mock('../../../../src/main/services/conversation.service', () => ({ getConversation: mocks.getConversation }))
+vi.mock('../../../../src/main/services/conversation.service', () => ({ getConversation: mocks.getConversation, getTemporaryChat: mocks.tempChat }))
+vi.mock('../../../../src/main/services/agent/conversation-history', async importOriginal => ({
+  ...await importOriginal<object>(),
+  hasConversationHistoryRegistration: mocks.hasHistory,
+  removeConversationHistory: (space: string, id: string, cwd: () => string) => mocks.removeHistory(space, id, cwd()),
+}))
 vi.mock('../../../../src/main/services/health', () => ({ registerProcess: vi.fn(), unregisterProcess: vi.fn(), getCurrentInstanceId: () => null }))
 
-import { acquireV2Session, beginSpaceMaintenance, countSpaceWorkspaceWork, closeSessionAndWait, closeAllV2Sessions, getOrCreateV2Session, stopSessionCleanup, ensureSessionWarm, v2Sessions } from '../../../../src/main/services/agent/session-manager'
+import { deleteSpaceConversation, closeV2Session, acquireV2Session, beginSpaceMaintenance, countSpaceWorkspaceWork, closeSessionAndWait, closeAllV2Sessions, getOrCreateV2Session, stopSessionCleanup, ensureSessionWarm, v2Sessions } from '../../../../src/main/services/agent/session-manager'
 import { assertSpaceOperationCurrent, runSpaceOperation, waitForSessionCleanup } from '../../../../src/main/services/agent/space-maintenance'
 import { createCanUseTool, getActivePendingQuestion, rejectAllQuestions } from '../../../../src/main/services/agent/permission-handler'
 import { setConversationGoal } from '../../../../src/main/services/agent/goal'
@@ -64,9 +70,146 @@ afterEach(() => {
   vi.restoreAllMocks()
   mocks.createSession.mockReset()
   mocks.credentials.mockReset()
+  mocks.tempChat.mockReset()
+  mocks.removeHistory.mockReset()
+  mocks.hasHistory.mockReset()
   mocks.hasSpace.mockReturnValue(true)
 })
 afterAll(() => stopSessionCleanup())
+
+describe('explicit conversation deletion', () => {
+  it.each(['anthropic', 'codex'])('keeps deletion immediate without registered native media on %s', async engineId => {
+    const native = session()
+    mocks.createSession.mockResolvedValueOnce(native)
+    await getOrCreateV2Session('space-a', 'external-only', { engineId })
+    expect(await deleteSpaceConversation('space-a', 'external-only', () => true)).toBe(true)
+    expect(native.close).toHaveBeenCalledOnce()
+    expect(native.flush).not.toHaveBeenCalled()
+    expect(mocks.removeHistory).not.toHaveBeenCalled()
+  })
+
+  it.each(['anthropic', 'codex'])('waits for the last %s writer before reclaiming earlier private media', async engineId => {
+    mocks.hasHistory.mockReturnValue(true)
+    const native = session()
+    mocks.createSession.mockResolvedValueOnce(native)
+    await getOrCreateV2Session('space-a', 'switched', { engineId })
+    const remove = vi.fn(() => true)
+    expect(await deleteSpaceConversation('space-a', 'switched', remove)).toBe(true)
+    expect(native.flush).toHaveBeenCalledOnce()
+    expect(mocks.removeHistory).toHaveBeenCalledWith('space-a', 'switched', '/tmp')
+  })
+
+  it('stops an active temporary knowledge chat and uses its execution directory after flush', async () => {
+    const native = Object.assign(session(), { hasPendingInput: () => true })
+    mocks.createSession.mockResolvedValueOnce(native)
+    mocks.tempChat.mockReturnValue({ workDir: '/fixture/kb/text' })
+    await getOrCreateV2Session('halo-temp', 'kb', { engineId: 'halo' })
+    const remove = vi.fn(() => true)
+    expect(await deleteSpaceConversation('halo-temp', 'kb', remove)).toBe(true)
+    expect(native.close).toHaveBeenCalledOnce()
+    expect(native.flush.mock.invocationCallOrder[0]).toBeLessThan(remove.mock.invocationCallOrder[0])
+    expect(mocks.removeHistory).toHaveBeenCalledWith('halo-temp', 'kb', '/fixture/kb/text')
+  })
+
+  it('cancels only the temporary chat being prepared and waits for cleanup', async () => {
+    mocks.tempChat.mockReturnValue({ workDir: '/fixture/kb/text' })
+    const gate = deferred()
+    let cancelled = false
+    const preparing = runSpaceOperation('halo-temp', 'pending-kb', async signal => {
+      signal.addEventListener('abort', () => { cancelled = true })
+      await gate.promise
+    })
+    const remove = vi.fn(() => true)
+    const deleting = deleteSpaceConversation('halo-temp', 'pending-kb', remove)
+    expect(remove).not.toHaveBeenCalled()
+    gate.resolve()
+    await preparing
+    expect(await deleting).toBe(true)
+    expect(cancelled).toBe(true)
+  })
+
+  it('keeps the temporary record if a writer arriving after cancellation fails to flush', async () => {
+    mocks.tempChat.mockReturnValue({ workDir: '/fixture/kb/text' })
+    const native = session()
+    native.flush.mockRejectedValue(new Error('still writing'))
+    const creation = deferred<ReturnType<typeof session>>()
+    mocks.createSession.mockReturnValueOnce(creation.promise)
+    const creating = expect(acquireV2Session('halo-temp', 'late-kb', { engineId: 'halo' })).rejects.toThrow('still writing')
+    await tick()
+    const remove = vi.fn(() => true)
+    const deleting = expect(deleteSpaceConversation('halo-temp', 'late-kb', remove)).rejects.toThrow('still writing')
+    await tick()
+    creation.resolve(native)
+    await Promise.all([creating, deleting])
+    expect(remove).not.toHaveBeenCalled()
+    expect(mocks.removeHistory).not.toHaveBeenCalled()
+    native.flush.mockResolvedValue(undefined)
+    expect(await deleteSpaceConversation('halo-temp', 'late-kb', remove)).toBe(true)
+    expect(native.close).toHaveBeenCalledOnce()
+  })
+
+  it('rejects busy or borrowed work and fences new admissions through the last write', async () => {
+    const native = session()
+    const flush = deferred()
+    native.flush.mockReturnValueOnce(flush.promise)
+    mocks.createSession.mockResolvedValueOnce(native)
+    const remove = vi.fn(() => true)
+    const lease = await acquireV2Session('space-a', 'leased-chat', { engineId: 'halo' })
+    await expect(deleteSpaceConversation('space-a', 'leased-chat', remove)).rejects.toThrow('CONVERSATION_BUSY')
+    expect(native.close).not.toHaveBeenCalled()
+    lease.release()
+    const deleting = deleteSpaceConversation('space-a', 'leased-chat', remove)
+    await expect(acquireV2Session('space-a', 'leased-chat', { engineId: 'halo' })).rejects.toThrow('being deleted')
+    expect(remove).not.toHaveBeenCalled()
+    flush.resolve()
+    expect(await deleting).toBe(true)
+    expect(remove).toHaveBeenCalledOnce()
+  })
+
+  it('distinguishes dispatched work from maintenance or preparation', async () => {
+    const native = Object.assign(session(), { hasPendingInput: vi.fn(() => true) })
+    const remove = vi.fn(() => true)
+    mocks.createSession.mockResolvedValueOnce(native)
+    await getOrCreateV2Session('space-a', 'busy-chat', { engineId: 'halo' })
+    await expect(deleteSpaceConversation('space-a', 'busy-chat', remove)).rejects.toThrow('CONVERSATION_RUNNING')
+    native.hasPendingInput.mockReturnValue(false)
+    await runSpaceOperation('space-a', 'busy-chat', async () => {
+      await expect(deleteSpaceConversation('space-a', 'busy-chat', remove)).rejects.toThrow('CONVERSATION_BUSY')
+    })
+    const fence = begin()
+    await expect(deleteSpaceConversation('space-a', 'busy-chat', remove)).rejects.toThrow('CONVERSATION_BUSY')
+    fence.release()
+    expect(remove).not.toHaveBeenCalled()
+    expect(native.close).not.toHaveBeenCalled()
+  })
+
+  it('never interprets loss of a failed writer as successful cleanup', async () => {
+    const native = session()
+    native.flush.mockRejectedValueOnce(new Error('write failed'))
+    mocks.createSession.mockResolvedValueOnce(native)
+    await getOrCreateV2Session('space-a', 'lost-writer', { engineId: 'halo' })
+    const remove = vi.fn(() => true)
+    await expect(deleteSpaceConversation('space-a', 'lost-writer', remove)).rejects.toThrow('write failed')
+    const deref = vi.spyOn(WeakRef.prototype, 'deref').mockReturnValueOnce(undefined)
+    await expect(deleteSpaceConversation('space-a', 'lost-writer', remove)).rejects.toThrow('could not be verified')
+    deref.mockRestore()
+    expect(remove).not.toHaveBeenCalled()
+    expect(await deleteSpaceConversation('space-a', 'lost-writer', remove)).toBe(true)
+  })
+
+  it('keeps the record after a failed flush, including an already evicted writer', async () => {
+    const native = Object.assign(session(), { sessionId: 'native' })
+    native.flush.mockRejectedValue(new Error('flush failed'))
+    mocks.createSession.mockResolvedValueOnce(native)
+    const remove = vi.fn(() => true)
+    await getOrCreateV2Session('space-a', 'evicted-chat', { engineId: 'halo' })
+    closeV2Session('evicted-chat')
+    await expect(deleteSpaceConversation('space-a', 'evicted-chat', remove)).rejects.toThrow('flush failed')
+    expect(remove).not.toHaveBeenCalled()
+    native.flush.mockResolvedValue(undefined)
+    expect(await deleteSpaceConversation('space-a', 'evicted-chat', remove)).toBe(true)
+  })
+})
 
 describe('space maintenance admission and drain', () => {
   it('captures preparation synchronously and waits through its finally', async () => {
@@ -150,6 +293,27 @@ describe('space maintenance admission and drain', () => {
     expect(drained).toBe(false)
     flush.resolve()
     await Promise.all([refused, draining])
+  })
+
+  it('does not delete after an unpublished writer fails to drain', async () => {
+    const native = session()
+    native.flush.mockRejectedValue(new Error('unfinished'))
+    const creation = deferred<ReturnType<typeof session>>()
+    mocks.createSession.mockReturnValueOnce(creation.promise)
+    const refused = expect(acquireV2Session('space-a', 'cancelled', { engineId: 'halo' })).rejects.toMatchObject({ name: 'AbortError' })
+    await tick()
+    const fence = begin()
+    const drain = expect(fence.stopAndDrain()).rejects.toThrow('unfinished')
+    creation.resolve(native)
+    await Promise.all([refused, drain])
+    fence.release()
+    const remove = vi.fn(() => true)
+    await expect(deleteSpaceConversation('space-a', 'cancelled', remove)).rejects.toThrow('unfinished')
+    expect(remove).not.toHaveBeenCalled()
+    native.flush.mockResolvedValue(undefined)
+    await deleteSpaceConversation('space-a', 'cancelled', remove)
+    expect(native.close).toHaveBeenCalledOnce()
+    expect(remove).toHaveBeenCalledOnce()
   })
 
   it('does not stop or flush another space', async () => {

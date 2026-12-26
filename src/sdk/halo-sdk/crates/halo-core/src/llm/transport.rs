@@ -32,6 +32,7 @@ struct ClientState {
 pub struct ProviderTransport {
     trust: Option<Arc<HostTrust>>,
     supplied: bool,
+    loopback_only: bool,
     state: Mutex<ClientState>,
 }
 
@@ -48,6 +49,7 @@ impl AttemptClient {
     pub fn supplied(client: reqwest::Client) -> Self {
         Self { transport: ProviderTransport::supplied(client), bridge: None }
     }
+    pub(super) fn loopback_only(&self) -> bool { self.transport.loopback_only }
     pub async fn client(&self, cancellation: &CancellationToken) -> Result<reqwest::Client> {
         self.transport.prepare(self.bridge.as_deref(), cancellation).await
     }
@@ -55,13 +57,16 @@ impl AttemptClient {
 
 impl ProviderTransport {
     pub fn new(trust: Option<Arc<HostTrust>>) -> Result<Arc<Self>> {
-        Ok(Arc::new(Self { trust, supplied: false, state: Mutex::new(ClientState { closed: false, generation: None, client: None }) }))
+        Ok(Arc::new(Self { trust, supplied: false, loopback_only: false, state: Mutex::new(ClientState { closed: false, generation: None, client: None }) }))
     }
 
     pub fn supplied(client: reqwest::Client) -> Arc<Self> {
-        Arc::new(Self { trust: None, supplied: true, state: Mutex::new(ClientState { closed: false, generation: None, client: Some(client) }) })
+        Arc::new(Self { trust: None, supplied: true, loopback_only: false, state: Mutex::new(ClientState { closed: false, generation: None, client: Some(client) }) })
     }
 
+    pub(super) fn loopback(trust: Option<Arc<HostTrust>>) -> Arc<Self> {
+        Arc::new(Self { trust, supplied: false, loopback_only: true, state: Mutex::new(ClientState { closed: false, generation: None, client: None }) })
+    }
     pub fn trust(&self) -> Option<Arc<HostTrust>> { self.trust.clone() }
 
     pub fn ensure_open(&self) -> Result<()> {
@@ -90,6 +95,7 @@ impl ProviderTransport {
             if self.supplied || state.generation == generation { return Ok(client.clone()); }
         }
         let builder = crate::http::with_trust(reqwest::Client::builder().no_proxy(), snapshot.as_ref())?;
+        let builder = if self.loopback_only { builder.redirect(reqwest::redirect::Policy::none()) } else { builder };
         let client = builder.build().map_err(|error| Error::new("PROVIDER_ERROR", error.to_string()))?;
         state.generation = generation;
         state.client = Some(client.clone());

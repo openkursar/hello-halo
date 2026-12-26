@@ -299,19 +299,38 @@ pub fn mcp_bridge_format(env: Env, descriptor: String, result: JsUnknown) -> Res
             JsUnknown::from_raw_unchecked(env.raw(), value.0)
         })?,
     }
-    if !result.images.is_empty() {
-        let mut images = env.create_array_with_length(result.images.len())?;
-        for (index, (mime, data)) in result.images.into_iter().enumerate() {
-            let mut image = env.create_object()?;
-            image.set_named_property("mimeType", unsafe {
-                JsUnknown::from_raw_unchecked(env.raw(), mime.0)
-            })?;
-            image.set_named_property("data", unsafe {
-                JsUnknown::from_raw_unchecked(env.raw(), data.0)
-            })?;
-            images.set_element(index as u32, image)?;
+    if !result.blocks.is_empty() {
+        let mut blocks = env.create_array_with_length(result.blocks.len())?;
+        let mut images = env.create_array_with_length(0)?;
+        let mut count = 0;
+        let borrowed = |value: BorrowedValue| unsafe { JsUnknown::from_raw_unchecked(env.raw(), value.0) };
+        for (index, part) in result.blocks.into_iter().enumerate() {
+            let mut block = env.create_object()?;
+            match part {
+                public_bridge::ResultBlock::Text(text) => {
+                    block.set_named_property("type", "text")?;
+                    block.set_named_property("text", create_text(&env, &text)?)?;
+                }
+                public_bridge::ResultBlock::Media { audio, mime, data } => {
+                    block.set_named_property("type", if audio { "audio" } else { "image" })?;
+                    let mut source = env.create_object()?;
+                    source.set_named_property("type", "base64")?;
+                    source.set_named_property("media_type", borrowed(mime))?;
+                    source.set_named_property("data", borrowed(data))?;
+                    block.set_named_property("source", source)?;
+                    if !audio {
+                        let mut image = env.create_object()?;
+                        image.set_named_property("mimeType", borrowed(mime))?;
+                        image.set_named_property("data", borrowed(data))?;
+                        images.set_element(count, image)?;
+                        count += 1;
+                    }
+                }
+            }
+            blocks.set_element(index as u32, block)?;
         }
-        output.set_named_property("images", images)?;
+        if count > 0 { output.set_named_property("images", images)?; }
+        output.set_named_property("contentBlocks", blocks)?;
     }
     Ok(output)
 }

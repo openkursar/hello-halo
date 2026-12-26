@@ -13,6 +13,7 @@ import { Virtuoso } from 'react-virtuoso'
 import { X, EllipsisVertical, Pin, Pencil, Plus, Trash2, History } from 'lucide-react'
 import type { ConversationMeta } from '../../types'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
+import { DeleteConversationAction } from './DeleteConversationAction'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useChatStore, useAllConversationStatuses } from '../../stores/chat.store'
 import { useSpaceStore } from '../../stores/space.store'
@@ -425,19 +426,8 @@ export function ChatHistoryPanel() {
                       <Pencil className="w-4 h-4" />
                       <span>{t('Rename')}</span>
                     </button>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        trackHome('home.conversation.action', { action: 'delete', kind: 'normal' })
-                        const spaceId = useSpaceStore.getState().currentSpace?.id
-                        if (spaceId) useChatStore.getState().deleteConversation(spaceId, conv.id)
-                        setMenuOpenId(null)
-                      }}
-                      className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-destructive hover:bg-destructive/10 transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                      <span>{t('Delete')}</span>
-                    </button>
+                    <DeleteConversationAction key={conv.id} conversationId={conv.id}
+                      onDeleted={() => setMenuOpenId(id => id === conv.id ? null : id)} />
                 </div>
               </div>
             )}

@@ -29,6 +29,7 @@ vi.mock('../../../../../src/main/services/agent/codex/mcp-config', () => ({
 }))
 
 import { resolveCodexOptions } from '../../../../../src/main/services/agent/codex/options'
+import { buildMediaTools, mediaAccess } from '../../../../../src/main/services/agent/media-tools'
 import { encodeBackendConfig, decodeBackendConfig, convertAnthropicToOpenAIChat, convertAnthropicToOpenAIResponses } from '../../../../../src/main/openai-compat-router'
 import { applyEffectiveReasoning, applyReasoningEffort, captureEffectiveReasoning } from '../../../../../src/main/services/agent/reasoning-effort'
 
@@ -50,6 +51,49 @@ beforeEach(() => {
   state.getApiCredentials.mockReset().mockResolvedValue({ ...credentials(), sourceId: 'account-b', apiKey: 'test-key-b' })
   state.ensureRouter.mockReset().mockResolvedValue({ baseUrl: 'http://127.0.0.1:51234' })
   state.prepareMcp.mockReset().mockResolvedValue({ mcpServers: {}, injectedServerNames: [] })
+})
+
+describe('Codex media delivery', () => {
+  const selected = { ...credentials(), model: 'gpt-6.3-astra', audioInput: true, visionOverride: true }
+
+  it.each(['0.132.0', '0.177.0', '0.178.0-beta.1', '0.180.0', undefined])(
+    'refuses sound before reading a file for unverified runtime %s', async version => {
+      const mcpServers = buildMediaTools('/work', {}, mediaAccess(selected, 'codex'))
+      await resolveCodexOptions({ apiCredentials: selected, mcpServers }, version)
+      const { media } = state.prepareMcp.mock.calls[0][0]
+      expect(media.description).toContain('frames only')
+      expect(await media.instance.callTool('read_media', { path: 'unopened.wav', mode: 'audio' })).toEqual({
+        isError: true, content: [{ type: 'text', text: expect.stringMatching(/cannot hear.*not speech or music.*ask before trying alternative methods.*unless they have already requested one/) }],
+      })
+    }
+  )
+
+  it.each(['0.178.0', '0.179.0'])('binds sound for the verified model on %s and revokes it on downgrade', async version => {
+    const controller = new AbortController()
+    const mcpServers = buildMediaTools('/work', {}, mediaAccess(selected, 'codex'), controller.signal)
+    const options = { apiCredentials: selected, mcpServers }
+    await resolveCodexOptions(options, version)
+    const { media } = state.prepareMcp.mock.calls[0][0]
+    expect(media.description).toContain('frames and sound')
+    controller.abort()
+    expect(await media.instance.callTool('read_media', { path: 'unopened.wav', mode: 'audio' })).toMatchObject({
+      content: [{ type: 'text', text: 'Media read cancelled.' }],
+    })
+    await resolveCodexOptions(options, '0.132.0')
+    expect(state.prepareMcp.mock.calls[1][0].media.description).toContain('frames only')
+  })
+
+  it('does not grant sound by version alone or replace an installed service', async () => {
+    expect(mediaAccess(selected, 'halo').sound).toBe(true)
+    for (const apiCredentials of [{ ...selected, audioInput: false }, { ...selected, model: 'other' }]) {
+      const mcpServers = buildMediaTools('/work', {}, mediaAccess(apiCredentials, 'codex'))
+      await resolveCodexOptions({ apiCredentials, mcpServers }, '0.179.0')
+      expect(state.prepareMcp.mock.calls.at(-1)?.[0].media.description).toContain('frames only')
+    }
+    const media = { command: 'installed' }
+    await resolveCodexOptions({ apiCredentials: selected, mcpServers: { media } }, '0.179.0')
+    expect(state.prepareMcp.mock.calls.at(-1)?.[0].media).toBe(media)
+  })
 })
 
 describe('Codex system instructions', () => {

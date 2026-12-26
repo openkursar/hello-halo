@@ -21,7 +21,7 @@
  * Defined locally to keep this package free of extra dependencies.
  */
 export interface CallToolResult {
-  content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string } | { type: string; [key: string]: unknown }>;
+  content: Array<{ type: 'text'; text: string } | { type: 'image' | 'audio'; data: string; mimeType: string } | { type: string; [key: string]: unknown }>;
   isError?: boolean;
   _meta?: Record<string, unknown>;
 }

@@ -22,12 +22,17 @@ pub fn estimate_text_tokens(text: JsTextView<'_>) -> f64 {
 }
 
 pub fn estimate_content_block_tokens(block: &Value) -> f64 {
+    block_tokens(block, None)
+}
+
+fn block_tokens(block: &Value, audio_notice: Option<&str>) -> f64 {
     let text = |key| block[key].as_str().unwrap_or("");
     match text("type") {
         "text" => estimate_tokens(text("text")),
         "thinking" => estimate_tokens(text("thinking")),
         "tool_use" => estimate_tokens(text("name")) + estimate_tokens(&stringify(&block["input"])),
-        "tool_result" => estimate_content_tokens(&block["content"]),
+        "tool_result" => content_tokens(&block["content"], audio_notice),
+        "audio" => audio_notice.map_or(1600.0, estimate_tokens),
         "image" => 1600.0,
         "document" => {
             (utf16_len(block["source"]["data"].as_str().unwrap_or("")) as f64 * 0.75 * 0.01).ceil()
@@ -38,17 +43,25 @@ pub fn estimate_content_block_tokens(block: &Value) -> f64 {
 }
 
 pub fn estimate_content_tokens(content: &Value) -> f64 {
+    content_tokens(content, None)
+}
+
+fn content_tokens(content: &Value, audio_notice: Option<&str>) -> f64 {
     match content {
         Value::String(text) => estimate_tokens(text),
-        Value::Array(blocks) => blocks.iter().map(estimate_content_block_tokens).sum(),
+        Value::Array(blocks) => blocks.iter().map(|block| block_tokens(block, audio_notice)).sum(),
         _ => 0.0,
     }
 }
 
 pub fn estimate_message_tokens(messages: &[Value]) -> f64 {
+    estimate_projected_tokens(messages, None)
+}
+
+pub(crate) fn estimate_projected_tokens(messages: &[Value], audio_notice: Option<&str>) -> f64 {
     messages
         .iter()
-        .map(|message| estimate_content_tokens(&message["content"]) + 4.0)
+        .map(|message| content_tokens(&message["content"], audio_notice) + 4.0)
         .sum()
 }
 

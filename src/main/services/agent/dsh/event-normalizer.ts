@@ -834,7 +834,7 @@ function assistantWithBlocks(id: string, content: unknown[]): CcFrame {
   return { type: 'assistant', message: { id, role: 'assistant', content } }
 }
 
-function userWithToolResult(toolUseId: string, content: string, isError: boolean): CcFrame {
+function userWithToolResult(toolUseId: string, content: string | DshContentBlock[], isError: boolean): CcFrame {
   return {
     type: 'user',
     message: {
@@ -883,23 +883,25 @@ function isTodoTool(name: string): boolean {
  */
 function readToolResult(
   data: Record<string, any>,
-): { toolUseId: string; content: string; isError: boolean } | null {
+): { toolUseId: string; content: string | DshContentBlock[]; isError: boolean } | null {
   const message = data.message as DshMessage | undefined
   const toolUseId = message?.toolCallId || message?.source?.callId || ''
   if (!toolUseId) return null
   return {
     toolUseId,
-    content: flattenBlocks(message?.content),
+    content: toolOutput(message?.content),
     isError: Boolean(message?.isError) || Boolean(data.error),
   }
 }
 
-/** Flatten harness result content into the plain string a CC tool_result carries. */
-function flattenBlocks(blocks: DshContentBlock[] | undefined): string {
+/** Keep inline media for the transcript writer; harness-private attachments are not portable. */
+function toolOutput(blocks: DshContentBlock[] | undefined): string | DshContentBlock[] {
   if (!Array.isArray(blocks)) return ''
-  return blocks.map((block) => {
+  const content = blocks.map(block => block?.type === 'image' && !('data' in block || 'source' in block)
+    ? { type: 'text', text: '[image]' } : block)
+  if (content.some(block => block?.type === 'audio' || block?.type === 'image')) return content
+  return content.map((block) => {
     if (block?.type === 'text') return block.text ?? ''
-    if (block?.type === 'image') return '[image]'
     return JSON.stringify(block)
   }).join('\n')
 }

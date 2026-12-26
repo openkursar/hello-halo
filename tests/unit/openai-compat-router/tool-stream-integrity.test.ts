@@ -272,7 +272,106 @@ describe('Chat Completions tool delivery', () => {
     const sink = { write: vi.fn(() => true), end: vi.fn() }
     await handlers.chat(source, sink as unknown as ExpressResponse, 'test')
     expect(cancelled).toHaveBeenCalledOnce()
+    expect(source.locked).toBe(false)
     expect(sink.end).toHaveBeenCalledOnce()
+  })
+
+  it('does not hold a completed answer open while the upstream is still cancelling', async () => {
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const source = new ReadableStream({
+      start(controller) { controller.enqueue(Buffer.from('data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')) },
+      cancel: () => pending,
+    })
+    const sink = { write: () => true, end: vi.fn() }
+    const processing = handlers.chat(source, sink as unknown as ExpressResponse, 'test')
+    try {
+      await vi.waitFor(() => expect(sink.end).toHaveBeenCalledOnce(), { timeout: 500 })
+      expect(source.locked).toBe(false)
+    } finally {
+      finish()
+      await processing
+    }
+  })
+
+  it('tolerates an empty content array, a string choice index and a placeholder finish reason', async () => {
+    const intro = { choices: [{ index: '0', delta: { role: 'assistant' }, finish_reason: 'null' }] }
+    const entry = { content: [], tool_calls: [start(0, first, JSON.stringify(first.input))] }
+    expectCalls(await convert('chat', [intro, { choices: [{ index: '0', delta: entry, finish_reason: 'tool_calls' }] }]), [first])
+  })
+
+  it('keeps complete calls with independent IDs and no positions, even for the same tool', async () => {
+    const calls = ['Paris', 'Tokyo'].map(city => ({ id: `call_${city}`, name: 'weather', input: { city } }))
+    const events = calls.map(({ id, name, input }) => chat({ id, function: { name, arguments: JSON.stringify(input) } }))
+    expectCalls(await convert('chat', [...events, { choices: [{ delta: {}, finish_reason: 'stop' }] }]), calls)
+  })
+
+  it('pairs unnumbered argument arrays with the corresponding tool headers', async () => {
+    const calls = [first, second]
+    const headers = calls.map(({ id, name }) => ({ id, function: { name, arguments: '' } }))
+    const args = calls.map(({ input }) => ({ function: { arguments: JSON.stringify(input) } }))
+    expectCalls(await convert('chat', [chat(...headers), chat(...args), finish]), calls)
+  })
+
+  it('uses IDs before array position when interleaved fragments arrive out of order', async () => {
+    const headers = [first, second].map(({ id, name }) => ({ id, function: { name, arguments: '{' } }))
+    const tails = [second, first].map(({ id, input }) => ({ id, function: { arguments: JSON.stringify(input).slice(1) } }))
+    expectCalls(await convert('chat', [chat(...headers), chat(...tails), finish]), [first, second])
+  })
+
+  describe('mixed parallel tool fragments', () => {
+    const calls = ['west', 'east'].map((id, i) => ({ id, name: 'record', input: { batch: i ? 42 : 17 } }))
+    const [west, east] = calls.map(({ id, name }) => ({ id, function: { name, arguments: '' } }))
+    const [westArgs, eastArgs] = calls.map(({ input }) => ({ function: { arguments: JSON.stringify(input) } }))
+
+    it('reserves the named call even when the anonymous argument came first', async () => {
+      for (const tails of [[{ id: east.id, ...eastArgs }, westArgs], [eastArgs, { id: west.id, ...westArgs }]]) {
+        expectCalls(await convert('chat', [chat(west, east), chat(...tails), finish]), calls)
+      }
+    })
+
+    it('keeps an echoed empty header separate from the other input until its own input arrives', async () => {
+      for (const tail of [eastArgs, { id: east.id, ...eastArgs }]) {
+        expectCalls(await convert('chat', [chat(west, east), chat(east, westArgs), chat(tail), finish]), calls)
+      }
+    })
+
+    it('folds repeated fragments of one ID in order without consuming another slot', async () => {
+      const parts = chat({ id: east.id, function: { arguments: '{"batch":4' } }, westArgs, { id: east.id, function: { arguments: '2}' } })
+      expectCalls(await convert('chat', [chat(west, east), parts, finish]), calls)
+    })
+
+    it('respects sparse explicit indices and the original order of aligned anonymous inputs', async () => {
+      const headers = chat({ index: 1, ...west }, { index: 9, ...east })
+      for (const tails of [chat(westArgs, eastArgs), chat({ index: 9, ...eastArgs }, westArgs), chat(eastArgs, { index: 1, ...westArgs })]) {
+        expectCalls(await convert('chat', [headers, tails, finish]), calls)
+      }
+    })
+
+    it('pairs a late ID with the remaining unnamed slot rather than starting a third call', async () => {
+      for (const headers of [chat({ index: 8, function: west.function }, east), chat({ function: west.function }, { index: 0, ...east })]) {
+        expectCalls(await convert('chat', [headers, chat({ id: east.id, ...eastArgs }, { id: west.id, ...westArgs }), finish]), calls)
+      }
+    })
+
+    it('does not infer a full correspondence from a repeated ID or a reordered row with two unknowns', async () => {
+      const headers = chat(west, east, { ...west, id: 'north' })
+      for (const tails of [chat(east, westArgs, east), chat(east, westArgs, eastArgs), chat({ index: 0, id: east.id }, westArgs)]) {
+        expectRejected(await convert('chat', [headers, tails, finish]))
+      }
+    })
+  })
+
+  it('continues the one unfinished call when its neighbor has finished', async () => {
+    const headers = [first, second].map(({ id, name }) => ({ id, function: { name } }))
+    const values = chat({ function: { arguments: JSON.stringify(first.input) } }, { function: { arguments: '{' } })
+    const tail = chat({ function: { arguments: JSON.stringify(second.input).slice(1) } })
+    expectCalls(await convert('chat', [chat(...headers), values, tail, finish]), [first, second])
+  })
+
+  it('does not silently attach an unlabelled single fragment to either of two incomplete commands', async () => {
+    const headers = [first, second].map(({ id, name }) => ({ id, function: { name, arguments: '{' } }))
+    expectRejected(await convert('chat', [chat(...headers), chat({ function: { arguments: '"limit":900}' } }), finish]))
   })
 
   it('preserves both calls when an index recurs after another call in the same event', async () => {
@@ -356,6 +455,44 @@ describe('Responses tool delivery', () => {
     [{ ...limited, response: { ...limited.response, output: [{ ...item(first), arguments: '{"limit":9}', status: 'completed' }] } }],
   ].map(tail => ({ tail })))('does not infer success for an unconfirmed Responses item (%#)', async ({ tail }) => {
     expectRejected(await convert('responses', [opened, ...tail]))
+  })
+
+  it('fills just the missing text suffix on the same part, retaining complete or different deltas as delivered', async () => {
+    const events = await convert('responses', [
+      ...['Start.', 'Finish.', 'Keep.'].flatMap((text, i) => {
+        const part = { output_index: i * 2, content_index: 0, item_id: `m${i}` }
+        const prefix = i ? text : 'Sta'
+        return [
+          { ...part, type: 'response.output_text.delta', delta: prefix },
+          { ...part, type: 'response.output_text.done', text: i === 2 ? 'Other.' : text },
+          { ...part, type: 'response.output_text.done', text },
+        ]
+      }), completed,
+    ])
+    expectCalls(events, [])
+    expect(events.flatMap(({ data }) => data.type === 'content_block_delta' && data.delta.type === 'text_delta' ? [data.delta.text] : [])).toEqual(['Sta', 'rt.', 'Finish.', 'Keep.'])
+  })
+
+  it('uses only the prefix of the matching text part, including text waiting behind a tool', async () => {
+    const delta = (output_index: number, content_index: number, delta: string) => ({ type: 'response.output_text.delta', output_index, content_index, delta })
+    const end = (output_index: number, content_index: number, text: string) => ({ type: 'response.output_text.done', output_index, content_index, text })
+    const events = await convert('responses', [
+      done(1, first, json), delta(2, 0, 'Pa'), end(2, 0, 'Paris'),
+      delta(0, 0, 'A'), delta(0, 1, 'B'), end(0, 0, 'A1'), end(0, 1, 'B2'), completed,
+    ])
+    expectCalls(events, [first])
+    const text = events.flatMap(({ data }) => data.type === 'content_block_delta' && data.delta.type === 'text_delta' ? [data.delta.text] : [])
+    expect(text.join('')).toBe('AB12Paris')
+  })
+
+  it('does not repeat a reasoning summary when its completed item echoes the streamed text', async () => {
+    const end = { type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', id: 'r2', summary: [{ type: 'summary_text', text: 'Check.' }] } }
+    const part = { type: 'response.reasoning_summary_text.delta', item_id: 'r1', output_index: 0, delta: 'Check.' }
+    for (const prefix of [[], [part]]) {
+      const events = await convert('responses', [...prefix, end, completed])
+      expectCalls(events, [])
+      expect(events.flatMap(({ data }) => data.type === 'content_block_delta' && data.delta.type === 'thinking_delta' ? [data.delta.thinking] : [])).toEqual(['Check.'])
+    }
   })
 
   it('accepts rotating non-tool IDs without allowing any of them to identify a different slot or a tool', async () => {
@@ -554,6 +691,25 @@ describe('Responses tool delivery', () => {
     expectRejected(await convert('responses', [...prefix, { ...completed, response: { status: 'in_progress' } }]))
   })
 
+  it('does not turn a compacted text position after a completed tool into a tool failure', async () => {
+    const confirmed = done(0, first, json)
+    const text = { output_index: 2, item_id: 'after', delta: 'OK' }
+    const events = await convert('responses', [confirmed,
+      { type: 'response.output_text.delta', ...text }, { type: 'response.output_text.done', ...text },
+      { type: 'response.completed', response: { status: 'completed', output: [confirmed.item, { type: 'message', id: text.item_id }] } },
+    ])
+    expectCalls(events, [first])
+    expect(events.filter(e => e.data.type === 'content_block_delta' && e.data.delta.type === 'text_delta')).toHaveLength(1)
+    expect(JSON.stringify(events)).toContain('OK')
+  })
+
+  it('accepts an initial argument object repeated in the stream, never a different value', async () => {
+    for (const value of [json, '{ "limit": 900 }']) {
+      expectCalls(await convert('responses', [opened, delta(0, first, value), done(0, first, json), snapshot(first)]), [first])
+    }
+    expectRejected(await convert('responses', [opened, delta(0, first, '{"limit":9}'), done(0, first, json), snapshot(first)]))
+  })
+
   it('keeps initial empty placeholders separate from later argument deltas', async () => {
     const opening = { ...added(0, first), item: { ...item(first), arguments: '{}' } }
     expectCalls(await convert('responses', [opening, delta(0, first, json), done(0, first, json), completed]), [first])
@@ -681,11 +837,78 @@ describe('Anthropic-compatible tool delivery', () => {
     expect(events.some(e => e.data.type === 'content_block_delta' && e.data.delta.type === 'text_delta' && e.data.delta.text === 'Found it.')).toBe(true)
   })
 
+  it('allows a tagged heartbeat and a remote MCP request without running it locally', async () => {
+    const result = await convert('anthropic', [
+      { type: 'message_start', message: { id: 'reply' } }, 'event: ping\ndata: ping\n\n',
+      { type: 'content_block_start', index: 0, content_block: { type: 'mcp_tool_use', id: 'remote', name: 'lookup', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"n":17}' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_start', index: 1, content_block: { type: 'mcp_tool_result', tool_use_id: 'remote', content: '17' } },
+      { type: 'content_block_stop', index: 1 },
+      { type: 'content_block_start', index: 2, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 2, delta: { type: 'text_delta', text: 'OK' } },
+      { type: 'content_block_stop', index: 2 }, { type: 'message_stop' },
+    ])
+    expectCalls(result, [])
+    expect(JSON.stringify(result)).toContain('OK')
+  })
+
+  it('accepts the same complete input at block start and in the first delta only', async () => {
+    const json = JSON.stringify(first.input)
+    expectCalls(await convert('anthropic', anthropic([first], [[json]], true)), [first])
+    expectRejected(await convert('anthropic', anthropic([first], [[json, json]], true)))
+    expectRejected(await convert('anthropic', anthropic([first], [[json, json]])))
+  })
+
   it('keeps a complete input provided only at block start', async () => {
     expectCalls(await convert('anthropic', anthropic([first], [[]], true)), [first])
   })
 
-  it('rejects deltas that contradict a non-empty initial input', async () => {
-    expectRejected(await convert('anthropic', anthropic([first], [['{"limit":9}']], true)))
+  it('uses the streamed input instead of the opening snapshot at every split point', async () => {
+    const opening = { ...first, input: { limit: 99, obsolete: true } }
+    for (const input of [{ limit: 17 }, opening.input, {}, { query: '中🙂', filters: [false, 0, null] }]) {
+      const json = JSON.stringify(input)
+      for (let i = 0; i <= json.length; i++) {
+        const events = await convert('anthropic', anthropic([opening], [[json.slice(0, i), json.slice(i)]], true))
+        expectCalls(events, [{ ...opening, input }], `split at ${i}`)
+        const sent = events.flatMap(({ data }) => data.type === 'content_block_delta' && data.delta.type === 'input_json_delta' ? [data.delta.partial_json] : [])
+        expect(sent.join('')).toBe(json)
+      }
+    }
+  })
+
+  it('retains opening input for empty fragments, including clean EOF without a block stop', async () => {
+    const stream = anthropic([first], [['', '']], true)
+    expectCalls(await convert('anthropic', stream), [first])
+    expectCalls(await convert('anthropic', stream.slice(0, 4)), [first])
+  })
+
+  it('uses valid streamed arguments after a non-object placeholder, never the placeholder alone', async () => {
+    for (const placeholder of ['', [], 0]) {
+      const [begin, start, delta, ...end] = anthropic([first], [[JSON.stringify(first.input)]])
+      const opening = { ...start, content_block: { type: 'tool_use', name: first.name, id: first.id, input: placeholder } }
+      expectCalls(await convert('anthropic', [begin, opening, delta, ...end]), [first])
+      expectRejected(await convert('anthropic', [begin, opening, ...end]))
+    }
+  })
+
+  it('isolates a revised input from another pending call that only has an opening snapshot', async () => {
+    const [begin, left, prefix, suffix, leftStop, right, rightStop, ...end] = anthropic([first, second], [['{"limit":1', '7}'], []], true)
+    const events = await convert('anthropic', [begin, left, prefix, right, rightStop, suffix, leftStop, ...end])
+    expectCalls(events, [{ ...first, input: { limit: 17 } }, second])
+  })
+
+  it('never runs the opening snapshot when a replacement is damaged or cut inside a value', async () => {
+    for (const parts of [['{"limit":1'], ['{"command":"unfinished'], ['{bad}'], ['null']]) {
+      expectRejected(await convert('anthropic', anthropic([first], [parts], true)))
+    }
+  })
+
+  it('does not change or repeat a delivered call when arguments arrive after its stop', async () => {
+    const [begin, block, stop, ...end] = anthropic([first], [[]], true)
+    const late = { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"limit":17}' } }
+    const events = await convert('anthropic', [begin, block, stop, late, ...end])
+    expect(toolCallsAtStop(events)).toEqual([{ name: first.name, input: first.input }])
+    expect(terminalEvents(events)).toEqual(['error'])
   })
 })

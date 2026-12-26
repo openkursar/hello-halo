@@ -161,6 +161,17 @@ describe('a request that the first member answers', () => {
     expect(config).toMatchObject({ sourceId: 'a', url: 'https://a.invalid/v1/chat/completions', pickedReasoningEffort: 'high' })
   })
 
+  it.each([false, true])('intersects the session media policy with each failover member (audio=%s)', async audioInput => {
+    scripts = { a: failsWith(500), b: answers('ok') }
+    const plan = planOf(['a', 'b'])
+    const materialize = plan.materialize
+    plan.materialize = async member => ({ ...await materialize(member), audioInput: member.sourceId === 'a', visionOverride: true })
+    const config = { ...sessionConfig, audioInput, visionOverride: false }
+    await handleGroupMessagesRequest(request(), config, plan, new Connection() as never, {})
+    expect(handlers.messages.mock.calls.map(([, attempt]) => [attempt.audioInput, attempt.visionOverride]))
+      .toEqual([[audioInput, false], [false, false]])
+  })
+
   it('hands every attempt its own copy of the request', async () => {
     scripts = {
       a: (res, _config, req) => { req.model = 'rewritten-by-a'; failsWith(500)(res, _config, req) },

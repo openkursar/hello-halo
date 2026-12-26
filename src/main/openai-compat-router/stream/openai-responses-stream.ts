@@ -1,4 +1,5 @@
 import type { Response as ExpressResponse } from 'express'
+import type { StreamDiagnostics } from '../../services/proxy-fetch'
 import { BaseStreamHandler, OPENAI_RESPONSES_STOP_REASON_MAP, type StreamContext } from './base-stream-handler'
 import { normalizeOpenAIUsage } from '../converters/response/usage'
 import { MODEL_RESPONSE_INTEGRITY } from '../../../shared/constants/model-response-integrity'
@@ -28,6 +29,8 @@ interface ResponseEvent extends ResponseSnapshot {
   event?: string
   response?: ResponseSnapshot
   output_index?: number
+  content_index?: number
+  text?: string
   item_id?: string
   item?: OutputItem
   name?: string
@@ -42,6 +45,8 @@ interface OutputSlot {
   tool: boolean
   inProgress: boolean
   messageOpen?: boolean
+  textParts?: Map<number, string>
+  streamedSummary?: string
   bufferedText?: string
   paragraphs?: string[]
 }
@@ -70,6 +75,7 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
 
   private processEvent(event: ResponseEvent, label?: string): void {
     const type = event.type || event.event || label
+    this.progress?.event(type)
     const response = event.response || event
     const usage = normalizeOpenAIUsage(response.usage ?? event.usage)
     if (usage) this.updateUsage(usage)
@@ -97,10 +103,28 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
         if (type === 'response.output_text.delta' || type === 'response.output_text.done') {
           const done = type === 'response.output_text.done'
           if (!done && typeof event.delta !== 'string') return this.rejectTool('invalid_text_delta')
-          if (slot) slot.inProgress = !done
+          if (slot) {
+            slot.inProgress = !done
+            // Other outputs can interleave, and queued text may not be on the wire yet.
+            const part = event.content_index
+            if (part != null) {
+              const prefix = slot.textParts?.get(part)
+              if (done) {
+                slot.textParts?.delete(part)
+                slot.inProgress = !!slot.textParts?.size
+                if (prefix && typeof event.text === 'string' && prefix.length < event.text.length && event.text.startsWith(prefix)) {
+                  this.outputText(slot, event.text.slice(prefix.length))
+                }
+              } else if (event.delta) {
+                const parts = slot.textParts ??= new Map()
+                parts.set(part, (prefix ?? '') + event.delta)
+              }
+            }
+          }
           this.outputText(slot, done ? undefined : event.delta)
         } else if (type === 'response.reasoning_summary_text.delta') {
           if (typeof event.delta !== 'string') return this.rejectTool('invalid_text_delta')
+          if (slot) slot.streamedSummary = (slot.streamedSummary ?? '') + event.delta
           this.writeThinkingDelta(event.delta)
         } else if (slot && type !== 'response.reasoning_summary_text.done') {
           slot.inProgress = type === 'response.content_part.added'
@@ -118,12 +142,16 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
           if (this.isFinished) return
           if (slot) {
             slot.messageOpen = !done && item.type === 'message'
-            if (done) slot.inProgress = false
+            if (done) {
+              slot.inProgress = false
+              slot.textParts = undefined
+            }
           }
           if (done && item.type === 'reasoning' && Array.isArray(item.summary)) {
-            for (const part of item.summary) {
-              if (part.type === 'summary_text' && typeof part.text === 'string') this.writeThinkingDelta(part.text)
-            }
+            const summary = item.summary.filter(part => part.type === 'summary_text' && typeof part.text === 'string').map(part => part.text).join('')
+            const streamed = slot?.streamedSummary ?? ''
+            this.writeThinkingDelta(summary.startsWith(streamed) ? summary.slice(streamed.length) : summary)
+            if (slot) slot.streamedSummary = undefined
           }
           if (slot?.index === this.nextOutput) this.openContiguousItems()
         } else {
@@ -238,7 +266,7 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
     if (!this.registerTool(index, item.call_id || item.id || '', item.name ?? '', true)) return
     this.lastOrderedIndex = Math.max(this.lastOrderedIndex, index)
     this.openContiguousItems()
-    if (item.arguments != null && (item.arguments !== '{}' || item.status === 'completed')) this.writeToolInputDelta(index, item.arguments)
+    if (item.arguments != null && (item.arguments !== '{}' || item.status === 'completed')) this.writeToolInputDelta(index, item.arguments, 'prefix')
   }
 
   private completeCall(index: number, item: OutputItem, batch: boolean): void {
@@ -282,7 +310,12 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
             return this.rejectTool('unfinished_tool_item')
           }
           this.completeCall(index, item, true)
-        } else if (item && !this.matchItem(index, item.id, false)) return
+        } else if (item) {
+          // A compact summary can omit gaps between output items. It must never reassign a tool.
+          const original = item.id ? this.itemIndices.get(item.id) : undefined
+          const position = original != null && !this.slots.has(index) ? original : index
+          if (!this.matchItem(position, item.id, false)) return
+        }
         if (this.isFinished) return
       }
     }
@@ -308,8 +341,10 @@ export async function streamOpenAIResponsesToAnthropic(
   model?: string,
   debug = false,
   estimateInputTokens?: () => Promise<number>,
+  privateStream = false,
+  diagnostics?: StreamDiagnostics,
   context?: StreamContext
 ): Promise<void> {
-  const handler = new OpenAIResponsesStreamHandler(res, { model, debug, estimateInputTokens, ...context })
+  const handler = new OpenAIResponsesStreamHandler(res, { ...context, model, debug, estimateInputTokens, privateStream, diagnostics })
   await handler.processStream(stream)
 }

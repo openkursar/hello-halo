@@ -61,6 +61,17 @@ function streamEvents(frames: any[]): any[] {
 }
 
 describe('DshEventNormalizer — turn frame contract', () => {
+  it('keeps inline tool media structured without exposing private attachment references', () => {
+    const audio = { type: 'audio', data: 'YXVkaW8=', mimeType: 'audio/mpeg' }
+    const image = { type: 'image', data: 'ZnJhbWU=', mimeType: 'image/png' }
+    const caption = { type: 'text', text: 'caption' }
+    const frames = runTurn(createNormalizer(), [sessionEvent(SESSION, 'tool/result', {
+      message: { role: 'tool', toolCallId: 'clip', content: [audio, caption, image, { type: 'image', attachment: 'private' }] },
+    })])
+    const result = frames.find(frame => frame.type === 'user').message.content[0]
+    expect(result.content).toEqual([audio, caption, image, { type: 'text', text: '[image]' }])
+  })
+
   it('emits init, stream events, aggregate and result for a text-only turn', () => {
     const normalizer = createNormalizer()
     const frames = runTurn(normalizer, [...textTurn(SESSION), sessionStatus(SESSION, 'idle')])

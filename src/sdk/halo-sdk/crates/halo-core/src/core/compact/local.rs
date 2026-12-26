@@ -192,7 +192,7 @@ fn content_size(content: &Value) -> usize {
         .map(|block| match block["type"].as_str() {
             Some("text") => utf16_len(block["text"].as_str().unwrap_or("")),
             Some("tool_result") => content_size(&block["content"]),
-            Some("image") => (estimate_content_block_tokens(block) / 0.3).ceil() as usize,
+            Some("image" | "audio") => (estimate_content_block_tokens(block) / 0.3).ceil() as usize,
             Some("document") => utf16_len(block["source"]["data"].as_str().unwrap_or("")),
             _ => 0,
         })

@@ -20,6 +20,7 @@ import type { TranscriptProvenance } from '../../../../shared/types/transcript'
 import type { IDisposable } from '../../../platform/event'
 import type { ToolsetExecutionOptions } from '../toolsets/types'
 import type { DelegatedModelContext } from '../delegated-model'
+import type { ToolMediaSource } from '../tool-result-images'
 
 // ── What an entry describes ─────────────────────────────────────────────────
 
@@ -110,7 +111,7 @@ export interface ExecutionInputPort {
 }
 
 /** The engine session as an execution reads it. */
-export interface ExecutionSessionPort {
+export interface ExecutionSessionPort extends ToolMediaSource {
   send(message: string): unknown
   stream(): AsyncIterable<unknown>
   sendIntoLiveTurn?(message: string, options?: { onWithdrawn?: () => void }): boolean
@@ -119,7 +120,7 @@ export interface ExecutionSessionPort {
 }
 
 /** The session as seen from outside the execution: input accepted through it is counted by the execution. */
-export type ExecutionSessionHandle = Omit<ExecutionSessionPort, 'stream'>
+export type ExecutionSessionHandle = Omit<ExecutionSessionPort, 'stream' | keyof ToolMediaSource>
 
 /** What a stop needs of the engine; the entry owns the session, so it supplies these. */
 export interface ExecutionEngineControl {
@@ -142,6 +143,7 @@ export interface ExecutionBinding {
 
 /** The entry's reading of the engine, message by message. */
 export interface ExecutionReader {
+  readonly toolImagesDir?: string
   /** The submitted message reached the engine. */
   onSent?(): void
   /** Every engine message, in order. `'stop'` ends the execution: nothing more is admitted or read. */

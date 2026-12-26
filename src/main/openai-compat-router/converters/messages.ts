@@ -21,12 +21,12 @@ import type {
   OpenAIResponsesInputContentPart
 } from '../types'
 
+import { convertChatAudio, convertResponsesAudio, isMediaTimestamp } from './audio'
 import {
   anthropicBlockToOpenAIChatPart,
   anthropicImageToOpenAIChatImage,
   anthropicToolUseToOpenAIChatToolCall,
   anthropicBlockToResponsesInputPart,
-  anthropicImageToResponsesInputImage,
   anthropicToolUseToResponsesFunctionCall,
   anthropicToolResultToResponsesFunctionCallOutput,
   extractTextFromAnthropicBlocks,
@@ -60,19 +60,47 @@ export interface MessagesConvertOptions {
    * Default: false (preserve images, current behavior).
    */
   stripImages?: boolean
+  audioInput?: boolean
+  nativeToolOutput?: boolean
 }
 
-/**
- * Drop image blocks from a tool_result.content array before it is serialized
- * as tool output text. Images inside tool results (e.g. MCP screenshot tools,
- * Read on image files) would otherwise reach the model as base64 text — a
- * single screenshot can exceed a provider's whole input limit. Vision targets
- * get those images as image parts of the following user message instead.
- */
-function stripImagesFromToolResultContent(
-  content: AnthropicContentBlock[]
-): AnthropicContentBlock[] {
-  return content.filter((b) => b.type !== 'image')
+// Text-only tool channels may move media to a user message, never arbitrary tool instructions.
+function separateToolMedia(
+  blocks: AnthropicContentBlock[],
+  media: OpenAIChatContentPart[],
+  options?: MessagesConvertOptions
+): string | AnthropicContentBlock[] {
+  const remaining: AnthropicContentBlock[] = []
+  let images = 0
+  let hasAudio = false
+  for (const [index, block] of blocks.entries()) {
+    if (block.type !== 'image' && block.type !== 'audio') {
+      remaining.push(block)
+      continue
+    }
+    let part: OpenAIChatContentPart
+    if (block.type === 'image') {
+      if (options?.stripImages || !block.source) continue
+      part = anthropicImageToOpenAIChatImage(block)
+      images++
+    } else {
+      part = convertChatAudio(block, options?.audioInput)
+      if (part.type === 'text') {
+        remaining.push(part)
+        continue
+      }
+      hasAudio = true
+    }
+    const label = blocks[index - 1]
+    if (label?.type === 'text' && isMediaTimestamp(label.text, block.type)) {
+      media.push({ type: 'text', text: label.text })
+      remaining.pop()
+    }
+    media.push(part)
+  }
+  if (remaining.length) return remaining
+  if (hasAudio) return 'Media attached in the following user message.'
+  return images ? movedImagesNote(images) : remaining
 }
 
 /**
@@ -182,11 +210,22 @@ export function convertAnthropicMessagesToOpenAIChat(
     return { messages: result, hasImages }
   }
 
+  // Codex may put each parallel result in its own message. Defer attachments
+  // until all contiguous tool responses have been emitted.
+  let pendingMedia: OpenAIChatContentPart[] = []
   for (const msg of normalizeInlineContext(messages)) {
     if (!msg || (msg.role !== 'user' && msg.role !== 'assistant')) {
       continue
     }
 
+    if (pendingMedia.length && (msg.role === 'assistant' || typeof msg.content === 'string')) {
+      if (msg.role === 'user' && typeof msg.content === 'string') {
+        pendingMedia.push({ type: 'text', text: msg.content })
+      }
+      result.push({ role: 'user', content: pendingMedia })
+      pendingMedia = []
+      if (msg.role === 'user') continue
+    }
     // Handle string content
     if (typeof msg.content === 'string') {
       result.push({ role: msg.role, content: msg.content })
@@ -204,34 +243,20 @@ export function convertAnthropicMessagesToOpenAIChat(
       // content. Images from tool results open the user message that follows,
       // together with the turn's own content — one user message, because some
       // strict providers reject two consecutive user messages.
-      const openaiContent: OpenAIChatContentPart[] = []
+      const openaiContent = pendingMedia
 
       const toolResults = extractToolResultBlocks(blocks)
       for (const toolResult of toolResults) {
         // Detect images in tool_result.content array before any stripping
         // so `hasImages` reflects the original input regardless of stripImages.
         let toolResultContent = toolResult.content
-        let movedImages = 0
         if (Array.isArray(toolResultContent)) {
-          if (toolResultContent.some((b) => b.type === 'image')) {
-            hasImages = true
-            if (!stripImages) {
-              for (const block of toolResultContent) {
-                if (block.type === 'image' && block.source) {
-                  openaiContent.push(anthropicImageToOpenAIChatImage(block))
-                  movedImages++
-                }
-              }
-            }
-            toolResultContent = stripImagesFromToolResultContent(toolResultContent)
+          hasImages ||= toolResultContent.some(b => b.type === 'image')
+          if (toolResultContent.some(b => b.type === 'image' || b.type === 'audio')) {
+            toolResultContent = separateToolMedia(toolResultContent, openaiContent, options)
           }
         }
-
-        const content = movedImages > 0 && Array.isArray(toolResultContent) && toolResultContent.length === 0
-          ? movedImagesNote(movedImages)
-          : typeof toolResultContent === 'string'
-            ? toolResultContent
-            : JSON.stringify(toolResultContent)
+        const content = typeof toolResultContent === 'string' ? toolResultContent : JSON.stringify(toolResultContent)
 
         const toolMessage: OpenAIChatToolMessage = {
           role: 'tool',
@@ -242,12 +267,15 @@ export function convertAnthropicMessagesToOpenAIChat(
         result.push(toolMessage)
       }
 
-      // Convert remaining content blocks (text, image)
       const contentBlocks = blocks.filter(
-        (b) => (b.type === 'text' && (b as any).text) || (b.type === 'image' && (b as any).source)
+        (b) => (b.type === 'text' && b.text) || (b.type === 'image' && b.source) || b.type === 'audio'
       )
 
       for (const block of contentBlocks) {
+        if (block.type === 'audio') {
+          openaiContent.push(convertChatAudio(block, options?.audioInput))
+          continue
+        }
         if (block.type === 'image') {
           hasImages = true
           // Skip image conversion for non-vision targets; the provider's
@@ -260,8 +288,9 @@ export function convertAnthropicMessagesToOpenAIChat(
         }
       }
 
-      if (openaiContent.length > 0) {
+      if (openaiContent.length > 0 && contentBlocks.length > 0) {
         result.push({ role: 'user', content: openaiContent })
+        pendingMedia = []
       }
     } else if (msg.role === 'assistant') {
       // Extract text and tool_use blocks
@@ -296,6 +325,7 @@ export function convertAnthropicMessagesToOpenAIChat(
     }
   }
 
+  if (pendingMedia.length) result.push({ role: 'user', content: pendingMedia })
   return { messages: result, hasImages }
 }
 
@@ -379,27 +409,22 @@ export function convertAnthropicMessagesToResponsesInput(
     const blocks = msg.content as AnthropicContentBlock[]
 
     if (msg.role === 'user') {
-      // Same layout as the Chat path: every function_call_output first, then
-      // one user message opened by the images from tool results.
+      // Text-only gateways still receive tool images in the next user message.
       const contentParts: OpenAIResponsesInputContentPart[] = []
 
       const toolResults = extractToolResultBlocks(blocks)
       for (const toolResult of toolResults) {
         let output = toolResult
-        if (Array.isArray(toolResult.content) && toolResult.content.some((b) => b.type === 'image')) {
-          let movedImages = 0
-          if (!stripImages) {
-            for (const block of toolResult.content) {
-              if (block.type === 'image' && block.source) {
-                contentParts.push(anthropicImageToResponsesInputImage(block))
-                movedImages++
-              }
-            }
+        if (!options?.nativeToolOutput && options?.audioInput !== true && Array.isArray(toolResult.content)
+          && toolResult.content.some(part => part.type === 'image' || part.type === 'audio')) {
+          const media: OpenAIChatContentPart[] = []
+          output = { ...toolResult, content: separateToolMedia(toolResult.content, media, options) }
+          for (const part of media) {
+            if (part.type === 'image_url') contentParts.push({ type: 'input_image', image_url: part.image_url.url })
+            if (part.type === 'text') contentParts.push({ type: 'input_text', text: part.text })
           }
-          const rest = stripImagesFromToolResultContent(toolResult.content)
-          output = { ...toolResult, content: movedImages > 0 && rest.length === 0 ? movedImagesNote(movedImages) : rest }
         }
-        result.push(anthropicToolResultToResponsesFunctionCallOutput(output))
+        result.push(anthropicToolResultToResponsesFunctionCallOutput(output, options))
       }
 
       // Convert other content blocks
@@ -407,6 +432,11 @@ export function convertAnthropicMessagesToResponsesInput(
         if (block.type === 'tool_result') continue
         // Skip image blocks for non-vision targets, and any without a source to convert.
         if (block.type === 'image' && (stripImages || !block.source)) continue
+        if (block.type === 'audio') {
+          const audio = convertResponsesAudio(block, options?.audioInput)
+          contentParts.push(audio.type === 'text' ? { type: 'input_text', text: audio.text } : audio)
+          continue
+        }
         const converted = anthropicBlockToResponsesInputPart(block, 'user')
         if (converted) {
           contentParts.push(converted)

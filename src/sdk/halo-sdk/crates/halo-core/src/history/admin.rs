@@ -17,6 +17,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+mod tests;
+
 fn present(value: Option<&Value>) -> Option<&Value> {
     value.filter(|value| !value.is_null() && !crate::js::is_undefined(value))
 }
@@ -360,6 +363,8 @@ async fn fork(session: &str, options: &Value, cancel: &CancellationToken) -> Res
     let source = path(session, &options);
     let id = uuid::Uuid::new_v4().to_string();
     let destination = path(&id, &options);
+    let staging = destination.with_extension("fork");
+    let mut created_sidecar = None;
     let anchor = options
         .get("upToMessageId")
         .filter(|value| !crate::js::is_undefined(value));
@@ -378,12 +383,25 @@ async fn fork(session: &str, options: &Value, cancel: &CancellationToken) -> Res
                 #[cfg(unix)]
                 open.mode(0o600);
                 output = Some(
-                    open.open(&destination)
+                    open.open(&staging)
                         .await
-                        .map_err(|error| io_error(error, "open", &destination))?,
+                        .map_err(|error| io_error(error, "open", &staging))?,
                 );
             }
             let (line, matched) = if let Some(mut value) = record.value {
+                if value.get("mediaVersion").is_some() && created_sidecar.is_none() {
+                    let media = super::assets::directory(&destination);
+                    let sidecar = media.parent().unwrap();
+                    let mut directory = fs::DirBuilder::new();
+                    #[cfg(unix)]
+                    directory.mode(0o700);
+                    directory
+                        .create(sidecar)
+                        .await
+                        .map_err(|error| io_error(error, "mkdir", sidecar))?;
+                    created_sidecar = Some(sidecar.to_owned());
+                }
+                super::media::copy_record_media(&source, &destination, &mut value, cancel).await?;
                 let matched = anchor.is_some_and(|anchor| value.get("uuid") == Some(anchor));
                 value["sessionId"] = json!(id);
                 (crate::js::data::stringify(&value), matched)
@@ -416,10 +434,25 @@ async fn fork(session: &str, options: &Value, cancel: &CancellationToken) -> Res
                 &[],
             ));
         }
+        if cancel.is_cancelled() {
+            return Err(Error::cancelled());
+        }
+        // Publish only after every referenced asset and the selected prefix are complete.
+        if output.is_some() {
+            fs::hard_link(&staging, &destination)
+                .await
+                .map_err(|error| io_error(error, "link", &destination))?;
+        }
         Ok(())
     }
     .await;
-    let created = output.take().is_some();
+    if output.take().is_some() {
+        if let Err(cleanup) = fs::remove_file(&staging).await {
+            if cleanup.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(session_id=%id,error=%cleanup,"Fork staging file could not be removed");
+            }
+        }
+    }
     if damaged > 0 {
         tracing::warn!(
             session_id = session,
@@ -428,10 +461,10 @@ async fn fork(session: &str, options: &Value, cancel: &CancellationToken) -> Res
         );
     }
     if let Err(error) = result {
-        if created {
-            if let Err(cleanup) = fs::remove_file(&destination).await {
+        if let Some(sidecar) = created_sidecar {
+            if let Err(cleanup) = fs::remove_dir_all(sidecar).await {
                 if cleanup.kind() != std::io::ErrorKind::NotFound {
-                    tracing::warn!(error=%cleanup,"Failed fork destination could not be removed");
+                    tracing::warn!(session_id=%id,error=%cleanup,"Failed fork media could not be removed");
                 }
             }
         }
@@ -484,7 +517,7 @@ pub async fn execute(
         "getSessionInfo" => info(session, options, cancel).await,
         "getSessionMessages" => {
             let options = storage_options(options, true)?;
-            Ok(json!(
+            Ok(Value::Array(
                 page::read(&path(session, &options), session, &options, cancel).await?
             ))
         }
@@ -492,7 +525,7 @@ pub async fn execute(
         "getArchivedRecordMessages" => {
             let options = storage_options(options, true)?;
             let agent = payload["agentId"].as_str().unwrap_or("");
-            Ok(json!(
+            Ok(Value::Array(
                 page::read(
                     &archive_directory(session, &options).join(format!("agent-{agent}.jsonl")),
                     agent,

@@ -141,6 +141,7 @@ function addAccount(id: string, contextWindow: number): void {
     sourceId: id, url: 'https://example.invalid', key: `test-${id}`, model: 'gpt-test',
     headers: { 'ChatGPT-Account-Id': id }, apiType: 'responses', adapterId: 'chatgpt-codex',
     profileArn: `test-profile-${id}`,
+    audioInput: id === 'account-a',
     codexModelCapabilities: {
       reasoningSummary: id === 'account-a', responsesLite: id === 'account-b',
       reasoningLevels: id === 'account-a' ? ['low', 'high'] : ['medium'],
@@ -194,6 +195,8 @@ describe('account-specific credential resolution', () => {
       headers: { 'ChatGPT-Account-Id': 'account-b' },
       codexModelCapabilities: { reasoningSummary: false, responsesLite: true, reasoningLevels: ['medium'] },
     })
+    expect(firstBackend.audioInput).toBe(true)
+    expect(secondBackend.audioInput).toBe(false)
     expect(first.capabilities?.contextWindow).toBe(100_000)
     expect(second.capabilities?.contextWindow).toBe(150_000)
     expect(manager.ensureValidToken.mock.calls).toEqual([['account-a', 'gpt-test'], ['account-b', 'gpt-test']])

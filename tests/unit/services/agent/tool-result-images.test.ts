@@ -8,6 +8,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -38,6 +39,7 @@ import {
   transcriptImagesDir,
 } from '../../../../src/main/apps/runtime/session-store'
 import { processStream } from '../../../../src/main/services/agent/stream-processor'
+import { driveSession } from '../../../../src/main/services/agent/execution/drive'
 import { readToolOutputImages } from '../../../../src/shared/tool-result-images'
 import type { Thought } from '../../../../src/main/services/agent/types'
 
@@ -105,6 +107,84 @@ describe('withImageFiles', () => {
   })
 })
 
+describe.runIf(process.platform === 'darwin')('live tool media clones', () => {
+  it.each(['success', 'unavailable', 'damaged', 'error'])('publishes only the actual result on %s', async outcome => {
+    const audio = Buffer.from('sample')
+    const part = { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data: audio.toString('base64'), path: '/untrusted', sha256: '0'.repeat(64) } }
+    const message = toolResultMessage([part])
+    const before = JSON.stringify(message)
+    const folder = join(dir, 'run.images')
+    let cloneInode: number | undefined
+    const tryCloneMedia = vi.fn((_digest: string, size: number, destination: string) => {
+      if (outcome === 'unavailable') return false
+      if (outcome === 'error') throw new Error('unavailable')
+      writeFileSync(destination, outcome === 'damaged' ? Buffer.alloc(size) : audio, { flag: 'wx' })
+      cloneInode = statSync(destination).ino
+      return true
+    })
+    await driveSession({ send() {}, tryCloneMedia, async *stream() { yield message } }, {
+      isLive: () => true, awaitContinuation: async () => false, addUsage() {}, closeAdmission() {},
+    }, { toolImagesDir: folder, onMessage(frame) { withToolResultImageFiles(frame, folder) } })
+    expect(tryCloneMedia).toHaveBeenCalledWith(createHash('sha256').update(audio).digest('hex'), audio.length, expect.stringContaining(folder))
+    const names = readdirSync(folder)
+    expect(names).toHaveLength(1)
+    const [name] = names
+    expect(readFileSync(join(folder, name))).toEqual(audio)
+    if (outcome === 'success') expect(statSync(join(folder, name)).ino).toBe(cloneInode)
+    expect(JSON.stringify(message)).toBe(before)
+    withToolResultImageFiles(JSON.parse(before), join(dir, 'replay.images'))
+    expect(tryCloneMedia).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('asynchronous display storage', () => {
+  it('publishes complete multi-chunk content before delivery and lets other work run', async () => {
+    const audio = Buffer.alloc(2 * 1024 * 1024 + 17, 0x6a)
+    const data = audio.toString('base64')
+    const folder = join(dir, 'run.images')
+    const message = toolResultMessage([{ type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data } }])
+    let yielded = false
+    const onMessage = vi.fn(() => {
+      expect(yielded).toBe(true)
+      const path = join(folder, contentAddressedImageName(data, 'audio/wav'))
+      expect(readFileSync(path)).toEqual(audio)
+      expect(readdirSync(folder)).toHaveLength(1)
+    })
+    await driveSession({ send() {}, async *stream() { setImmediate(() => { yielded = true }); yield message } }, {
+      isLive: () => true, awaitContinuation: async () => false, addUsage() {}, closeAdmission() {},
+    }, { toolImagesDir: folder, onMessage })
+    expect(onMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not recreate deleted storage after a run stops during preparation', async () => {
+    const folder = join(dir, 'stopped.images')
+    const message = toolResultMessage([{ type: 'image', mimeType: 'image/png', data: 'A'.repeat(2 * 1024 * 1024) }])
+    let live = true
+    const onMessage = vi.fn(frame => { withToolResultImageFiles(frame, folder) })
+    await driveSession({ send() {}, async *stream() {
+      setImmediate(() => { live = false; rmSync(folder, { force: true, recursive: true }) })
+      yield message
+    } }, {
+      isLive: () => live, awaitContinuation: async () => false, addUsage() {}, closeAdmission() {},
+    }, { toolImagesDir: folder, onMessage })
+    expect(onMessage).not.toHaveBeenCalled()
+    expect(existsSync(folder)).toBe(false)
+  })
+
+  it('does not retry failed storage synchronously when the writer consumes the frame', async () => {
+    const folder = join(dir, 'blocked.images')
+    writeFileSync(folder, 'not a folder')
+    const message = toolResultMessage([anthropicImage()])
+    await driveSession({ send() {}, async *stream() { yield message } }, {
+      isLive: () => true, awaitContinuation: async () => false, addUsage() {}, closeAdmission() {},
+    }, { toolImagesDir: folder, onMessage(frame) {
+      rmSync(folder)
+      expect(withToolResultImageFiles(frame, folder)).toBe(frame)
+    } })
+    expect(existsSync(folder)).toBe(false)
+  })
+})
+
 describe('display text', () => {
   /** Images are saved beside the record they belong to, in a `.images` folder. */
   const saveTo = () => join(dir, 'conv.images')
@@ -140,6 +220,64 @@ describe('display text', () => {
       toolIdToThoughtId: new Map([['tu-9', 'th-1']]), toolImagesDir: saveTo(),
     })
     expect(readToolOutputImages(thoughts[0].toolResult!.output)).toHaveLength(1)
+  })
+})
+
+describe('audio in tool results', () => {
+  const audio = Buffer.from('synthetic audio bytes')
+  const data = audio.toString('base64')
+  const wav = { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data } }
+  const mp3 = { type: 'audio', mimeType: 'audio/mpeg', data }
+
+  it('does not store an audio track description as a recording', () => {
+    const track = { type: 'audio', codec: 'aac', track: 1, duration: 12 }
+    const inventory = [track]
+    expect(hasInlineToolImages(toolResultMessage(inventory))).toBe(false)
+    expect(toolResultDisplayText(inventory, dir)).toBe(JSON.stringify(inventory))
+    expect(readToolOutputImages(JSON.stringify(inventory))).toBeNull()
+    expect(readdirSync(dir)).toEqual([])
+    const mixed = toolResultDisplayText([track, wav], dir)
+    expect(readToolOutputImages(mixed)).toMatchObject([
+      { type: 'text', text: JSON.stringify(track) }, { type: 'audio_file', bytes: audio.length },
+    ])
+    expect(mixed).not.toContain(data)
+  })
+
+  it('stores both audio shapes beside images, without changing the engine message', () => {
+    const folder = join(dir, 'chat.images')
+    const message = toolResultMessage([{ type: 'text', text: 'before' }, wav, anthropicImage(), mp3, { type: 'text', text: 'after' }])
+    const before = JSON.stringify(message)
+    expect(hasInlineToolImages(toolResultMessage([wav]))).toBe(true)
+    const output = parseSDKMessage(message, undefined, folder)!.toolOutput!
+    expect(output).not.toContain(data)
+    const parts = readToolOutputImages(output)!
+    expect(parts.map(p => p.type)).toEqual(['text', 'audio_file', 'image_file', 'audio_file', 'text'])
+    expect(parts[1]).toMatchObject({ path: expect.stringMatching(/\.wav$/), bytes: audio.length })
+    expect(parts[3]).toMatchObject({ path: expect.stringMatching(/\.mp3$/), bytes: audio.length })
+    for (const part of parts) if (part.type === 'audio_file') expect(readFileSync(part.path!)).toEqual(audio)
+    expect(JSON.stringify(withToolResultImageFiles(message, folder))).not.toContain(data)
+    expect(readdirSync(folder)).toHaveLength(3)
+    expect(JSON.stringify(message)).toBe(before)
+  })
+
+  it('never exposes audio in diagnostics or display when saving is impossible', () => {
+    const blocked = join(dir, 'file')
+    writeFileSync(blocked, 'not a directory')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const failed = toolResultDisplayText([wav], blocked)
+      const absent = toolResultDisplayText([wav])
+      const malformed = toolResultDisplayText([{ ...mp3, mimeType: data }], dir)
+      for (const output of [failed, absent, malformed]) {
+        expect(output).not.toContain(data)
+        expect(readToolOutputImages(output)).toMatchObject([{ type: 'audio_file', bytes: audio.length }])
+        expect(output).not.toContain('path')
+      }
+      expect(warn).toHaveBeenCalled()
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(data)
+    } finally {
+      warn.mockRestore()
+    }
   })
 })
 
@@ -194,6 +332,25 @@ describe('transcript lines', () => {
     ].map(event => JSON.stringify(event)).join('\n') + '\n')
     const [old] = readSessionMessages(dir, 'app-1', 'run-2')[0].thoughts!
     expect(old.toolResult!.output).toBe('old caption')
+  })
+
+  it('replays audio from a fork after the original transcript and files are gone', () => {
+    const writer = openSessionWriter(dir, 'app-1', 'chat')
+    const data = Buffer.from('synthetic audio bytes').toString('base64')
+    writer.writeTrigger('listen', [])
+    writer.writeEvent({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-1', name: 'Read', input: {} }] } })
+    writer.writeEvent(toolResultMessage([{ type: 'audio', mimeType: 'audio/mpeg', data }]))
+    writer.writeEvent({ type: 'result', result: 'done' })
+    expect(readFileSync(join(runs(), 'chat.jsonl'), 'utf8')).not.toContain(data)
+    expect(copySessionJsonl(dir, 'app-1', 'chat', 'fork')).toBe(true)
+    deleteRunTranscript(dir, 'app-1', 'chat')
+    const [, reply] = readSessionMessages(dir, 'app-1', 'fork')
+    const [part] = readToolOutputImages(reply.thoughts![0].toolResult!.output)!
+    expect(part.type).toBe('audio_file')
+    if (part.type === 'audio_file') {
+      expect(part.path).toContain(join(runs(), 'fork.images'))
+      expect(readFileSync(part.path!).toString('base64')).toBe(data)
+    }
   })
 
   it('a transcript without images gets no images folder', () => {
@@ -278,9 +435,10 @@ describe('transcript lines', () => {
   it('the step on screen and the stored line refer to one file when the entry names the folder', async () => {
     const folder = transcriptImagesDir(dir, 'app-1', 'chat')
     const message = toolResultMessage([anthropicImage()], 'tu-live')
+    const tryCloneMedia = vi.fn(() => false)
     const state = { thoughts: [] as Thought[] } as never
     await processStream({
-      v2Session: { send: vi.fn(), stream: () => (async function* () {
+      v2Session: { send: vi.fn(), tryCloneMedia, stream: () => (async function* () {
         yield { type: 'system', subtype: 'init', session_id: 's', tools: [], mcp_servers: [] }
         yield { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-live', name: 'Read', input: {} } } }
         yield { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{}' } } }
@@ -295,6 +453,7 @@ describe('transcript lines', () => {
     expect(readToolOutputImages(live.toolResult!.output)).toEqual([expect.objectContaining({ path: join(folder, name) })])
     const writer = openSessionWriter(dir, 'app-1', 'chat')
     writer.writeEvent(message)
+    expect(tryCloneMedia).toHaveBeenCalledTimes(process.platform === 'darwin' ? 1 : 0)
     expect(readFileSync(join(runs(), 'chat.jsonl'), 'utf8')).toContain(JSON.stringify(join(folder, name)))
   })
 

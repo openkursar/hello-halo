@@ -11,6 +11,10 @@ export interface ConvertRequestOptions {
    * for the keep-or-strip-images decision. `undefined` = use the heuristic.
    */
   visionOverride?: boolean
+  /** Only an explicit declaration for the selected wire protocol enables input_audio. */
+  audioInput?: boolean
+  /** Codex replays structured outputs from the Responses protocol. */
+  nativeToolOutput?: boolean
   /**
    * Level the user set in Model Config. Carried alongside the request rather
    * than inside it: the Anthropic body can only express a token budget, so a

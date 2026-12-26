@@ -52,7 +52,7 @@ export function convertAnthropicToOpenAIResponses(
   const inputItems = convertAnthropicMessagesToResponsesInput(
     anthropicRequest.messages,
     anthropicRequest.system,
-    { stripImages }
+    { stripImages, audioInput: options?.audioInput, nativeToolOutput: options?.nativeToolOutput }
   )
 
   // Report on the original input shape — independent of post-strip state.

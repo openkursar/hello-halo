@@ -211,8 +211,10 @@ impl SummaryProvider for Summary<'_> {
                 )
             });
             request["messages"] = json!(crate::core::tool_context::history::project(&records));
+            let omit_audio = !self.provider.accepts_audio(request["tools"].as_array().is_some_and(|tools| !tools.is_empty()))
+                && crate::llm::provider::project_without_audio(&mut request, self.harness) > 0;
             if measure_output {
-                let input = if repaired { &request } else { &*sent };
+                let input = if repaired || omit_audio { &request } else { &*sent };
                 sent["maxTokens"] = json!(self.output_for(input, requested));
                 measure_output = false;
             }
@@ -277,12 +279,16 @@ struct Callbacks<'a> {
     history: &'a [Value],
     transient: &'a [usize],
     pending_tokens: f64,
+    accepts_audio: bool,
     discovery: Option<Value>,
     harness: Arc<ResolvedHarness>,
     manual_replay: Option<&'a Mutex<ManualReplay>>,
 }
 #[async_trait]
 impl CompactCallbacks for Callbacks<'_> {
+    fn audio_notice(&self) -> Option<&str> {
+        (!self.accepts_audio).then(|| self.harness.text(crate::harness::TextId::ProvidersAudioUnsupported))
+    }
     fn has_estimator(&self) -> bool {
         true
     }
@@ -290,6 +296,7 @@ impl CompactCallbacks for Callbacks<'_> {
         let mut request = self.request.clone();
         let combined: Vec<_> = self.injected.iter().chain(messages).cloned().collect();
         request["messages"] = json!(crate::core::tool_context::history::project(&combined));
+        if !self.accepts_audio { crate::llm::provider::project_without_audio(&mut request, &self.harness); }
         Ok(self.budget.estimate_request(&request))
     }
     async fn estimate_candidate(&self, candidate: &CompactCandidate) -> Result<f64> {
@@ -460,6 +467,7 @@ pub async fn compact_request(
         CompactTrigger::Manual { .. } => (&[][..], &[][..]),
     };
     let callbacks = Callbacks {
+        accepts_audio: provider.accepts_audio(request["tools"].as_array().is_some_and(|tools| !tools.is_empty())),
         transient,
         pending_tokens: pending.iter().map(crate::core::token_budget::estimate_input_message).sum(),
         session,
@@ -536,7 +544,7 @@ pub async fn compact_request(
         .owner
         .context_state(
             request["model"].as_str().unwrap_or(""),
-            Some(budget.estimate_request(&json!({"messages":messages}))),
+            Some(budget.estimate_history(messages, provider.accepts_audio(request["tools"].as_array().is_some_and(|tools| !tools.is_empty())), &harness)),
             None,
         )
         .await?;

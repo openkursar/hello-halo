@@ -20,6 +20,8 @@ export interface InterceptorContext {
   originalModel: string
   /** Strip images when the selected route has no later capability filter. */
   stripImages?: boolean
+  /** Do not forward the loopback audio extension to native Messages or Kiro. */
+  stripAudio?: boolean
   /** Express response object for sending responses */
   res: ExpressResponse
 }

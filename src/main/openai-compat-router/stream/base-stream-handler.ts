@@ -7,10 +7,11 @@
  * - SSE parsing utilities
  */
 
-import { Readable } from 'node:stream'
 import type { Response as ExpressResponse } from 'express'
 import { jsonrepair } from 'jsonrepair'
 import { SSEWriter } from './sse-writer'
+import { StreamProgress } from './stream-diagnostics'
+import type { StreamDiagnostics } from '../../services/proxy-fetch'
 import { MODEL_RESPONSE_INTEGRITY } from '../../../shared/constants/model-response-integrity'
 import type { AnthropicStopReason, AnthropicRefusalDetails, AnthropicWebSearchResult, StreamToolCallState } from '../types'
 import { generateToolCallId } from '../utils/id'
@@ -56,6 +57,7 @@ interface ToolCallState extends StreamToolCallState {
   emittedChars: number
   complete: boolean
   waitForStop: boolean
+  initialInput?: 'prefix' | 'fallback'
   sealed: boolean
 }
 
@@ -102,6 +104,9 @@ export interface StreamContext {
 }
 
 export interface StreamHandlerOptions extends StreamContext {
+  /** Upstream failures may quote private tool input in any field. */
+  privateStream?: boolean
+  diagnostics?: StreamDiagnostics
   model?: string
   debug?: boolean
   /**
@@ -116,6 +121,8 @@ export abstract class BaseStreamHandler {
   protected writer: SSEWriter
   protected state: StreamState
   protected debug: boolean
+  protected readonly privateStream: boolean
+  protected progress?: StreamProgress
   private estimateInputTokens?: () => Promise<number>
 
   // Tool call tracking
@@ -126,25 +133,31 @@ export abstract class BaseStreamHandler {
   // Only an unfinished tool holds up following blocks. Its arguments can keep
   // arriving under an earlier index; that tail is checked again at stream end.
   private deferredBlocks: DeferredBlock[] | null = null
-  private pendingError: string | null = null
+  private pendingError: { message: string; type: string } | null = null
   private streamFailure: string | null = null
 
   constructor(res: ExpressResponse, private readonly options: StreamHandlerOptions = {}) {
-    this.writer = new SSEWriter(res, { debug: options.debug })
+    this.privateStream = options.privateStream === true
+    if (!this.privateStream && options.diagnostics?.log.enabled()) this.progress = new StreamProgress(options.diagnostics)
+    this.debug = !this.privateStream && options.debug === true
+    this.writer = new SSEWriter(res, { debug: this.debug })
     this.state = createInitialState(options.model || 'unknown')
-    this.debug = options.debug ?? false
     this.estimateInputTokens = options.estimateInputTokens
   }
 
   abstract processStream(stream: unknown): Promise<void>
 
-  protected providerFailure(envelope: unknown): void {
+  protected providerFailure(envelope: unknown, privateError?: { message: string; type: string }): void {
     if (!this.state.started) {
       this.estimateInputTokens = undefined
       const usage = this.state.usage
       if (usage.inputTokens || usage.outputTokens || usage.cacheReadTokens || usage.cacheCreationTokens) this.ensureMessageStarted()
     }
-    this.writeError(providerErrorMessage(envelope, this.options.credentials))
+    if (this.privateStream || privateError) {
+      this.writeError(privateError?.message ?? 'The model response failed. Please retry.', 'upstream_error', undefined, privateError?.type)
+    } else {
+      this.writeError(providerErrorMessage(envelope, this.options.credentials))
+    }
   }
 
   protected async consumeStream(
@@ -153,6 +166,7 @@ export abstract class BaseStreamHandler {
     interruptedTail?: (data: Record<string, unknown>) => void
   ): Promise<void> {
     if (!stream) {
+      this.progress?.finish('empty')
       this.writer.sendError(502, 'api_error', 'Empty stream from provider')
       return
     }
@@ -160,7 +174,9 @@ export abstract class BaseStreamHandler {
     const decoder = new SSEDecoder()
     const consume = (frames: Iterable<SSEFrame>, unterminated = false) => {
       for (const frame of frames) {
+        if (frame.kind === 'comment') this.progress?.comment()
         if (frame.kind === 'done') {
+          this.progress?.event('[DONE]')
           this.markStreamCompleted()
           this.markFinished()
         } else if (frame.kind === 'data') {
@@ -174,11 +190,18 @@ export abstract class BaseStreamHandler {
       }
     }
 
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    let needsCancel = false
     try {
-      const source = Readable.fromWeb(stream as Parameters<typeof Readable.fromWeb>[0])
-      for await (const chunk of source) {
-        consume(decoder.push(chunk))
-        if (this.isFinished) break
+      reader = (stream as ReadableStream<Uint8Array>).getReader()
+      while (!this.isFinished) {
+        // A rejected read already closed the stream; cancelling it would report the same error twice.
+        needsCancel = false
+        const chunk = await reader.read()
+        if (chunk.done) break
+        needsCancel = true
+        this.recordChunk(chunk.value.byteLength)
+        consume(decoder.push(chunk.value))
       }
       if (!this.isFinished) {
         // EOF can expose a complete last line, but cannot authorize filling in missing tool input.
@@ -210,6 +233,11 @@ export abstract class BaseStreamHandler {
         this.handleStreamError(error)
       }
     } finally {
+      // An upstream can keep the connection open after the last event.
+      if (reader) {
+        if (needsCancel) void reader.cancel().catch(() => console.warn('[StreamHandler] Could not cancel the upstream reader'))
+        reader.releaseLock()
+      }
       await this.finishMessage()
     }
   }
@@ -239,6 +267,11 @@ export abstract class BaseStreamHandler {
     return this.state.finished || this.writer.isClosed
   }
 
+  protected recordChunk(size: number): void {
+    if (this.progress && !this.progress.enabled) this.progress = undefined
+    this.progress?.chunk(size)
+  }
+
   protected markFinished(): void {
     this.state.finished = true
   }
@@ -250,8 +283,9 @@ export abstract class BaseStreamHandler {
   }
 
   protected handleStreamError(error: unknown): void {
+    this.progress?.failed(error)
     if (this.writer.isClosed || this.pendingError) return
-    const detail = error as { name?: unknown; code?: unknown; cause?: { code?: unknown }; message?: unknown } | null
+    const detail = (this.privateStream ? null : error) as { name?: unknown; code?: unknown; cause?: { code?: unknown }; message?: unknown } | null
     const identifier = (value: unknown) => typeof value === 'string' && /^[\w.-]{1,80}$/.test(value) ? value : 'unknown'
     // Transport errors may embed a URL or quote a payload; neither belongs in main.log.
     const message = typeof detail?.message === 'string'
@@ -305,8 +339,21 @@ export abstract class BaseStreamHandler {
 
   protected finishPendingTools?(): void
 
+  protected finalizeTools(): void {
+    for (const tool of this.toolCallMap.values()) {
+      if (!tool.name) return this.rejectTool('missing_tool_name', tool)
+      if (!tool.id) tool.id = generateToolCallId()
+      if (tool.output !== 'delivered' && !this.prepareToolArguments(tool)) return
+    }
+    this.finishPendingTools?.()
+  }
+
   protected async finishMessage(): Promise<void> {
-    if (this.writer.isClosed) return
+    if (this.writer.isClosed) {
+      this.progress?.finish('writer_closed')
+      return
+    }
+    const upstreamStop = this.state.stopReason
 
     // A stream that errored already holds pendingError, so this is a clean
     // close. Some gateways send no stop events at all; parseable tool input
@@ -320,22 +367,14 @@ export abstract class BaseStreamHandler {
       } else this.writeError(MODEL_RESPONSE_INTEGRITY.missing, 'missing_completion')
     }
 
-    if (!this.pendingError) {
-      for (const tool of this.toolCallMap.values()) {
-        if (!tool.name) {
-          this.rejectTool('missing_tool_name', tool)
-          break
-        }
-        if (!tool.id) tool.id = generateToolCallId()
-        if (tool.output !== 'delivered' && !this.prepareToolArguments(tool)) break
-      }
-      if (!this.pendingError && this.toolCallMap.size) this.finishPendingTools?.()
-    }
+    if (!this.pendingError && this.toolCallMap.size) this.finalizeTools()
+    // An inferred stop at EOF isn't the provider's completion; invalid tool input can veto either.
+    this.progress?.finish(this.pendingError ? 'rejected' : upstreamStop ? 'completed' : 'eof')
     if (this.pendingError) {
       this.closeCurrentBlock()
       await this.applyUsageFallback()
       if (this.state.started) this.writer.writeMessageDelta(null, this.state.usage)
-      this.writer.writeError(this.pendingError)
+      this.writer.writeError(this.pendingError.message, this.pendingError.type)
       this.writer.end()
       return
     }
@@ -354,8 +393,8 @@ export abstract class BaseStreamHandler {
       }
     }
 
-    // LLM response sample — one line per turn, always-on
-    {
+    // A media reply may start with a transcript or text read from a private image.
+    if (!this.privateStream) {
       const tools = [...this.toolCallMap.values()].map(t => t.name)
       const textPreview = this.state.accumulatedText
         ? this.state.accumulatedText.slice(0, 80).replace(/\n/g, '↵')
@@ -500,7 +539,7 @@ export abstract class BaseStreamHandler {
     return tool.complete
   }
 
-  private hasOnlyCompleteToolInputs(): boolean {
+  protected hasOnlyCompleteToolInputs(): boolean {
     for (const tool of this.toolCallMap.values()) {
       if (!tool.complete && !this.hasCompleteToolInput(tool)) return false
     }
@@ -634,6 +673,7 @@ export abstract class BaseStreamHandler {
       return false
     }
     if (id) this.toolIds.add(id)
+    this.progress?.output('tool')
     this.toolCallMap.set(toolIndex, {
       id, name, arguments: '', contentBlockIndex: -1, output: 'queued', emittedChars: 0,
       complete: false, waitForStop, sealed: false
@@ -689,6 +729,7 @@ export abstract class BaseStreamHandler {
       return
     }
 
+    if (this.progress && typeof text === 'string' && /\S/.test(text)) this.progress.output('text')
     const index = this.startTextBlock()
     this.state.accumulatedText += text
     const deferred = this.deferredBlocks?.at(-1)
@@ -698,6 +739,7 @@ export abstract class BaseStreamHandler {
 
   protected writeThinkingDelta(thinking: string): void {
     if (this.isFinished || !thinking) return
+    if (this.progress && typeof thinking === 'string' && /\S/.test(thinking)) this.progress.output('thinking')
 
     // Don't write thinking if we've already moved past it (text or a tool call)
     if (this.state.reasoningClosed) {
@@ -726,7 +768,7 @@ export abstract class BaseStreamHandler {
     }
   }
 
-  protected writeToolInputDelta(toolIndex: number, partialJson: string): void {
+  protected writeToolInputDelta(toolIndex: number, partialJson: string, initial?: ToolCallState['initialInput']): void {
     if (this.isFinished) return
     const state = this.toolCallMap.get(toolIndex)
     if (!state || typeof partialJson !== 'string') {
@@ -738,6 +780,23 @@ export abstract class BaseStreamHandler {
       if (partialJson.trim()) this.writeError(MODEL_RESPONSE_INTEGRITY.late, 'late_tool_arguments', state)
       return
     }
+    this.progress?.output('tool')
+    // Messages deltas replace the opening input. Never send a provisional value we cannot retract.
+    if (initial === 'fallback') {
+      state.initialInput = initial
+      state.arguments = partialJson
+      return
+    }
+    if (state.initialInput === 'fallback') {
+      if (!partialJson.trim()) return
+      state.initialInput = undefined
+      state.arguments = ''
+    } else if (state.initialInput === 'prefix') {
+      // Responses gateways can echo an entire initial argument object as their first delta.
+      state.initialInput = undefined
+      if (toolInputObject(partialJson) && sameToolInput(state.arguments, partialJson)) return
+    }
+    if (initial) state.initialInput = initial
     state.arguments += partialJson
     if (state.output === 'streaming' && !this.deferredBlocks) {
       this.writer.writeInputJsonDelta(state.contentBlockIndex, partialJson)
@@ -771,7 +830,7 @@ export abstract class BaseStreamHandler {
     this.closeCurrentBlock()
   }
 
-  protected writeError(message: string, reason = 'upstream_error', rejectedTool?: StreamToolCallState): void {
+  protected writeError(message: string, reason = 'upstream_error', rejectedTool?: StreamToolCallState, type = 'api_error'): void {
     if (this.writer.isClosed || this.pendingError) return
     const tool = this.state.currentBlock?.toolIndex
     const firstDeferred = this.deferredBlocks?.[0]
@@ -779,7 +838,7 @@ export abstract class BaseStreamHandler {
     const label = (value: string) => typeof value === 'string' && /^[\w.:/-]{1,96}$/.test(value) ? value : 'unknown'
     const delivered = [...this.toolCallMap.values()].filter(call => call.output === 'delivered').length
     console.warn(`[StreamHandler] Rejected model response (model=${label(this.state.model)}, stop=${label(this.state.stopReason ?? 'missing')}, reason=${reason}, tool=${label(input?.name ?? 'none')}, chars=${input?.arguments.length ?? 0}, delivered=${delivered}${this.streamFailure ? `, ${this.streamFailure}` : ''})`)
-    this.pendingError = message
+    this.pendingError = { message, type }
     this.state.finished = true
   }
 

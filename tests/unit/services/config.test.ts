@@ -565,6 +565,7 @@ describe('Config Service', () => {
       { apiType: 'responses' },
       { modelOverrides: { 'deepseek-v4-flash': { vision: false } } },
       { availableModels: [{ id: 'deepseek-v4-flash', name: 'DeepSeek', supportsVision: false }] },
+      { availableModels: [{ id: 'deepseek-v4-flash', name: 'DeepSeek', audioInput: false }] },
       { modelCatalogCache: { provider: 'chatgpt', version: 1, fetchedAt: '2026-01-01', entries: [{ slug: 'model', use_responses_lite: true }] } },
     ])('tracks source account-routing and capability changes: %j', (updates) => {
       const before = getCredentialsGeneration(sourceId)
@@ -634,6 +635,15 @@ describe('Config Service', () => {
       const [change] = changed.mock.calls[0]
       expect(change.sourceIds).toContain(groupId)
       expect(change.sourceIds).toContain(accountA)
+    })
+
+    it('rebuilds the affected account and pool when an input declaration is withdrawn', () => {
+      const audio = (id: string, audioInput: boolean) => account(id, {
+        apiType: 'responses', availableModels: [{ id: 'm1', name: 'M1', audioInput }]
+      })
+      changeAfter(config([group()], [audio(accountA, true), audio(accountB, true)]))
+      const changed = changeAfter(config([group()], [audio(accountA, false), audio(accountB, true)]))
+      expect(changed).toHaveBeenCalledWith({ sourceIds: [accountA, groupId], selectionChanged: false })
     })
 
     it('tells sessions on a group when it is created or deleted', () => {

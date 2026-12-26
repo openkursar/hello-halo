@@ -13,7 +13,8 @@
  *
  * Vision resolution order, from a model id alone (data lives in
  * src/shared/data/model-capabilities.json):
- *   1. Exact `models` entry naming the complete id, or a known entry followed
+ *   1. `vision.exact` names only an input capability, without inferring limits.
+ *      Otherwise use a full `models` entry, or a known entry followed
  *      by a `-` channel suffix (e.g. `deepseek-v4.1-flash-acme`) — a deliberate
  *      per-model statement (e.g. glm-5.3-flash is multimodal while the rest of
  *      the glm-5 family is not). A suffix that itself names a vision variant
@@ -33,7 +34,9 @@
  */
 
 import presetData from '../data/model-capabilities.json'
-import type { ModelOption } from '../types/ai-sources'
+import type { AISource, ModelOption } from '../types/ai-sources'
+import { CHATGPT_PROVIDER_ID, isAnthropicProvider } from './providers'
+import { acceptsOfficialAudio, mediaProtocol } from './media-protocol'
 import type {
   ModelCapability,
   ModelCapabilitiesPreset
@@ -139,15 +142,18 @@ function statedVisionById(modelId: string): boolean | undefined {
   // prefix (deepseek-proxy/gpt-4o) still takes precedence, and so does a
   // suffix that names a vision variant (deepseek-v4-pro-vision-exp).
   const normalized = normalizeModelId(modelId)
-  const stated = findStatedModel(normalized)
-  if (stated) {
+  const visionId = normalized.endsWith('[1m]') ? normalized.slice(0, -4) : normalized
+  const exact: Readonly<Record<string, boolean>> = presetData.vision.exact
+  const vision = Object.hasOwn(exact, visionId) ? exact[visionId] : undefined
+  const stated = findStatedModel(visionId)
+  if (vision !== undefined || stated) {
     const prefix = lower.slice(0, lower.length - normalized.length)
-    const suffix = normalized.slice(stated.name.length)
+    const suffix = stated ? normalized.slice(stated.name.length) : ''
     const prefixCarriesBlocklistSignal = preset.vision?.blocklist.some(
       p => prefix.includes(p) && !normalized.includes(p)
     )
     const suffixNamesVisionVariant = preset.vision?.allowlist.some(kw => suffix.includes(kw))
-    if (!prefixCarriesBlocklistSignal && !suffixNamesVisionVariant) return stated.capability.vision
+    if (!prefixCarriesBlocklistSignal && !suffixNamesVisionVariant) return vision ?? stated?.capability.vision
   }
 
   const lists = preset.vision
@@ -242,6 +248,45 @@ export function describeModelVision(
   if (typeof declared === 'boolean') return declared
 
   return statedVisionById(modelId)
+}
+
+/** A group has only the saved account; a single request also knows the provider's resolved wire. */
+export function resolveModelAudioInput(
+  source: AISource,
+  modelId: string | undefined,
+  apiType = source.apiType,
+  backendDeclaration?: boolean
+): boolean {
+  if (!modelId || source.authType === 'delegated' || isAnthropicProvider(source.provider)) return false
+  const protocol = source.authType === 'api-key' ? mediaProtocol(source.apiUrl) : undefined
+  if (apiType === undefined) {
+    if (source.authType === 'oauth' && source.provider === CHATGPT_PROVIDER_ID) apiType = 'responses'
+    if (source.authType === 'api-key') {
+      const endpoint = source.apiUrl?.trim().replace(/\/+$/, '')
+      if (endpoint?.endsWith('/responses')) apiType = 'responses'
+      else if (protocol || endpoint?.endsWith('/chat/completions') ||
+        (endpoint && /^(?:https?:\/\/)?[^/?#\s]+(?:\/v1)?$/i.test(endpoint))) {
+        // API-key roots and /v1 are normalized to Chat Completions by the host.
+        apiType = 'chat_completions'
+      }
+    }
+  }
+  if (apiType !== 'responses' && apiType !== 'chat_completions') return false
+  const id = modelId.replace(/\[1m\]$/, '')
+  const models = source.availableModels
+  const declared = models?.find(item => item.id === modelId)?.audioInput
+    ?? (id !== modelId ? models?.find(item => item.id === id)?.audioInput : undefined)
+  if (declared === false || backendDeclaration === false) return false
+  if (protocol === 'gemini' && apiType !== 'chat_completions') return false
+  if (protocol === 'dashscope' && (id.startsWith('qwen3-omni-flash') || (apiType === 'responses' && id.startsWith('qwen3.5-omni-')))) return false
+  if (declared === true || backendDeclaration === true) return true
+  if (protocol) return acceptsOfficialAudio(protocol, id, apiType)
+  // Older ChatGPT accounts already saved input lists but did not project audio into the picker catalog.
+  if (source.authType === 'oauth' && source.provider === CHATGPT_PROVIDER_ID) {
+    const inputs = source.modelCatalogCache?.entries.find(entry => entry.slug === id)?.input_modalities
+    if (Array.isArray(inputs)) return inputs.includes('audio')
+  }
+  return apiType === 'responses' && id === 'gpt-6.3-astra'
 }
 
 /**

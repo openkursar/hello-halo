@@ -12,7 +12,7 @@ import { gatewayBaseUrl, sameGatewayAddress } from '../../../shared/gateway-addr
 import type { AISource, ModelOption, PresetApiConfig } from '../../../shared/types'
 import { recordCatalogChange } from './catalog-models'
 import type { FetchedModel } from './model-list'
-import { modelIdsReadFrom } from './model-list-reads'
+import { catalogAudioById, modelListReadFrom } from './model-list-reads'
 
 /** Whether a vendor's saved list is still a subset of its shipped list, without hand-typed or live entries. */
 export function curatedBuiltinModels(source: AISource): readonly ModelOption[] | undefined {
@@ -85,7 +85,7 @@ export function applyLiveCatalog(
 ): AISource {
   if (live.length === 0) return current
   const stored = current.availableModels ?? []
-  const listed = new Set(live.map(model => model.id))
+  const listed = catalogAudioById(live)
   const typed = new Set(stored.filter(model => model.userAdded).map(model => model.id))
   const offeredByPreset = new Set(preferred ?? [])
   const mayBeTyped = (model: ModelOption): boolean =>
@@ -99,7 +99,11 @@ export function applyLiveCatalog(
   }
   const availableModels: ModelOption[] = [
     ...kept,
-    ...live.map(model => typed.has(model.id) ? { ...model, userAdded: true as const } : model)
+    ...live.map(model => {
+      const audioInput = listed.get(model.id)
+      const entry = audioInput === model.audioInput ? model : { ...model, audioInput }
+      return typed.has(model.id) ? { ...entry, userAdded: true as const } : entry
+    })
   ]
 
   const dropped = stored.some(model => model.id === current.model) &&
@@ -145,13 +149,23 @@ export function withBackendMarks(saved: AISource, stored?: AISource): AISource {
     account.liveCatalog = true
     return account
   }
-  const prior = same?.liveCatalog ? same.availableModels ?? [] : []
   const known = new Set<string>()
   const keptTyped = new Set<string>()
-  for (const model of prior) (model.userAdded ? keptTyped : known).add(model.id)
-  const read = modelIdsReadFrom(account.apiKey, account.apiUrl)
-  if (read) {
-    for (const model of models) if (read.has(model.id)) known.add(model.id)
+  const previous = catalogAudioById(same?.availableModels ?? [])
+  if (same?.liveCatalog) {
+    for (const model of same.availableModels ?? []) (model.userAdded ? keptTyped : known).add(model.id)
+  }
+  // A failed read after an endpoint edit leaves the old list in the form. Only
+  // a read or a saved declaration for this address and key can authorize audio.
+  const read = modelListReadFrom(account.apiKey, account.apiUrl)
+  for (const [index, model] of models.entries()) {
+    const listed = read?.has(model.id)
+    if (listed) known.add(model.id)
+    const reported = listed ? read?.get(model.id) : previous.get(model.id)
+    if (model.audioInput === false || model.audioInput === reported) continue
+    if (account.availableModels === models) account.availableModels = [...models]
+    const { audioInput: _unverified, ...rest } = model
+    account.availableModels[index] = reported === undefined ? rest : { ...rest, audioInput: reported }
   }
   // Keep an all-typed list's mark without vouching for a previously typed ID that arrives unflagged.
   if (listedByEndpoint(models, known) || (

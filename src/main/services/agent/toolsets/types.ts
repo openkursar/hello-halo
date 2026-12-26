@@ -32,6 +32,7 @@ export interface ToolsetScope {
   conversationId: string
   workDir: string
   toolContextMode?: ToolsetContextMode
+  mediaAccess?: import('../media-tools').MediaAccess
   /** Capabilities needed by this input, resolved only when creating its session. */
   requiredToolsets?: readonly string[]
   /** Captured with the session, not the next turn's pending model selection. */

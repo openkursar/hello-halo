@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import express from 'express'
 import type { Page } from '@playwright/test'
-import type { OpenAIChatRequest, OpenAIResponsesRequest, OpenAIResponsesResponse } from '../../../src/main/openai-compat-router'
+import type { AnthropicRequest, OpenAIChatRequest, OpenAIResponsesRequest, OpenAIResponsesResponse } from '../../../src/main/openai-compat-router'
 import type { HaloAPI } from '../../../src/preload'
 import type { ApiRetryEvent } from '../../../src/shared/types/api-retry'
 import { readAcceptanceConversation } from '../fixtures/acceptance-app'
@@ -24,11 +24,19 @@ const answer = 'The batch was recorded.'
 const callId = 'call_receipt'
 const input = { command: "printf 'batch-17\\n' >> receipts.txt && printf 'entry-added'", run_in_background: false }
 
-function reply(sequence: number): string {
-  const chunk = (delta: unknown, finish: string | null = null) => JSON.stringify({
+function chatChunk(sequence: number) {
+  return (delta: unknown, finish: string | null = null) => JSON.stringify({
     id: `chatcmpl-${sequence}`, object: 'chat.completion.chunk', created: 0, model: SCRIPTED_MODEL,
     choices: [{ index: 0, delta, finish_reason: finish }],
   })
+}
+
+function chatEvents(frames: string[]): string {
+  return [...frames, '[DONE]'].map(frame => `data: ${frame}\n\n`).join('')
+}
+
+function reply(sequence: number): string {
+  const chunk = chatChunk(sequence)
   const frames = [chunk({ role: 'assistant' })]
   if (sequence <= 2) {
     // Dropping just the damaged event leaves a valid command that appends the wrong batch.
@@ -45,13 +53,27 @@ function reply(sequence: number): string {
   } else {
     frames.push(chunk({ content: answer }), chunk({}, 'stop'))
   }
-  return [...frames, '[DONE]'].map(frame => `data: ${frame}\n\n`).join('')
+  return chatEvents(frames)
 }
 
-interface WireRequests { chat_completions: OpenAIChatRequest; responses: OpenAIResponsesRequest }
+function observeChat(request: OpenAIChatRequest, prompt: string) {
+  return {
+    streaming: request.stream,
+    question: request.messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes(prompt)),
+    calls: request.messages.flatMap(message => message.role === 'assistant' ? message.tool_calls ?? [] : []),
+    results: request.messages.filter(message => message.role === 'tool'),
+  }
+}
+
+interface WireRequests {
+  chat_completions: OpenAIChatRequest
+  responses: OpenAIResponsesRequest
+  anthropic_passthrough: AnthropicRequest
+}
 
 function endpointTest<API extends keyof WireRequests>(apiType: API, respond: (sequence: number, request: WireRequests[API]) => string | OpenAIResponsesResponse) {
-  const path = apiType === 'responses' ? '/v1/responses' : '/v1/chat/completions'
+  const messages = apiType === 'anthropic_passthrough'
+  const path = messages ? '/v1/messages' : apiType === 'responses' ? '/v1/responses' : '/v1/chat/completions'
   interface Upstream { url: string; requests: WireRequests[API][]; authenticated: boolean }
   return appTest.extend<{ upstream: Upstream }>({
     upstream: async ({}, use) => {
@@ -75,7 +97,7 @@ function endpointTest<API extends keyof WireRequests>(apiType: API, respond: (se
       }
     },
     aiSource: async ({ upstream }, use) => {
-      await use({ provider: 'openai', apiType, apiUrl: upstream.url, apiKey: scriptedKey, model: SCRIPTED_MODEL })
+      await use({ provider: messages ? 'anthropic' : 'openai', apiType, apiUrl: messages ? new URL(upstream.url).origin : upstream.url, apiKey: scriptedKey, model: SCRIPTED_MODEL })
     },
   })
 }
@@ -111,12 +133,7 @@ test('a damaged tool stream is retried before the complete command appends one r
     const { spaceId, conversationId, retries } = await submit(window, question)
     const receipt = existsSync(file) ? readFileSync(file, 'utf8') : null
     const { requests } = upstream
-    const observations = requests.map(request => ({
-      streaming: request.stream,
-      question: request.messages.some(message => message.role === 'user' && JSON.stringify(message.content).includes(question)),
-      calls: request.messages.flatMap(message => message.role === 'assistant' ? message.tool_calls ?? [] : []),
-      results: request.messages.filter(message => message.role === 'tool'),
-    }))
+    const observations = requests.map(request => observeChat(request, question))
     await info.attach('tool-stream-recovery', { body: JSON.stringify({ observations, retries, receipt }), contentType: 'application/json' })
 
     expect(receipt).toBe('batch-17\n')
@@ -138,6 +155,130 @@ test('a damaged tool stream is retried before the complete command appends one r
     expect(steps.filter(step => !step.toolResult?.isError)).toMatchObject([{ toolInput: input, toolResult: { isError: false } }])
     await expectAnswer(window, { spaceId, conversationId }, question, answer)
   })
+
+for (const shape of ['opening-only', 'replacement', 'fragmented']) {
+  const messages = endpointTest('anthropic_passthrough', sequence => {
+    const opening = shape === 'opening-only' ? input : { ...input, command: input.command.replace('batch-17', 'batch-99') }
+    const json = JSON.stringify(input)
+    const cut = json.indexOf('17') + 1
+    const parts = shape === 'opening-only' ? [] : shape === 'replacement' ? [json] : [json.slice(0, cut), json.slice(cut)]
+    const events = sequence === 1 ? [
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: callId, name: 'Bash', input: opening } },
+      ...parts.map(partial_json => ({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json } })),
+    ] : [
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: answer } },
+    ]
+    return [
+      { type: 'message_start', message: { id: `msg_${sequence}`, type: 'message', model: SCRIPTED_MODEL, role: 'assistant', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 32, output_tokens: 0 } } },
+      ...events, { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: sequence === 1 ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 8 } },
+      { type: 'message_stop' },
+    ].map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('')
+  })
+
+  messages(`a ${shape} Messages input records only the requested batch`,
+    acceptance('models.tool-stream-integrity.streamed-input', { shape }), async ({ acceptanceApp, upstream, window }, info) => {
+      const file = join(acceptanceApp.profile, '.halo', 'temp', 'artifacts', 'receipts.txt')
+      expect(existsSync(file)).toBe(false)
+      const turn = await submit(window, question)
+      const receipt = existsSync(file) ? readFileSync(file, 'utf8') : null
+      const observations = upstream.requests.map(request => {
+        const blocks = request.messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
+        return {
+          stream: request.stream,
+          calls: blocks.filter(block => block.type === 'tool_use'),
+          results: blocks.filter(block => block.type === 'tool_result'),
+        }
+      })
+      const steps = (await commandThoughts(window, turn.spaceId, turn.conversationId)).map(({ toolInput, toolResult }) => ({
+        input: toolInput, output: toolResult?.output, isError: toolResult?.isError,
+      }))
+      await info.attach('messages-command', { body: JSON.stringify({ shape, observations, receipt, steps, retries: turn.retries }), contentType: 'application/json' })
+      expect(receipt).toBe('batch-17\n')
+      expect(turn.retries).toEqual([])
+      expect(observations).toMatchObject([
+        { stream: true, calls: [], results: [] },
+        { stream: true, calls: [{ id: callId, name: 'Bash', input }], results: [{ tool_use_id: callId }] },
+      ])
+      expect(JSON.stringify(observations[1].results)).toContain('entry-added')
+      expect(steps).toMatchObject([{ input, output: expect.stringContaining('entry-added'), isError: false }])
+      await expectAnswer(window, turn, question, answer)
+    })
+}
+
+const pairQuestion = 'Append batch-17 to west.txt and batch-42 to east.txt once each, then confirm both batches.'
+const receiptCalls = [
+  { id: 'call_west', file: 'west.txt', batch: 'batch-17' },
+  { id: 'call_east', file: 'east.txt', batch: 'batch-42' },
+].map(({ id, file, batch }) => ({
+  id, file, batch,
+  input: { command: `printf '${batch}\\n' >> ${file} && printf '${batch}'`, run_in_background: false },
+}))
+
+for (const shape of ['gemini-separate', 'kimi-positional', 'mixed-reversed']) {
+  const unindexed = endpointTest('chat_completions', (sequence, request) => {
+    const chunk = chatChunk(sequence)
+    const frames = [chunk({ role: 'assistant' })]
+    if (sequence === 1) {
+      const separate = shape === 'gemini-separate'
+      const calls = receiptCalls.map(({ id, input }) => ({
+        id, type: 'function', function: { name: 'Bash', arguments: separate ? JSON.stringify(input) : '' },
+      }))
+      if (separate) {
+        for (const call of calls) frames.push(chunk({ tool_calls: [call] }))
+        frames.push(chunk({}, 'stop'))
+      } else {
+        const [west, east] = receiptCalls.map(({ input }) => ({ function: { arguments: JSON.stringify(input) } }))
+        const tails = shape === 'mixed-reversed' ? [{ id: calls[1].id, ...east }, west] : [west, east]
+        frames.push(chunk({ tool_calls: calls }), chunk({ tool_calls: tails }), chunk({}, 'tool_calls'))
+      }
+    } else {
+      const results = request.messages.filter(message => message.role === 'tool')
+      const content = receiptCalls.map(({ id, file }) => {
+        const result = results.find(result => result.tool_call_id === id)
+        return `${file}: ${result?.content ?? 'missing'}`
+      }).join('; ')
+      frames.push(chunk({ content }), chunk({}, 'stop'))
+    }
+    return chatEvents(frames)
+  })
+
+  unindexed(`a scripted ${shape} stream keeps both unindexed commands and their matching results`,
+    acceptance('models.tool-stream-integrity.unindexed', { shape }), async ({ acceptanceApp, upstream, window }, info) => {
+      const files = receiptCalls.map(({ file }) => join(acceptanceApp.profile, '.halo', 'temp', 'artifacts', file))
+      for (const file of files) expect(existsSync(file)).toBe(false)
+      const turn = await submit(window, pairQuestion)
+      const receipts = files.map(file => existsSync(file) ? readFileSync(file, 'utf8') : null)
+      const observations = upstream.requests.map(request => observeChat(request, pairQuestion))
+      const steps = (await commandThoughts(window, turn.spaceId, turn.conversationId)).map(({ toolInput, toolResult }) => ({
+        input: toolInput, output: toolResult?.output, isError: toolResult?.isError,
+      }))
+      await info.attach('unindexed-commands', {
+        body: JSON.stringify({ shape, observations, receipts, steps, retries: turn.retries }), contentType: 'application/json',
+      })
+
+      expect(receipts).toEqual(['batch-17\n', 'batch-42\n'])
+      expect(turn.retries).toEqual([])
+      expect(upstream.requests).toHaveLength(2)
+      expect(upstream.requests[0].tools?.some(tool => tool.function.name === 'Bash')).toBe(true)
+      expect(observations).toMatchObject([
+        { streaming: true, question: true, calls: [], results: [] },
+        { streaming: true, question: true },
+      ])
+      const { calls, results } = observations[1]
+      const commands = calls.map(call => ({ id: call.id, name: call.function.name, input: JSON.parse(call.function.arguments) }))
+      expect(commands).toHaveLength(2)
+      expect(results).toHaveLength(2)
+      expect(steps).toHaveLength(2)
+      for (const { id, input, batch } of receiptCalls) {
+        expect(commands).toContainEqual({ id, name: 'Bash', input })
+        expect(results).toContainEqual({ role: 'tool', tool_call_id: id, content: batch })
+        expect(steps).toContainEqual({ input, output: batch, isError: false })
+      }
+      await expectAnswer(window, turn, pairQuestion, 'west.txt: batch-17; east.txt: batch-42')
+    })
+}
 
 function completedResponse(output: OpenAIResponsesResponse['output']): OpenAIResponsesResponse {
   return {
@@ -191,7 +332,7 @@ compatible('a confirmed tool survives an empty summary and the answer tolerates 
   })
 
 const noEntry = 'No entry was recorded.'
-for (const fault of ['text-id', 'cut-stop']) {
+for (const fault of ['text-id', 'cut-stop', 'unassigned-input']) {
   const ambiguous = endpointTest(fault === 'text-id' ? 'responses' : 'chat_completions', sequence => {
     if (fault === 'text-id') {
       if (sequence > 1) return responseText(noEntry, true)
@@ -201,6 +342,15 @@ for (const fault of ['text-id', 'cut-stop']) {
         { type: 'response.output_item.done', output_index: 0, item: call },
         { type: 'response.completed', response: { status: 'completed', output: [call] } },
       ].map(event => `data: ${JSON.stringify(event)}\n\n`).join('')
+    }
+    if (fault === 'unassigned-input') {
+      const chunk = chatChunk(sequence)
+      if (sequence > 1) return chatEvents([chunk({ content: noEntry }, 'stop')])
+      const headers = ['call_first', 'call_middle', 'call_last'].map(id => ({
+        id, type: 'function', function: { name: 'Bash', arguments: '' },
+      }))
+      const command = { function: { arguments: JSON.stringify(input) } }
+      return chatEvents([chunk({ tool_calls: headers }), chunk({ tool_calls: [headers[1], command, headers[1]] }), chunk({}, 'tool_calls')])
     }
     const call = { index: 0, id: callId, type: 'function', function: { name: 'Bash', arguments: JSON.stringify(input).slice(0, -1) } }
     const choice = sequence === 1 ? { delta: { tool_calls: [call] }, finish_reason: null } : { delta: { content: noEntry }, finish_reason: 'stop' }

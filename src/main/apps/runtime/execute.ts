@@ -73,7 +73,8 @@ import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { buildBaseToolset } from '../../services/agent/toolsets/base'
 import { buildImageTools } from '../../services/agent/image-tools'
-import { IMAGE_SERVER_ID } from '../../../shared/apps/builtin-mcp'
+import { IMAGE_SERVER_ID, MEDIA_SERVER_ID } from '../../../shared/apps/builtin-mcp'
+import { buildMediaTools, mediaAccess } from '../../services/agent/media-tools'
 import { createEmailMcpServer } from '../../services/email-mcp'
 import { calendarOffered, listMailAccounts, mailAccountSource, organizationMailboxSignIn } from './mail-accounts'
 import { createConversationCollabMcpServer, resolveConversationCollab } from './conversation-collab'
@@ -613,6 +614,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
         'ocr': createOcrMcpServer(),              // built-in: on-device image OCR
         ...(!app.spec.requires?.mcps?.some(dep => dep.id === IMAGE_SERVER_ID && dep.enabled === false)
           ? buildImageTools(workDir, requiredMcpServers, abortController.signal) : {}),
+        ...(!app.spec.requires?.mcps?.some(dep => dep.id === MEDIA_SERVER_ID && dep.enabled === false)
+          ? buildMediaTools(workDir, requiredMcpServers, mediaAccess(credentials, engineId, app.userOverrides?.disabledTools), abortController.signal) : {}),
         ...(usesAIBrowser ? { 'ai-browser': createAIBrowserMcpServer(scopedBrowserCtx, workDir) } : {}),
         ...(usesTerminal
           ? { 'ai-terminal': createTerminalMcpServer(getGlobalTerminalContext(workDir), { spaceId: app.spaceId!, workDir, conversationId: runSender }) }
@@ -1257,6 +1260,7 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
 
   try {
     await execution.submit(message, {
+      toolImagesDir: writer?.toolImagesDir,
       onSent: () => { turn.onSent?.(); if (runId) notifyActiveRunReady(runId) },
       onMessage: readMessage,
     })

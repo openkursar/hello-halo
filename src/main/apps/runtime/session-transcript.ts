@@ -23,7 +23,7 @@ import type {
 } from '../../../shared/types/transcript'
 import { roleForTranscriptSource, summarizeThoughts } from '../../../shared/transcript'
 import { readSkillNotice, SKILL_NOTICE_TEXT } from '../../../shared/skill-notice'
-import { TOOL_IMAGE_FILE_BLOCK } from '../../../shared/tool-result-images'
+import { hasToolMediaMarker, TOOL_AUDIO_FILE_BLOCK, TOOL_IMAGE_FILE_BLOCK } from '../../../shared/tool-result-images'
 import { COMPACTION_STEP_TEXT, readCompaction } from '../../../shared/compaction-step'
 import { readReplyEnding } from '../../../shared/reply-ending'
 import { TEAM_TURN_TIMEOUT_ERROR, readTeamTimeoutNotice, validTimeoutMs } from '../../../shared/apps/team-turn-timeout'
@@ -966,13 +966,18 @@ function extractToolResults(content: unknown, imagesDir?: string): Array<{ toolU
     }))
 }
 
-/** A saved image's file name: its content hash and extension. */
-const SAVED_IMAGE_FILE = /([0-9a-f]{16}\.(?:png|jpg|gif|webp))$/
+/** Transcript copies and path rebasing must agree on which media files belong to the record. */
+export const SAVED_MEDIA_FILE_NAME = /^[0-9a-f]{16}\.(?:png|jpg|gif|webp|wav|mp3)$/
 
-/** A saved image's path inside the transcript's own folder; other paths stay as they are. */
-function reanchor(path: string, imagesDir: string | undefined): string {
-  const name = imagesDir ? SAVED_IMAGE_FILE.exec(path)?.[1] : undefined
-  return name ? join(imagesDir!, name) : path
+function isMediaFile(block: any): boolean {
+  return block?.type === TOOL_IMAGE_FILE_BLOCK || block?.type === TOOL_AUDIO_FILE_BLOCK
+}
+
+/** Copies and workspace moves keep the file name but change the owning folder. */
+function reanchor(block: any, imagesDir?: string) {
+  if (!imagesDir || !isMediaFile(block) || typeof block.path !== 'string') return block
+  const name = block.path.split(/[\\/]/).pop()
+  return name && SAVED_MEDIA_FILE_NAME.test(name) ? { ...block, path: join(imagesDir, name) } : block
 }
 
 /**
@@ -981,10 +986,10 @@ function reanchor(path: string, imagesDir: string | undefined): string {
  * inline (older lines) are left out as before.
  */
 function toolOutputOfBlocks(blocks: any[], imagesDir?: string): string {
-  if (blocks.some((c: any) => c?.type === TOOL_IMAGE_FILE_BLOCK)) {
+  if (blocks.some(isMediaFile)) {
     return JSON.stringify(blocks
-      .filter((c: any) => c?.type === 'text' || c?.type === TOOL_IMAGE_FILE_BLOCK)
-      .map((c: any) => c.type === TOOL_IMAGE_FILE_BLOCK && typeof c.path === 'string' ? { ...c, path: reanchor(c.path, imagesDir) } : c))
+      .filter(c => c?.type === 'text' || isMediaFile(c))
+      .map(c => reanchor(c, imagesDir)))
   }
   return blocks.filter((c: any) => c.type === 'text').map((c: any) => c.text).join('')
 }
@@ -1012,7 +1017,7 @@ function withSavedImagesIn(thoughts: Thought[], imagesDir: string | undefined): 
 
 /** An output's saved-image paths read relative to `imagesDir`; undefined when it refers to none. */
 function rebasedOutput(output: string | undefined, imagesDir: string): string | undefined {
-  if (!output?.startsWith('[') || !output.includes(`"type":"${TOOL_IMAGE_FILE_BLOCK}"`)) return undefined
+  if (!output || !hasToolMediaMarker(output)) return undefined
   let blocks: unknown
   try {
     blocks = JSON.parse(output)
@@ -1020,7 +1025,7 @@ function rebasedOutput(output: string | undefined, imagesDir: string): string | 
     return undefined
   }
   if (!Array.isArray(blocks)) return undefined
-  return JSON.stringify(blocks.map((c: any) => c?.type === TOOL_IMAGE_FILE_BLOCK && typeof c.path === 'string' ? { ...c, path: reanchor(c.path, imagesDir) } : c))
+  return JSON.stringify(blocks.map(c => reanchor(c, imagesDir)))
 }
 
 function parseToolInput(raw: string): Record<string, unknown> {

@@ -573,7 +573,12 @@ export class NativeCallbacks {
       }
       // Typed wire preserves business data that resembles the legacy control markers.
       const input = params.inputWire === undefined ? this.restore(params.input, signal) : decodeWire(params.inputWire);
-      return tool.execute(input, context);
+      const output = await tool.execute(input, context);
+      if (output?.contentBlocks && output.images) {
+        const { images: _images, ...ordered } = output;
+        return ordered;
+      }
+      return output;
     }
     if (method === 'mcp.list') return this.listTools(params.server);
     if (method === 'mcp.call') {

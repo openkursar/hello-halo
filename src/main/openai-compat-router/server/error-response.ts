@@ -13,7 +13,7 @@
  */
 
 import type { Response as ExpressResponse } from 'express'
-import { parseProxyRequired } from '../../../shared/constants/proxy-required'
+import { parseProxyRequired, proxyRequiredMessage } from '../../../shared/constants/proxy-required'
 import { formatGatewayError, parseGatewayError, sanitizeGatewayText } from '../../../shared/gateway-error-text'
 
 /** Anthropic error type → HTTP status. */
@@ -65,10 +65,71 @@ function secretOf(apiKey: string): string {
 
 interface UpstreamError { type: string; message: string; body?: string; quotaExhausted: boolean }
 
-export function getUpstreamError(status: number, errorText: string, apiKey = '', options?: { passthrough: boolean }): UpstreamError {
+const PRIVATE_ERROR_MESSAGE = 'The model request failed. Details were withheld to protect private input.'
+
+export function privateTransportError(message: string): string {
+  const proxy = parseProxyRequired(message)
+  return proxy ? proxyRequiredMessage(proxy) : PRIVATE_ERROR_MESSAGE
+}
+
+export function isFailedResponse(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const result = value as { status?: unknown; type?: unknown; error?: unknown }
+  return result.status === 'failed' || result.type === 'error' || result.type === 'response.failed' || !!result.error
+}
+
+// The SDK recognizes these messages before replaying a rejected request. Never
+// copy vendor prose, field paths, request IDs, or an unvalidated token count.
+function privateRecoveryMessage(status: number, fields: unknown[], reason?: string): string | undefined {
+  if (status !== 400 && status !== 422) return
+  const text = reason?.slice(0, 2048).trim() ?? ''
+  const outputImage = /\b(?:(?:output|generated|requested) image|image (?:generation|output)|for (?:the )?(?:generated )?output)\b/i.test(text)
+  if (!outputImage && (fields.some(field => field === 'invalid_image' || field === 'invalid_image_format' || field === 'invalid_base64_image' || field === 'unsupported_image_format' || field === 'invalid_image_dimensions')
+    || /\b(?:invalid image|image cannot be empty|invalid base64 image|unsupported image (?:format|type)|invalid dimensions for (?:the )?image)\b/i.test(text)
+    || /\b(?:could not (?:process|decode)|unable to decode) (?:the )?image\b/i.test(text)
+    || /\bimage dimensions exceed(?:s|ed)? (?:the )?max(?:imum)? (?:allowed |supported )?(?:size|dimensions)\b/i.test(text)
+    || /\bimage (?:type|dimensions|format) (?:is |are )?(?:invalid|unsupported|not supported)\b/i.test(text))) {
+    return 'Invalid image.'
+  }
+  if (!outputImage && (fields.includes('unsupported_image') || fields.includes('image_input_not_supported')
+    || /\b(?:unsupported image|does(?: not|n't) support image(?:s| input)?|image input is not supported)\b/i.test(text))) {
+    return 'This model does not support image input.'
+  }
+  if (status === 400 && (fields.includes('invalid_thinking_signature')
+    || (reason !== undefined && reason.length <= 2048 && /^messages\.\d+\.content\.\d+\.thinking\.signature: Field required$/.test(text))
+    || /^(?:messages\.\d+\.content\.\d+:\s*)?(?:invalid [`'"]?signature[`'"]? in [`'"]?thinking[`'"]? block|invalid thinking signature|thinking(?: block)? signature is invalid)(?=$|[.:,])/i.test(text))) {
+    return 'Invalid signature in thinking block.'
+  }
+  if (!reason || reason.length > 2048) return
+  const range = /^(?:Upstream request failed:\s*)?(?:\[invalid_request_error\]\s*)?(['"`]?)max_(?:tokens|completion_tokens|output_tokens)\1\s+must\s+be\s+between\s+1\s+and\s+([1-9]\d{0,15})(?:\s+\(request_id:\s*[a-z0-9_-]+\))?\.?$/i.exec(text)
+  const ceiling = range?.[2] ?? /^\[1210\]\[max_tokens参数非法：限制数值范围\[1,([1-9]\d{0,15})\]\]\[[a-zA-Z0-9_-]{1,128}\]$/.exec(text)?.[1]
+  if (ceiling && Number.isSafeInteger(Number(ceiling))) return `max_tokens must be between 1 and ${Number(ceiling)}`
+}
+
+export function getUpstreamError(status: number, errorText: string, apiKey = '', options?: { passthrough?: boolean; privateInput?: boolean }): UpstreamError {
   const raw = parseGatewayError(errorText)
   const quotaExhausted = isQuotaExhausted(status, raw.type, raw.code, raw.envelopeType, raw.envelopeCode, raw.reason)
-  const error = formatGatewayError(raw, secretOf(apiKey), options)
+  // A gateway may quote any fragment of the input, even in the error type.
+  // Keep the local retry decision, but only relay fixed protocol values.
+  if (options?.privateInput) {
+    const fields = [raw.type, raw.code, raw.envelopeType, raw.envelopeCode]
+    const context = fields.some(field => field === 'context_length_exceeded' || field === 'context_window_exceeded' || field === 'prompt_too_long')
+    const payloadLimit = fields.some(field => field === 'payload_too_large' || field === 'request_too_large' || field === 'request_entity_too_large')
+    const messageOnly = !payloadLimit && (status === 400 || status === 413 || status === 422) && typeof raw.reason === 'string' &&
+      /(?:prompt|input) is too long|input tokens exceed the maximum|maximum context length|context window (?:limit )?exceeded|exceeds the (?:model's )?context window|exceeds the available context size|context_(?:length|window)_exceeded|prompt_too_long|输入长度超过模型最大限制|超出最大上下文长度/i.test(raw.reason)
+    if (context || (messageOnly && !quotaExhausted)) {
+      return { type: 'context_length_exceeded', message: 'Model context window exceeded. The prompt is too long.', quotaExhausted }
+    }
+    if (quotaExhausted) return { type: 'insufficient_quota', message: 'The account quota is exhausted or payment is required.', quotaExhausted }
+    const type = STATUS_ERROR_MAP[status] ?? 'upstream_error'
+    const recovery = !payloadLimit && privateRecoveryMessage(status, fields, raw.reason)
+    if (recovery) return { type, message: recovery, quotaExhausted }
+    const message = status === 413 ? 'The request payload is too large.'
+      : status === 429 ? 'The model provider rate limit was reached.'
+      : PRIVATE_ERROR_MESSAGE
+    return { type, message, quotaExhausted }
+  }
+  const error = formatGatewayError(raw, secretOf(apiKey), { passthrough: options?.passthrough === true })
   // Conversion otherwise loses a structured context refusal behind a generic HTTP 413.
   const contextCode = status === 413 && [raw.code, raw.envelopeCode, raw.envelopeType].find(value =>
     value === 'context_length_exceeded' || value === 'context_window_exceeded' || value === 'prompt_too_long')

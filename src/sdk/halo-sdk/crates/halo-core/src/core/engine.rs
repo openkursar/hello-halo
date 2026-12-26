@@ -9,7 +9,7 @@ use super::{
 use crate::{
     bridge::EventSink,
     error::Result,
-    history::{read_report_with_harness, resume_error, transcript_path, Journal},
+    history::{read_history, replay_boundary, resume_error, transcript_path, Journal, PendingFork, Replay},
     llm::provider::Provider,
     session::NativeSession,
     tools::ToolRuntime,
@@ -111,19 +111,28 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
         .unwrap_or_default();
     let imported_history = !messages.is_empty();
     let mut resumed_empty_history = false;
+    let mut media_versioned = false;
+    let boundary = (options["forkSession"] == true || options["resumeSessionAt"].is_string())
+        && options["persistSession"] != false && options["nativeQuery"] != true && !imported_history;
+    let destination = boundary.then(|| transcript_path(&session.session_id, &options));
+    let mut pending_fork: Option<PendingFork> = None;
     if messages.is_empty() {
         if let Some(resume) = options["resume"].as_str() {
-            match read_report_with_harness(
+            let replay = if let Some(destination) = &destination {
+                Replay::Boundary { destination, cancel: &session.lifetime, pending_fork: &mut pending_fork }
+            } else { Replay::Active };
+            match read_history(
                 &transcript_path(resume, &options),
                 options["resumeSessionAt"].as_str(),
                 &resolved_harness,
+                replay,
             )
             .await
             {
                 Ok(report) => {
                     if !report.anchor_found
                         || report.tool_context_damaged
-                        || (options["strictResume"] == true && report.damaged > 0)
+                        || ((boundary || options["strictResume"] == true) && (report.damaged > 0 || report.omitted > 0))
                     {
                         return Err(resume_error("incomplete"));
                     }
@@ -134,6 +143,7 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
                         return Err(resume_error("unreadable"));
                     }
                     resumed_empty_history = report.empty_history;
+                    media_versioned = report.media_versioned;
                     let (repaired, changes) =
                         super::messages::repair_with_harness(&report.messages, &resolved_harness);
                     if options["strictResume"] == true
@@ -143,8 +153,9 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
                     }
                     messages = repaired;
                 }
-                Err(error) if options["strictResume"] == true
-                    || error.code == crate::history::UNSUPPORTED_MEDIA_VERSION => return Err(error),
+                Err(error) if boundary || options["strictResume"] == true
+                    || matches!(error.code.as_str(), crate::history::UNSUPPORTED_MEDIA_VERSION | "INVALID_MEDIA_RECORD")
+                    || (error.code == "RESUME_HISTORY_UNAVAILABLE" && error.details.as_ref().is_some_and(|details| details["reason"] == "incomplete")) => return Err(error),
                 Err(error) => {
                     tracing::warn!(session_id=%session.session_id, code=%error.code, "Resume history unavailable; starting without history")
                 }
@@ -155,16 +166,17 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
         .as_object_mut()
         .unwrap()
         .shift_remove("nativeCheckpoint");
-    // A supplied ID or an earlier resume boundary can append to a journal whose tail was not read.
+    // An explicit ID or an anchored resume can append beyond the history just inspected.
     let reused = session.explicit_session_id || options["resume"].is_string();
     let read_tail = options["resume"].is_string() && !imported_history && !options["resumeSessionAt"].is_string();
     if reused && !read_tail && options["persistSession"] != false && options["nativeQuery"] != true {
         let path = transcript_path(&session.session_id, &options);
         if tokio::fs::try_exists(&path).await? {
-            crate::history::read_report(&path, None).await?;
+            media_versioned |= crate::history::inspect_media_version(&path).await?;
         }
     }
     let mut journal = Journal::new(&session.session_id, &options).await?;
+    if media_versioned { journal.set_media_mode().await; }
     *session.transcript.lock().unwrap() = Some(journal.clone());
     // A recorded empty history holds no legacy records, so it adopts discovery like a new session.
     let legacy = options["resume"].is_string()
@@ -190,12 +202,12 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
             || options.get("resumeSessionAt").is_some()
             || (imported_history && journal.has_complete_history().await))
     {
-        journal
-            .checkpoint(
-                &messages,
-                "History retained at the selected session boundary.",
-            )
-            .await?;
+        if session.lifetime.is_cancelled() { return Err(crate::error::Error::cancelled()); }
+        journal.inherit(&messages, boundary).await?;
+        if let Some(fork) = pending_fork.take() { fork.published(); }
+        if let Some(destination) = &destination {
+            if media_versioned { replay_boundary(destination, &mut messages).await?; }
+        }
     }
     let mut environment = if options["systemPrompt"].is_string(){json!({})}else{crate::prompt::probe_environment(&options).await};
     environment["tools"] = json!(tools.definitions());
@@ -614,6 +626,11 @@ struct SessionLoopOwner {
 }
 #[async_trait::async_trait]
 impl LoopOwner for SessionLoopOwner {
+    fn bound_live_media(&self, messages: &mut [Value], audio: bool, harness: &crate::harness::ResolvedHarness) -> usize {
+        if self.session.options["boundActiveMedia"] != true { return 0; }
+        let Some(limit) = self.session.options["anthropicMaxRequestBytes"].as_f64() else { return 0; };
+        self.journal.bound_live_media(messages, limit as usize, audio, harness)
+    }
     async fn apply_controls(&self, options: &mut Value) -> Result<Option<u64>> {
         Ok((options["nativeQuery"] == true).then(|| self.session.controls.apply(options)))
     }

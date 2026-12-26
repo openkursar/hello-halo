@@ -43,6 +43,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (frame.type === 'user') {
     if (${JSON.stringify(mode)} === 'malformed') { process.stdout.write('invalid frame\\n'); return; }
     if (${JSON.stringify(mode)} === 'crash') { process.exit(7); return; }
+    if (${JSON.stringify(mode)} === 'media') {
+      const audio = { type: 'audio', mimeType: 'audio/wav', data: 'YXVkaW8=' };
+      write({ type: 'user', tool_use_result: [audio], message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'clip', content: [audio] }] } });
+      write({ type: 'result', subtype: 'success', result: 'done' });
+      return;
+    }
     write({ type: 'system', subtype: 'init', session_id: 'native-session', tools: [], mcp_servers: [] });
     write({ type: 'control_request', request_id: 'permission', request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: 'file' }, tool_use_id: 'tool-1', blocked_path: 'file', permission_suggestions: [], agent_id: 'subagent-1' } });
   }
@@ -62,6 +68,15 @@ async function turn(session: CcSession) {
 }
 
 describe('external Claude Code protocol', () => {
+  it('keeps the canonical tool media without a duplicate raw result on the envelope', async () => {
+    const session = createSession({}, 'media')
+    await session.ready()
+    await session.send('listen')
+    const [frame] = await turn(session)
+    expect(frame).not.toHaveProperty('tool_use_result')
+    expect(frame.message.content[0].content).toEqual([{ type: 'audio', mimeType: 'audio/wav', data: 'YXVkaW8=' }])
+  })
+
   it('carries prompt, resume, model and permissions into the native session', async () => {
     const canUseTool = vi.fn(async (_name, input) => ({ behavior: 'allow', updatedInput: { ...input, content: 'approved' } }))
     const hook = vi.fn(async () => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'protected' } }))

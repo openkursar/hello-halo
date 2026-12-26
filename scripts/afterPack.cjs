@@ -909,6 +909,12 @@ module.exports = async function(context, validateProductFiles) {
   }
   const { sanitizeStaging } = require('./lib/distribution-policy.cjs');
   const resourcesDir = getResourcesDir(context);
+  const targetPlatform = context.electronPlatformName;
+  const targetArch = ARCH_NAMES[context.arch] || String(context.arch);
+  const target = `${targetPlatform}-${targetArch}`;
+  const { installMediaRuntime } = await import('../runtimes/media/build.mjs');
+  const decoder = installMediaRuntime(target, resourcesDir);
+  if (detectExecutableTarget(decoder) !== target) throw new Error(`[afterPack] Wrong FFmpeg executable for ${target}`);
   for (const directory of ['app.asar.unpacked', 'office-runtime', 'ocr']) {
     const owned = path.join(resourcesDir, directory);
     if (fs.existsSync(owned)) {
@@ -916,10 +922,8 @@ module.exports = async function(context, validateProductFiles) {
       console.log(`[afterPack] Distribution cleanup ${directory}: removed=${result.removed}, transformed=${result.transformed}`);
     }
   }
-  require('./lib/distribution-scan.cjs').assertDistribution(resourcesDir, { target: `${context.electronPlatformName}-${ARCH_NAMES[context.arch] || String(context.arch)}` });
+  require('./lib/distribution-scan.cjs').assertDistribution(resourcesDir, { target });
 
-  const targetPlatform = context.electronPlatformName;
-  const targetArch = ARCH_NAMES[context.arch] || String(context.arch);
   if (targetPlatform === 'win32') {
     // Starting the packaged exe here makes Windows hold it while the packer
     // still has to write its resources; the release check runs this after packaging.

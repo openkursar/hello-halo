@@ -51,7 +51,38 @@ impl ProviderConfiguration {
     }
 }
 
+pub(crate) fn omit_audio(request: &mut Value, harness: &crate::harness::ResolvedHarness) {
+    let omitted = project_without_audio(request, harness);
+    if omitted > 0 { tracing::warn!(omitted, "Provider request does not support audio input"); }
+}
+
+pub(crate) fn project_without_audio(request: &mut Value, harness: &crate::harness::ResolvedHarness) -> usize {
+    let mut omitted = 0;
+    for message in request.get_mut("messages").and_then(Value::as_array_mut).into_iter().flatten() {
+        for block in message.get_mut("content").and_then(Value::as_array_mut).into_iter().flatten() {
+            let parts = if block["type"] == "tool_result" {
+                let Some(parts) = block.get_mut("content").and_then(Value::as_array_mut) else { continue; };
+                parts.as_mut_slice()
+            } else { std::slice::from_mut(block) };
+            for part in parts {
+                if part["type"] == "audio" {
+                    let mut notice = json!({"type":"text","text":harness.text(crate::harness::TextId::ProvidersAudioUnsupported)});
+                    if let Some(cache) = part.get("cache_control") { notice["cache_control"] = cache.clone(); }
+                    *part = notice;
+                    omitted += 1;
+                }
+            }
+        }
+    }
+    omitted
+}
+
 impl Provider {
+    pub(crate) fn accepts_audio(&self, has_tools: bool) -> bool {
+        self.capabilities["audioInput"] == true
+            && !(has_tools && self.configuration.as_ref().is_some_and(|config| config.prompt_tools))
+    }
+
     pub fn new(options: &Value, bridge: Arc<dyn HostBridge>) -> Result<Self> {
         if options["provider"]["__haloSdkNativeProvider"] == true {
             return Self::configure(options, Self::custom(&options["provider"], bridge));
@@ -110,7 +141,6 @@ impl Provider {
         if descriptor["__haloSdkNativeProvider"] == true {
             return Ok(Self::custom(descriptor, bridge));
         }
-        let http = AttemptClient::new(transport, bridge.clone());
         let builtin = &descriptor["__haloSdkNativeBuiltinProvider"];
         let mut config = if builtin.is_object() {
             builtin["config"].clone()
@@ -145,11 +175,16 @@ impl Provider {
                 config["anthropicMaxRequestBytes"] = json!(bytes as u64);
             }
         }
+        let audio = kind == "anthropic" && options["anthropicLoopbackAudio"] == true
+            && options["nativeModelModalities"].as_array().is_none_or(|modes| modes.iter().any(|mode| mode == "audio"))
+            && super::anthropic_request::is_loopback(&config);
+        let transport = if audio { ProviderTransport::loopback(transport.trust()) } else { transport };
+        let http = AttemptClient::new(transport, bridge.clone());
         match kind {
             "anthropic" => Ok(Self {
                 id: "anthropic".into(),
                 name: "Anthropic".into(),
-                capabilities: json!({"streaming":true,"toolCalling":true,"thinking":true,"imageInput":true,"pdfInput":true,"audioInput":false,"videoInput":false,"caching":true,"systemPromptStyle":"top_level"}),
+                capabilities: json!({"streaming":true,"toolCalling":true,"thinking":true,"imageInput":true,"pdfInput":true,"audioInput":audio,"videoInput":false,"caching":true,"systemPromptStyle":"top_level"}),
                 kind: ProviderKind::Anthropic(AnthropicProvider::with_http(config, bridge, http)),
                 configuration: None,
             }),
@@ -180,6 +215,10 @@ impl Provider {
         let harness = configuration.resolve(request["model"].as_str().unwrap_or(""));
         let adapter = (configuration.prompt_tools && !tools.is_empty())
             .then(|| (configuration, harness.clone()));
+        let mut request = request;
+        if adapter.is_some() || (!matches!(self.kind, ProviderKind::Anthropic(_)) && self.capabilities["audioInput"] != true) {
+            omit_audio(&mut request, &harness);
+        }
         let request = if let Some((adapter, harness)) = &adapter {
             super::tool_calling::adapt_request(
                 &request,
@@ -228,6 +267,10 @@ impl Provider {
         let harness = configuration.resolve(request["model"].as_str().unwrap_or(""));
         let adapter = (configuration.prompt_tools && !tools.is_empty())
             .then(|| (configuration, harness.clone()));
+        let mut request = request;
+        if adapter.is_some() || (!matches!(self.kind, ProviderKind::Anthropic(_)) && self.capabilities["audioInput"] != true) {
+            omit_audio(&mut request, &harness);
+        }
         let request = if let Some((adapter, harness)) = &adapter {
             super::tool_calling::adapt_request(
                 &request,

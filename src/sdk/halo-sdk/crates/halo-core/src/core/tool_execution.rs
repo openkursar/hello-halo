@@ -158,6 +158,19 @@ impl Execution {
             )
             .await
     }
+    fn limit_output(&self, result: &mut Value) {
+        if budgeted(result) { return; }
+        let original = result["content"].as_str().unwrap_or("");
+        let truncated = self.truncate(original);
+        if truncated != original && result["contentBlocks"].is_array() {
+            tracing::warn!(session_id=%self.session_id, "MCP text truncated; omitting media without intact captions");
+            result.as_object_mut().unwrap().shift_remove("contentBlocks");
+            let notice = self.harness.text(TextId::ToolsMcpMediaTruncated);
+            result["content"] = Value::String(self.truncate(&format!("{notice}\n{truncated}")));
+        } else {
+            result["content"] = Value::String(truncated);
+        }
+    }
     fn truncate(&self, text: &str) -> String {
         truncate_content_with_harness(
             text,
@@ -458,9 +471,7 @@ impl Execution {
         let result = self.run_inner(&prepared).await;
         let result = match result {
             Ok(mut result) => {
-                if !budgeted(&result) {
-                    result["content"] = json!(self.truncate(result["content"].as_str().unwrap_or("")));
-                }
+                self.limit_output(&mut result);
                 if prepared.call["name"] == "ToolSearch" {
                     if let Some(state) = &self.discovery {
                         let envelope = result
@@ -507,14 +518,13 @@ impl Execution {
                     .unwrap()
                     .contains_key(prepared.call["id"].as_str().unwrap_or(""))
                 {
+                    result.as_object_mut().unwrap().shift_remove("contentBlocks");
                     result["content"] = json!(self.harness.render(
                         TextId::ContextToolsProcessingFailed,
                         &[("content", result["content"].as_str().unwrap_or(""))]
                     ));
                 }
-                if !budgeted(&result) {
-                    result["content"] = json!(self.truncate(result["content"].as_str().unwrap_or("")));
-                }
+                self.limit_output(&mut result);
                 Ok(result)
             }
         };
@@ -576,8 +586,15 @@ impl Execution {
             tokio::select! { _ = self.cancellation.cancelled() => return Err(Error::cancelled()), result = execution => result }
         };
         let mut result = match result {
-            Ok(result) => {
+            Ok(mut result) => {
+                if result["contentBlocks"].is_array() && !prepared.definition.as_ref()
+                    .is_some_and(|tool| self.tools.is_mcp_selection(tool)) {
+                    crate::tools::mcp::normalize_ordered(&mut result, &self.harness);
+                }
                 let mut clean = json!({"content":result["content"]});
+                if result["contentBlocks"].is_array() {
+                    clean["contentBlocks"] = result["contentBlocks"].take();
+                }
                 for key in ["isError", "images"] {
                     if let Some(value) = result.get(key) {
                         clean[key] = value.clone();
@@ -604,11 +621,8 @@ impl Execution {
             }
         };
         result["toolUseId"] = call["id"].clone();
-        if !budgeted(&result) {
-            result["content"] = json!(self.truncate(result["content"].as_str().unwrap_or("")));
-        }
-        // Cancellation recovers completed effects from this map. A search page is not
-        // deliverable until its output hooks have had a chance to remove closed paths.
+        self.limit_output(&mut result);
+        // Cancellation must not recover matches that have not passed the host's filter.
         let grep_page = result["__haloSdkNativeOutput"] == "grep_page";
         let filtered_search = grep_page && hooks::has_output_hook(&self.options, name);
         if !filtered_search {
@@ -633,6 +647,9 @@ impl Execution {
             return Ok(denied(call, self.harness.text(TextId::ToolsGrepWithheld).into()));
         }
         if let Some(output) = post.output {
+            if result.as_object_mut().unwrap().shift_remove("contentBlocks").is_some() {
+                tracing::warn!(tool=name, "Post-tool hook replaced ordered MCP output");
+            }
             // A filter may remove rows and replace the footer. Never exempt a larger replacement.
             let reduced_page = grep_page && output.as_str().is_some_and(|text| {
                 utf16_len(text) <= utf16_len(result["content"].as_str().unwrap_or(""))
@@ -695,6 +712,10 @@ impl Execution {
                 "{note}\n\n{}",
                 result["content"].as_str().unwrap_or("")
             ));
+        }
+        if let Some(blocks) = result.get_mut("contentBlocks").and_then(Value::as_array_mut) {
+            if !prefix.is_empty() { blocks.insert(0, json!({"type":"text","text":prefix})); }
+            if !suffix.is_empty() { blocks.push(json!({"type":"text","text":suffix})); }
         }
         if discovery {
             result["discoveryEnvelope"] = json!({"prefix":prefix,"suffix":suffix});

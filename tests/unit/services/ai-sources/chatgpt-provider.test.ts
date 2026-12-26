@@ -281,7 +281,7 @@ describe('ChatGPTProvider', () => {
             input_modalities: ['text', 'image'],
             context_window: 272000
           },
-          { slug: 'blind', visibility: 'list', priority: 1, input_modalities: ['text'] },
+          { slug: 'blind', visibility: 'list', priority: 1, input_modalities: ['text', 'audio'] },
           { slug: 'unstated', visibility: 'list', priority: 2 }
         ])
       )
@@ -289,6 +289,7 @@ describe('ChatGPTProvider', () => {
       const payload = ((await getChatGPTProvider().refreshConfig(configWith())).data as Record<string, {
         modelCapabilities: Record<string, unknown>
         modelVision: Record<string, unknown>
+        modelAudioInput: Record<string, unknown>
         modelOverrides?: Record<string, unknown>
       }>)[CHATGPT_PROVIDER_ID]
 
@@ -296,6 +297,7 @@ describe('ChatGPTProvider', () => {
       // The backend states modalities explicitly, so a negative is a real
       // statement here — unlike a generic gateway's optional modality list.
       expect(payload.modelVision).toEqual({ sees: true, blind: false })
+      expect(payload.modelAudioInput).toEqual({ sees: false, blind: true })
 
       // What the catalog observed must not land in modelOverrides: that map is
       // the user's own edits, and writing to it would both mark every model as

@@ -1345,10 +1345,13 @@ function getSourceCredentialsSignature(source: AISource): string {
   // Conversations can pin a model other than the source's default.
   const models = [...(source.availableModels ?? [])]
     .sort((a, b) => a.id.localeCompare(b.id))
-    .map(model => [model.id, model.supportsVision, model.capabilities?.contextWindow, model.capabilities?.maxOutputTokens])
+    .map(model => [model.id, model.supportsVision, model.audioInput, model.capabilities?.contextWindow, model.capabilities?.maxOutputTokens])
   const codexCapabilities = [...(source.modelCatalogCache?.entries ?? [])]
     .sort((a, b) => a.slug.localeCompare(b.slug))
-    .map(entry => [entry.slug, entry.supports_reasoning_summary_parameter, entry.use_responses_lite, entry.supported_reasoning_levels])
+    .map(entry => [
+      entry.slug, entry.supports_reasoning_summary_parameter, entry.use_responses_lite, entry.supported_reasoning_levels,
+      Array.isArray(entry.input_modalities) ? entry.input_modalities.includes('audio') : undefined
+    ])
 
   // OAuth tokens are absent on purpose: the router resolves each request's
   // credential, so a rotation must not rebuild the sessions using the account.

@@ -166,7 +166,11 @@ pub enum ErrorFlag<V> {
 pub struct FormattedResult<V> {
     pub content: JsText,
     pub is_error: ErrorFlag<V>,
-    pub images: Vec<(V, V)>,
+    pub blocks: Vec<ResultBlock<V>>,
+}
+pub enum ResultBlock<V> {
+    Text(JsText),
+    Media { audio: bool, mime: V, data: V },
 }
 enum TextPart<V> {
     Text(JsText),
@@ -185,7 +189,8 @@ fn format_block<A: ResultAccess>(
     access: &mut A,
     block: A::Value,
     parts: &mut Vec<TextPart<A::Value>>,
-    images: &mut Vec<(A::Value, A::Value)>,
+    media: &mut Vec<(usize, ResultBlock<A::Value>)>,
+    budget: &mut super::media::MediaBudget,
     harness: &ResolvedHarness,
 ) -> std::result::Result<(), A::Error> {
     let kind = access.get(block, "type")?;
@@ -197,74 +202,41 @@ fn format_block<A: ResultAccess>(
         }
     }
     let kind = access.get(block, "type")?;
-    if !is_text(access, kind, "image")? {
+    let audio = is_text(access, kind, "audio")?;
+    if !audio && !is_text(access, kind, "image")? {
+        for (key, nested) in [("data", None), ("resource", Some("blob")), ("source", Some("data"))] {
+            let mut value = access.get(block, key)?;
+            if let Some(nested) = nested {
+                if access.nullish(value)? { continue; }
+                value = access.get(value, nested)?;
+            }
+            if !access.nullish(value)? {
+                tracing::warn!("MCP unsupported binary block omitted");
+                parts.push(TextPart::Text(harness.text(TextId::ToolsMcpBinaryUnsupported).into()));
+                return Ok(());
+            }
+        }
         parts.push(TextPart::Original(access.stringify(Some(block))?));
         return Ok(());
     }
     let mime = access.get(block, "mimeType")?;
     let data = access.get(block, "data")?;
-    if !access.is_string(data)? {
-        let supplied = (!access.nullish(mime)?).then_some(mime);
-        let encoded = access.stringify(supplied)?;
-        parts.push(TextPart::Text(harness.render_text(
-            TextId::ToolsMcpImageMissingData,
-            &[("mime", &access.text(encoded)?)],
-        )));
-        tracing::warn!("MCP image rejected: missing data");
-        return Ok(());
-    }
-    let data = access.get(block, "data")?;
-    let bytes = if access.string_length(data)? <= super::MAX_MCP_IMAGE_BASE64_CHARS {
-        let data = access.get(block, "data")?;
-        let text = access.text(data)?;
-        super::decoded_image_bytes(text.len(), text.units())
-    } else {
-        None
-    };
-    let mime_text = if access.is_string(mime)? {
+    let name = if access.is_string(mime)? && access.string_length(mime)? <= 128 {
         access.text(mime)?
-    } else {
-        "".into()
-    };
-    if !mime_text.as_utf8().is_some_and(super::supported_image_mime) {
-        let supplied = (!access.nullish(mime)?).then_some(mime);
-        let encoded = access.stringify(supplied)?;
-        parts.push(TextPart::Text(harness.render_text(
-            TextId::ToolsMcpImageInvalidMime,
-            &[("mime", &access.text(encoded)?)],
-        )));
-        tracing::warn!("MCP image rejected: unsupported MIME type");
-        return Ok(());
+    } else { "".into() };
+    let name = name.as_utf8().unwrap_or("");
+    let length = if access.is_string(data)? { Some(access.string_length(data)?) } else { None };
+    let encoded = if length.is_some_and(|n| n <= super::media::MAX_ENCODED) {
+        access.text(data)?
+    } else { "".into() };
+    let admitted = budget.admit(audio, name, length, encoded.units());
+    if admitted.is_ok() {
+        media.push((parts.len(), ResultBlock::Media { audio, mime, data }));
     }
-    let data = access.get(block, "data")?;
-    if access.string_length(data)? > super::MAX_MCP_IMAGE_BASE64_CHARS
-        || bytes.is_some_and(|bytes| bytes > super::MAX_MCP_IMAGE_BYTES)
-    {
-        parts.push(TextPart::Text(
-            harness.render_text(TextId::ToolsMcpImageLimit, &[("mime", &mime_text)]),
-        ));
-        let data = access.get(block, "data")?;
-        let _ = access.string_length(data)?;
-        tracing::warn!("MCP image rejected: size limit");
-    } else if bytes.is_none() {
-        parts.push(TextPart::Text(harness.render_text(
-            TextId::ToolsMcpImageInvalidBase64,
-            &[("mime", &mime_text)],
-        )));
-        let data = access.get(block, "data")?;
-        let _ = access.string_length(data)?;
-        tracing::warn!("MCP image rejected: invalid base64");
-    } else if images.len() >= super::MAX_MCP_IMAGES {
-        parts.push(TextPart::Text(
-            harness.text(TextId::ToolsMcpImageCount).into(),
-        ));
-        tracing::warn!("MCP image rejected: per-result count limit");
-    } else {
-        images.push((mime, access.get(block, "data")?));
-        parts.push(TextPart::Text(
-            harness.render_text(TextId::ToolsMcpImage, &[("mime", &mime_text)]),
-        ));
-    }
+    let notice = super::media::feedback(admitted, name, || {
+        if name.is_empty() { "null".into() } else { crate::js::stringify(&json!(name)) }
+    }, harness);
+    parts.push(TextPart::Text(notice.into()));
     Ok(())
 }
 
@@ -296,7 +268,7 @@ pub fn format_public_result<A: ResultAccess>(
         return Ok(FormattedResult {
             content,
             is_error: ErrorFlag::Boolean(true),
-            images: Vec::new(),
+            blocks: Vec::new(),
         });
     }
     let content = access.get(result, "content")?;
@@ -313,29 +285,35 @@ pub fn format_public_result<A: ResultAccess>(
     };
     let mut iterator = access.iterate(content)?;
     let mut parts = Vec::new();
-    let mut images = Vec::new();
+    let mut media = Vec::new();
+    let mut budget = super::media::MediaBudget::default();
     while let Some(block) = access.next(&mut iterator)? {
-        if let Err(error) = format_block(access, block, &mut parts, &mut images, harness) {
+        if let Err(error) = format_block(access, block, &mut parts, &mut media, &mut budget, harness) {
             return Err(access.close_iterator(&mut iterator, error));
         }
     }
     let mut text = crate::js::text::JsTextBuilder::with_capacity(0);
+    let ordered = !media.is_empty();
+    let mut media = media.into_iter().peekable();
+    let mut blocks = Vec::new();
     for (index, part) in parts.into_iter().enumerate() {
-        if index > 0 {
-            text.push_str("\n");
-        }
-        match part {
-            TextPart::Text(part) => text.push_text(&part),
-            TextPart::Original(value) if !access.nullish(value)? => {
-                text.push_text(&access.text(value)?)
-            }
-            _ => {}
+        if index > 0 { text.push_str("\n"); }
+        let part = match part {
+            TextPart::Text(part) => part,
+            TextPart::Original(value) if !access.nullish(value)? => access.text(value)?,
+            _ => continue,
+        };
+        text.push_text(&part);
+        if let Some((_, block)) = media.next_if(|(position, _)| *position == index) {
+            blocks.push(block);
+        } else if ordered && part.len() > 0 {
+            blocks.push(ResultBlock::Text(part));
         }
     }
     Ok(FormattedResult {
         content: text.finish(),
         is_error,
-        images,
+        blocks,
     })
 }
 
@@ -391,7 +369,7 @@ pub async fn invoke(
             )
         }));
     }
-    Ok(super::format_result_with_harness(&response, harness))
+    Ok(super::media::format(&response, harness))
 }
 
 #[cfg(test)]

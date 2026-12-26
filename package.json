@@ -16,6 +16,7 @@
     "prebuild": "node scripts/sync-builtin-apps.mjs && node scripts/gen-api-ref.mjs && npm run runtime:office && npm run runtime:dsh -- --optional",
     "runtime:dsh": "node runtimes/dsh/build.mjs",
     "runtime:office": "node runtimes/office/build.mjs",
+    "runtime:media": "node runtimes/media/build.mjs",
     "bundle:builtin": "node scripts/sync-builtin-apps.mjs --interactive",
     "sync:ai-guides": "node scripts/sync-ai-guides.mjs",
     "icons": "node scripts/generate-icons.mjs",
@@ -345,6 +346,7 @@
     ],
     "mac": {
       "minimumSystemVersion": "12.0.0",
+      "signIgnore": ["/Contents/Resources/media-runtime/ffmpeg-[0-9.]+\\.tar\\.xz$"],
       "category": "public.app-category.productivity",
       "icon": "resources/icon.icns",
       "hardenedRuntime": false,

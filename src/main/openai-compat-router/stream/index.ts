@@ -6,6 +6,7 @@
 
 // SSE Writer
 export { SSEWriter, type SSEWriterOptions } from './sse-writer'
+export { NativeSSEDecoder } from './native-sse'
 
 // Base handler
 export {

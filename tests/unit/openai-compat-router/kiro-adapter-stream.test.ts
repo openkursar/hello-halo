@@ -56,6 +56,7 @@ function makeRes() {
     socket: null,
     status(n: number) { this.statusCode = n; return this },
     setHeader() {},
+    hasHeader() { return false },
     flushHeaders() {},
     write(chunk: string) { this.written += chunk; return true },
     end() {},
@@ -257,6 +258,30 @@ describe('Kiro request history', () => {
     expect(JSON.stringify(payload)).not.toContain('SECRET-REASONING')
   })
 
+  it('carries tool frames beside direct images, with their labels and ownership, including on replay', () => {
+    const image = (data: string) => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data } })
+    const request = {
+      model: 'claude-opus-5.5', max_tokens: 1024,
+      tools: [{ name: 'Read', input_schema: { type: 'object', properties: {} } }],
+      messages: [
+        { role: 'user', content: 'compare' },
+        { role: 'assistant', content: ['a', 'b'].map(id => ({ type: 'tool_use', id, name: 'Read', input: {} })) },
+        { role: 'user', content: [image('YQ=='), ...['Yg==', 'Yw=='].map((data, index) => ({
+          type: 'tool_result', tool_use_id: index ? 'b' : 'a', content: [{ type: 'text', text: 'Frame at 1.000000 s' }, image(data)]
+        }))] }
+      ]
+    }
+    for (const replay of [false, true]) {
+      const messages = replay ? [...request.messages, { role: 'assistant', content: 'ok' }, { role: 'user', content: 'again' }] : request.messages
+      const { conversationState: state } = buildKiroPayload({ ...request, messages } as any, 'conv', undefined) as any
+      const sent = (replay ? state.history.at(-2) : state.currentMessage).userInputMessage
+      expect(sent.images?.map((item: any) => item.source.bytes)).toEqual(['YQ==', 'Yg==', 'Yw=='])
+      expect(sent.userInputMessageContext.toolResults.map((item: any) => [item.toolUseId, item.content[0].text])).toEqual([
+        ['a', 'Frame at 1.000000 s\n[Image 2]'], ['b', 'Frame at 1.000000 s\n[Image 3]']
+      ])
+    }
+  })
+
   it('keeps tool calls and their results when dropping thinking from an agentic turn', () => {
     const payload = buildKiroPayload({
       model: 'claude-opus-5.5',
@@ -278,6 +303,50 @@ describe('Kiro request history', () => {
     const results = payload.conversationState.currentMessage.userInputMessage.userInputMessageContext.toolResults
     expect(results).toHaveLength(1)
     expect(results[0]).toMatchObject({ toolUseId: 't1', content: [{ text: 'file body' }] })
+  })
+})
+
+describe('Kiro media delivery', () => {
+  const data = 'S0lST19QUklWQVRFX0ZSQU1F'
+  const request = {
+    model: 'claude-opus-5.5', max_tokens: 512,
+    tools: [{ name: 'Read', input_schema: { type: 'object' } }],
+    messages: [
+      { role: 'user', content: 'check' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'r', name: 'Read', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'r', content: [
+        { type: 'text', text: 'Frame at 1.000000 s' },
+        { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }
+      ] }] }
+    ]
+  } as const
+  const config = { url: 'https://kiro.example/generateAssistantResponse', apiType: 'kiro' as const, key: '', headers: {} }
+  beforeEach(() => { proxyFetch.mockReset() })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it.each(['http', 'stream', 'collect', 'network'])('does not leak rejected frames through %s', async failure => {
+    const logs = [vi.spyOn(console, 'warn'), vi.spyOn(console, 'error'), vi.spyOn(console, 'log')]
+    for (const log of logs) log.mockImplementation(() => {})
+    const fragment = data.slice(7)
+    if (failure === 'http') proxyFetch.mockResolvedValueOnce(new Response(`invalid image: ${fragment}`, { status: 400 }))
+    else if (failure === 'network') proxyFetch.mockRejectedValueOnce(new Error(fragment))
+    else proxyFetch.mockResolvedValueOnce({ ok: true, status: 200, body: bodyOf([exception('ValidationException', fragment)]) })
+    const res = makeRes()
+    await handleKiroRequest({ ...request, stream: failure === 'stream' } as any, config, res as any)
+    expect(proxyFetch.mock.calls[0][2].privateDiagnostics).toBe(true)
+    const sent = JSON.parse(proxyFetch.mock.calls[0][1].body).conversationState.currentMessage.userInputMessage
+    expect(sent.images).toEqual([{ format: 'jpeg', source: { bytes: data } }])
+    expect(JSON.stringify([res.written, res.jsonBody, ...logs.map(log => log.mock.calls)])).not.toContain(fragment)
+    if (failure === 'stream') expect(res.written).toContain('event: error')
+    else expect(res.jsonBody.type).toBe('error')
+  })
+
+  it('omits tool images explicitly on a route with vision disabled', async () => {
+    proxyFetch.mockResolvedValueOnce(new Response('rejected', { status: 400 }))
+    await handleKiroRequest(request as any, { ...config, visionOverride: false }, makeRes() as any)
+    const body = proxyFetch.mock.calls[0][1].body
+    expect(body).not.toContain(data)
+    expect(body).toContain('Image unavailable')
   })
 })
 

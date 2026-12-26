@@ -53,7 +53,7 @@ import {
 } from './tool-message-handler'
 import { isStopAcknowledgement, isTransparentTool } from './constants'
 import { isAppChatKey, isSpaceConversationId, parseAppChatKey } from '../../../shared/apps/im-keys'
-import { hasInlineToolImages } from './tool-result-images'
+import { hasInlineToolImages, prepareToolMedia } from './tool-result-images'
 import { noteThoughtChanged } from './live-thought-changes'
 import { getConversationImagesDir } from '../conversation.service'
 import { analytics } from '../analytics/analytics.service'
@@ -650,6 +650,13 @@ async function consumeStream(
   for await (const sdkMessage of v2Session.stream()) {
     assertSessionActive()
     loopIterationCount++
+    if (sdkMessage.type === 'user') {
+      const preparing = prepareToolMedia(sdkMessage, v2Session, toolImagesDirOf(sdkMessage), () => !sessionSignal?.aborted)
+      if (preparing) {
+        await preparing
+        assertSessionActive()
+      }
+    }
     callTelemetry.observe(sdkMessage)
 
     // Track first event for no-event detection
@@ -1065,14 +1072,10 @@ async function consumeStream(
       continue
     }
 
-    // DEBUG: Log all SDK messages with timestamp (ms since send).
-    // Same contract as the stream_event log above: debug channel, and the
-    // stringify stays behind the guard so it never runs on the hot path.
-    // A message carries user content and tool payloads, so it must not reach
-    // the production log.
+    // User frames include raw tool media, even before the display copy exists.
     if (isDeveloperMode()) {
       const elapsed = Date.now() - t1
-      console.debug(`[Agent][${conversationId}] +${elapsed}ms ${sdkMessage.type}:`, JSON.stringify(sdkMessage))
+      console.debug(`[Agent][${conversationId}] +${elapsed}ms ${sdkMessage.type}`, sdkMessage.type === 'user' ? '' : JSON.stringify(sdkMessage))
     }
 
     // Capture per-call usage from real assistant messages. Synthetic messages

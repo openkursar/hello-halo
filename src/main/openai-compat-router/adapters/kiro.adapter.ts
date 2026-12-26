@@ -23,6 +23,7 @@ import type {
 } from '../types/anthropic'
 import type { BackendConfig } from '../types'
 import { readGatewayError } from '../../../shared/gateway-error-text'
+import { getUpstreamError, privateTransportError, sendUpstreamError } from '../server/error-response'
 import { logHost } from '../../../shared/log-fields'
 import { estimateTokensByChars, countTokens } from '../utils/token-counter'
 import { AwsEventStreamParser, type KiroStreamEvent } from './kiro-event-stream'
@@ -296,7 +297,7 @@ function extractImagesFromContent(content: string | AnthropicContentBlock[]): Ar
   for (const block of content) {
     if (block.type === 'image') {
       const imgBlock = block as AnthropicImageBlock
-      if (imgBlock.source.type === 'base64') {
+      if (imgBlock.source?.type === 'base64' && imgBlock.source.data) {
         images.push({ mediaType: imgBlock.source.media_type, data: imgBlock.source.data })
       }
       // URL-based images are not supported by Kiro API — skip silently
@@ -413,23 +414,30 @@ function toolResultsToText(toolResults: UnifiedMessage['toolResults']): string {
  */
 function convertAnthropicToUnified(
   anthropicMessages: AnthropicMessage[],
-  system: AnthropicRequest['system']
+  system: AnthropicRequest['system'],
+  media: { allowImages: boolean; hasImages: boolean }
 ): { systemPrompt: string; messages: UnifiedMessage[] } {
   const systemPrompt = extractSystemPrompt(system)
   const messages: UnifiedMessage[] = []
+  let imageOffset = 0
 
   for (const msg of anthropicMessages) {
     if (msg.role === 'user') {
       const content = extractTextContent(msg.content)
-      const images = extractImagesFromContent(msg.content)
+      const images = media.allowImages ? extractImagesFromContent(msg.content) : []
 
       const toolResults: UnifiedMessage['toolResults'] = []
       if (Array.isArray(msg.content)) {
         for (const block of msg.content) {
           if (block.type === 'tool_result') {
-            const resultContent = typeof block.content === 'string'
-              ? block.content
-              : extractTextContent(block.content as AnthropicContentBlock[])
+            // Kiro keeps images on the user message. Number them across adjacent results that merge below.
+            const resultContent = typeof block.content === 'string' ? block.content : (block.content ?? []).map(part => {
+              if (part.type === 'text') return part.text
+              if (part.type !== 'image') return ''
+              if (!media.allowImages || part.source?.type !== 'base64' || !part.source.data) return '[Image unavailable.]'
+              images.push({ mediaType: part.source.media_type, data: part.source.data })
+              return `[Image ${imageOffset + images.length}]`
+            }).filter(Boolean).join('\n')
             toolResults.push({
               toolUseId: block.tool_use_id,
               content: resultContent || '(empty result)',
@@ -439,6 +447,8 @@ function convertAnthropicToUnified(
         }
       }
 
+      if (images.length) media.hasImages = true
+      imageOffset += images.length
       messages.push({
         role: 'user',
         content,
@@ -446,6 +456,7 @@ function convertAnthropicToUnified(
         images: images.length > 0 ? images : undefined
       })
     } else if (msg.role === 'assistant') {
+      imageOffset = 0
       const content = extractTextContent(msg.content)
       const toolCalls: NonNullable<UnifiedMessage['toolCalls']> = []
 
@@ -693,7 +704,8 @@ function buildKiroHistory(
 export function buildKiroPayload(
   request: AnthropicRequest,
   conversationId: string,
-  profileArn: string | undefined
+  profileArn: string | undefined,
+  media = { allowImages: true, hasImages: false }
 ): Record<string, unknown> {
   const tools = request.tools ?? []
 
@@ -714,7 +726,8 @@ export function buildKiroPayload(
   // Step 1: Convert Anthropic → unified format
   const { systemPrompt: baseSystemPrompt, messages: rawMessages } = convertAnthropicToUnified(
     request.messages,
-    request.system
+    request.system,
+    media
   )
 
   // Build full system prompt with thinking mode and truncation recovery additions
@@ -1139,10 +1152,10 @@ function emptyResponseError(model: string, sawReasoning: boolean, parser: AwsEve
   return new KiroResponseError('invalid_request_error', `Kiro returned no content for ${model} (${detail})`)
 }
 
-function logDroppedEvents(model: string, parser: AwsEventStreamParser): void {
+function logDroppedEvents(model: string, parser: AwsEventStreamParser, privateInput: boolean): void {
   const { count, types } = parser.getDropped()
   if (count > 0) {
-    console.warn(`[KiroAdapter] Dropped ${count} unrecognized stream events model=${model} types=${types.join(',')}`)
+    console.warn(`[KiroAdapter] Dropped ${count} unrecognized stream events model=${model} types=${privateInput ? 'withheld' : types.join(',')}`)
   }
 }
 
@@ -1172,7 +1185,8 @@ async function streamKiroResponseAsAnthropicSSE(
   responseBody: ReadableStream<Uint8Array> | null,
   res: ExpressResponse,
   model: string,
-  estimatedInputTokens: number
+  estimatedInputTokens: number,
+  privateInput: boolean
 ): Promise<void> {
   const msgId = generateMessageId()
 
@@ -1223,8 +1237,9 @@ async function streamKiroResponseAsAnthropicSSE(
   }
   const fail = (err: KiroResponseError): void => {
     closeBlock()
-    console.warn(`[KiroAdapter] Response failed model=${model} type=${err.errorType}: ${err.message.slice(0, 300)}`)
-    sseEvent(res, 'error', { type: 'error', error: { type: err.errorType, message: err.message } })
+    const message = privateInput ? privateTransportError('') : err.message
+    console.warn(`[KiroAdapter] Response failed model=${model} type=${err.errorType}: ${message.slice(0, 300)}`)
+    sseEvent(res, 'error', { type: 'error', error: { type: err.errorType, message } })
   }
 
   if (!responseBody) {
@@ -1275,7 +1290,7 @@ async function streamKiroResponseAsAnthropicSSE(
     reader.releaseLock()
   }
 
-  logDroppedEvents(model, parser)
+  logDroppedEvents(model, parser, privateInput)
 
   if (failure) {
     fail(failure)
@@ -1330,7 +1345,8 @@ async function streamKiroResponseAsAnthropicSSE(
 async function collectKiroResponse(
   responseBody: ReadableStream<Uint8Array> | null,
   model: string,
-  estimatedInputTokens: number
+  estimatedInputTokens: number,
+  privateInput: boolean
 ): Promise<Record<string, unknown>> {
   if (!responseBody) throw emptyResponseError(model, false, null)
 
@@ -1368,7 +1384,7 @@ async function collectKiroResponse(
     reader.cancel().catch(() => {})
     throw err
   } finally {
-    logDroppedEvents(model, parser)
+    logDroppedEvents(model, parser, privateInput)
     reader.releaseLock()
   }
 
@@ -1499,9 +1515,10 @@ export async function handleKiroRequest(
   )
 
   // Build Kiro payload
+  const media = { allowImages: config.visionOverride !== false, hasImages: false }
   let payload: Record<string, unknown>
   try {
-    payload = buildKiroPayload(anthropicRequest, crypto.randomUUID(), profileArn)
+    payload = buildKiroPayload(anthropicRequest, crypto.randomUUID(), profileArn, media)
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Failed to build request payload'
     console.error('[KiroAdapter] Payload build error:', msg)
@@ -1534,7 +1551,7 @@ export async function handleKiroRequest(
       headers: requestHeaders,
       body: JSON.stringify(payload),
       signal: controller.signal
-    })
+    }, { privateDiagnostics: media.hasImages })
 
     clearTimeout(headersTimeoutHandle)
     console.log(`[KiroAdapter] Upstream HTTP ${upstreamResp.status}`)
@@ -1542,6 +1559,11 @@ export async function handleKiroRequest(
     if (!upstreamResp.ok) {
       // The credential here is the bearer token in the headers, not an API key.
       const body = await upstreamResp.text().catch(() => '')
+      if (media.hasImages) {
+        const failure = getUpstreamError(upstreamResp.status, body, '', { privateInput: true })
+        console.error(`[KiroAdapter] Image request rejected status=${upstreamResp.status} type=${failure.type}`)
+        return sendUpstreamError(res, failure, upstreamResp, upstreamResp.status)
+      }
       const message = readGatewayError(body, bearerToken(configHeaders)).message ?? `HTTP ${upstreamResp.status}`
       console.error(`[KiroAdapter] Kiro error ${upstreamResp.status}: ${message}`)
 
@@ -1573,20 +1595,20 @@ export async function handleKiroRequest(
       }
 
       try {
-        await streamKiroResponseAsAnthropicSSE(upstreamResp.body, res, anthropicRequest.model, inputTokens)
+        await streamKiroResponseAsAnthropicSSE(upstreamResp.body, res, anthropicRequest.model, inputTokens, media.hasImages)
       } catch (err: unknown) {
         if (err instanceof Error && err.name !== 'AbortError') {
-          console.error('[KiroAdapter] Stream error:', err.message)
+          console.error('[KiroAdapter] Stream error:', media.hasImages ? privateTransportError('') : err.message)
         }
       } finally {
         res.end()
       }
     } else {
       try {
-        const response = await collectKiroResponse(upstreamResp.body, anthropicRequest.model, inputTokens)
+        const response = await collectKiroResponse(upstreamResp.body, anthropicRequest.model, inputTokens, media.hasImages)
         res.json(response)
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Failed to collect response'
+        const msg = media.hasImages ? privateTransportError('') : err instanceof Error ? err.message : 'Failed to collect response'
         console.error('[KiroAdapter] Collect error:', msg)
         return sendKiroError(res, err instanceof KiroResponseError ? err.errorType : 'api_error', msg)
       }
@@ -1597,7 +1619,8 @@ export async function handleKiroRequest(
       console.error('[KiroAdapter] Request timed out')
       return sendKiroError(res, 'timeout_error', 'Request timed out')
     }
-    const msg = err instanceof Error ? err.message : 'Internal error'
+    const detail = err instanceof Error ? err.message : 'Internal error'
+    const msg = media.hasImages ? privateTransportError(detail) : detail
     console.error('[KiroAdapter] Request error:', msg)
     return sendKiroError(res, 'api_error', msg)
   } finally {

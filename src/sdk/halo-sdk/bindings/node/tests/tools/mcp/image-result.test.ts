@@ -36,6 +36,33 @@ describe('SDK MCP result image formatting', () => {
     expect(result.images).toEqual([{ mimeType: 'image/png', data: 'aGk=' }]);
   });
 
+  it('keeps captions adjacent and rejects malformed or unsupported binary payloads without stringifying them', async () => {
+    const data = 'YWJj';
+    const result = await format([
+      { type: 'text', text: 'first' }, { type: 'audio', mimeType: 'audio/mpeg', data },
+      { type: 'text', text: 'second' }, { type: 'image', mimeType: 'image/png', data },
+      { type: 'audio', mimeType: 'audio/unknown', data }, { type: 'audio', mimeType: 'audio/wav', data: 'invalid!' },
+      { type: 'video', data }, { type: 'resource', resource: { blob: data } },
+    ], true);
+    expect(result.isError).toBe(true);
+    expect(result.content).not.toContain(data);
+    expect(result.content).not.toContain('invalid!');
+    expect(result.contentBlocks?.slice(0, 4)).toEqual([
+      { type: 'text', text: 'first' }, { type: 'audio', source: { type: 'base64', media_type: 'audio/mpeg', data } },
+      { type: 'text', text: 'second' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data } },
+    ]);
+    expect(result.contentBlocks?.slice(4)).toHaveLength(4);
+    expect(result.contentBlocks?.slice(4).every(part => part.type === 'text' && part.text.includes('omitted'))).toBe(true);
+  });
+
+  it('bounds the combined decoded size of audio clips', async () => {
+    const clip = { type: 'audio', mimeType: 'audio/wav', data: Buffer.alloc(3 * 1024 * 1024).toString('base64') };
+    const result = await format([clip, clip, { ...clip, data: 'YQ==' }]);
+    expect(result.contentBlocks?.map(part => part.type)).toEqual(['audio', 'audio', 'text']);
+    expect(result.content).toContain('6 MiB');
+    expect(result.images).toBeUndefined();
+  });
+
   it('drops an image over 5 MB with an explanatory note', async () => {
     const result = await format([
       { type: 'image', mimeType: 'image/png', data: Buffer.alloc(fiveMb + 1).toString('base64') },

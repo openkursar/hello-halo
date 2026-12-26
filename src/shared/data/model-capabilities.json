@@ -1,7 +1,21 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-01",
+  "updatedAt": "2026-12-20",
   "vision": {
+    "exact": {
+      "glm-5.4": true,
+      "minimax-m4": true,
+      "minimax-m4-highspeed": true,
+      "qwen4-max": true,
+      "qwen4-35b-a3b": true,
+      "gemini-helium": true,
+      "gemini-4-carbon": true,
+      "gemini-4-neon": true,
+      "gemini-4-hydrogen": true,
+      "gemini-4-argon": true,
+      "gemini-4-live": true,
+      "gemini-4-live-translate": false
+    },
     "allowlist": [
       "vision", "-vl", "pixtral", "paligemma", "cogvlm",
       "glm-4v", "glm-4.1v", "glm-4.5v", "glm-4.6v", "glm-5v", "glm-ocr", "multimodal", "omni"

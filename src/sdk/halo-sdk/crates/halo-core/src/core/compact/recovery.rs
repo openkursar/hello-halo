@@ -31,7 +31,7 @@ fn user_input(message: &Value) -> bool {
         && (message["content"].is_string()
             || message["content"].as_array().is_some_and(|blocks| {
                 blocks.iter().any(|block| {
-                    matches!(block["type"].as_str(), Some("text" | "image" | "document"))
+                    matches!(block["type"].as_str(), Some("text" | "image" | "audio" | "document"))
                 })
             }))
 }
@@ -49,7 +49,7 @@ fn dialogue(message: &Value, current: bool) -> Option<Value> {
                 block["type"] == "text"
                     || (current
                         && message["role"] == "user"
-                        && matches!(block["type"].as_str(), Some("image" | "document")))
+                        && matches!(block["type"].as_str(), Some("image" | "audio" | "document")))
             })
             .collect();
         if retained.is_empty() {

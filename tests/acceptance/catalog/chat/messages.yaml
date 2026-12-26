@@ -340,6 +340,66 @@ scenarios:
       en: The restart makes the app resume the engine session from disk, the same path a rebuild after an MCP connection failure or idle cleanup takes. Other local commands such as /help share that path but are not exercised here; digital-human chats are not covered.
       zh: 重启使应用从磁盘恢复引擎会话，与 MCP 连接失败或空闲回收后的重建路径相同。/help 等其他本地命令同路径但此处未覆盖；数字人对话未覆盖。
 
+  - id: chat.messages.damaged-media-restart
+    title:
+      en: Continue from the chat when a known media record is damaged
+      zh: 已知格式的媒体引用损坏后从聊天记录继续
+    verifies: [persist]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - An isolated chat has readable messages and an engine record with a malformed version-one image reference.
+    steps:
+      - Restart the app and continue in the same chat.
+    expected:
+      - A single recovery notice appears. The next request includes the earlier exchange and the damaged original stays unchanged.
+
+  - id: chat.messages.long-record-restart
+    title:
+      en: Resume a long conversation without losing earlier details
+      zh: 重启后继续长对话，不丢失早期细节
+    verifies: [persist]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: An isolated Halo SDK conversation has 4,098 short user records without a checkpoint. The first and last contain distinct observations.
+        zh: 隔离环境中，Halo SDK 会话有 4,098 条短用户记录，没有检查点，首尾记录各有可辨认的内容。
+    steps:
+      - en: Restart the app, reopen the same conversation and ask a follow-up.
+        zh: 重启应用，重新打开原对话并追问。
+    expected:
+      - en: The same engine session answers without a recovery notice. The model receives both the first and last observations, not a reconstruction from the chat display.
+        zh: 原引擎会话继续回复，不出现恢复提示。模型收到首尾两条记录，而不是根据聊天界面重建的历史。
+
+  - id: chat.messages.bounded-record-restart
+    title:
+      en: Disclose partial recovery when a legacy journal exceeds the restore window
+      zh: 旧执行记录超过恢复窗口时明确提示并接续
+    verifies: [persist]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: The chat record is readable. The isolated engine journal has no checkpoint and contains three plain-text user messages of 23 MiB each, totaling 69 MiB of text.
+        zh: 聊天记录可读。隔离环境中的引擎记录没有检查点，包含三条各 23 MiB 的纯文本用户消息，文本共 69 MiB。
+    steps:
+      - en: Restart the app and send a follow-up in the same chat.
+        zh: 重启应用，在原对话追问。
+    expected:
+      - en: One recovery notice appears. A new engine session answers in the same chat using the earlier exchange from the chat record. The original journal remains byte-for-byte unchanged.
+        zh: 仅提示一次恢复不完整。新的引擎会话根据此前聊天记录，在原对话中继续回复。原执行记录逐字节保持不变。
+
   - id: chat.messages.lost-record-restart
     title:
       en: Continue after a restart when the engine's saved session is missing

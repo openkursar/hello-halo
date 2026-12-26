@@ -206,8 +206,8 @@ pub(crate) async fn turn(
             None => (execution_definitions.iter().map(|tool|tool.definition.clone()).collect(),execution_definitions.iter().map(SelectedTool::catalog_entry).collect()),
         };
         let output_limit = allowance.lock().unwrap().limit;
-        let request_assembly::Assembled { mut request, injected, thinking } = request_assembly::assemble(
-            session, options, context, &provider.capabilities, request_assembly::History::Live(messages), budget,
+        let request_assembly::Assembled { mut request, injected, thinking, omit_audio } = request_assembly::assemble(
+            session, options, context, provider, request_assembly::History::Live(messages), budget,
             request_assembly::Inputs {
                 definitions: &definitions,
                 eager: &eager,
@@ -217,7 +217,7 @@ pub(crate) async fn turn(
         ).await?;
         let estimate = budget.estimate_request(&request);
         if let Some(state)=discovery { let mut fixed=request.clone();fixed["messages"]=json!(injected);state.lock().unwrap().set_recovery_budget(((budget.available_input_tokens()-budget.estimate_request(&fixed)-1024.0)/1.2).max(0.0)); }
-        let history_tokens=budget.estimate_request(&json!({"messages":messages}));
+        let history_tokens = budget.estimate_history(messages, !omit_audio, &context.harness);
         let boundary=context.compaction.compacted_history_tokens.unwrap_or(f64::NEG_INFINITY).max(context.compaction.deferred_history_tokens.unwrap_or(f64::NEG_INFINITY));
         let new_work=history_tokens-boundary>=budget.available_input_tokens()*0.1;
         let must_recover=overflow_pending||estimate>=budget.available_input_tokens();
@@ -255,7 +255,7 @@ pub(crate) async fn turn(
                     }
                     turns_since_goal = 0;
                     context.compaction.deferred_history_tokens = None;
-                    context.compaction.compacted_history_tokens = Some(budget.estimate_request(&json!({"messages":messages})));
+                    context.compaction.compacted_history_tokens = Some(budget.estimate_history(messages, provider.accepts_audio(!definitions.is_empty()), &context.harness));
                     if minimal {
                         reactive_compactions = 2;
                         capacity_recovery = true;
@@ -478,7 +478,11 @@ pub(crate) async fn turn(
                 if !discovery.as_ref().is_some_and(|state|state.lock().unwrap().has_search_result(last["toolUseId"].as_str().unwrap_or(""))){
                     let budget=options["toolResultBudget"].as_u64().unwrap_or(50_000)as usize;
                     let preserve_body=last.get("__haloSdkNativeOutput").is_some();
-                    last["content"]=json!(stagnation_notice(last["content"].as_str().unwrap_or(""),&notice,budget,preserve_body,&context.harness));
+                    if let Some(blocks) = last.get_mut("contentBlocks").and_then(Value::as_array_mut) {
+                        blocks.push(json!({"type":"text","text":stagnation_notice("", &notice, budget, false, &context.harness)}));
+                    } else {
+                        last["content"]=json!(stagnation_notice(last["content"].as_str().unwrap_or(""),&notice,budget,preserve_body,&context.harness));
+                    }
                 }
             }
         }
@@ -510,8 +514,8 @@ pub(crate) async fn turn(
             if let Err(error)=recorded{failure.get_or_insert(error);}
         }
         if !results.is_empty() {
-            let result_blocks: Vec<_> = results.iter().map(tool_result_block).collect();
-            let mut message = json!({"role":"user","content":result_blocks});
+            let mut message = json!({"role":"user"});
+            message["content"] = Value::Array(results.iter_mut().map(tool_result_block).collect());
             let metadata = super::tool_context::history::merge_records(
                 results.iter().filter_map(|result| result.get("toolContext")),
             );
@@ -575,7 +579,7 @@ pub(crate) async fn turn(
                 let blocks = std::mem::take(event["message"]["content"].as_array_mut().unwrap());
                 for block in blocks {
                     let mut fragment = event.clone();
-                    fragment["message"]["content"] = json!([block]);
+                    fragment["message"]["content"] = Value::Array(vec![block]);
                     session.emit(fragment).await?;
                 }
             }
@@ -890,9 +894,11 @@ async fn commit_frames(
     Ok(())
 }
 
-fn tool_result_block(result: &Value) -> Value {
+fn tool_result_block(result: &mut Value) -> Value {
     let mut content = result["content"].clone();
-    if let Some(images) = result["images"]
+    if result["contentBlocks"].is_array() {
+        content = result["contentBlocks"].take();
+    } else if let Some(images) = result["images"]
         .as_array()
         .filter(|images| !images.is_empty())
     {
@@ -903,8 +909,8 @@ fn tool_result_block(result: &Value) -> Value {
         blocks.extend(images.iter().map(|image| json!({"type":"image","source":{"type":"base64","media_type":image["mimeType"],"data":image["data"]}})));
         content = json!(blocks);
     }
-    let mut block =
-        json!({"type":"tool_result","tool_use_id":result["toolUseId"],"content":content});
+    let mut block = json!({"type":"tool_result","tool_use_id":result["toolUseId"]});
+    block["content"] = content;
     if result["isError"] == true {
         block["is_error"] = json!(true);
     }
@@ -1339,21 +1345,21 @@ mod image_result_tests {
 
     #[test]
     fn plain_results_keep_string_content() {
-        let block = tool_result_block(&result("plain text", false));
+        let block = tool_result_block(&mut result("plain text", false));
         assert_eq!(block["type"], "tool_result");
         assert_eq!(block["content"], "plain text");
     }
 
     #[test]
     fn image_results_keep_text_before_the_image() {
-        let block = tool_result_block(&result("screenshot attached", true));
+        let block = tool_result_block(&mut result("screenshot attached", true));
         assert_eq!(block["type"], "tool_result");
         assert_eq!(block["content"], json!([{"type":"text","text":"screenshot attached"}, image()]));
     }
 
     #[test]
     fn image_only_results_omit_empty_text() {
-        let block = tool_result_block(&result("", true));
+        let block = tool_result_block(&mut result("", true));
         assert_eq!(block["content"], json!([image()]));
     }
 
@@ -1371,7 +1377,7 @@ mod image_result_tests {
         let options = json!({"cwd":"/fixture/project","env":{"IMAGE_RESULT_STORE":directory.0},"conventions":{"configDirEnv":"IMAGE_RESULT_STORE"}});
         let session = uuid::Uuid::new_v4().to_string();
         let assistant = json!({"role":"assistant","content":[{"type":"tool_use","id":"image","name":"Read","input":{"file_path":"/x.png"}}]});
-        let user = json!({"role":"user","content":[tool_result_block(&result(text, true))]});
+        let user = json!({"role":"user","content":[tool_result_block(&mut result(text, true))]});
         let journal = Journal::new(&session, &options).await.unwrap();
         journal.append("assistant", assistant.clone(), "assistant", None, true).await.unwrap();
         journal.append("user", user.clone(), "result", None, true).await.unwrap();

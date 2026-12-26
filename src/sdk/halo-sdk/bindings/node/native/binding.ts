@@ -12,6 +12,7 @@ import { decodeWire } from './wire.js';
 export interface NativeHandle {
   eventConsumed(id?: string, error?: string): void;
   startStream(): void;
+  tryCloneMedia(digest: string, bytes: number, destination: string): boolean;
   send(input: string, inputId: string, live: boolean): boolean;
   hasPendingInput(): boolean;
   withdrawUnreadInput(): string;

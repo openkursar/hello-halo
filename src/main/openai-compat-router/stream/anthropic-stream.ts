@@ -12,15 +12,20 @@
 
 import { Readable } from 'node:stream'
 import type { Response as ExpressResponse } from 'express'
+import type { StreamDiagnostics } from '../../services/proxy-fetch'
 import { BaseStreamHandler, type StreamContext, type StreamHandlerOptions } from './base-stream-handler'
+import { NativeSSEDecoder } from './native-sse'
 import { toolInputObject } from '../converters/tool-input'
+import { safeJsonParse } from '../utils'
 import { normalizeAnthropicUsage } from '../converters/response/usage'
 import type { AnthropicStreamEvent } from '../types'
+
+type PrivateFailure = (data: string) => { type: string; message: string }
 
 export class AnthropicStreamHandler extends BaseStreamHandler {
   private readonly serverTools = new Set<number>()
 
-  constructor(res: ExpressResponse, options: StreamHandlerOptions = {}, private readonly onRefusal?: () => void) {
+  constructor(res: ExpressResponse, options: StreamHandlerOptions = {}, private readonly onRefusal?: () => void, private readonly privateFailure?: PrivateFailure) {
     super(res, options)
   }
 
@@ -29,6 +34,8 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
       if (frame.event === 'error' || frame.data.error) frame.data.type = 'error'
       else if (!frame.data.type && frame.event) frame.data.type = frame.event
       const event = frame.data as unknown as AnthropicStreamEvent
+      this.progress?.event(event.type)
+      if (this.rejectPrivateFailure(frame.raw, event)) return
       if (this.state.stopReason === 'refusal' && event.type !== 'message_delta') {
         if (event.type === 'error') console.warn('[StreamHandler] Ignored upstream error after refusal')
         if (event.type === 'error' || event.type === 'message_stop') this.markFinished()
@@ -37,10 +44,17 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
       this.processEvent(event)
     }, data => {
       const event = data as unknown as AnthropicStreamEvent
+      if (this.privateFailure && this.rejectPrivateFailure(JSON.stringify(data), event)) return
       if (event.type === 'message_delta' && (event.delta?.stop_reason === 'refusal' || this.state.stopReason === 'refusal')) {
         this.processEvent(event)
       }
     })
+  }
+
+  private rejectPrivateFailure(data: string, event: AnthropicStreamEvent): boolean {
+    if (!this.privateFailure || this.state.stopReason === 'refusal' || !failedEvent(event)) return false
+    this.providerFailure(event, this.privateFailure(data))
+    return true
   }
 
   private processEvent(event: AnthropicStreamEvent): void {
@@ -65,7 +79,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         const kind: string | undefined = event.content_block?.type
         if (!kind || this.serverTools.has(event.index) || this.toolCallMap.has(event.index)) {
           this.rejectTool('invalid_block_start')
-        } else if (kind === 'server_tool_use') {
+        } else if (kind === 'server_tool_use' || kind === 'mcp_tool_use') {
           // Its argument deltas belong to the provider, never to a local tool.
           this.serverTools.add(event.index)
         } else {
@@ -128,8 +142,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         break
 
       case 'tool_use': {
-        const input = block.input == null ? {} : toolInputObject(block.input)
-        if (!input || !block.id || !block.name) {
+        if (!block.id || !block.name) {
           this.rejectTool('invalid_tool_start')
           return
         }
@@ -137,7 +150,12 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         const reasoningClosed = this.state.reasoningClosed
         this.startToolUseBlock(event.index, block.id, block.name, true)
         this.state.reasoningClosed = reasoningClosed
-        if (Object.keys(input).length) this.writeToolInputDelta(event.index, JSON.stringify(input))
+        if (block.input != null) {
+          const input = toolInputObject(block.input)
+          if (!input || Object.keys(input).length) {
+            this.writeToolInputDelta(event.index, JSON.stringify(input ?? block.input), 'fallback')
+          }
+        }
         break
       }
 
@@ -195,10 +213,42 @@ export async function streamAnthropicPassthrough(
   debug = false,
   estimateInputTokens?: () => Promise<number>,
   onRefusal?: () => void,
+  privateFailure?: PrivateFailure,
+  diagnostics?: StreamDiagnostics,
   context?: StreamContext
 ): Promise<void> {
-  const handler = new AnthropicStreamHandler(res, { model, debug, estimateInputTokens, ...context }, onRefusal)
+  const handler = new AnthropicStreamHandler(res, { ...context, model, debug, estimateInputTokens, privateStream: !!privateFailure, diagnostics }, onRefusal, privateFailure)
   await handler.processStream(stream)
+}
+
+function failedEvent(event: { type?: string; error?: unknown; status?: string } | null): boolean {
+  return event?.type === 'error' || event?.type === 'response.failed' || !!event?.error || event?.status === 'failed'
+}
+
+async function pipePrivateEvents(stream: Readable, res: ExpressResponse, privateFailure: PrivateFailure): Promise<void> {
+  const decoder = new NativeSSEDecoder(8 * 1024 * 1024)
+  let first = true
+  function forward(frame: string): boolean {
+    const lines = (first && frame.startsWith('\uFEFF') ? frame.slice(1) : frame).split(/\r\n?|\n/)
+    first = false
+    const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
+    const event = safeJsonParse<{ type?: string; error?: unknown; status?: string }>(data)
+    if (lines.some(line => /^event:\s*error\s*$/.test(line)) || failedEvent(event) ||
+      (!event?.type && data !== '[DONE]' && !lines.every(line => !line || line.startsWith(':')))) {
+      const { type, message } = privateFailure(data || frame)
+      console.warn(`[StreamHandler] Rejected private Anthropic stream event (${type})`)
+      res.write(`event: error\ndata: ${JSON.stringify({ type: 'error', error: { type, message } })}\n\n`)
+      return false
+    }
+    res.write(frame)
+    return true
+  }
+
+  for await (const chunk of stream) {
+    for (const frame of decoder.push(chunk)) if (!forward(frame)) return
+  }
+  const tail = decoder.finish()
+  if (tail) forward(tail)
 }
 
 /**
@@ -206,7 +256,8 @@ export async function streamAnthropicPassthrough(
  *
  * Unlike streamAnthropicPassthrough (which re-parses and re-serializes through
  * BaseStreamHandler to repair non-standard third-party responses), this does
- * zero parsing. It is used for genuine first-party Anthropic upstreams whose
+ * no conversion. Image requests are checked for errors before forwarding each
+ * complete event. It is used for genuine first-party Anthropic upstreams whose
  * SSE is already well-formed: re-serializing those through the OpenAI-oriented
  * state machine drops interleaved `thinking` text (it keeps only the
  * signature), so they must be piped raw. The caller selects this path via
@@ -216,7 +267,8 @@ export async function streamAnthropicPassthrough(
  */
 export async function pipeAnthropicPassthrough(
   stream: unknown,
-  res: ExpressResponse
+  res: ExpressResponse,
+  privateFailure?: PrivateFailure
 ): Promise<void> {
   if (!stream) {
     res.write('event: error\ndata: {"type":"error","error":{"type":"api_error","message":"Empty stream from provider"}}\n\n')
@@ -226,11 +278,20 @@ export async function pipeAnthropicPassthrough(
 
   try {
     const nodeStream = Readable.fromWeb(stream as Parameters<typeof Readable.fromWeb>[0])
-    for await (const chunk of nodeStream) {
-      res.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    if (privateFailure) {
+      await pipePrivateEvents(nodeStream, res, privateFailure)
+    } else {
+      for await (const chunk of nodeStream) {
+        res.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      }
     }
     if (!res.writableEnded) res.end()
-  } catch {
+  } catch (error) {
+    if (privateFailure && !res.writableEnded && !res.destroyed) {
+      const reason = (error as NodeJS.ErrnoException)?.code === 'ERR_ENCODING_INVALID_ENCODED_DATA' ? 'invalid_utf8' : 'stream_failure'
+      console.warn(`[StreamHandler] Private Anthropic stream interrupted (reason=${reason})`)
+      res.write('event: error\ndata: {"type":"error","error":{"type":"api_error","message":"The model response stream failed before completion. Please retry."}}\n\n')
+    }
     // Upstream aborted mid-stream (network drop, client disconnect). Partial
     // SSE has already been written; just close the connection cleanly.
     if (!res.writableEnded) res.end()

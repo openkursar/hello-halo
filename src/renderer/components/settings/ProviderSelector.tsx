@@ -523,10 +523,7 @@ export function ProviderSelector({
       if (!validationResponse.success || !validationResponse.data?.valid) {
         setValidationResult({ valid: false, ...describeConnectionFailure(validationResponse, t) })
       } else {
-        const normalizedUrl = validationResponse.data.normalizedUrl || apiUrl
-        if (normalizedUrl !== apiUrl) {
-          setApiUrl(normalizedUrl)
-        }
+        // A probe may append a wire endpoint. It must not change the saved route.
         setValidationResult({ valid: true, message: t('Connection successful') })
       }
     } catch (error) {

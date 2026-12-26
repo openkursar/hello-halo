@@ -247,10 +247,10 @@ export class SSEWriter {
   /**
    * Write error event
    */
-  writeError(message: string): boolean {
+  writeError(message: string, type = 'api_error'): boolean {
     return this.writeEvent('error', {
       type: 'error',
-      error: { type: 'api_error', message }
+      error: { type, message }
     })
   }
 

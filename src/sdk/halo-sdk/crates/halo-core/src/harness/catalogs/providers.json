@@ -142,6 +142,14 @@
       "provider"
     ]
   },
+  "providers.audio.unsupported": {
+    "text": "[Audio omitted: this request does not support audio input.]",
+    "slots": []
+  },
+  "providers.http.audio_omitted": {
+    "text": "[Audio omitted to fit the request size limit.]",
+    "slots": []
+  },
   "providers.http.image_omitted": {
     "text": "[Image omitted to fit the request size limit.]",
     "slots": []

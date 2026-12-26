@@ -18,6 +18,13 @@ describe('subagent model metadata', () => {
     expect(result.metadata.modalities).toEqual(['text', 'image'])
     expect(result.metadata.restoreRef).toBe(JSON.stringify({ sourceId: 'account', modelId: 'unknown-model' }))
   })
+  it('reports audio independently from images only on a compatible engine', async () => {
+    mocks.credentials.mockResolvedValue({ model: 'voice', provider: 'openai', apiType: 'responses', audioInput: true, visionOverride: false,
+      capabilities: { contextWindow: 32000, maxOutputTokens: 8192 } })
+    const selection = { modelSourceId: 'account', modelId: 'voice' }
+    expect((await prepareSubagentModelMetadata(selection, 'halo')).metadata.modalities).toEqual(['text', 'audio'])
+    expect((await prepareSubagentModelMetadata(selection, 'codex')).metadata.modalities).toEqual(['text'])
+  })
   it('declares off only for models with a verified off control', async () => {
     mocks.credentials.mockResolvedValue({ model: 'claude-opus-4-6', provider: 'openai',
       capabilities: { contextWindow: 32000, maxOutputTokens: 8192 } })

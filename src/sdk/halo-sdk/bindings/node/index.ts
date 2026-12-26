@@ -380,6 +380,8 @@ export interface SessionMessage {
   session_id: string;
   message: unknown;
   parent_tool_use_id: string | null;
+  /** Number of selectable image and audio blocks, present only when mediaBlock was requested. */
+  mediaBlockCount?: number;
 }
 
 /** Options for listing sessions. */
@@ -408,6 +410,8 @@ export interface GetSessionMessagesOptions extends TranscriptOptions {
   dir?: string;
   limit?: number;
   offset?: number;
+  /** With limit: 1, omit embedded media or load one zero-based block, including tool results. */
+  mediaBlock?: 'omit' | number;
   /** When true, include system messages in the returned list. */
   includeSystemMessages?: boolean;
 }
@@ -421,6 +425,8 @@ export interface GetArchivedRecordMessagesOptions extends TranscriptOptions {
   limit?: number;
   /** How many leading messages to skip. */
   offset?: number;
+  /** Same selection and limit: 1 requirement as getSessionMessages. */
+  mediaBlock?: GetSessionMessagesOptions['mediaBlock'];
 }
 
 /** Options for listing historical related transcripts. */

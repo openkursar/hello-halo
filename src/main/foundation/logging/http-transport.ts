@@ -46,6 +46,8 @@ export function isolateHttpLogPath(resolvePathFn: (variables: { fileName?: strin
 // ============================================================================
 
 let _enabled = false
+let lastStreamId = 0
+let disabledThrough = 0
 
 /**
  * Enable or disable HTTP request logging.
@@ -58,6 +60,8 @@ export function setHttpLogging(enabled: boolean): void {
     const filePath = getLogFilePath()
     console.log(`[HttpLogger] Raw HTTP logging ENABLED → ${filePath}`)
   } else {
+    // Re-enabling diagnostics must not resume a stream that crossed the off switch.
+    disabledThrough = lastStreamId
     console.log('[HttpLogger] Raw HTTP logging disabled')
   }
 }
@@ -113,7 +117,15 @@ function prettyBody(body: string | undefined): string {
 // Public API
 // ============================================================================
 
+export interface HttpStreamLog {
+  readonly id: number
+  enabled(): boolean
+  write(summary: string): void
+}
+
 export interface HttpRequestLogEntry {
+  /** The caller will summarize its own streaming response. */
+  stream?: boolean
   method: string
   url: string
   headers: Record<string, string>
@@ -122,6 +134,7 @@ export interface HttpRequestLogEntry {
 }
 
 export interface HttpResponseLogEntry {
+  streamId?: number
   method: string
   url: string
   status: number
@@ -135,13 +148,14 @@ export interface HttpResponseLogEntry {
  * Log a raw outbound HTTP request.
  * No-op when logging is disabled — designed to be called unconditionally.
  */
-export function logHttpRequest(entry: HttpRequestLogEntry): void {
+export function logHttpRequest(entry: HttpRequestLogEntry): HttpStreamLog | undefined {
   if (!_enabled) return
 
+  const id = entry.stream ? ++lastStreamId : undefined
   const separator = '─'.repeat(60)
   const lines = [
     `\n${separator}`,
-    `▶ ${entry.method} ${entry.url}`,
+    `▶ ${entry.method} ${entry.url}${id ? ` stream_id=${id}` : ''}`,
     '--- Headers ---',
     formatHeaders(entry.headers),
     '--- Body ---',
@@ -150,6 +164,15 @@ export function logHttpRequest(entry: HttpRequestLogEntry): void {
   ].join('\n')
 
   httpLog.info(lines)
+  if (!id) return
+  const enabled = () => _enabled && id > disabledThrough
+  return {
+    id,
+    enabled,
+    write(summary) {
+      if (enabled()) httpLog.info(`  ◀ Stream stream_id=${id} ${summary}`)
+    },
+  }
 }
 
 /**
@@ -161,16 +184,15 @@ export function logHttpResponse(entry: HttpResponseLogEntry): void {
 
   const statusIcon = entry.status >= 200 && entry.status < 300 ? '✓' : '✗'
   const lines = [
-    `  ◀ ${statusIcon} ${entry.status} ${entry.statusText} (${entry.durationMs}ms) ${entry.method} ${entry.url}`,
+    `  ◀ ${statusIcon} ${entry.status} ${entry.statusText} (${entry.durationMs}ms) ${entry.method} ${entry.url}${entry.streamId ? ` stream_id=${entry.streamId}` : ''}`,
   ]
 
   httpLog.info(lines.join('\n'))
 }
 
 /**
- * Log the full response body (called asynchronously after body is fully read).
- * For SSE streams, this logs all events concatenated.
- * Truncates to MAX_BODY_LOG_SIZE to prevent log bloat.
+ * Log a bounded response preview or omission notice. Streaming consumers
+ * report their own summaries without copying the response body.
  */
 const MAX_BODY_LOG_SIZE = 32 * 1024 // 32KB
 

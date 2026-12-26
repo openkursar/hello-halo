@@ -18,6 +18,24 @@ async function fixture() {
 const user = (uuid, content, extra = {}) => ({ type: 'user', uuid, sessionId: 'source', message: { role: 'user', content }, ...extra });
 const lines = entries => entries.map(entry => typeof entry === 'string' ? entry : JSON.stringify(entry)).join('\n') + '\n';
 
+test('one oversized result can be inspected and recovered by media block through the native API', async () => {
+  const f = await fixture();
+  try {
+    const asset = { type: 'image', source: { type: 'journal_asset', media_type: 'image/png', sha256: 'a'.repeat(64), bytes: 5 * 1024 * 1024 } };
+    const inline = { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data: 'YWJj' } };
+    const row = user('batch', [{ type: 'tool_result', tool_use_id: 'one', content: [...Array(10).fill(asset), inline] }], { mediaVersion: 1 });
+    await writeFile(f.file('source'), lines([user('first', 'before'), row]));
+    const page = { ...f.options, offset: 1, limit: 1 };
+    await assert.rejects(api.getSessionMessages('source', page), { code: 'HISTORY_MESSAGE_RANGE', offset: 1, mediaBlockCount: 11 });
+    const [summary] = await api.getSessionMessages('source', { ...page, mediaBlock: 'omit' });
+    assert.equal(summary.mediaBlockCount, 11);
+    assert.ok(!JSON.stringify(summary).includes('journal_asset'));
+    const [selected] = await api.getSessionMessages('source', { ...page, mediaBlock: 10 });
+    assert.deepEqual(selected.message.content[0].content.at(-1), inline);
+    assert.equal(selected.message.content[0].content[0].source.type, 'omitted');
+  } finally { await f.close(); }
+});
+
 test('native history metadata, aliases and archives use the configured storage without creating execution state', async () => {
   const f = await fixture();
   try {

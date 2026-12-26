@@ -94,6 +94,7 @@ impl SummaryProvider for Provider {
 }
 #[async_trait]
 pub trait CompactCallbacks: Send + Sync {
+    fn audio_notice(&self) -> Option<&str> { None }
     fn has_estimator(&self) -> bool {
         false
     }

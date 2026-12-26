@@ -157,7 +157,8 @@ import {
 } from './live-instances'
 import { buildBaseToolset } from '../../services/agent/toolsets/base'
 import { buildImageTools } from '../../services/agent/image-tools'
-import { IMAGE_SERVER_ID } from '../../../shared/apps/builtin-mcp'
+import { IMAGE_SERVER_ID, MEDIA_SERVER_ID } from '../../../shared/apps/builtin-mcp'
+import { buildMediaTools, mediaAccess } from '../../services/agent/media-tools'
 import { createOcrMcpServer } from '../../services/ocr'
 import { createApiRefMcpServer } from '../../services/api-ref'
 import { createEmailMcpServer } from '../../services/email-mcp'
@@ -1176,6 +1177,10 @@ async function runAppChatTurn(
     }),
     'ocr': createOcrMcpServer(),
     ...(servesOwner && !delegation && !disabledMcpIds.has(IMAGE_SERVER_ID) ? buildImageTools(workDir, dbMcpServers) : {}),
+    ...(servesOwner && !delegation && !participant?.execution.fileAccess && !disabledMcpIds.has(MEDIA_SERVER_ID)
+      ? buildMediaTools(workDir, dbMcpServers, mediaAccess(credentials, engineId, [
+          ...(app.userOverrides?.disabledTools ?? []), ...(participant?.execution.disallowedTools ?? []),
+        ])) : {}),
     // A reminder returns to the conversation it was set in. A team turn has its
     // periodic checks instead; IM guests lose it to the guest filter below,
     // which keeps no server the owner was never offered a switch for.

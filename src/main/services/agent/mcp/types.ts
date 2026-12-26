@@ -24,6 +24,8 @@ export interface SdkMcpToolDefinition {
   description: string
   /** As written at the call site — a record of zod-like field schemas. */
   inputSchema: Record<string, any>
+  /** Narrow discovery without rejecting compatible calls from earlier turns. */
+  advertisedInputSchema?: Record<string, any>
   annotations?: Record<string, unknown>
   _meta?: Record<string, unknown>
   handler: (args: any, extra: unknown) => Promise<any>

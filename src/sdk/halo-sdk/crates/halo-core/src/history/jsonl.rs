@@ -90,12 +90,12 @@ impl Reader {
                 Err(line_limit())
             };
         }
-        super::check_media_prefix(&raw)?;
+        super::media::check_version_prefix(&raw)?;
         let line = String::from_utf8(raw)
             .unwrap_or_else(|error| String::from_utf8_lossy(&error.into_bytes()).into_owned());
         let value = match crate::js::json::parse(&line) {
             Ok(value) if value.is_object() => {
-                super::check_media_record(&value)?;
+                super::media::check_version(&value)?;
                 Some(value)
             }
             Err(error) if error.code == "UNSUPPORTED_JSON_ENCODING" => return Err(error),
@@ -139,7 +139,7 @@ impl Reader {
             self.position += count as u64 + u64::from(newline.is_some());
             if self.bytes > MAX_LINE_BYTES {
                 if !self.skip_partial && !self.oversized {
-                    super::check_media_prefix(&self.line)?;
+                    super::media::check_version_prefix(&self.line)?;
                 }
                 if !self.skip_partial && !self.skip_oversized {
                     return Err(line_limit());

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { HaloAPI } from '../../../src/preload'
@@ -170,7 +172,8 @@ test('a conversation that began with a command resumes after a restart without a
   await info.attach('command-first-restart', { body: JSON.stringify({ sessionId, resumedSameSession: true, continuityNotices: 0, modelRequests: model.exchanges.length }), contentType: 'application/json' })
 })
 
-test('a conversation whose saved session went missing continues after a restart with a recovery notice', acceptance('chat.messages.lost-record-restart'), async ({ acceptanceApp, model, window }, info) => {
+for (const scenario of ['lost-record-restart', 'bounded-record-restart', 'long-record-restart', 'damaged-media-restart'] as const) {
+test(`continue a conversation after restart: ${scenario}`, acceptance(`chat.messages.${scenario}`), async ({ acceptanceApp, model, window }, info) => {
   test.setTimeout(120000)
   const opener = 'Remember the code word heron-42.'
   const firstReply = 'Noted: heron-42.'
@@ -192,30 +195,85 @@ test('a conversation whose saved session went missing continues after a restart 
   const sessionId = await conversationSessionId(window, first)
   expect(sessionId).toBeTruthy()
 
-  let removed = 0
+  let affected = 0
+  let original: { file: string; digest: string } | undefined
+  const firstObservation = `First observation: ${opener}`
+  const lastObservation = 'Final observation: crane-97.'
   const reopened = await acceptanceApp.restart(async profile => {
     const projects = join(profile, 'sdk-state', 'projects')
     for (const path of await readdir(projects, { recursive: true })) {
       if (path.endsWith(`/${sessionId}.jsonl`) || path.endsWith(`\\${sessionId}.jsonl`)) {
-        await rm(join(projects, path))
-        removed++
+        const file = join(projects, path)
+        if (scenario === 'lost-record-restart') {
+          await rm(file)
+        } else if (scenario === 'damaged-media-restart') {
+          const damaged = JSON.stringify({ mediaVersion: 1, type: 'user', uuid: 'broken-image', message: {
+            role: 'user', content: [{ type: 'image', source: { type: 'journal_asset', sha256: 'invalid', bytes: 8, media_type: 'image/png' } }]
+          } }) + '\n'
+          await writeFile(file, damaged)
+          original = { file, digest: createHash('sha256').update(damaged).digest('hex') }
+        } else {
+          const record = (index: number, content: string) => JSON.stringify({
+            type: 'user', uuid: `legacy-${index}`, message: { role: 'user', content }
+          }) + '\n'
+          if (scenario === 'long-record-restart') {
+            const observations = Array.from({ length: 4098 }, (_, index) => `Observation ${index}`)
+            observations[0] = firstObservation
+            observations[observations.length - 1] = lastObservation
+            await writeFile(file, observations.map((text, index) => record(index, text)).join(''))
+          } else {
+            const hash = createHash('sha256')
+            function* oversizedRecords() {
+              for (let index = 0; index < 3; index++) {
+                const line = record(index, `Observation ${index}: `.padEnd(23 * 1024 * 1024, 'x'))
+                hash.update(line)
+                yield line
+              }
+            }
+            await writeFile(file, oversizedRecords())
+            original = { file, digest: hash.digest('hex') }
+          }
+        }
+        affected++
       }
     }
   })
-  expect(removed).toBe(1)
+  expect(affected).toBe(1)
   await openManagedConversation(reopened, saved.title, first.spaceId)
   await sendAcceptanceMessage(reopened, followUp, { expectedTarget: first })
   await expect(reopened.locator('.message-assistant [data-message-content]').last()).toHaveText(reply)
   await waitForAcceptanceIdle(reopened, first.conversationId)
 
   const after = await readAcceptanceConversation(reopened, first.spaceId, first.conversationId)
-  expect(after.messages.filter(message => message.content === CONTINUITY_NOTICE_TEXT)).toHaveLength(1)
+  const continuityNotices = after.messages.filter(message => message.content === CONTINUITY_NOTICE_TEXT).length
+  const resumedSessionId = await conversationSessionId(reopened, first)
+  expect(resumedSessionId).toBeTruthy()
   expect(after.messages.some(message => message.error)).toBe(false)
-  expect(await conversationSessionId(reopened, first)).not.toBe(sessionId)
   const request = model.exchanges.at(-1)!.request
   expect(request.lastUserText).toContain(followUp)
-  expect(request.text).toContain('Historical conversation context')
-  expect(request.text).toContain(firstReply)
   expect(unexpected).toEqual([])
-  await info.attach('lost-record-restart', { body: JSON.stringify({ sessionId, removedJournals: removed, continuityNotices: 1, modelRequests: model.exchanges.length }), contentType: 'application/json' })
+  const notice = reopened.getByText(CONTINUITY_NOTICE_TEXT, { exact: true })
+  if (scenario === 'long-record-restart') {
+    expect(continuityNotices).toBe(0)
+    await expect(notice).toHaveCount(0)
+    expect(resumedSessionId).toBe(sessionId)
+    expect(request.text).not.toContain('Historical conversation context')
+    expect(request.text).toContain(firstObservation)
+    expect(request.text).toContain(lastObservation)
+  } else {
+    expect(continuityNotices).toBe(1)
+    await expect(notice).toBeVisible()
+    expect(resumedSessionId).not.toBe(sessionId)
+    expect(request.text).toContain('Historical conversation context')
+    expect(request.text).toContain(opener)
+    expect(request.text).toContain(firstReply)
+  }
+  if (scenario === 'bounded-record-restart' || scenario === 'damaged-media-restart') {
+    if (!original) throw new Error('The original journal was not seeded')
+    const hash = createHash('sha256')
+    for await (const chunk of createReadStream(original.file)) hash.update(chunk)
+    expect(hash.digest('hex')).toBe(original.digest)
+  }
+  await info.attach(scenario, { body: JSON.stringify({ sessionId, resumedSessionId, continuityNotices, modelRequests: model.exchanges.length }), contentType: 'application/json' })
 })
+}

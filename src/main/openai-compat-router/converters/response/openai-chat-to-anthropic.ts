@@ -16,9 +16,8 @@ import {
   openAIChatTextToAnthropicText
 } from '../content-blocks'
 
-import { validateToolCalls } from '../tool-input'
+import { ToolInputError, validateToolCalls } from '../tool-input'
 import { providerErrorMessage, type ProviderCredentials } from '../../utils/provider-error'
-import { MODEL_RESPONSE_INTEGRITY } from '../../../../shared/constants/model-response-integrity'
 import { generateMessageId, generateServerToolUseId } from '../../utils'
 
 import { createEmptyUsage, normalizeOpenAIUsage } from './usage'
@@ -204,9 +203,9 @@ export function convertOpenAIChatToAnthropic(
 
   // Convert tool calls
   if (message.tool_calls != null) {
-    if (!Array.isArray(message.tool_calls)) throw new Error(MODEL_RESPONSE_INTEGRITY.inconsistent)
+    if (!Array.isArray(message.tool_calls)) throw new ToolInputError('inconsistent')
     for (const toolCall of message.tool_calls) {
-      if (!toolCall?.function) throw new Error(MODEL_RESPONSE_INTEGRITY.inconsistent)
+      if (!toolCall?.function) throw new ToolInputError('inconsistent')
       content.push(openAIChatToolCallToAnthropicToolUse(toolCall))
     }
     validateToolCalls(content)

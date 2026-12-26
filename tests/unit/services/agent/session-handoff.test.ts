@@ -728,6 +728,20 @@ describe('session handoff through real chat entries', () => {
     expectRoute(replacement, 'account-b')
   })
 
+  it('does not reuse a warm file reader after a path restriction is added', async () => {
+    const entry = entries[0]
+    const warm = fakeSession('unrestricted')
+    const restricted = fakeSession('restricted')
+    queueSession(warm)
+    queueSession(restricted)
+    await ensureSessionWarm('space', entry.id)
+    const rule = 'Read(//private/**)'
+    saveConfig({ agent: { ...getConfig().agent!, disabledTools: [rule] } })
+    await completeSend(entry, restricted, entry.send('Check access'), 'Check access')
+    expect(warm.send).not.toHaveBeenCalled()
+    expect(restricted.options.disallowedTools).toContain(rule)
+  })
+
   it('protects a real sender sharing warm-up creation before a different-source waiter re-enters', async () => {
     const entry = entries[0]
     const creation = deferred<void>()

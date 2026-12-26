@@ -60,6 +60,15 @@ export interface ImageBlock {
   };
 }
 
+export interface AudioBlock {
+  type: 'audio';
+  source: {
+    type: 'base64';
+    media_type: 'audio/wav' | 'audio/mpeg';
+    data: string;
+  };
+}
+
 export interface DocumentBlock {
   type: 'document';
   source: {
@@ -80,6 +89,7 @@ export type ContentBlock =
   | ToolUseBlock
   | ToolResultBlock
   | ImageBlock
+  | AudioBlock
   | DocumentBlock
   | SignatureBlock;
 

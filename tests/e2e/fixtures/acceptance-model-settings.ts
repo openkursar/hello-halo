@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs'
 import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse, type ClientRequest, type Server } from 'node:http'
 import type { Socket } from 'node:net'
 import { join } from 'node:path'
-import type { Locator, Page } from '@playwright/test'
+import type { Locator, Page, TestInfo } from '@playwright/test'
+import { setTheme } from './helpers'
 import type { AISource, AISourcesConfig } from '../../../src/shared/types/ai-sources'
 import { test as base, expect } from './acceptance-management'
 import { startAcceptanceModel, type AcceptanceModel } from './acceptance-model'
@@ -236,6 +237,42 @@ export function aiSection(page: Page): Locator {
 export function providerField(page: Page, label: string): Locator {
   const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return aiSection(page).locator('label').filter({ hasText: new RegExp(`^\\s*${escaped}\\s*$`) }).locator('..').locator('input')
+}
+
+export async function captureConnection(page: Page, info: TestInfo, surface: 'first-use' | 'settings', key: Locator, endpoint: Locator) {
+  const original = await page.evaluate(() => ({
+    width: window.innerWidth, height: window.innerHeight,
+    light: document.documentElement.classList.contains('light'),
+    dark: document.documentElement.classList.contains('theme-dark'),
+  }))
+  const status = page.getByText('Connection successful', { exact: true })
+  try {
+    for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport)
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(viewport.width)
+      for (const theme of ['dark', 'light'] as const) {
+        await setTheme(page, theme)
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+        await expect(key).toHaveAttribute('type', 'password')
+        const capture = async (target: Locator, suffix: string) => {
+          await target.scrollIntoViewIfNeeded()
+          await expect(target).toBeInViewport()
+          const body = await page.screenshot({ animations: 'disabled', mask: [key], scale: 'css' })
+          await info.attach(`connection-${surface}-${viewport.width}-${theme}${suffix}`, { body, contentType: 'image/png' })
+        }
+        // The settings form can scroll its address field out of view to show the result.
+        if (surface === 'settings') await capture(endpoint, '-address')
+        await capture(status, '')
+        if (surface === 'first-use') await expect(endpoint).toBeInViewport()
+      }
+    }
+  } finally {
+    await page.evaluate(({ light, dark }) => {
+      document.documentElement.classList.toggle('light', light)
+      document.documentElement.classList.toggle('theme-dark', dark)
+    }, original)
+    await page.setViewportSize({ width: original.width, height: original.height })
+  }
 }
 
 export function readProviderConfiguration(profile: string): AISourcesConfig {

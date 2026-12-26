@@ -56,12 +56,44 @@ Like any saved session it is listed, can be forked, and is chosen by `continue`
 when it is the newest. Sessions without input, with history or without persistence
 write nothing; a failed write is logged and marks the journal incomplete.
 
-A top-level `mediaVersion` field marks a newer image representation. This reader
-supports no version of that representation. Resume (including non-strict resume),
-message pages and forks that encounter it fail with `UNSUPPORTED_MEDIA_VERSION`.
-Hosts must request an upgrade rather than retry with a fresh session. Writers
-using that representation put the marker first on every subsequent journal
-record, so a bounded tail and even a truncated record can identify it.
+## Session media
+
+The writer stores canonical base64 image and audio content as immutable binary
+files under `<session-id>/media/<sha256 of bytes>` before appending a reference.
+The first such record and subsequent journal entries start with `mediaVersion: 1`.
+Only direct media blocks and media in tool results are eligible. A private
+`journal_asset` source holds the digest, decoded byte length and media type;
+callers cannot supply references. Text, ordering, duplicate frames and cache
+markers stay in the journal. Legacy inline content remains readable; a storage
+failure falls back to inline data only within the record size limits.
+
+With `boundActiveMedia` and `anthropicMaxRequestBytes`, persistent sessions can
+release older media from live context beyond the transport ceiling before request
+assembly. The latest image and audio remain eligible. Unpersisted and failed
+journals cannot use this optimization. The original records remain pageable.
+
+Tool-mode inspection needs no media I/O. Resume selects the checkpoint and tail
+before loading assets, newest first within a separate 64 MiB encoded replay
+window. Missing or damaged bytes become explicit notices, never newer versions
+of files at the same path. Public pages load only selected media, subject to
+page limits. `getSessionMessages` and `getArchivedRecordMessages` accept
+`mediaBlock: 'omit' | number` with `limit: 1` and the message's `offset`. Only this
+mode adds `SessionMessage.mediaBlockCount`. Use `'omit'` for text and the count,
+then a zero-based index to restore one image or audio block in direct and nested
+tool-result order. Other media sources become `{type: 'omitted', media_type?}`.
+A single oversized message reports `HISTORY_MESSAGE_RANGE`; a page exceeding the
+aggregate limit reports `HISTORY_PAGE_RANGE`. Invalid version-1 references report
+incomplete history during resume and mode inspection. External input cannot
+supply private references.
+
+Resume, mode inspection, message and archive pages, and forks refuse an unknown
+top-level `mediaVersion` with `UNSUPPORTED_MEDIA_VERSION`, including on skipped
+rows and metadata they encounter. The leading marker identifies the version even
+on truncated or oversized rows. Hosts must request an upgrade rather than start
+an empty session. Nested fields with the same name are ordinary message data.
+
+Forks publish their journal after copying the referenced assets;
+copy or delete the session directory together with its journal.
 
 ## Compaction checkpoints
 
@@ -190,13 +222,30 @@ original prefix. Invalid, unsupported-version or truncated checkpoints count as
 damage without clearing the previously readable history. Legacy Claude Code
 `system/compact_boundary` followed by summary records remain supported.
 
-Checkpoints are limited to 4,096 messages and 16 MiB of encoded JSON per record,
-including metadata. Writers reject larger candidates before appending, rather
-than committing history that the bounded reader cannot restore. This is below
-the JSONL line limit of 32 MiB and the retained history budget of 64 MiB (which
-accounts for two bytes per encoded byte). Normal tens-of-thousands-token summaries
-fit within these bounds. Existing tail-read and retained-message limits still
-apply; omitted records are reported rather than silently treated as complete.
+Compaction writes at most 4,096 messages. Inherited history at a fork, explicit
+anchor or owner handoff may contain more messages; every checkpoint must fit
+both 16 MiB of encoded JSON (including metadata) and the 64 MiB structure budget.
+A selected journal boundary that cannot fit reports incomplete history before
+appending. Durable forks and anchored resumes preserve original media references
+and store inherited inline media before the active replay window is applied.
+Only selected inline records are reread and verified against their original bytes.
+An unpublished fork rolls back only its own exclusively created media directory.
+The compaction message count does not cap the number of ordinary records. Replay charges the
+retained message tree, grouping keys and record storage against a 64 MiB budget;
+the single-line limit is 32 MiB. Legacy inline audio and images use the separate
+64 MiB media window. Older samples are released while streaming and replaced by
+explicit notices, not by dropping their containing messages or tool results.
+
+Unanchored recovery inspects at most the last 256 MiB plus a small scope prefix.
+For large journals it searches backwards over just the newest 4 MiB for a complete
+SDK checkpoint header and validates the candidate before skipping prior records.
+A checkpoint outside this probe is still applied during forward replay.
+If the candidate is damaged or belongs to another scope, forward replay of the
+bounded window preserves the earlier readable history and reports the damage.
+Explicit UUID reads still start at the beginning and stop at the requested record.
+Strict resume and tool-mode inspection reject an omitted prefix as incomplete
+unless a subsequent self-contained checkpoint supersedes it. Non-strict legacy
+resume retains the bounded tail with an explicit omission notice.
 
 Append completion is not an fsync or an exactly-once transaction with external
 tool side effects. A process or machine failure between a tool effect and its

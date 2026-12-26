@@ -5,21 +5,33 @@
  */
 
 import type { Response as ExpressResponse } from 'express'
+import type { StreamDiagnostics } from '../../services/proxy-fetch'
 import {
   BaseStreamHandler,
   OPENAI_CHAT_STOP_REASON_MAP,
+  type StreamHandlerOptions,
   type StreamContext
 } from './base-stream-handler'
+import { indexChatCalls } from './chat-tool-indices'
 import { normalizeOpenAIUsage } from '../converters/response/usage'
 import type { OpenAIChatChunk, OpenAIChatAnnotation, OpenAIChatToolCallDelta } from '../types'
+
+type CallFragments = Map<number, { id: string; name: string; args: string; structured: boolean }>
 
 export class OpenAIChatStreamHandler extends BaseStreamHandler {
   // Track <think> tag state for providers that use XML-style thinking
   private inThinkTag = false
+  private signatures?: Map<number, string>
+  private pendingChars = 0
+
+  constructor(res: ExpressResponse, options: StreamHandlerOptions = {}, private captureCall?: (call: { id?: string }) => void) {
+    super(res, options)
+  }
 
   processStream(stream: unknown): Promise<void> {
     return this.consumeStream(stream, frame => {
       if (frame.event === 'error' || frame.data.type === 'error' || frame.data.type === 'response.failed' || frame.data.error) {
+        this.progress?.event('error')
         const usage = normalizeOpenAIUsage((frame.data as unknown as OpenAIChatChunk).usage)
         if (usage) this.updateUsage(usage)
         this.providerFailure(frame.data)
@@ -34,7 +46,7 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
     if (choices == null || (Array.isArray(choices) && !choices.length)) return !!usage
     if (!Array.isArray(choices) || choices.length !== 1) return false
     const choice = choices[0]
-    if (!choice?.finish_reason && !usage) return false
+    if ((!choice?.finish_reason || choice.finish_reason === 'null') && !usage) return false
     return Object.entries(choice?.delta ?? {}).every(([key, value]) =>
       (key === 'role' && value === 'assistant') || value == null || value === '' || (Array.isArray(value) && !value.length))
   }
@@ -59,14 +71,18 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
 
     // Process choice
     const choice = chunk.choices?.[0]
+    const finish = choice?.finish_reason === 'null' ? null : choice?.finish_reason
+    this.progress?.event(choice ? (finish ? 'finish_reason' : 'chat.completion.chunk')
+      : chunk.usage ? 'usage' : (chunk as { type?: string }).type)
     if (!choice) return
-    if ((choice.index != null && choice.index !== 0) || chunk.choices.length > 1) {
+    if ((choice.index != null && choice.index !== 0 && choice.index !== '0') || chunk.choices.length > 1) {
       this.rejectTool('ambiguous_choice')
       return
     }
 
     const delta = choice.delta
-    if (delta?.content != null && typeof delta.content !== 'string') return this.rejectTool('invalid_text_delta')
+    const text = Array.isArray(delta?.content) && !delta.content.length ? '' : delta?.content
+    if (text != null && typeof text !== 'string') return this.rejectTool('invalid_text_delta')
     // Text and citations can close a tool. Apply all changes to existing calls before either can do so.
     const opening = delta?.tool_calls == null ? undefined : this.prepareToolCalls(delta.tool_calls)
     if (this.isFinished) return
@@ -93,31 +109,24 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
     }
 
     // Process text content (with <think> tag detection)
-    if (delta?.content !== undefined && delta?.content !== null && delta?.content !== '') {
-      this.processTextWithThinkTags(delta.content)
-    }
+    if (text) this.processTextWithThinkTags(text)
 
     // Process annotations (web search results)
     if (delta?.annotations?.length) {
       this.processAnnotations(delta.annotations)
     }
 
-    if (opening) {
-      for (const [index, { id, name, args, structured }] of opening) {
-        if (this.startToolUseBlock(index, id, name) < 0) return
-        this.writeToolInputDelta(index, args)
-        if (structured) this.toolCallMap.get(index)!.sealed = true
-      }
-    }
+    if (opening) this.openCalls(opening)
 
     // Record stop reason but do not terminate the loop here: providers such as
     // LiteLLM emit the terminal usage frame in a separate chunk AFTER the
     // finish_reason chunk. Stream termination is driven by SSE `[DONE]` or
     // upstream EOF instead.
-    if (choice.finish_reason) {
-      const stopReason = OPENAI_CHAT_STOP_REASON_MAP[choice.finish_reason] || 'end_turn'
-      this.setStopReason(stopReason)
-      this.awaitingUsage = Object.hasOwn(OPENAI_CHAT_STOP_REASON_MAP, choice.finish_reason)
+    if (finish) {
+      this.setStopReason(OPENAI_CHAT_STOP_REASON_MAP[finish] || 'end_turn')
+      this.awaitingUsage = Object.hasOwn(OPENAI_CHAT_STOP_REASON_MAP, finish)
+      // Do not wait for usage to release an intact batch. Repairs must wait for the EOF check.
+      if (this.captureCall && this.toolCallMap.size && this.hasOnlyCompleteToolInputs()) this.finalizeTools()
     }
   }
 
@@ -184,21 +193,62 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
     this.writeWebSearchResult(toolUseId, results)
   }
 
-  private prepareToolCalls(calls: OpenAIChatToolCallDelta[]) {
+  // Signatures may arrive after arguments. Validate the whole batch before replacing any upstream IDs.
+  protected override finishPendingTools(): void {
+    if (!this.captureCall) return
+    const indices = [...this.toolCallMap.keys()].sort((a, b) => a - b)
+    const ids = new Set<string>()
+    for (const index of indices) {
+      const tool = this.toolCallMap.get(index)!
+      const signature = this.signatures?.get(index)
+      const call = { index, id: tool.id, extra_content: signature ? { google: { thought_signature: signature } } : undefined }
+      try {
+        this.captureCall(call)
+      } catch {
+        return this.writeError('The model returned too much tool context. Try a smaller task.', 'tool_capacity')
+      }
+      if (!call.id || ids.has(call.id)) return this.rejectTool('tool_identity_conflict')
+      ids.add(call.id)
+      tool.id = call.id
+    }
+    this.captureCall = undefined
+    this.signatures = undefined
+    for (const index of indices) {
+      if (this.writer.isClosed) break
+      this.openToolBlock(index)
+    }
+  }
+
+  private openCalls(fragments: CallFragments): void {
+    for (const [index, { id, name, args, structured }] of fragments) {
+      if (!this.registerTool(index, id, name, false)) return
+      if (!this.captureCall) this.openToolBlock(index)
+      this.writeToolInputDelta(index, args)
+      if (this.isFinished) return
+      if (structured) this.toolCallMap.get(index)!.sealed = true
+    }
+  }
+
+  private prepareToolCalls(calls: OpenAIChatToolCallDelta[]): CallFragments | undefined {
     if (!Array.isArray(calls) || (this.state.stopReason && calls.length)) {
       this.rejectTool('invalid_tool_batch')
       return
     }
+    const indexed = indexChatCalls(calls, this.toolCallMap)
+    if (!indexed) {
+      this.rejectTool('ambiguous_tool_delta')
+      return
+    }
     // An index identifies a call, not a fragment. Fold the entire event before opening another block.
-    const fragments = new Map<number, { id: string; name: string; args: string; structured: boolean }>()
-    for (const call of calls) {
-      if (!call || typeof call !== 'object' || (call.type && call.type !== 'function') ||
-          (call.function != null && (typeof call.function !== 'object' || Array.isArray(call.function))) ||
-          (call.index == null && (calls.length > 1 || this.toolCallMap.size > 1))) {
-        this.rejectTool('ambiguous_tool_delta')
+    const fragments: CallFragments = new Map()
+    let callCount = this.toolCallMap.size
+    for (const call of indexed) {
+      if ((call.type != null && call.type !== '' && call.type !== 'function') ||
+          (call.function != null && (typeof call.function !== 'object' || Array.isArray(call.function)))) {
+        this.rejectTool('invalid_tool_delta')
         return
       }
-      const index = call.index ?? 0
+      const index = call.index
       const id = call.id ?? ''
       const name = call.function?.name ?? ''
       const args = call.function?.arguments ?? ''
@@ -214,9 +264,25 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
         this.rejectTool('invalid_tool_delta')
         return
       }
+      const json = structured ? JSON.stringify(args) : args
+      if (this.captureCall) {
+        const signature = call.extra_content?.google?.thought_signature
+        const previous = this.signatures?.get(index)
+        if (signature != null && (typeof signature !== 'string' || (signature && previous && signature !== previous))) {
+          this.rejectTool('tool_metadata_conflict')
+          return
+        }
+        this.pendingChars += json.length + (signature?.length ?? 0) + id.length + name.length
+        if (!prior && !this.toolCallMap.has(index)) callCount++
+        if (this.pendingChars > 2 * 1024 * 1024 || callCount > 128) {
+          this.writeError('The model returned too much tool data. Try a smaller task.', 'tool_capacity')
+          return
+        }
+        if (signature) (this.signatures ??= new Map()).set(index, signature)
+      }
       fragments.set(index, {
         id: id || prior?.id || '', name: name || prior?.name || '',
-        args: (prior?.args ?? '') + (structured ? JSON.stringify(args) : args),
+        args: (prior?.args ?? '') + json,
         structured: structured || !!prior?.structured
       })
     }
@@ -255,8 +321,11 @@ export async function streamOpenAIChatToAnthropic(
   model?: string,
   debug = false,
   estimateInputTokens?: () => Promise<number>,
+  privateStream = false,
+  captureCall?: (call: { id?: string }) => void,
+  diagnostics?: StreamDiagnostics,
   context?: StreamContext
 ): Promise<void> {
-  const handler = new OpenAIChatStreamHandler(res, { model, debug, estimateInputTokens, ...context })
+  const handler = new OpenAIChatStreamHandler(res, { ...context, model, debug, estimateInputTokens, privateStream, diagnostics }, captureCall)
   await handler.processStream(stream)
 }

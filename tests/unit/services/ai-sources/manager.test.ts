@@ -86,6 +86,8 @@ import { getConfig } from '../../../../src/main/foundation/config.service'
 import { fetchModels, updateConfig } from '../../../../src/main/controllers/config.controller'
 import { saveFirstRunSource } from '../../../../src/renderer/components/setup/saveFirstRunSource'
 import { forgetModelListReads, noteModelListRead } from '../../../../src/main/services/ai-sources/model-list-reads'
+import { orderModels } from '../../../../src/renderer/components/settings/model-list'
+import { resolveGroupCredentials } from '../../../../src/main/services/agent/group-credentials'
 import type { AISource, AISourcesConfig, OAuthSourceConfig, OAuthStartResult } from '../../../../src/shared/types'
 import type { ProviderResult } from '../../../../src/shared/interfaces'
 
@@ -251,7 +253,8 @@ describe('account-scoped persisted routing', () => {
     const make = (id: string, summary: boolean, lite: boolean) => oauthSource({
       id, provider: 'chatgpt', user: { name: id, uid: id }, model: 'same-model', accessToken: `token-${id}`,
       modelCatalogCache: { provider: 'chatgpt', version: 1, fetchedAt: '2026-01-01', entries: [{
-        slug: 'same-model', supports_reasoning_summary_parameter: summary, use_responses_lite: lite
+        slug: 'same-model', supports_reasoning_summary_parameter: summary, use_responses_lite: lite,
+        input_modalities: id === 'a' ? ['text', 'audio'] : ['text', 'image']
       }] }
     })
     seed({ currentId: 'b', sources: [make('a', false, true), make('b', true, false)] })
@@ -260,12 +263,78 @@ describe('account-scoped persisted routing', () => {
       const b = mgr.getBackendConfigForSource('b')!
       expect(a).toMatchObject({ sourceId: 'a', key: 'token-a', codexModelCapabilities: { reasoningSummary: false, responsesLite: true } })
       expect(b).toMatchObject({ sourceId: 'b', key: 'token-b', codexModelCapabilities: { reasoningSummary: true, responsesLite: false } })
+      expect(a.audioInput).toBe(true)
+      expect(b.audioInput).toBe(false)
       expect(a.headers?.['ChatGPT-Account-ID']).toBe('a')
       expect(b.headers?.['ChatGPT-Account-ID']).toBe('b')
       expect(mgr.getBackendConfigForSource('a')!.codexModelCapabilities).toEqual(a.codexModelCapabilities)
     }
     vi.unstubAllGlobals()
   })
+})
+
+describe('audio input on the backend config', () => {
+  it('limits the fallback to the exact Responses model and respects a negative catalog declaration', () => {
+    const model = 'gpt-6.3-astra'
+    seed({ currentId: 's1', sources: [apiKeySource({ provider: 'openai', apiType: 'responses', model })] })
+    const mgr = new AISourceManager()
+    expect(mgr.getBackendConfig()).toMatchObject({ audioInput: true, url: 'https://api.example.com/v1/responses' })
+    expect(mgr.getBackendConfigForSource('s1', model + '[1m]')?.audioInput).toBe(true)
+    expect(mgr.getBackendConfigForSource('s1', model + '-preview')?.audioInput).toBe(false)
+    seed({ currentId: 's1', sources: [apiKeySource({ provider: 'openai', apiType: 'responses', model,
+      availableModels: [{ id: model, name: model, audioInput: false }] })] })
+    expect(new AISourceManager().getBackendConfigForSource('s1', model + '[1m]')?.audioInput).toBe(false)
+  })
+
+  it.each(['deepseek-v4.1', 'glm-5.4', 'MiniMax-M4', 'kimi-k3.1', 'claude-sonnet-4-6', 'gemini-3-pro', 'qwen3-max'])(
+    'uses the account declaration, not the name %s, for compatible media routes', model => {
+      const availableModels = [{ id: model, name: model, supportsVision: true, audioInput: true }]
+      seed({ currentId: 's1', sources: [
+        apiKeySource({ model, availableModels }),
+        apiKeySource({ id: 's2', model, availableModels, provider: 'anthropic' }),
+        apiKeySource({ id: 's3', model, availableModels: [{ ...availableModels[0], supportsVision: false, audioInput: false }] })
+      ] })
+      const manager = new AISourceManager()
+      expect(manager.getBackendConfigForSource('s1')).toMatchObject({ visionOverride: true, audioInput: true })
+      expect(manager.getBackendConfigForSource('s2')).toMatchObject({ visionOverride: true, audioInput: false })
+      expect(manager.getBackendConfigForSource('s3')).toMatchObject({ visionOverride: false, audioInput: false })
+    }
+  )
+
+  it.each(['https://example.invalid', 'https://example.invalid/v1/', 'localhost:3000/v1'])(
+    'honors explicit audio input on the normalized Chat endpoint %s', apiUrl => {
+      const model = 'local-voice'
+      seed({ currentId: 's1', sources: [apiKeySource({ apiUrl, model, availableModels: [
+        { id: model, name: model, audioInput: true }, { id: 'silent', name: 'Silent', audioInput: false }
+      ] })] })
+      const manager = new AISourceManager()
+      expect(manager.getBackendConfig()).toMatchObject({ url: expect.stringMatching(/\/v1\/chat\/completions$/), audioInput: true })
+      expect(manager.getBackendConfigForSource('s1', 'silent')?.audioInput).toBe(false)
+      expect(manager.getBackendConfigForSource('s1', 'unknown')?.audioInput).toBe(false)
+    }
+  )
+
+  it('recognizes a full API-key endpoint without guessing from an arbitrary gateway path', () => {
+    const model = 'gpt-6.3-astra'
+    seed({ currentId: 's1', sources: [
+      apiKeySource({ model, apiUrl: 'https://example.invalid/v1/responses' }),
+      apiKeySource({ id: 's2', model, apiUrl: 'https://example.invalid/v1/responses/unknown' }),
+      apiKeySource({ id: 's3', model, apiUrl: 'https://example.invalid/v1/chat/completions',
+        availableModels: [{ id: model, name: model, audioInput: true }] })
+    ] })
+    const mgr = new AISourceManager()
+    expect(mgr.getBackendConfigForSource('s1')?.audioInput).toBe(true)
+    expect(mgr.getBackendConfigForSource('s2')?.audioInput).toBe(false)
+    expect(mgr.getBackendConfigForSource('s3')?.audioInput).toBe(true)
+  })
+
+  it.each(['chat_completions', 'responses', 'kiro', 'anthropic_passthrough', undefined] as const)(
+    'checks the protocol even on a declared audio model (%s)', apiType => {
+      seed({ currentId: 's1', sources: [apiKeySource({ provider: 'openai', apiType, model: 'voice', apiUrl: 'https://example.invalid/unknown',
+        availableModels: [{ id: 'voice', name: 'Voice', audioInput: true }] })] })
+      expect(new AISourceManager().getBackendConfig()?.audioInput).toBe(apiType === 'chat_completions' || apiType === 'responses')
+    }
+  )
 })
 
 describe('vision capability on the backend config', () => {
@@ -1388,12 +1457,12 @@ describe('refreshSourceConfig — token freshness and degraded catalogs', () => 
     const mgr = new AISourceManager()
     registerProvider(mgr, { refreshConfig: vi.fn().mockResolvedValue({ success: true, data: { 'catalog-prov': {
       availableModels: ['fetched'], modelNames: { fetched: 'Fetched' },
-      modelCapabilities: { fetched: { contextWindow: 456789 } }, modelVision: { fetched: false }, modelCatalogCache: cache
+      modelCapabilities: { fetched: { contextWindow: 456789 } }, modelVision: { fetched: false }, modelAudioInput: { fetched: true }, modelCatalogCache: cache
     } } }) })
     expect((await mgr.refreshSourceConfig('o1')).data?.degraded).toBe(false)
     const saved = (store.value.aiSources as AISourcesConfig).sources[0]
     expect(saved.modelCatalogCache).toEqual(cache)
-    expect(saved.availableModels).toEqual([{ id: 'fetched', name: 'Fetched', supportsVision: false, capabilities: { contextWindow: 456789 } }])
+    expect(saved.availableModels).toEqual([{ id: 'fetched', name: 'Fetched', supportsVision: false, audioInput: true, capabilities: { contextWindow: 456789 } }])
     expect(saved.modelOverrides).toEqual({ stored: { contextWindow: 200000 } })
   })
 
@@ -1671,6 +1740,113 @@ describe('API-key accounts — live model catalog', () => {
     seed({ currentId: sources[0].id, sources })
     return new AISourceManager()
   }
+
+  describe('audio declarations belong to the endpoint that reported them', () => {
+    const original = () => gateway({
+      apiUrl: 'https://gateway.example/a/v1', apiType: 'chat_completions', liveCatalog: true, model: 'voice',
+      availableModels: [{ id: 'voice', name: 'Voice', audioInput: true, supportsVision: true }, { id: 'other', name: 'Other' }]
+    })
+    const groupAudio = (mgr: AISourceManager) => resolveGroupCredentials({
+      id: 'pool', name: 'Pool', strategy: 'priority', createdAt: 't', updatedAt: 't',
+      members: [{ sourceId: 'g1', modelId: 'voice' }]
+    }, {
+      readSource: id => mgr.getSourceConfig(id), credentialsGeneration: () => 1,
+      capabilitiesOf: () => ({ maxOutputTokens: 8192, contextWindow: 128000, adaptiveThinking: false })
+    }).audioInput
+
+    it.each([{ apiKey: 'replacement' }, { apiUrl: 'https://gateway.example/b/v1' }])(
+      'keeps the selection but not audio after an unsuccessful read on a changed endpoint %j', async edit => {
+        const source = original()
+        const mgr = seedAccounts(source)
+        expect(groupAudio(mgr)).toBe(true)
+        endpointAnswers(403, 'unavailable')
+        const moved = { ...source, ...edit }
+        expect((await fetchModels(moved.apiKey!, moved.apiUrl)).success).toBe(false)
+        mgr.updateSource('g1', moved)
+        expect(stored()).toMatchObject({ ...edit, model: 'voice' })
+        expect(ids(stored())).toEqual(['voice', 'other'])
+        expect(mgr.getBackendConfig()).toMatchObject({ audioInput: false, visionOverride: true })
+        expect(groupAudio(mgr)).toBe(false)
+        mgr.updateSource('g1', { availableModels: source.availableModels })
+        expect(mgr.getBackendConfigForSource('g1', 'voice')?.audioInput).toBe(false)
+        expect(source.availableModels[0].audioInput).toBe(true)
+      }
+    )
+
+    it('keeps same-endpoint evidence through a failed refresh, cosmetic edits and a whole-config save', async () => {
+      const source = original()
+      const mgr = seedAccounts(source)
+      endpointAnswers(503, 'unavailable')
+      expect((await mgr.refreshSourceConfig('g1')).success).toBe(false)
+      const edited = { ...source, apiKey: ` ${source.apiKey} `, apiUrl: `${source.apiUrl}/`, availableModels: [...source.availableModels] }
+      const save = (item: AISource) => updateConfig({ aiSources: { version: 2, currentId: 'g1', sources: [item] } })
+      expect(save(edited).success).toBe(true)
+      expect(mgr.getBackendConfig()?.audioInput).toBe(true)
+      expect(save({ ...edited, apiKey: 'different' }).success).toBe(true)
+      expect(mgr.getBackendConfig()?.audioInput).toBe(false)
+      expect(stored().model).toBe('voice')
+    })
+
+    it.each([
+      { input_modalities: undefined, enabled: false },
+      { input_modalities: ['text', 'image'], enabled: false },
+      { input_modalities: ['text', 'audio'], enabled: true },
+    ])('uses the new listing for the same model id: %j', async ({ input_modalities, enabled }) => {
+      const source = original()
+      const mgr = seedAccounts(source)
+      const apiUrl = 'https://gateway.example/b/v1'
+      endpointAnswers(200, JSON.stringify({ data: [{ id: 'voice', input_modalities }] }))
+      const result = await fetchModels(source.apiKey!, apiUrl)
+      expect(result.success).toBe(true)
+      const { models } = result.data as { models: AISource['availableModels'] }
+      mgr.updateSource('g1', { apiUrl, availableModels: models })
+      expect(stored().model).toBe('voice')
+      expect(mgr.getBackendConfig()?.audioInput).toBe(enabled)
+      expect(groupAudio(mgr)).toBe(enabled)
+      mgr.updateSource('g1', { availableModels: source.availableModels })
+      expect(mgr.getBackendConfig()?.audioInput).toBe(enabled)
+      endpointLists('voice')
+      await mgr.refreshSourceConfig('g1')
+      mgr.updateSource('g1', { availableModels: source.availableModels })
+      expect(mgr.getBackendConfig()?.audioInput).toBe(false)
+    })
+
+    it.each([
+      [true, false, false], [false, true, false], [true, undefined, true], [undefined, true, true],
+      [undefined, false, false], [false, undefined, false], [undefined, undefined, undefined]
+    ])('agrees on duplicate audio declarations %s and %s across save and refresh', async (first, second, expected) => {
+      const source = original()
+      const mgr = seedAccounts(source)
+      const apiUrl = 'https://gateway.example/b/v1'
+      const data = [first, second].map((audio, index) => ({
+        id: 'voice', name: index ? 'Second' : 'First',
+        input_modalities: audio === undefined ? undefined : audio ? ['audio'] : ['image']
+      }))
+      endpointAnswers(200, JSON.stringify({ data }))
+      const result = await fetchModels(source.apiKey!, apiUrl)
+      const { models } = result.data as { models: AISource['availableModels'] }
+      mgr.updateSource('g1', { apiUrl, availableModels: orderModels(models) })
+      expect(stored().availableModels[0].audioInput).toBe(expected)
+      expect((await mgr.refreshSourceConfig('g1')).success).toBe(true)
+      expect(stored().model).toBe('voice')
+      expect(stored().availableModels.map(({ name, supportsVision, audioInput }) => [name, supportsVision, audioInput]))
+        .toEqual([['First', first === false || undefined, expected], ['Second', second === false || undefined, expected]])
+      expect(groupAudio(mgr)).toBe(expected === true)
+    })
+
+    it('leaves the official default independent and honors a negative declaration at the destination', async () => {
+      const model = 'gemini-4-carbon'
+      const apiUrl = 'https://generativelanguage.googleapis.com/v1beta/openai'
+      const mgr = seedAccounts(original())
+      mgr.updateSource('g1', { model, apiUrl, availableModels: [{ id: model, name: model, audioInput: true }] })
+      expect(stored().availableModels[0].audioInput).toBeUndefined()
+      expect(mgr.getBackendConfig()?.audioInput).toBe(true)
+      endpointAnswers(200, JSON.stringify({ data: [{ id: model, input_modalities: ['text'] }] }))
+      expect((await fetchModels('other', apiUrl)).success).toBe(true)
+      mgr.updateSource('g1', { apiKey: 'other', availableModels: [{ id: model, name: model, audioInput: true }] })
+      expect(mgr.getBackendConfig()?.audioInput).toBe(false)
+    })
+  })
 
   describe('what a read changes', () => {
     it('shows the models the endpoint lists and marks the list as read from it', async () => {

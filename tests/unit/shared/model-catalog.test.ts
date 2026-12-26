@@ -109,21 +109,37 @@ describe('parseCatalogModelCapabilities', () => {
 })
 
 describe('parseCatalogModelOption', () => {
+  it('distinguishes a declared input list from an output-only or missing declaration', () => {
+    expect(parseCatalogModelOption({ id: 'x', input_modalities: ['text', 'Audio'] })?.audioInput).toBe(true)
+    expect(parseCatalogModelOption({ id: 'x', modalities: { input: ['audio'] } })?.audioInput).toBe(true)
+    expect(parseCatalogModelOption({ id: 'x', architecture: { input_modalities: ['video'] } })?.audioInput).toBe(false)
+    expect(parseCatalogModelOption({ id: 'x', output_modalities: ['audio'] })?.audioInput).toBeUndefined()
+  })
+
+  it('requires agreement across all present audio input lists regardless of their order', () => {
+    for (const denied of [0, 1, 2]) {
+      const lists = [0, 1, 2].map(index => index === denied ? ['text'] : ['text', 'audio'])
+      expect(parseCatalogModelOption({ id: 'x', architecture: { input_modalities: lists[0] },
+        input_modalities: lists[1], modalities: { input: lists[2] } })?.audioInput).toBe(false)
+    }
+    expect(parseCatalogModelOption({ id: 'x', input_modalities: ['Audio'], modalities: { input: ['audio'] } })?.audioInput).toBe(true)
+  })
+
   it('reports supportsVision only when the catalog states image input', () => {
     expect(parseCatalogModelOption({ id: 'x', input_modalities: ['text', 'image'] }))
-      .toEqual({ id: 'x', name: 'x', supportsVision: true })
+      .toEqual({ id: 'x', name: 'x', supportsVision: true, audioInput: false })
   })
 
   it('matches the modality token case-insensitively', () => {
     expect(parseCatalogModelOption({ id: 'x', input_modalities: ['text', 'Image'] }))
-      .toEqual({ id: 'x', name: 'x', supportsVision: true })
+      .toEqual({ id: 'x', name: 'x', supportsVision: true, audioInput: false })
   })
 
   it('reads image input from the nested architecture shape', () => {
     expect(parseCatalogModelOption({
       id: 'x',
       architecture: { input_modalities: ['text', 'image'] }
-    })).toEqual({ id: 'x', name: 'x', supportsVision: true })
+    })).toEqual({ id: 'x', name: 'x', supportsVision: true, audioInput: false })
   })
 
   // A gateway omitting "image" is not proof of absence — leaving the field out
@@ -131,7 +147,7 @@ describe('parseCatalogModelOption', () => {
   // images. Asserting the absence of the key, not just a falsy value.
   it('omits supportsVision when the catalog lists no image modality', () => {
     const result = parseCatalogModelOption({ id: 'x', input_modalities: ['text'] })
-    expect(result).toEqual({ id: 'x', name: 'x' })
+    expect(result).toEqual({ id: 'x', name: 'x', audioInput: false })
     expect(result).not.toHaveProperty('supportsVision')
   })
 
@@ -160,7 +176,7 @@ describe('parseCatalogModelOption', () => {
     expect(parseCatalogModelOption({
       id: 'x',
       modalities: { input: ['text', 'image'], output: ['text'] }
-    })).toEqual({ id: 'x', name: 'x', supportsVision: true })
+    })).toEqual({ id: 'x', name: 'x', supportsVision: true, audioInput: false })
   })
 
   it('still omits supportsVision when modalities.input has no image token', () => {

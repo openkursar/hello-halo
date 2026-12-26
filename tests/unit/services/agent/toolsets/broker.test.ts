@@ -66,6 +66,8 @@ vi.mock('../../../../../src/main/services/agent/toolsets/state', () => ({
 
 import { automaticToolsetsKey, buildMcpServerRecord, listToolsetStatuses, requestToolset } from '../../../../../src/main/services/agent/toolsets/broker'
 import { TEAM_MCP_SERVER_NAME } from '../../../../../src/shared/apps/team-types'
+import { getConfig } from '../../../../../src/main/foundation/config.service'
+import { applyMediaRestrictions, buildMediaTools } from '../../../../../src/main/services/agent/media-tools'
 import type { ToolsetScope } from '../../../../../src/main/services/agent/toolsets/types'
 
 const scope: ToolsetScope = { spaceId: 'space-1', conversationId: 'conv-1', workDir: '/tmp' }
@@ -83,6 +85,30 @@ it('mounts a fresh image server only while configured, without pinning an accoun
   expect(buildMcpServerRecord(scope)['image-gen']).not.toBe(first)
   delete config.value.image
   expect(automaticToolsetsKey()).toBe(off)
+})
+
+it('offers timing alone to a text-only session and never overrides a read denial or installed service', async () => {
+  const restricted = { ...scope, mediaAccess: { images: false, sound: false } }
+  const media = buildMcpServerRecord(restricted).media as import('../../../../../src/main/services/agent/mcp/types').SdkMcpServerConfig
+  expect(media.instance.listTools().map(tool => tool.name)).toEqual(['inspect_media'])
+  expect(await media.instance.callTool('read_media', { path: 'clip.mp4', mode: 'both' })).toBeUndefined()
+  expect(buildMcpServerRecord(restricted, { media: {} })).not.toHaveProperty('media')
+  for (const deny of ['Read', 'Read(//private/**)', 'mcp__media__inspect_media']) {
+    config.value = { agent: { disabledTools: [deny] } }
+    expect(buildMcpServerRecord(restricted)).not.toHaveProperty('media')
+  }
+})
+
+it('mounts media without reading configuration again when supplied the session policy', () => {
+  const calls = vi.mocked(getConfig).mock.calls.length
+  const media = buildMediaTools('/tmp', null, { images: true, sound: true, denied: [] })
+  expect(media).toHaveProperty('media')
+  applyMediaRestrictions(media, ['Read(//private/**)'])
+  expect(media).not.toHaveProperty('media')
+  const installed = { media: { type: 'sdk' } }
+  applyMediaRestrictions(installed, ['Read'])
+  expect(installed).toHaveProperty('media')
+  expect(vi.mocked(getConfig).mock.calls.length - calls).toBe(0)
 })
 
 function setOpen(ids: string[]): void {

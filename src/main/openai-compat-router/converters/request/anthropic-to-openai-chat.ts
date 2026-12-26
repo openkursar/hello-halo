@@ -42,7 +42,7 @@ export function convertAnthropicToOpenAIChat(
   const { messages, hasImages } = convertAnthropicMessagesToOpenAIChat(
     anthropicRequest.messages,
     anthropicRequest.system,
-    { stripImages }
+    { stripImages, audioInput: options?.audioInput }
   )
 
   // Convert tools - just filter invalid ones, don't reject all

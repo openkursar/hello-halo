@@ -132,7 +132,7 @@ export function registerSpaceRoutes(app: Express): void {
   })
 
   app.delete('/api/spaces/:spaceId/conversations/:conversationId', async (req: Request, res: Response) => {
-    const result = conversationController.deleteConversation(
+    const result = await conversationController.deleteConversation(
       req.params.spaceId,
       req.params.conversationId
     )

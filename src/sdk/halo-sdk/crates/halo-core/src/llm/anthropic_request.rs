@@ -7,6 +7,14 @@ use crate::js::truthy;
 use serde_json::{json, Map, Value};
 use tokio_util::sync::CancellationToken;
 
+pub(super) fn is_loopback(config: &Value) -> bool {
+    config["baseUrl"].as_str().and_then(|url| reqwest::Url::parse(url).ok()).is_some_and(|url| {
+        matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none()
+            && url.host_str().and_then(|host| host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok())
+                .is_some_and(|address| address.is_loopback())
+    })
+}
+
 fn array(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
@@ -294,7 +302,7 @@ fn normalize_block(block: &Value) -> Value {
             }
             value
         }
-        "image" | "document" => json!({"type":block["type"],"source":block["source"]}),
+        "image" | "audio" | "document" => json!({"type":block["type"],"source":block["source"]}),
         _ => return block.clone(),
     };
     if truthy(&block["cache_control"]) {
@@ -306,6 +314,16 @@ fn normalize_block(block: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audio_opt_in_is_scoped_to_numeric_loopback_endpoints() {
+        for url in ["http://127.0.0.1:8080", "https://[::1]/messages"] {
+            assert!(is_loopback(&json!({"baseUrl":url})));
+        }
+        for url in ["https://api.anthropic.com", "https://127.0.0.1.example.org", "http://127.0.0.1@remote.example", "http://localhost", "invalid"] {
+            assert!(!is_loopback(&json!({"baseUrl":url})));
+        }
+    }
+
     #[test]
     fn opening_user_projection_is_opt_in_and_preserves_exact_text() {
         let fixtures: Value =

@@ -252,16 +252,34 @@ async function borrowEngine(engineId: EngineId, parent?: AbortSignal): Promise<E
 
 function ownSession(session: any, engineId: EngineId, borrow: EngineBorrow): any {
   let closing: Promise<void> | undefined
+  let closed = false
+  let retryFlush = false
   const close = (...args: unknown[]) => {
     if (closing) return
     let result
     try { result = session.close?.(...args) } catch (error) { borrow.release(); throw error }
-    closing = Promise.resolve(result).then(() => session.flush?.()).catch(error => {
-      console.warn('[SDK] Engine session cleanup failed', { engineId, error })
+    const cleanup = Promise.resolve(result).then(() => {
+      closed = true
+      return session.flush?.()
     }).finally(borrow.release)
+    const observed = cleanup.catch(error => {
+      console.warn('[SDK] Engine session cleanup failed', { engineId, error })
+    })
+    closing = engineId === 'halo' ? cleanup : observed
     return result
   }
-  const flush = async () => { if (closing) await closing; else await session.flush?.() }
+  const flush = async () => {
+    if (!closing) return session.flush?.()
+    if (retryFlush) {
+      retryFlush = false
+      closing = Promise.resolve().then(() => session.flush())
+    }
+    const attempt = closing
+    try { await attempt } catch (error) {
+      if (attempt === closing && closed && engineId === 'halo') retryFlush = true
+      throw error
+    }
+  }
   const methods = new Map<PropertyKey, unknown>()
   return new Proxy(session, {
     get(target, property) {

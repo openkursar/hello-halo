@@ -31,6 +31,17 @@ function depsWith(sources: AISource[], facts: Record<string, Partial<ResolvedMod
 }
 
 describe('credentials for a group', () => {
+  it('accepts audio only across compatible members, including ChatGPT and declared Chat Completions', () => {
+    const a = account('a', { provider: 'chatgpt', authType: 'oauth', accessToken: 'token' })
+    const b = account('b', { apiType: 'chat_completions', availableModels: [{ id: 'm1', name: 'M1', audioInput: true }] })
+    const mixed = group([['a', 'gpt-6.3-astra[1m]'], ['b', 'm1']])
+    expect(resolveGroupCredentials(mixed, depsWith([a, b])).audioInput).toBe(true)
+    expect(resolveGroupCredentials(mixed, depsWith([a, { ...b, apiType: undefined }])).audioInput).toBe(true)
+    expect(resolveGroupCredentials(mixed, depsWith([a, { ...b, apiType: 'anthropic_passthrough' }])).audioInput).toBe(false)
+    expect(resolveGroupCredentials(mixed, depsWith([a, { ...b, apiType: 'kiro' }])).audioInput).toBe(false)
+    expect(resolveGroupCredentials(mixed, depsWith([a, account('b')])).audioInput).toBe(false)
+  })
+
   it('stand for the group alone, with a placeholder the router never forwards', () => {
     const credentials = resolveGroupCredentials(group([['a', 'm1']]), depsWith([account('a')]))
     expect(credentials).toMatchObject({

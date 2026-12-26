@@ -8,14 +8,14 @@
  */
 
 import { useMemo, useState } from 'react'
-import { Image as ImageIcon } from 'lucide-react'
+import { AudioLines, Image as ImageIcon } from 'lucide-react'
 import { useTranslation } from '../../../i18n'
 import { isElectron } from '../../../api/transport'
 import { ImageViewer } from '../ImageViewer'
 import { PlainTextViewer } from './PlainTextViewer'
 import { formatFileSize } from '../../../lib/utils'
 import { toHaloFileUrl } from '../../../../shared/halo-file-url'
-import { TOOL_IMAGE_FILE_BLOCK, type ToolImageFileBlock, type ToolOutputPart } from '../../../../shared/tool-result-images'
+import { TOOL_AUDIO_FILE_BLOCK, TOOL_IMAGE_FILE_BLOCK, type ToolImageFileBlock, type ToolOutputPart } from '../../../../shared/tool-result-images'
 import type { ImageAttachment, ImageMediaType } from '../../../../shared/types/image-attachment'
 
 interface ToolResultImagesProps {
@@ -32,7 +32,7 @@ function readFileName(toolInput: Record<string, unknown> | undefined): string | 
 }
 
 /** The output in its order: runs of text joined, each image in its place. */
-type Segment = { kind: 'text'; text: string } | { kind: 'image'; index: number }
+type Segment = { kind: 'text'; text: string } | { kind: 'image'; index: number } | { kind: 'audio'; bytes: number }
 
 export function ToolResultImages({ parts, toolInput, isError }: ToolResultImagesProps) {
   const { t } = useTranslation()
@@ -48,6 +48,8 @@ export function ToolResultImages({ parts, toolInput, isError }: ToolResultImages
     for (const part of parts) {
       if (part.type === TOOL_IMAGE_FILE_BLOCK) {
         out.push({ kind: 'image', index: image++ })
+      } else if (part.type === TOOL_AUDIO_FILE_BLOCK) {
+        out.push({ kind: 'audio', bytes: part.bytes })
       } else if (part.text) {
         const last = out[out.length - 1]
         if (last?.kind === 'text') last.text += `\n${part.text}`
@@ -73,6 +75,15 @@ export function ToolResultImages({ parts, toolInput, isError }: ToolResultImages
       {segments.map((segment, at) => {
         if (segment.kind === 'text') {
           return <PlainTextViewer key={`text-${at}`} output={segment.text} isError={isError} toolInput={toolInput} />
+        }
+        if (segment.kind === 'audio') {
+          return (
+            <div key={`audio-${at}`} data-testid="tool-result-audio" className="flex min-w-0 items-center gap-1.5 rounded-lg bg-secondary/35 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+              <AudioLines size={12} className="shrink-0" />
+              <span className="min-w-0 truncate">{t('Audio')}</span>
+              {segment.bytes > 0 && <span className="shrink-0">· {formatFileSize(segment.bytes)}</span>}
+            </div>
+          )
         }
         const index = segment.index
         const image = attachments[index]

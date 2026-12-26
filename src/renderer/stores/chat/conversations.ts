@@ -327,11 +327,11 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
   },
 
   // Delete conversation
-  deleteConversation: async (spaceId, conversationId) => {
+  deleteConversation: async (spaceId, conversationId, onFailure) => {
     try {
       const response = await api.deleteConversation(spaceId, conversationId)
 
-      if (response.success) {
+      if (response.success && response.data !== false) {
         const wasCurrent =
           get().spaceStates.get(spaceId)?.currentConversationId === conversationId
 
@@ -389,8 +389,10 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
         return true
       }
 
+      onFailure?.(response.error)
       return false
     } catch (error) {
+      onFailure?.()
       console.error('Failed to delete conversation:', error)
       return false
     }

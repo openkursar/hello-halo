@@ -122,6 +122,10 @@ the person says what they want and the AI does it with them. Like the iPhone
 touchscreen — no stylus, no manual, you touch what you want. A feature that needs
 explaining is simplified or handed to the AI.
 
+**Defaults are not restrictions.** What Halo skips automatically must not
+block an explicit user choice. If safety or permissions prevent an action,
+explain the actual reason and offer a safe next step.
+
 ## 7. A working AI hears new messages at once
 
 One AI turn can span hundreds of tool calls, or run for days. So nothing

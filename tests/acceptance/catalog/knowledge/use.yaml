@@ -14,7 +14,12 @@ references:
   - src/main/services/tlon/service.ts
   - tests/e2e/specs/acceptance-knowledge.spec.ts
   - tests/e2e/specs/acceptance-knowledge-pause.spec.ts
+  - src/renderer/components/tlon/KBDetail.tsx
+  - tests/e2e/specs/acceptance-knowledge-chat-exit.spec.ts
 promises:
+  temporary-chat:
+    en: A question in knowledge base details survives switching tabs. Leaving the details ends the temporary conversation without disturbing other chats.
+    zh: 知识库详情内切换标签保留问答，离开详情则结束临时问答，不影响其他对话。
   scope:
     en: Knowledge attachment and workspace connection determine where it is available.
     zh: 知识绑定与空间连接决定可用范围。
@@ -42,6 +47,23 @@ scenarios:
     preconditions: [A digital human has a bound active knowledge base and a chat-only guest.]
     steps: [Try reading an extracted document before and after enabling guest reading. Turn the setting off during work and start a fresh turn after restart. Repeat with a failed settings save.]
     expected: [Only work started with a saved grant can read the extracted document. No write permission is added. A failed save is reported rather than confirmed.]
+  - id: knowledge.use.chat-exit
+    title:
+      en: Leave knowledge base details while a reply is in progress
+      zh: 在知识库回答过程中退出详情
+    verifies: [temporary-chat]
+    platforms: [darwin]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - An isolated workspace has an ordinary conversation and a knowledge base. The model streams a reply and holds it open.
+    steps:
+      - Ask a question in the knowledge base details. Switch to Files and back to Chat, then return to the knowledge base list before the reply finishes.
+    expected:
+      - Switching tabs preserves the active question. Leaving cancels the model request, stops the temporary session and removes its chat record. The ordinary conversation remains unchanged.
   - id: knowledge.use.attach
     title:
       en: Use selected knowledge in a conversation

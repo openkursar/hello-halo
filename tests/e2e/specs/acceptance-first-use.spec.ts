@@ -7,7 +7,7 @@ import { packagedCommandEnvironment } from '../fixtures/packaged-command-environ
 import type { Page } from '@playwright/test'
 import type { HaloAPI } from '../../../src/preload'
 import { test, expect, completeFirstPreferences, firstUseAcceptance, firstUseState } from '../fixtures/acceptance-first-use'
-import { PROVIDER_RESPONSE, providerField } from '../fixtures/acceptance-model-settings'
+import { PROVIDER_RESPONSE, captureConnection, providerField } from '../fixtures/acceptance-model-settings'
 import { listManagedConversations, readManagedConversation, openManagedConversation } from '../fixtures/acceptance-management'
 import { navigateToSettings } from '../fixtures/helpers'
 
@@ -81,6 +81,8 @@ configuredTest('a fresh profile configures its first local account through setup
   await window.getByRole('button', { name: 'Test connection', exact: true }).click()
   await expect(window.getByText('Connection successful', { exact: true })).toBeVisible({ timeout: 30000 })
   expect(providerGateway.requests.some(request => /\/(chat\/completions|messages)$/.test(request.path) && request.model === 'gpt-4o' && request.authorized && request.status === 200)).toBe(true)
+  await expect(endpointField).toHaveValue(pastedUrl)
+  await captureConnection(window, info, 'first-use', key, endpointField)
   await endpointField.fill(pastedUrl)
   await save.click()
   await expectWorkspaceWithoutSetup(window)

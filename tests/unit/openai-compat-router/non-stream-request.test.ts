@@ -38,6 +38,7 @@ vi.mock('../../../src/main/openai-compat-router/interceptors', () => ({
 }))
 
 import { handleMessagesRequest } from '../../../src/main/openai-compat-router/server/request-handler'
+import { handleResponsesRequest } from '../../../src/main/openai-compat-router/server/codex-responses-handler'
 
 interface CapturedRes {
   statusCode: number
@@ -166,6 +167,11 @@ describe('non-streaming tool integrity', () => {
     proxyFetch.mockResolvedValueOnce(Response.json({ status, output, incomplete_details: reason && { reason } }))
     return (await send(request({ stream: false }), responsesSource)).jsonBody
   }
+
+  it('keeps text with an empty item ID instead of treating it as a tool conflict', async () => {
+    const result = await responses([{ type: 'message', id: '', content: [{ type: 'output_text', text: 'OK' }] }])
+    expect(result).toMatchObject({ content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' })
+  })
 
   it('uses a nested call’s nonempty aliases without discarding an explicit invalid value', async () => {
     const fallback = { arguments: '', function_arguments: call.arguments, name: '', function: { name: call.name } }
@@ -381,6 +387,21 @@ describe('gateway failures inside a successful HTTP response', () => {
       else expect(delta).toBeUndefined()
       expect(res.written.at(-1)).toContain('event: error')
     }
+  })
+
+  it('redacts both credentials in a Chat stream collected for a non-streaming Codex request', async () => {
+    const config = {
+      url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', apiType: 'chat_completions' as const,
+      key, headers: { Authorization: `Bearer ${token}` }
+    }
+    proxyFetch.mockResolvedValueOnce(sseResponse([{ type: 'error', error: { message } }]))
+    const res = makeRes()
+    await handleResponsesRequest({ model: 'qwen3.5-omni-plus', input: 'hello', stream: false }, config, res as unknown as ExpressResponse)
+    expect(JSON.parse(proxyFetch.mock.calls[0][1].body).stream).toBe(true)
+    expect(res.statusCode).toBe(500)
+    expect(res.written).toEqual([])
+    expect(res.jsonBody).toMatchObject({ error: { message: expect.stringContaining('Account disabled') } })
+    expect(JSON.stringify(res.jsonBody)).not.toMatch(/fixture-account|fixture-authorization/)
   })
 
   it.each(['ollama', 'EMPTY', 'lm-studio'])('retains a local server name when it is a placeholder key: %s', async placeholder => {

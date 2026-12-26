@@ -244,6 +244,23 @@ scenarios:
     expected:
       - en: A distinct conversation record exists and the new composer is blank.
         zh: 存在独立对话记录，新输入框为空。
+  - id: conversations.organize.delete-running
+    title:
+      en: Explain why deletion is unavailable during a reply
+      zh: 对话回复期间删除受阻时原处说明原因
+    verifies: [delete]
+    platforms: [darwin]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - A private space conversation is receiving a reply.
+    steps:
+      - Choose Delete while the reply is streaming and let the reply finish.
+    expected:
+      - The menu explains that the task must stop or finish first. The response continues and its history remains available.
   - id: conversations.organize.delete-space
     title:
       en: Delete a space conversation and keep unrelated history

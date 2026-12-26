@@ -103,12 +103,18 @@ function haloWorkerSetup(): Plugin {
   return {
     name: 'halo-worker-setup',
     async buildStart() {
-      const result = await buildEsbuild({
-        entryPoints: [resolve(__dirname, 'src/main/services/agent/halo/worker-setup.ts')],
-        bundle: true, platform: 'node', format: 'cjs', write: false, metafile: true,
-      })
-      for (const input of Object.keys(result.metafile!.inputs)) this.addWatchFile(resolve(input))
-      this.emitFile({ type: 'asset', fileName: 'worker/halo-setup.cjs', source: result.outputFiles![0].text })
+      const entries = {
+        'halo-setup': 'src/main/services/agent/halo/worker-setup.ts',
+        'media-analysis': 'src/main/services/media-reader/analysis/worker.ts',
+      }
+      await Promise.all(Object.entries(entries).map(async ([name, entry]) => {
+        const result = await buildEsbuild({
+          entryPoints: [resolve(__dirname, entry)],
+          bundle: true, platform: 'node', format: 'cjs', write: false, metafile: true,
+        })
+        for (const input of Object.keys(result.metafile!.inputs)) this.addWatchFile(resolve(input))
+        this.emitFile({ type: 'asset', fileName: `worker/${name}.cjs`, source: result.outputFiles![0].text })
+      }))
     },
   }
 }

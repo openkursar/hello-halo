@@ -4,6 +4,7 @@
  * @license MIT
  */
 
+import type { AudioBlock, ImageBlock, TextBlock } from './provider.js';
 import type { CostTracker } from '../contracts/core/cost.js';
 import type { AgentConventions } from '../contracts/core/conventions.js';
 import type { BackgroundTaskRegistry } from '../contracts/tools/bash/index.js';
@@ -44,6 +45,8 @@ export interface ToolResult {
    * Providers without image input degrade to the text placeholder only.
    */
   images?: ToolResultImage[];
+  /** Ordered MCP output. `content` and `images` are compatibility views, not additional blocks. */
+  readonly contentBlocks?: Array<TextBlock | ImageBlock | AudioBlock>;
   /** Optional structured metadata */
   metadata?: Record<string, unknown>;
 }

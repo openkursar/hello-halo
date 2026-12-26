@@ -163,7 +163,7 @@ export class CodexAppServerSession {
     signal?.throwIfAborted()
     const launch = await resolveExternalRuntimeLaunch('codex', { signal })
     if (!launch) throw new EngineUnavailableError('codex', 'No compatible Codex installation is selected')
-    const options = await resolveCodexOptions(sdkOptions)
+    const options = await resolveCodexOptions(sdkOptions, launch.version)
     if (signal?.aborted) {
       await options.mcpBridge?.close()
       signal.throwIfAborted()

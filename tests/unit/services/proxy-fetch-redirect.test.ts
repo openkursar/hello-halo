@@ -30,9 +30,10 @@ vi.mock('../../../src/main/foundation/config.service', () => ({
   },
 }))
 
+const httpLogging = vi.hoisted(() => ({ enabled: false }))
 vi.mock('../../../src/main/foundation/logging', () => ({
-  isHttpLoggingEnabled: () => false,
-  logHttpRequest: vi.fn(),
+  isHttpLoggingEnabled: () => httpLogging.enabled,
+  logHttpRequest: () => ({ id: 1, enabled: () => httpLogging.enabled, write: vi.fn() }),
   logHttpResponse: vi.fn(),
   logHttpResponseBody: vi.fn(),
 }))
@@ -272,6 +273,22 @@ describe('a request with a credential, through the Settings proxy', () => {
     expect(nativeFetch).toHaveBeenCalledTimes(1)
     expect(seen.map(request => request.target)).toEqual(['http://public.example/page'])
     expect(sentCredentials(seen[0].headers)).toEqual([])
+  })
+
+  it('reports the route of the final response, not the original hop, without exposing the proxy address', async () => {
+    httpLogging.enabled = true
+    try {
+      const onStreamDiagnostics = vi.fn()
+      nativeFetch.mockResolvedValueOnce(redirect(307, 'http://public.example/final'))
+      await (await proxyFetch('http://direct.example/start', { headers: credentials }, { onStreamDiagnostics })).text()
+      answer = () => ({ status: 307, location: 'http://direct.example/final' })
+      nativeFetch.mockResolvedValueOnce(ok())
+      await (await proxyFetch('http://public.example/start', { headers: credentials }, { onStreamDiagnostics })).text()
+      expect(onStreamDiagnostics.mock.calls.map(([info]) => info.route)).toEqual(['proxy', 'direct'])
+      expect(JSON.stringify(onStreamDiagnostics.mock.calls)).not.toMatch(/127\.0\.0\.1|example/)
+    } finally {
+      httpLogging.enabled = false
+    }
   })
 
   it.each([undefined, 'session=fixture'])('uses the Settings proxy after a private-range bypass (cookie: %s)', async (cookie) => {

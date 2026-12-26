@@ -700,6 +700,13 @@ export function deleteEphemeralConversations(createdBefore: number): number {
   return deleted
 }
 
+// Only this process's creation record can authorize stopping work on view exit.
+const temporaryChats = new Map<string, { workDir?: string }>()
+
+export function getTemporaryChat(conversationId: string): { workDir?: string } | undefined {
+  return temporaryChats.get(conversationId)
+}
+
 /**
  * Create a new conversation (always v2 format).
  *
@@ -817,6 +824,7 @@ export function createConversation(
 
   // Update space activity timestamp for home page sorting
   if (!conversation.ephemeral) touchSpaceActivity(spaceId)
+  else if (spaceId === 'halo-temp') temporaryChats.set(id, {})
 
   return conversation
 }
@@ -1227,6 +1235,7 @@ export function deleteConversation(spaceId: string, conversationId: string): boo
     cacheEvict(spaceId, conversationId)
 
     rmSync(filePath)
+    if (spaceId === 'halo-temp') temporaryChats.delete(conversationId)
 
     // Also delete thoughts file if it exists
     const thoughtsPath = join(conversationsDir, `${conversationId}.thoughts.json`)

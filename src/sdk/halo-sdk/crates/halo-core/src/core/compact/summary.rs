@@ -506,7 +506,10 @@ pub(super) async fn summarize_history(
         let mut tail_tokens = 0.0;
         keep_from = total;
         for index in (1..total).rev() {
-            let size = estimate_message_tokens(std::slice::from_ref(&snapshot[index]));
+            // Size the delivered blocks, but retain the original pair for future model switches.
+            let size = crate::core::tokens::estimate_projected_tokens(
+                std::slice::from_ref(&snapshot[index]), callbacks.audio_notice(),
+            );
             if tail_tokens + size > tail_budget {
                 break;
             }

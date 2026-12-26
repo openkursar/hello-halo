@@ -19,18 +19,21 @@ pub(crate) struct Assembled {
     pub request: Value,
     pub injected: Vec<Value>,
     pub thinking: Value,
+    pub omit_audio: bool,
 }
 
 pub(crate) async fn assemble(
     execution: &LoopExecution,
     options: &Value,
     context: &mut LoopContext,
-    capabilities: &Value,
+    provider: &crate::llm::provider::Provider,
     history: History<'_>,
     budget: &mut LoopBudget<'_>,
     inputs: Inputs<'_>,
 ) -> Result<Assembled> {
     let model = options["model"].as_str().unwrap_or("");
+    let capabilities = &provider.capabilities;
+    let audio = provider.accepts_audio(!inputs.definitions.is_empty());
     let system = system_prompt(
         options,
         &context.environment,
@@ -57,8 +60,12 @@ pub(crate) async fn assemble(
     }
     let history: &[Value] = match history {
         History::Live(history) => {
+            let omitted = execution.owner.bound_live_media(history, audio, &context.harness);
             let (empty, relabeled) = image_input::repair_recorded(history, &context.harness);
-            if empty + relabeled > 0 {
+            if empty + relabeled + omitted > 0 {
+                if omitted > 0 {
+                    tracing::warn!(session_id=%execution.session_id, omitted, "Older media retained on disk beyond the active request budget");
+                }
                 budget.reset();
                 context.compaction.reset();
                 if empty > 0 {
@@ -74,10 +81,17 @@ pub(crate) async fn assemble(
         }
         History::ReadOnly(history) => history,
     };
-    let combined: Vec<_> = injected.iter().chain(history).cloned().collect();
-    let mut projected = tool_context::history::project(
-        &messages::repair_with_harness(&combined, &context.harness).0,
-    );
+    let combined;
+    let input = if injected.is_empty() {
+        history
+    } else {
+        combined = injected.iter().chain(history).cloned().collect::<Vec<_>>();
+        &combined
+    };
+    let (repaired, changes) = messages::repair_with_harness(input, &context.harness);
+    let omit_audio = !audio && changes.has_audio;
+    let mut projected = tool_context::history::project(&repaired);
+    drop(repaired);
     context.image_input.project(
         model,
         capabilities["imageInput"] != false,
@@ -90,6 +104,9 @@ pub(crate) async fn assemble(
     }
     let mut request = json!({"model":model,"messages":projected,"systemPrompt":system,"tools":inputs.definitions,"maxTokens":budget.max_output_tokens(),"thinking":thinking,"stream":true,
         "providerOptions":{"fallbackModelAvailable":inputs.fallback_available}});
+    if omit_audio {
+        crate::llm::provider::omit_audio(&mut request, &context.harness);
+    }
     if thinking.is_null() {
         request.as_object_mut().unwrap().remove("thinking");
     }
@@ -107,5 +124,5 @@ pub(crate) async fn assemble(
     if crate::js::truthy(&options["taskBudget"]) {
         request["providerOptions"]["taskBudget"] = options["taskBudget"].clone();
     }
-    Ok(Assembled { request, injected, thinking })
+    Ok(Assembled { request, injected, thinking, omit_audio })
 }

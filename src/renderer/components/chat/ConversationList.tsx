@@ -11,6 +11,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { Plus } from '../icons/ToolIcons'
 import { EllipsisVertical, Pin, Pencil, Trash2, ChevronRight } from 'lucide-react'
 import { useTranslation } from '../../i18n'
+import { DeleteConversationAction } from './DeleteConversationAction'
 import { useChatStore, useAllConversationStatuses } from '../../stores/chat.store'
 import { useSpaceStore } from '../../stores/space.store'
 import { useAppStore } from '../../stores/app.store'
@@ -1246,8 +1247,8 @@ export const ConversationList = memo(function ConversationList({
         return createPortal(
           <div
             ref={menuRef}
-            className="fixed z-[9999] min-w-[140px] bg-popover border border-border rounded-lg shadow-lg py-1"
-            style={{ top: menuPosition.top, left: menuPosition.left, transform: 'translateX(-100%)' }}
+            className="fixed z-[9999] min-w-[140px] max-h-[calc(100dvh-8px)] overflow-y-auto bg-popover border border-border rounded-lg shadow-lg py-1"
+            style={{ top: `clamp(4px, ${menuPosition.top}px, 100dvh - 184px)`, left: Math.max(200, menuPosition.left), transform: 'translateX(-100%)' }}
           >
             <button
               onClick={(e) => {
@@ -1260,20 +1261,8 @@ export const ConversationList = memo(function ConversationList({
               <Pencil className="w-3.5 h-3.5" />
               <span>{t('Rename')}</span>
             </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation()
-                trackHome('home.conversation.action', { action: 'delete', kind: 'normal' })
-                const spaceId = useSpaceStore.getState().currentSpace?.id
-                if (spaceId) useChatStore.getState().deleteConversation(spaceId, conv.id)
-                setMenuOpenId(null)
-                setMenuPosition(null)
-              }}
-              className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-destructive hover:bg-destructive/10 transition-colors"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>{t('Delete')}</span>
-            </button>
+            <DeleteConversationAction key={conv.id} conversationId={conv.id}
+              onDeleted={() => setMenuOpenId(id => id === conv.id ? null : id)} />
           </div>,
           document.body
         )

@@ -13,24 +13,36 @@ import { gatewayBaseUrl } from '../../../shared/gateway-address'
 const MAX_ENDPOINTS = 32
 const MAX_IDS_PER_ENDPOINT = 5000
 
-const reads = new Map<string, ReadonlySet<string>>()
+// A listed id alone cannot authorize audio: a gateway may expose the same id on different plans.
+const reads = new Map<string, ReadonlyMap<string, boolean | undefined>>()
 
 function identityOf(apiKey: string | undefined, apiUrl: string | undefined): string {
   const digest = createHash('sha256').update(normalizeApiKey(apiKey)).digest('hex').slice(0, 16)
   return `${gatewayBaseUrl(apiUrl)}\n${digest}`
 }
 
+// Duplicate ids share one audio policy. A missing declaration is neutral; an explicit denial wins.
+export function catalogAudioById(models: readonly { id: string; audioInput?: boolean }[]): Map<string, boolean | undefined> {
+  const declarations = new Map<string, boolean | undefined>()
+  for (const model of models) {
+    const previous = declarations.get(model.id)
+    if (previous !== false) declarations.set(model.id, model.audioInput ?? previous)
+  }
+  return declarations
+}
+
 /** Remember the ids a read of this endpoint returned, replacing what an earlier read of it said. */
-export function noteModelListRead(apiKey: string | undefined, apiUrl: string | undefined, models: readonly { id: string }[]): void {
-  if (!normalizeApiKey(apiKey) || !gatewayBaseUrl(apiUrl) || models.length === 0 || models.length > MAX_IDS_PER_ENDPOINT) return
+export function noteModelListRead(apiKey: string | undefined, apiUrl: string | undefined, models: readonly { id: string; audioInput?: boolean }[]): void {
+  if (!normalizeApiKey(apiKey) || !gatewayBaseUrl(apiUrl)) return
   const identity = identityOf(apiKey, apiUrl)
   reads.delete(identity)
-  reads.set(identity, new Set(models.map(model => model.id)))
+  if (models.length === 0 || models.length > MAX_IDS_PER_ENDPOINT) return
+  reads.set(identity, catalogAudioById(models))
   if (reads.size > MAX_ENDPOINTS) reads.delete(reads.keys().next().value as string)
 }
 
-/** The ids a read of this endpoint returned, if one did in this process. */
-export function modelIdsReadFrom(apiKey: string | undefined, apiUrl: string | undefined): ReadonlySet<string> | undefined {
+/** The last listing and its audio declarations for this address and key. */
+export function modelListReadFrom(apiKey: string | undefined, apiUrl: string | undefined): ReadonlyMap<string, boolean | undefined> | undefined {
   return reads.get(identityOf(apiKey, apiUrl))
 }
 

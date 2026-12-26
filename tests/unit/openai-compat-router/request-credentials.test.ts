@@ -26,7 +26,7 @@ import type { BackendConfig } from '../../../src/main/openai-compat-router/types
 
 const encoded: BackendConfig = {
   sourceId: 'account-a', url: 'https://old.invalid/v1', key: 'test-old-token', model: 'model-a',
-  apiType: 'responses', adapterId: 'codex', headers: { Authorization: 'Bearer test-old-token' },
+  apiType: 'responses', adapterId: 'codex', audioInput: true, headers: { Authorization: 'Bearer test-old-token' },
 }
 
 afterEach(() => {
@@ -96,9 +96,9 @@ describe('router endpoints', () => {
     const key = encodeBackendConfig(encoded)
 
     await table.get('/v1/messages')!({ headers: { 'x-api-key': key }, body: {}, url: '/v1/messages', method: 'POST', socket: {} }, response())
-    expect(handlers.messages.mock.calls[0][1]).toMatchObject({ ...current, url: encoded.url, model: 'model-a', adapterId: 'codex' })
+    expect(handlers.messages.mock.calls[0][1]).toMatchObject({ ...current, url: encoded.url, model: 'model-a', adapterId: 'codex', audioInput: true })
     await table.get('/v1/responses')!({ headers: { authorization: `Bearer ${key}` }, body: {}, url: '/v1/responses', method: 'POST', socket: {} }, response())
-    expect(handlers.responses.mock.calls[0][1]).toMatchObject({ ...current, model: 'model-a' })
+    expect(handlers.responses.mock.calls[0][1]).toMatchObject({ ...current, model: 'model-a', audioInput: true })
 
     setRequestCredentialResolver(async () => { throw new Error('This account was removed.') })
     const refused = response()

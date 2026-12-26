@@ -85,6 +85,7 @@ export interface ApiCredentials {
    * its own heuristic.
    */
   visionOverride?: boolean
+  audioInput?: boolean
   /**
    * Resolved capabilities for the chosen model (preset + user override merged).
    * Optional because legacy callers and api-validator construct credentials

@@ -131,6 +131,24 @@ async function ask(plan: GroupPlan | BackendConfig, options: { stream?: boolean;
 
 const hosts = () => seen.map(call => call.host.replace('.test', ''))
 
+it('keeps external client images above the old budget and refuses oversized JSON before forwarding', async () => {
+  upstreams.set('claude.test', () => anthropicText('Received'))
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(1024 * 1024) } }
+  const send = (count: number) => fetch(`${baseUrl}/v1/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': encodeBackendConfig(CONFIGS.claude) },
+    body: JSON.stringify({ model: 'claude-x', stream: true, max_tokens: 100, messages: [{ role: 'user', content: Array(count).fill(image) }] }),
+  })
+  const accepted = await send(5)
+  expect(accepted.status).toBe(200)
+  await accepted.text()
+  const messages = seen[0].body.messages as Array<{ content: Array<typeof image> }>
+  expect(messages[0].content.map(block => block.source?.data.length)).toEqual(Array(5).fill(image.source.data.length))
+  const refused = await send(50)
+  expect(refused.status).toBe(413)
+  expect(await refused.json()).toMatchObject({ error: { type: 'request_too_large' } })
+  expect(seen).toHaveLength(1)
+})
+
 /** Real handlers with virtual time, without making an HTTP socket wait for that clock. */
 class TimedConnection extends EventEmitter {
   statusCode = 200

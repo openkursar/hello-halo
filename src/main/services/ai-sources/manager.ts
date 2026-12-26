@@ -53,6 +53,7 @@ import {
   getBuiltinProvider,
   isAnthropicProvider,
   resolveModelVision,
+  resolveModelAudioInput,
   CLAUDE_SUBSCRIPTION_MODELS
 } from '../../../shared/constants'
 import { getConfig, saveConfig, onAiSourcesConfigChange, onApiConfigChange } from '../../foundation/config.service'
@@ -82,6 +83,7 @@ import {
   withKeyRejected
 } from './api-key-catalog'
 import { fetchModelList, type FetchedModel } from './model-list'
+import { modelListReadFrom, noteModelListRead } from './model-list-reads'
 import {
   catalogModel,
   presentationMap,
@@ -122,6 +124,7 @@ interface OAuthLoginPayload extends OAuthCompleteResult {
   _modelNames?: Record<string, string>
   _modelCapabilities?: Record<string, ModelOption['capabilities']>
   _modelVision?: Record<string, boolean>
+  _modelAudioInput?: Record<string, boolean>
   _modelOverrides?: Record<string, ModelCapabilityOverride>
   _modelPresentation?: Record<string, unknown>
   _modelCatalogCache?: AISource['modelCatalogCache']
@@ -451,7 +454,7 @@ class AISourceManager {
       const legacyConfig = this.buildLegacyOAuthConfig(source)
       const result = provider.getBackendConfig(legacyConfig)
       console.log(`[AISourceManager] ${source.authType} provider returned adapterId: ${result?.adapterId || 'none'}`)
-      this.stampVisionCapability(source, result)
+      this.stampInputCapabilities(source, result)
       return result
     }
 
@@ -587,7 +590,7 @@ class AISourceManager {
       // behaviour) is unsafe because it leaves derived headers stale.
       const legacyConfig = this.buildLegacyOAuthConfig(source, modelId)
       const result = provider.getBackendConfig(legacyConfig)
-      this.stampVisionCapability(source, result)
+      this.stampInputCapabilities(source, result)
       return result
     }
 
@@ -602,30 +605,24 @@ class AISourceManager {
     }
     // The native Anthropic SDK appends /v1/messages; routed APIs need the full endpoint.
     if (!isAnthropic) {
-      url = normalizeApiUrl(url, source.apiType === 'anthropic_passthrough' ? 'anthropic_passthrough' : 'openai')
+      const wire = source.apiType === 'anthropic_passthrough' || source.apiType === 'responses' ? source.apiType : 'openai'
+      url = normalizeApiUrl(url, wire)
     }
 
     const config: BackendRequestConfig = { url, key: normalizeApiKey(source.apiKey), model }
     if (!isAnthropic && source.apiType) {
       config.apiType = source.apiType
     }
-    this.stampVisionCapability(source, config)
+    this.stampInputCapabilities(source, config)
     return config
   }
 
-  /**
-   * Stamp the source's effective vision capability onto a resolved backend
-   * config, so the request pipeline (image fallback, image stripping) decides
-   * from the same answer the input UI shows the user.
-   *
-   * Applies to OAuth and API-key sources alike: the OAuth branches delegate
-   * config building to the provider, which knows nothing about per-model
-   * capability, so the value has to be attached here or it is lost.
-   */
-  private stampVisionCapability(source: AISource, config: BackendRequestConfig | null): void {
+  /** Provider-built configs need the same account-specific input policy as API-key accounts. */
+  private stampInputCapabilities(source: AISource, config: BackendRequestConfig | null): void {
     if (!config) return
     config.sourceId = source.id
     config.visionOverride = resolveModelVision(source, config.model)
+    config.audioInput = resolveModelAudioInput(source, config.model, config.apiType, config.audioInput)
   }
 
   // ========== Source CRUD Operations ==========
@@ -1139,6 +1136,7 @@ class AISourceManager {
       modelNames: data._modelNames,
       modelCapabilities: data._modelCapabilities,
       modelVision: data._modelVision,
+      modelAudioInput: data._modelAudioInput,
       modelPresentation: data._modelPresentation
     }, data._modelOverrides)
     const models: ModelOption[] = (data._availableModels || []).map(id => catalogModel(id, loginCatalog))
@@ -1906,6 +1904,8 @@ class AISourceManager {
       return { success: false, error: 'Account changed during model refresh. Please retry.' }
     }
     this.modelListFailures.delete(source.id)
+    // A later form save must not resurrect a declaration this refresh superseded.
+    if (modelListReadFrom(source.apiKey, source.apiUrl)) noteModelListRead(source.apiKey, source.apiUrl, models)
     const now = new Date().toISOString()
     const next = applyLiveCatalog(source, models, preset?.preferredModels, now)
     // An account that already says what the endpoint says needs no second look at the configuration.
@@ -2107,6 +2107,7 @@ class AISourceManager {
         modelNames: Object.fromEntries((source.availableModels || []).map(m => [m.id, m.name])),
         modelCapabilities: Object.fromEntries((source.availableModels || []).filter(m => m.capabilities).map(m => [m.id, m.capabilities])),
         modelVision: Object.fromEntries((source.availableModels || []).filter(m => typeof m.supportsVision === 'boolean').map(m => [m.id, m.supportsVision])),
+        modelAudioInput: Object.fromEntries((source.availableModels || []).filter(m => typeof m.audioInput === 'boolean').map(m => [m.id, m.audioInput])),
         modelPresentation: presentationMap(source.availableModels || []),
         modelCatalogCache: source.modelCatalogCache,
         accessToken: source.accessToken,

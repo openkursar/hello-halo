@@ -7,6 +7,7 @@
  * - OpenAI Responses: input_text, input_image, output_text, function_call, function_call_output
  */
 
+import { convertResponsesAudio } from './audio'
 import type {
   // Anthropic types
   AnthropicContentBlock,
@@ -131,7 +132,8 @@ export function anthropicTextToResponsesOutputText(block: AnthropicTextBlock): O
 export function anthropicImageToResponsesInputImage(block: AnthropicImageBlock): OpenAIResponsesInputImage {
   return {
     type: 'input_image',
-    image_url: anthropicImageSourceToUrl(block.source)
+    image_url: anthropicImageSourceToUrl(block.source),
+    ...(block.source.type === 'url' && block.source.detail ? { detail: block.source.detail } : {})
   }
 }
 
@@ -151,11 +153,26 @@ export function anthropicToolUseToResponsesFunctionCall(block: AnthropicToolUseB
  * Convert Anthropic tool_result block to OpenAI Responses function_call_output
  */
 export function anthropicToolResultToResponsesFunctionCallOutput(
-  block: AnthropicToolResultBlock
+  block: AnthropicToolResultBlock,
+  options?: { stripImages?: boolean; audioInput?: boolean }
 ): OpenAIResponsesFunctionCallOutput {
-  const output = typeof block.content === 'string'
-    ? block.content
-    : JSON.stringify(block.content ?? '')
+  let output: OpenAIResponsesFunctionCallOutput['output']
+  if (typeof block.content === 'string') {
+    output = block.content
+  } else if (Array.isArray(block.content) && block.content.some(part => part.type === 'image' || part.type === 'audio')) {
+    const parts: OpenAIResponsesInputContentPart[] = []
+    for (const part of block.content) {
+      if (part.type === 'text') parts.push(anthropicTextToResponsesInputText(part))
+      if (part.type === 'image' && part.source && !options?.stripImages) parts.push(anthropicImageToResponsesInputImage(part))
+      if (part.type === 'audio') {
+        const audio = convertResponsesAudio(part, options?.audioInput)
+        parts.push(audio.type === 'text' ? anthropicTextToResponsesInputText(audio) : audio)
+      }
+    }
+    output = parts.length ? parts : '[Media omitted: no usable content.]'
+  } else {
+    output = JSON.stringify(block.content ?? '')
+  }
   return {
     type: 'function_call_output',
     call_id: block.tool_use_id,

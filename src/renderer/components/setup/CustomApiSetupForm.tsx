@@ -262,8 +262,7 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
       if (!result.success || !result.data?.valid) {
         setValidationResult({ valid: false, ...describeConnectionFailure(result, t) })
       } else {
-        const normalizedUrl = result.data.normalizedUrl || apiUrl
-        if (normalizedUrl !== apiUrl) setApiUrl(normalizedUrl)
+        // Preserve the address the user chose, not the probe's inferred protocol.
         setValidationResult({ valid: true, message: t('Connection successful') })
       }
     } catch {

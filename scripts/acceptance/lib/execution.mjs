@@ -10,6 +10,7 @@ import { sourceIdentity } from './source.mjs'
 import { makePlan, validateManifest } from './planner.mjs'
 import { execute, redact } from './process.mjs'
 import { verifyBuild } from './build.mjs'
+import { prepareMediaRuntime, mediaRuntimeIdentity } from './media-runtime.mjs'
 import { loadLiveConfig } from './live-config.mjs'
 import { startLiveBroker } from './live-broker.mjs'
 import { discoverClusterTests, executeClusterTests } from '../adapters/cluster.mjs'
@@ -217,6 +218,8 @@ export async function prerequisiteFailures(root, scenario, { liveReady = false, 
         if (typeof entry !== 'string') throw new Error('SDK import entry is missing')
         await fs.access(path.resolve(directory, entry))
       } catch { problems.push('The application engine SDK import entry is not installed or built') }
+    } else if (requirement === 'media-runtime') {
+      if (requirements.has('packaged-app')) throw new Error('Packaged media tests must use the bundled decoder, not the source runtime')
     } else if (requirement === 'packaged-app') {
       if (!process.env.HALO_E2E_PACKAGED_APP) problems.push('A packaged application was not supplied through HALO_E2E_PACKAGED_APP')
       else await fs.access(process.env.HALO_E2E_PACKAGED_APP).catch(() => problems.push('The supplied packaged application does not exist'))
@@ -333,6 +336,8 @@ export async function runPlan(root, catalog, plan, output, { timeoutMs = 1800000
       buildIdentity = { id: build.id, builtAt: build.builtAt, inputsHash: build.inputs.rootSha256, artifactsHash: build.artifacts.rootSha256, sdk: build.sdk, platform: build.platform, architecture: build.architecture, node: build.node }
       await writeJson(path.join(output, 'build.json'), build, { exclusive: true })
       const deadline = Date.now() + timeoutMs
+      const decoder = await prepareMediaRuntime(root, actual.cases, { output, timeoutMs, environment: cleanEnvironment() })
+      if (decoder) buildIdentity.mediaRuntime = decoder
       const invocations = []
       const batches = executionGroups(selected, actual.cases).flatMap(group => {
         const needsRelay = test => actual.cases.some(c => !c.blockedReason && c.testIds.includes(test.id) && c.requirements?.includes('relay-tls'))
@@ -429,6 +434,7 @@ export async function runPlan(root, catalog, plan, output, { timeoutMs = 1800000
       execution = { code: invocations.some(result => result.code !== 0) ? 1 : 0, timedOut: invocations.some(result => result.timedOut), log: invocations.map(result => result.log).join('\n') }
       await fs.writeFile(path.join(output, 'runner.log'), execution.log)
       await verifyBuild(root)
+      if (decoder && hash(await mediaRuntimeIdentity(root)) !== hash(decoder)) throw new Error('The source media decoder changed during execution')
       if (packageIdentity) await verifyPackagedApplication(root, process.env.HALO_E2E_PACKAGED_APP)
     }
   } catch (error) {

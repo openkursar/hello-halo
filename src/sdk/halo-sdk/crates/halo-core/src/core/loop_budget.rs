@@ -32,6 +32,11 @@ impl LoopBudget<'_> {
     pub fn estimate_request(&self, request: &Value) -> f64 {
         self.read(|budget| budget.estimate_request(request))
     }
+    pub fn estimate_history(&self, messages: &[Value], audio: bool, harness: &crate::harness::ResolvedHarness) -> f64 {
+        let mut request = serde_json::json!({"messages":messages});
+        if !audio { crate::llm::provider::project_without_audio(&mut request, harness); }
+        self.estimate_request(&request)
+    }
     pub fn available_input_tokens(&self) -> f64 {
         self.read(TokenBudget::available_input_tokens)
     }

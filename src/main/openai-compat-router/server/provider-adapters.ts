@@ -13,6 +13,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { dashScopeAdapter } from '../adapters/dashscope.adapter'
 import type { AnthropicRequest } from '../types'
 import { inlineToolSchemaRefs } from '../utils/json-schema'
 import { stripClaudeCodeIdentity } from '../utils/claude-code-identity'
@@ -551,18 +552,19 @@ const adapters: readonly ProviderAdapter[] = [
   zhipuAdapter,
   tencentAdapter,
   openAICodexAdapter,
-  openCodeGoAdapter
+  openCodeGoAdapter,
+  dashScopeAdapter
 ]
 
 /**
  * Find the adapter matching the given URL or adapterId
  *
  * Resolution order:
- * 1. Explicit adapterId (from BackendRequestConfig), except URL-only OpenCode Go
+ * 1. Explicit adapterId (from BackendRequestConfig), except URL-only OpenCode Go and DashScope
  * 2. URL pattern matching — adapter.match(url)
  */
 export function findAdapter(url: string, adapterId?: string): ProviderAdapter | undefined {
-  if (adapterId && adapterId !== openCodeGoAdapter.id) {
+  if (adapterId && adapterId !== openCodeGoAdapter.id && adapterId !== dashScopeAdapter.id) {
     const byId = adapters.find(a => a.id === adapterId)
     if (byId) return byId
   }

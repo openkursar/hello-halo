@@ -17,9 +17,27 @@ interface MaintenanceState {
 }
 
 const operations = new Map<string, Set<SpaceOperation>>()
+const deleting = new Set<string>()
 const maintenance = new Map<string, MaintenanceState>()
 const operationSignals = new WeakMap<AbortSignal, string>()
 const incompleteCleanups = new Map<string, Set<() => Promise<void>>>()
+
+export async function withConversationDeletion<T>(
+  spaceId: string, conversationId: string, remove: (drained: Promise<void>) => Promise<T>, cancelPreparation = false,
+): Promise<T> {
+  const attempts = [...(operations.get(spaceId) ?? [])].filter(operation => operation.conversationId === conversationId)
+  if (maintenance.has(spaceId) || deleting.has(conversationId) || (!cancelPreparation && attempts.length)) {
+    throw new Error('CONVERSATION_BUSY')
+  }
+  return runSpaceOperation(spaceId, conversationId, async () => {
+    deleting.add(conversationId)
+    try {
+      for (const attempt of attempts) attempt.controller.abort(new DOMException('Temporary conversation closed', 'AbortError'))
+      const drained = Promise.all(attempts.map(attempt => attempt.done)).then(() => {})
+      return await remove(drained)
+    } finally { deleting.delete(conversationId) }
+  })
+}
 
 export function isSpaceUnderMaintenance(spaceId: string): boolean {
   return maintenance.has(spaceId)
@@ -80,6 +98,7 @@ export async function runSpaceOperation<T>(
   }
   inheritedSignal?.throwIfAborted()
   assertSpaceAvailable(spaceId)
+  if (deleting.has(conversationId)) throw new Error('The conversation is being deleted.')
   const controller = new AbortController()
   operationSignals.set(controller.signal, spaceId)
   const abort = () => controller.abort(inheritedSignal?.reason)

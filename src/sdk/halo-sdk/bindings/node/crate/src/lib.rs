@@ -137,6 +137,11 @@ impl NativeSession {
     }
 
     #[napi]
+    pub fn try_clone_media(&self, digest: String, bytes: u32, destination: String) -> bool {
+        self.inner.try_clone_media(&digest, bytes as usize, std::path::Path::new(&destination))
+    }
+
+    #[napi]
     pub fn start_stream(&self, env: Env) -> Result<()> {
         let result = self.inner.start_stream().map_err(failure);
         self.refresh_activity(env)?;

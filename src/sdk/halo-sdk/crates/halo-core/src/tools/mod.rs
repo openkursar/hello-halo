@@ -1073,6 +1073,10 @@ impl ToolRuntime {
             .iter()
             .find(|t| t["name"] == name)
     }
+    pub(crate) fn is_mcp_selection(&self, tool: &SelectedTool) -> bool {
+        tool.mcp.is_some() || self.supplied_tool(tool.definition["name"].as_str().unwrap_or(""))
+            .is_some_and(|tool| tool.descriptor["__haloSdkNativeMcp"].is_object())
+    }
     pub(crate) fn trusted_output_kind(&self, tool: &SelectedTool, result: &Value) -> Option<String> {
         if tool.mcp.is_some() {
             return None;

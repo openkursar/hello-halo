@@ -8,7 +8,7 @@ import {
 } from '../../../src/main/services/space.service'
 import {
   addMessage, createConversation, deleteConversation, flushAllPendingIndexWrites,
-  getConversation, getConversationFrom, getMessageThoughts,
+  getConversation, getConversationFrom, getMessageThoughts, getTemporaryChat,
   saveSessionId, toggleStarConversation, updateConversation, updateLastMessage,
 } from '../../../src/main/services/conversation.service'
 
@@ -42,6 +42,17 @@ describe('conversation cache ownership and workspace lifecycle', () => {
     vi.restoreAllMocks()
     await settleIndexes()
     _resetActivityState()
+  })
+
+  it('only trusts temporary chats created by this host, not editable metadata', () => {
+    const id = getHaloSpace().id
+    const normal = createConversation(id)
+    const temporary = createConversation(id, undefined, undefined, { ephemeral: true })
+    updateConversation(id, normal.id, { ephemeral: true })
+    expect(getTemporaryChat(normal.id)).toBeUndefined()
+    expect(getTemporaryChat(temporary.id)).toBeDefined()
+    expect(deleteConversation(id, temporary.id)).toBe(true)
+    expect(getTemporaryChat(temporary.id)).toBeUndefined()
   })
 
   it('refuses cached history and late writes after deleting its workspace', async () => {

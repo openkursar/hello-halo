@@ -15,11 +15,15 @@ export interface OpenAIResponsesInputText {
 export interface OpenAIResponsesInputImage {
   type: 'input_image'
   image_url: string
-  detail?: 'auto' | 'low' | 'high'
+  detail?: 'auto' | 'low' | 'high' | 'original'
   file_id?: string
 }
 
-export type OpenAIResponsesInputContentPart = OpenAIResponsesInputText | OpenAIResponsesInputImage
+export type OpenAIResponsesInputAudio =
+  | { type: 'input_audio'; audio_url: string }
+  | { type: 'input_audio'; file_id: string }
+
+export type OpenAIResponsesInputContentPart = OpenAIResponsesInputText | OpenAIResponsesInputImage | OpenAIResponsesInputAudio
 
 // ============================================================================
 // Output Content Types

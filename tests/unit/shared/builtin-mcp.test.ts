@@ -17,7 +17,7 @@ import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'fs'
 import { join, dirname } from 'path'
 import { fileURLToPath } from 'url'
-import { BUILTIN_MCP_SERVER_IDS, IMAGE_SERVER_ID } from '../../../src/shared/apps/builtin-mcp'
+import { BUILTIN_MCP_SERVER_IDS, IMAGE_SERVER_ID, MEDIA_SERVER_ID } from '../../../src/shared/apps/builtin-mcp'
 import { BASE_SERVER_IDS } from '../../../src/main/services/agent/toolsets/base'
 import { TEAM_MCP_SERVER_NAME } from '../../../src/shared/apps/team-types'
 import { findMatches, listSourceFiles } from '../architecture/lib/source-scan'
@@ -44,7 +44,9 @@ describe('BUILTIN_MCP_SERVER_IDS', () => {
     .includes('[TEAM_MCP_SERVER_NAME]') ? [TEAM_MCP_SERVER_NAME] : []
   const imageIds = readFileSync(join(repoRoot, 'src/main/services/agent/toolsets/image.ts'), 'utf-8')
     .includes('[IMAGE_SERVER_ID]') ? [IMAGE_SERVER_ID] : []
-  const runtimeIds = new Set([...executeIds, ...chatIds, ...BASE_SERVER_IDS, ...hostMounted, ...imageIds])
+  const mediaIds = readFileSync(join(repoRoot, 'src/main/services/agent/media-tools.ts'), 'utf-8')
+    .includes('[MEDIA_SERVER_ID]') ? [MEDIA_SERVER_ID] : []
+  const runtimeIds = new Set([...executeIds, ...chatIds, ...BASE_SERVER_IDS, ...hostMounted, ...imageIds, ...mediaIds])
 
   it('extraction finds the runtime injection sites (guards the regex itself)', () => {
     expect(runtimeIds.size).toBeGreaterThanOrEqual(5)

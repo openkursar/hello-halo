@@ -85,7 +85,11 @@ function randomLog(seed: number, length: number): StoredEvent[] {
       if (!openTools.length) return content([{ type: 'text', text: `idle ${n}` }])
       const id = openTools.splice(Math.floor(next() * openTools.length), 1)[0]
       const output = next() < 0.2
-        ? [{ type: 'text', text: `shot ${id}` }, { type: 'image_file', path: `/tmp/${id}.png`, media_type: 'image/png', bytes: 10 }]
+        ? [
+            { type: 'text', text: `shot ${id}` },
+            { type: 'image_file', path: `/tmp/${id}.png`, media_type: 'image/png', bytes: 10 },
+            { type: 'audio_file', path: '/tmp/chat.images/0123456789abcdef.wav', media_type: 'audio/wav', bytes: 128 },
+          ]
         : `out ${id}`
       return { _ts: ts(++n), type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: output, is_error: next() < 0.1 }] } }
     }],

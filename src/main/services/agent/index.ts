@@ -101,6 +101,7 @@ export type { StopReason, StopGenerationOptions } from './control'
 
 export {
   ensureSessionWarm,
+  deleteSpaceConversation,
   closeV2Session,
   closeAllV2Sessions,
   invalidateAllSessions
@@ -201,6 +202,8 @@ export { broadcastMcpStatus } from './mcp-manager'
 
 /** Materialize accepted input images for the desktop event transport. */
 export { withInputImageFiles } from './image-attachments'
+/** Keep tool media beside its owning transcript without rewriting engine frames. */
+export { withToolResultImageFiles } from './transcript'
 
 /** Await the process-wide engine decision before caching a capability snapshot. */
 export { waitForSdkInitialization } from './initialization'

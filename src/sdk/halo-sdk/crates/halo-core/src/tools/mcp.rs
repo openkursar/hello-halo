@@ -1,6 +1,7 @@
 use crate::harness::{fixed_text, ResolvedHarness, ResourceId, TextId};
 mod identity;
 mod manager;
+mod media;
 pub use identity::{legacy_collision_name, legacy_collision_text, matches_deny as matches_mcp_name_deny};
 pub(super) fn matches_legacy_tool_alias(aliases: &std::collections::HashSet<String>, original: &str) -> bool {
     aliases.contains(&identity::normalize(&original.into()))
@@ -917,7 +918,7 @@ impl Snapshot {
                 &[("tool", &tool.original), ("server", &tool.server)],
             )));
         }
-        Ok(format_result_with_harness(&result, harness))
+        Ok(media::format(&result, harness))
     }
     pub(super) fn hosted(&self) -> bool {
         self.connections
@@ -964,98 +965,29 @@ impl Snapshot {
 pub fn format_result(result: &Value) -> Value {
     format_result_with_harness(result, &crate::harness::baseline())
 }
-const MAX_MCP_IMAGE_BASE64_CHARS: usize = 6_990_508;
-const MAX_MCP_IMAGE_BYTES: usize = 5_242_880;
-const MAX_MCP_IMAGES: usize = 5;
-
-fn supported_image_mime(mime: &str) -> bool {
-    ["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&mime)
-}
-
-fn decoded_image_bytes(length: usize, units: impl Iterator<Item = u16>) -> Option<usize> {
-    if length == 0 || length % 4 != 0 {
-        return None;
-    }
-    let mut padding = 0;
-    for unit in units {
-        if unit == b'=' as u16 {
-            padding += 1;
-            if padding > 2 { return None; }
-        } else if padding != 0 || unit > 127
-            || !((unit as u8).is_ascii_alphanumeric() || unit == b'+' as u16 || unit == b'/' as u16)
-        {
-            return None;
-        }
-    }
-    Some(length / 4 * 3 - padding)
-}
-
 pub fn format_result_with_harness(result: &Value, harness: &ResolvedHarness) -> Value {
-    let mut text = Vec::new();
-    let mut images = Vec::new();
-    if let Some(blocks) = result["content"].as_array() {
-        for block in blocks {
-            match block["type"].as_str() {
-                Some("text") if block["text"].is_string() => {
-                    text.push(block["text"].as_str().unwrap().to_owned())
-                }
-                Some("image") => {
-                    let mime = &block["mimeType"];
-                    let mime_text = mime.as_str().unwrap_or("");
-                    let mime_json = if crate::js::is_undefined(mime) {
-                        "null".into()
-                    } else {
-                        crate::js::stringify(mime)
-                    };
-                    let Some(data) = block["data"].as_str() else {
-                        text.push(
-                            harness
-                                .render(TextId::ToolsMcpImageMissingData, &[("mime", &mime_json)]),
-                        );
-                        tracing::warn!("MCP image rejected: missing data");
-                        continue;
-                    };
-                    if !supported_image_mime(mime_text) {
-                        text.push(
-                            harness
-                                .render(TextId::ToolsMcpImageInvalidMime, &[("mime", &mime_json)]),
-                        );
-                        tracing::warn!("MCP image rejected: unsupported MIME type");
-                    } else {
-                        let chars = data.encode_utf16().count();
-                        let bytes = decoded_image_bytes(chars, data.encode_utf16());
-                        if chars > MAX_MCP_IMAGE_BASE64_CHARS || bytes.is_some_and(|bytes| bytes > MAX_MCP_IMAGE_BYTES) {
-                            text.push(
-                                harness.render(TextId::ToolsMcpImageLimit, &[("mime", mime_text)]),
-                            );
-                            tracing::warn!("MCP image rejected: size limit");
-                        } else if bytes.is_none() {
-                            text.push(harness.render(
-                                TextId::ToolsMcpImageInvalidBase64,
-                                &[("mime", mime_text)],
-                            ));
-                            tracing::warn!("MCP image rejected: invalid base64");
-                        } else if images.len() >= MAX_MCP_IMAGES {
-                            text.push(harness.text(TextId::ToolsMcpImageCount).into());
-                            tracing::warn!("MCP image rejected: per-result count limit");
-                        } else {
-                            images.push(json!({"mimeType":mime,"data":data}));
-                            text.push(
-                                harness.render(TextId::ToolsMcpImage, &[("mime", mime_text)]),
-                            );
-                        }
-                    }
-                }
-                _ => text.push(crate::js::stringify(block)),
-            }
+    let mut output = media::format(result, harness);
+    let images: Vec<_> = output["contentBlocks"].as_array().into_iter().flatten()
+        .filter(|block| block["type"] == "image")
+        .map(|block| json!({"mimeType":block["source"]["media_type"], "data":block["source"]["data"]}))
+        .collect();
+    if !images.is_empty() { output["images"] = Value::Array(images); }
+    output
+}
+
+pub(crate) fn normalize_ordered(result: &mut Value, harness: &ResolvedHarness) {
+    let Some(blocks) = result["contentBlocks"].as_array_mut() else { return; };
+    for block in blocks.iter_mut() {
+        if matches!(block["type"].as_str(), Some("audio" | "image")) && block["source"]["type"] == "base64" {
+            let mut source = block["source"].take();
+            block["data"] = source["data"].take();
+            block["mimeType"] = source["media_type"].take();
+        } else if block["type"] != "text" || !block["text"].is_string() {
+            *block = json!({"data":null});
         }
     }
-    let mut output =
-        json!({"content":text.join("\n"),"isError":result["isError"].as_bool().unwrap_or(false)});
-    if !images.is_empty() {
-        output["images"] = Value::Array(images);
-    }
-    output
+    result["content"] = result["contentBlocks"].take();
+    *result = media::format(result, harness);
 }
 
 fn fingerprint(value: &Value) -> String {

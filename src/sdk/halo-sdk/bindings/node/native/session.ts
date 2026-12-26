@@ -104,6 +104,13 @@ export class NativeSdkSession implements SDKSession {
   }
 
   get sessionId(): string { return this.session; }
+
+  /** Attempt a copy-on-write snapshot into a new host-controlled file. Verify its contents before publishing. */
+  tryCloneMedia(digest: string, bytes: number, destination: string): boolean {
+    if (this.retired || !this.session || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > 0xffffffff
+      || !/^[a-f0-9]{64}$/.test(digest) || typeof destination !== 'string' || destination.includes('\0')) return false;
+    return this.handle.tryCloneMedia(digest, bytes, destination);
+  }
   isClosing(): boolean { return this.retired; }
   async initialized(): Promise<this> { await this.ready; return this; }
   initializationError(): Error | undefined { return this.failure; }

@@ -45,7 +45,7 @@ export {
   logHttpResponse,
   logHttpResponseBody,
 } from './http-transport'
-export type { HttpRequestLogEntry, HttpResponseLogEntry } from './http-transport'
+export type { HttpRequestLogEntry, HttpResponseLogEntry, HttpStreamLog } from './http-transport'
 
 // SDK transport
 export { installSdkLogger, setSdkLogLevel, getSdkLogLevel } from './sdk-transport'

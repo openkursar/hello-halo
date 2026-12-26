@@ -21,6 +21,7 @@
 import path from 'path'
 import { mkdirSync } from 'fs'
 import { credentialsToBackendConfig } from '../helpers'
+import { bindCodexMediaAudio } from '../media-tools'
 import { pickReasoningEffort, resolveCodexReasoningEffort } from '../reasoning-effort'
 import { getConfig, getHaloDir } from '../../../foundation/config.service'
 import { getCleanUserEnv, getSdkApiCredentials } from '../sdk-config'
@@ -73,17 +74,16 @@ export interface CodexResolvedOptions {
   includePartialMessages: boolean
 }
 
-export async function resolveCodexOptions(sdkOptions: Record<string, any>): Promise<CodexResolvedOptions> {
+export async function resolveCodexOptions(sdkOptions: Record<string, any>, version?: string): Promise<CodexResolvedOptions> {
   const credentials = getSdkApiCredentials(sdkOptions)
   assertEngineSourceCompatible('codex', credentials)
   const model = resolveCodexModel(sdkOptions.model, credentials)
   const cwd = sdkOptions.cwd || process.cwd()
 
-  // Build the routing config first so we know whether a router-encoded
-  // API key needs to be exported to the spawned process. Codex reads
-  // `model_providers.<id>.env_key` from the OS environment of the
-  // app-server child — NOT from the JSON config — so the key must land
-  // in `env`, not in `config.env`.
+  // Older Codex serializes unknown MCP blocks as text. Check both the release's
+  // protocol/src/models/mcp_content.rs and its models-manager/models.json before adding a pair.
+  const audio = (version === '0.178.0' || version === '0.179.0') && model === 'gpt-6.3-astra'
+  bindCodexMediaAudio(sdkOptions.mcpServers, audio && credentials.audioInput === true)
   const preparedMcp = await prepareCodexMcpServers(sdkOptions.mcpServers, sdkOptions.disabledMcpTools)
   try {
     // Absent for sessions that never carry a turn, such as the connectivity

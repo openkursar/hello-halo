@@ -11,9 +11,8 @@ import type {
 } from '../../types'
 
 import { responsesFunctionCallToAnthropicToolUse } from '../content-blocks'
-import { validateToolCalls } from '../tool-input'
+import { ToolInputError, validateToolCalls } from '../tool-input'
 import { providerErrorMessage, type ProviderCredentials } from '../../utils/provider-error'
-import { MODEL_RESPONSE_INTEGRITY } from '../../../../shared/constants/model-response-integrity'
 import { generateMessageId, generateToolUseId } from '../../utils'
 import { createAnthropicErrorResponse } from './openai-chat-to-anthropic'
 import { createEmptyUsage, normalizeOpenAIUsage } from './usage'
@@ -81,16 +80,16 @@ interface FunctionOutput {
 
 function rememberItem(ids: Set<string>, id: unknown): void {
   if (id == null) return
-  if (typeof id !== 'string' || !id.trim() || ids.has(id)) throw new Error(MODEL_RESPONSE_INTEGRITY.inconsistent)
+  if (typeof id !== 'string' || !id.trim() || ids.has(id)) throw new ToolInputError('inconsistent')
   ids.add(id)
 }
 
 function processFunctionCallOutput(call: FunctionOutput, limited: boolean): AnthropicContentBlock {
   const name = call.name == null || call.name === '' ? call.function?.name : call.name
   const args = call.arguments == null || call.arguments === '' ? call.function_arguments : call.arguments
-  if (call.status != null && call.status !== 'completed') throw new Error(MODEL_RESPONSE_INTEGRITY.incomplete)
-  if (limited && (call.status !== 'completed' || args == null || args === '')) throw new Error(MODEL_RESPONSE_INTEGRITY.incomplete)
-  if (call.call_id != null && typeof call.call_id !== 'string') throw new Error(MODEL_RESPONSE_INTEGRITY.inconsistent)
+  if (call.status != null && call.status !== 'completed') throw new ToolInputError('incomplete')
+  if (limited && (call.status !== 'completed' || args == null || args === '')) throw new ToolInputError('incomplete')
+  if (call.call_id != null && typeof call.call_id !== 'string') throw new ToolInputError('inconsistent')
   return responsesFunctionCallToAnthropicToolUse({
     id: call.call_id || call.id || generateToolUseId(), name: name ?? '', arguments: args ?? '{}'
   })
@@ -159,8 +158,8 @@ function processGenericOutput(item: unknown, itemIds: Set<string>, limited: bool
   }
 
   if (obj.output_tool_call != null) {
-    if (typeof obj.output_tool_call !== 'object' || Array.isArray(obj.output_tool_call)) throw new Error(MODEL_RESPONSE_INTEGRITY.invalid)
-    if (obj.status != null && obj.status !== 'completed') throw new Error(MODEL_RESPONSE_INTEGRITY.incomplete)
+    if (typeof obj.output_tool_call !== 'object' || Array.isArray(obj.output_tool_call)) throw new ToolInputError('invalid')
+    if (obj.status != null && obj.status !== 'completed') throw new ToolInputError('incomplete')
     const call = obj.output_tool_call as FunctionOutput
     if (call.id !== obj.id) rememberItem(itemIds, call.id)
     blocks.push(processFunctionCallOutput(call, limited))
@@ -223,9 +222,9 @@ export function convertOpenAIResponsesToAnthropic(
     const itemIds = new Set<string>()
     for (const item of output) {
       if (!item) continue
-      rememberItem(itemIds, item.id)
-
       const type = String(item.type || '').toLowerCase()
+      const anonymousText = item.id === '' && (type === 'message' || type === 'output_text' || type === 'reasoning')
+      if (!anonymousText) rememberItem(itemIds, item.id)
 
       if (type.includes('message') || type === 'message') {
         content.push(...processMessageOutput(item as OpenAIResponsesOutputItem))
@@ -267,7 +266,7 @@ export function convertOpenAIResponsesToAnthropic(
 
   validateToolCalls(content)
   if (!limited && ['incomplete', 'in_progress', 'cancelled', 'canceled', 'queued'].includes(resp.status) && content.some(block => block.type === 'tool_use')) {
-    throw new Error(MODEL_RESPONSE_INTEGRITY.missing)
+    throw new ToolInputError('missing')
   }
 
   // Map stop reason

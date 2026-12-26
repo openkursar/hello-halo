@@ -43,6 +43,7 @@ interface Fixtures {
   cliPresetDirectory: { forProfile: (profile: string) => string } | undefined
   electronEnvironment: { forProfile: (profile: string) => Record<string, string> } | undefined
   diagnoseShutdown: boolean
+  privateSessionStorage: boolean
   /** Model id of the seeded scripted account; it decides whether Halo SDK loads tools on demand. */
   scriptedModel: string
   model: AcceptanceModel
@@ -196,6 +197,7 @@ export const test = base.extend<Fixtures>({
   cliPresetDirectory: [undefined, { option: true }],
   electronEnvironment: [undefined, { option: true }],
   diagnoseShutdown: [false, { option: true }],
+  privateSessionStorage: [false, { option: true }],
   scriptedModel: [SCRIPTED_MODEL, { option: true }],
   model: async ({}, use) => {
     const model = await startAcceptanceModel()
@@ -204,15 +206,15 @@ export const test = base.extend<Fixtures>({
   aiSource: async ({ model, scriptedModel }, use) => {
     await use({ provider: 'openai', apiKey: 'local-scripted-endpoint', apiUrl: model.url, model: scriptedModel })
   },
-  acceptanceApp: async ({ model, aiSource, firstLaunch, selectedModel, sdkEngine, diagnoseShutdown, startupObserver, isolatedPath, productConfigPath, cliPresetDirectory, electronEnvironment }, use, testInfo) => {
-    await withAcceptanceApp({ model, aiSource, firstLaunch, selectedModel, sdkEngine, diagnoseShutdown, startupObserver, isolatedPath, productConfigPath, cliPresetDirectory, electronEnvironment }, use, testInfo)
+  acceptanceApp: async ({ model, aiSource, firstLaunch, selectedModel, sdkEngine, diagnoseShutdown, privateSessionStorage, startupObserver, isolatedPath, productConfigPath, cliPresetDirectory, electronEnvironment }, use, testInfo) => {
+    await withAcceptanceApp({ model, aiSource, firstLaunch, selectedModel, sdkEngine, diagnoseShutdown, privateSessionStorage, startupObserver, isolatedPath, productConfigPath, cliPresetDirectory, electronEnvironment }, use, testInfo)
   },
   window: async ({ acceptanceApp }, use) => { await use(acceptanceApp.window) },
 })
 
 // Multi-desktop scenarios nest independently owned sessions under the same lifecycle checks.
 export async function withAcceptanceApp(
-  { model, aiSource, firstLaunch, selectedModel, sdkEngine, diagnoseShutdown, startupObserver, isolatedPath = false, productConfigPath, cliPresetDirectory, electronEnvironment }:
+  { model, aiSource, firstLaunch, selectedModel, sdkEngine, diagnoseShutdown, privateSessionStorage = false, startupObserver, isolatedPath = false, productConfigPath, cliPresetDirectory, electronEnvironment }:
     Pick<Fixtures, 'model' | 'aiSource' | 'sdkEngine'> & Partial<Omit<Fixtures, 'window' | 'acceptanceApp'>>,
   use: (session: AcceptanceApp) => Promise<void>, testInfo: TestInfo,
 ) {
@@ -229,7 +231,7 @@ export async function withAcceptanceApp(
     const now = new Date().toISOString()
     config.api = { provider: aiSource.provider, apiKey: aiSource.apiKey, apiUrl: aiSource.apiUrl, model: aiSource.model }
     config.aiSources = { version: 2, currentId: 'acceptance-local', sources: [{ id: 'acceptance-local', name: 'Local acceptance model', authType: 'api-key', ...aiSource, availableModels: [{ id: aiSource.model, name: aiSource.model }], createdAt: now, updatedAt: now }] }
-    config.agent = { ...config.agent, sdkEngine, configDirMode: 'custom', customConfigDir: join(profile, 'sdk-state'), maxTurns: 16 }
+    config.agent = { ...config.agent, sdkEngine, configDirMode: privateSessionStorage ? 'halo' : 'custom', customConfigDir: privateSessionStorage ? undefined : join(profile, 'sdk-state'), maxTurns: 16 }
     if (sdkEngine === 'anthropic') {
       config.agent.ccRuntime = { selectedPath: selectedCli, selectionOrigin: 'user' }
     } else if (sdkEngine === 'codex') {

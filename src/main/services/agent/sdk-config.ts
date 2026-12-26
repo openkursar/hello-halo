@@ -23,6 +23,7 @@ import { inferOpenAIWireApi, credentialsToBackendConfig, getDisabledMcpTools } f
 import { mcpToolName, normalizeMcpName } from './mcp/tool-name'
 import { resolveModelId } from '../../../shared/types/ai-sources'
 import { readUserAgentSettings, INTERNAL_TASK_SETTINGS, type UserAgentSettings } from './user-agent-settings'
+import { applyMediaRestrictions } from './media-tools'
 import { buildSystemPrompt, DEFAULT_ALLOWED_TOOLS, hostSystemPromptText, toEngineSystemPrompt } from './system-prompt'
 import { createCanUseTool } from './permission-handler'
 import { DEFAULT_DISABLED_TOOLS, TEAM_TOOLS } from '../../../shared/constants/disabled-tools'
@@ -463,6 +464,7 @@ export function computeCredentialsFingerprint(sdkOptions: Record<string, any>): 
         // Vision setting mid-conversation makes the two disagree: the turn
         // keeps image blocks the session is still configured to strip.
         String(backend.visionOverride ?? ''),
+        String(backend.audioInput === true),
       ].join('|')
     : rawKey  // Direct Anthropic: plain key, stable as-is
 
@@ -524,6 +526,7 @@ export function getSdkApiCredentials(sdkOptions: Record<string, any>): Readonly<
         profileArn: backend.profileArn,
         codexModelCapabilities: backend.codexModelCapabilities,
         visionOverride: backend.visionOverride,
+        audioInput: backend.audioInput,
         delegatedAuth: backend.delegatedAuth,
         proxyGuard: backend.proxyGuard,
       }
@@ -1114,6 +1117,7 @@ async function assembleSdkOptions(
     console.log(`[SDK Config] Disallowed tools (${disallowedTools.length}): ${disallowedTools.join(', ')}`)
   }
 
+  if (mcpServers) applyMediaRestrictions(mcpServers, disallowedTools)
   if (mcpServers && Object.keys(mcpServers).length > 0) {
     sdkOptions.mcpServers = mcpServers
     applyMcpToolChoices(sdkOptions, engineId, spaceId)
@@ -1126,6 +1130,8 @@ async function assembleSdkOptions(
   if (engineId === 'halo') {
     if (PROXY_ANTHROPIC || credentials.apiCredentials?.provider !== 'anthropic') {
       sdkOptions.anthropicMaxRequestBytes = ROUTER_MAX_REQUEST_BYTES
+      sdkOptions.boundActiveMedia = true
+      if (credentials.apiCredentials?.audioInput === true) sdkOptions.anthropicLoopbackAudio = true
     }
     try {
       sdkOptions.haloRequestIdentity = {

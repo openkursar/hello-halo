@@ -19,7 +19,7 @@ import { prepareConversationContinuation, resolveConversationEngine } from './en
 
 import { randomUUID } from 'crypto'
 import { getConfig } from '../../foundation/config.service'
-import { addMessage, getConversation, updateMessageById } from '../conversation.service'
+import { addMessage, getConversation, getTemporaryChat, updateMessageById } from '../conversation.service'
 import { buildCreationTimeServers, openToolset } from './toolsets/broker'
 import { buildToolsetSection } from './toolsets/capability-index'
 import type { ToolsetContextMode } from './toolsets/types'
@@ -56,6 +56,7 @@ import { formatTurnAttachments } from './references'
 import { orgConversationKey, prepareOrgReminder } from './org-context'
 import { opensWithSlashCommand } from './opening-context'
 import { prepareNonVisionImageFallback, OCR_TOOLSET_ID } from './image-attachments'
+import { mediaAccess } from './media-tools'
 import { captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions } from './sdk-config'
 import { captureDelegatedModelContext, getSessionDelegatedModelContext, setSessionDelegatedModelContext } from './delegated-model'
 import { resolveSpaceMemorySession, buildSpaceMemoryPreamble } from './space-memory'
@@ -175,8 +176,10 @@ async function sendMessageInner(
   if (request.knowledgeBaseId && !kbChatCtx) {
     console.warn(`[Agent] knowledgeBaseId ${request.knowledgeBaseId} has no chat context; falling back to space context`)
   }
-  let workDir = kbChatCtx ? kbChatCtx.workDir : getWorkingDir(spaceId)
+  const workDir = kbChatCtx ? kbChatCtx.workDir : getWorkingDir(spaceId)
   if (request.knowledgeBaseId) {
+    const temporary = spaceId === 'halo-temp' && getTemporaryChat(conversationId)
+    if (temporary) temporary.workDir = workDir
     console.log(`[Agent] KB chat turn: knowledgeBaseId=${request.knowledgeBaseId} ctx=${kbChatCtx ? 'resolved' : 'NULL'} workDir=${workDir}`)
   }
 
@@ -333,6 +336,7 @@ async function sendMessageInner(
       const record: Record<string, unknown> = dbMcpServers ? { ...dbMcpServers } : {}
       Object.assign(record, buildCreationTimeServers({
         spaceId, conversationId, workDir, toolContextMode,
+        mediaAccess: mediaAccess(credentials, engineId, sdkOptions.disallowedTools),
         executionOptions: () => captureToolsetExecutionOptions(sdkOptions, engineId, record),
         modelContext: credentials.sourceId ? () => getSessionDelegatedModelContext(v2Sessions.get(conversationId)?.session) ?? captureDelegatedModelContext(
           { modelSourceId: credentials.sourceId!, modelId: credentials.model }, engineId, sdkOptions, undefined, credentials.capabilities) : undefined,

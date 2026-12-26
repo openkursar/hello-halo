@@ -26,6 +26,7 @@
     "expected": {
       "content": "[Image: image/png]",
       "isError": false,
+      "contentBlocks": [{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}],
       "images": [
         {
           "mimeType": "image/png",
@@ -120,6 +121,7 @@
     "expected": {
       "content": "[Image: image/png]",
       "isError": false,
+      "contentBlocks": [{"type":"image","source":{"type":"base64","media_type":"image/png","data":"ab=="}}],
       "images": [
         {
           "mimeType": "image/png",
@@ -171,6 +173,15 @@
     "expected": {
       "content": "[Image: image/jpeg]\n[Image: image/jpeg]\n[Image: image/jpeg]\n[Image: image/jpeg]\n[Image: image/jpeg]\n[Image dropped: more than 5 images in one result]\n[Image dropped: more than 5 images in one result]",
       "isError": false,
+      "contentBlocks": [
+        {"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"aGk="}},
+        {"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"aGk="}},
+        {"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"aGk="}},
+        {"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"aGk="}},
+        {"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"aGk="}},
+        {"type":"text","text":"[Image dropped: more than 5 images in one result]"},
+        {"type":"text","text":"[Image dropped: more than 5 images in one result]"}
+      ],
       "images": [
         {
           "mimeType": "image/jpeg",

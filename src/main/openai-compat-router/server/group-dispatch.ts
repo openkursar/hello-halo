@@ -165,7 +165,12 @@ export async function handleGroupMessagesRequest(
       // Handlers rewrite top-level fields of the request, so each attempt gets its own copy.
       const handled = handleMessagesRequest(
         { ...request },
-        { ...memberConfig, pickedReasoningEffort: sessionConfig.pickedReasoningEffort },
+        {
+          ...memberConfig,
+          audioInput: sessionConfig.audioInput === true && memberConfig.audioInput === true,
+          visionOverride: sessionConfig.visionOverride === false ? false : memberConfig.visionOverride,
+          pickedReasoningEffort: sessionConfig.pickedReasoningEffort
+        },
         attemptHeld.response,
         { ...options, headersTimeoutMs, awaitingContent: () => attemptHeld.isHolding, onRefusal: () => attemptHeld.commit() }
       )

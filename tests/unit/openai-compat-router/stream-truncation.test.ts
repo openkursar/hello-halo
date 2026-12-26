@@ -105,6 +105,33 @@ function convert(wire: typeof wires[number], calls: Call[], finish: Finish, fail
   return convertEvents(wire, wire.events(calls, finish), fail)
 }
 
+describe('delayed tool metadata', () => {
+  const wire = { ...wires[0], convert: (input: unknown, res: ExpressResponse) =>
+    streamOpenAIChatToAnthropic(input, res, 'test', false, undefined, true, call => { call.id = 'opaque' }) }
+
+  it.each(['normal', 'missing'] as const)('delivers a complete tool exactly once on %s completion', async finish => {
+    const result = await convert(wire, [{ name: 'inspect_media', args: '{}' }], finish, finish === 'normal')
+    await expect(result.final).resolves.toMatchObject({ stop_reason: 'tool_use' })
+    expect(result.acceptedTools).toEqual(['inspect_media'])
+  })
+
+  it('delivers no tools if the second call cannot retain its metadata', async () => {
+    const overflow = { ...wire, convert: (input: unknown, res: ExpressResponse) =>
+      streamOpenAIChatToAnthropic(input, res, 'test', false, undefined, true, call => {
+        if (call.id === 'call_1') throw Error('over budget')
+      }) }
+    const result = await convert(overflow, [{ name: 'Write', args: '{}' }, { name: 'Read', args: '{}' }], 'normal')
+    await expect(result.final).rejects.toThrow(/too much tool context/)
+    expect(result.acceptedTools).toEqual([])
+  })
+
+  it('does not execute an incomplete tool at clean EOF', async () => {
+    const result = await convert(wire, [{ name: 'inspect_media', args: '{"path":"unfinished' }], 'missing')
+    await expect(result.final).rejects.toThrow(/before completion/)
+    expect(result.acceptedTools).toEqual([])
+  })
+})
+
 function textEvents(wire: typeof wires[number], text: string): unknown[] {
   if (wire.name === 'Chat Completions') return [{ choices: [{ index: 0, delta: { content: text } }] }]
   if (wire.name === 'Responses') return [{ type: 'response.output_text.delta', delta: text }]

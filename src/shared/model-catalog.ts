@@ -82,10 +82,15 @@ export function parseCatalogModelOption(raw: unknown): ModelOption | undefined {
   // Gateways use several shapes for the same two facts: OpenRouter nests the
   // modality list under `architecture`, flat lists use `input_modalities`, and
   // OpenAI-compatible gateways (e.g. local model routers) use `modalities.input`.
-  const supportsVision =
-    inferVisionSupport(readNested(obj, ['architecture', 'input_modalities']))
-    ?? inferVisionSupport(obj.input_modalities)
-    ?? inferVisionSupport(readNested(obj, ['modalities', 'input']))
+  const inputs = [readNested(obj, ['architecture', 'input_modalities']), obj.input_modalities, readNested(obj, ['modalities', 'input'])]
+  const supportsVision = inputs.some(inferVisionSupport)
+  // An absent list is unknown. Conflicting declarations must not broaden audio delivery.
+  let audioInput: boolean | undefined
+  for (const list of inputs) {
+    if (!Array.isArray(list)) continue
+    audioInput = list.some(value => typeof value === 'string' && value.toLowerCase() === 'audio')
+    if (!audioInput) break
+  }
   const capabilities = parseCatalogModelCapabilities(obj)
   const id = obj.id.trim()
   const name = firstNonEmptyString(obj.name, obj.display_name, obj.displayName) ?? id
@@ -94,6 +99,7 @@ export function parseCatalogModelOption(raw: unknown): ModelOption | undefined {
     id,
     name,
     ...(supportsVision ? { supportsVision } : {}),
+    ...(audioInput !== undefined ? { audioInput } : {}),
     ...(capabilities ? { capabilities } : {})
   }
 }

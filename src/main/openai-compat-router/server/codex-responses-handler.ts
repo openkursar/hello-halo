@@ -14,12 +14,15 @@ import {
   convertOpenAIChatToAnthropic,
   convertOpenAIResponsesToAnthropic
 } from '../converters'
-import { streamOpenAIChatToAnthropic } from '../stream'
-import { proxyFetch } from '../../services/proxy-fetch'
+import { collectAnthropicMessage, NativeSSEDecoder, streamOpenAIChatToAnthropic } from '../stream'
+import { proxyFetch, type ProxyFetchOptions, type StreamDiagnostics } from '../../services/proxy-fetch'
 import { parseProxyRequired } from '../../../shared/constants/proxy-required'
 import { MODEL_RESPONSE_INTEGRITY } from '../../../shared/constants/model-response-integrity'
 import { getEndpointUrlError, isValidEndpointUrl } from './api-type'
-import { getUpstreamError } from './error-response'
+import { applyRetryPolicy, getUpstreamError, isFailedResponse, privateTransportError } from './error-response'
+import { hasMediaInput, parseResponsesAudio } from '../converters/audio'
+import { ToolInputError } from '../converters/tool-input'
+import { geminiTools, interruptedToolMessage } from '../adapters/gemini-tools'
 import { applyProviderAdapter, type AdapterContext } from './provider-adapters'
 import { deferInputTokensEstimate, fillResponseUsageFallback } from '../utils/usage-estimator'
 import { pickSessionAffinityHeaders, pickSessionId } from '../utils'
@@ -45,7 +48,7 @@ async function fetchUpstream(
   timeoutMs: number,
   signal?: AbortSignal,
   customHeaders?: Record<string, string>,
-  guarded = false
+  options?: ProxyFetchOptions
 ): Promise<globalThis.Response> {
   const controller = new AbortController()
   const timeout = setTimeout(() => {
@@ -71,7 +74,7 @@ async function fetchUpstream(
       headers,
       body: JSON.stringify(body),
       signal: signal ?? controller.signal
-    }, { guarded })
+    }, options)
   } finally {
     clearTimeout(timeout)
   }
@@ -282,6 +285,11 @@ function responsesContentToAnthropicBlocks(content: unknown, role: 'user' | 'ass
       blocks.push({ type: 'text', text: (part as any).text })
       continue
     }
+    if (type === 'input_audio' && role === 'user') {
+      const audio = part as { audio_url?: unknown; file_id?: unknown }
+      blocks.push(parseResponsesAudio(audio.audio_url, audio.file_id))
+      continue
+    }
     if (type === 'input_image' && role === 'user' && typeof (part as any).image_url === 'string') {
       const imageUrl = (part as any).image_url as string
       if (imageUrl.startsWith('data:')) {
@@ -344,16 +352,30 @@ function responsesCallItemToAnthropicToolUse(item: any): AnthropicToolUseBlock {
   }
 }
 
-function normalizeResponsesOutput(output: unknown): string {
+function normalizeResponsesOutput(output: unknown): string | AnthropicContentBlock[] {
   if (typeof output === 'string') return output
-  if (Array.isArray(output)) {
-    return output.map((part) => {
-      if (typeof part === 'string') return part
-      if (part && typeof part === 'object' && 'text' in part) return String((part as any).text)
-      return JSON.stringify(part)
-    }).join('\n')
+  if (output == null) return ''
+  const parts = Array.isArray(output) ? output : [output]
+  const blocks: AnthropicContentBlock[] = []
+  for (const part of parts) {
+    if (part?.type === 'input_audio') {
+      blocks.push(parseResponsesAudio(part.audio_url, part.file_id))
+    } else if (typeof part === 'string' || typeof part?.text === 'string') {
+      blocks.push({ type: 'text', text: typeof part === 'string' ? part : part.text })
+    } else if (part?.type === 'input_image' && typeof part.image_url === 'string' && part.image_url) {
+      // The OpenAI converters accept data URLs unchanged. Avoid decoding or copying the payload.
+      const detail = part.detail
+      blocks.push({ type: 'image', source: {
+        type: 'url', url: part.image_url,
+        ...(detail === 'auto' || detail === 'low' || detail === 'high' || detail === 'original' ? { detail } : {})
+      } })
+    } else {
+      console.warn('[CodexResponsesHandler] Unsupported tool output part omitted')
+      blocks.push({ type: 'text', text: '[Unsupported tool output omitted.]' })
+    }
   }
-  return output === undefined ? '' : JSON.stringify(output)
+  if (blocks.every(part => part.type === 'text')) return blocks.map(part => part.text).join('\n')
+  return blocks
 }
 
 /**
@@ -711,6 +733,8 @@ export async function handleResponsesRequest(
   const requestToSend = { ...anthropicRequest, stream: codexRequest.stream === true }
   const convertOptions = {
     visionOverride: config.visionOverride,
+    audioInput: config.audioInput,
+    nativeToolOutput: true,
     reasoningEffort: config.reasoningEffort,
     pickedReasoningEffort: config.pickedReasoningEffort
   }
@@ -727,6 +751,12 @@ export async function handleResponsesRequest(
     codexModelCapabilities: config.codexModelCapabilities
   }
   applyProviderAdapter(backendUrl, openaiRequest as unknown as Record<string, unknown>, requestHeaders, adapterId, adapterContext)
+  const tools = apiType === 'chat_completions' ? geminiTools(config, requestToSend, adapterContext.sessionId) : undefined
+  if (tools && !tools.restore(openaiRequest)) {
+    console.warn('[CodexResponsesHandler] Cannot resume expired tool context')
+    return sendResponsesError(res, 400, 'invalid_request_error', interruptedToolMessage)
+  }
+  const privateStream = tools?.sensitive === true || hasMediaInput(openaiRequest)
 
   console.log(`[CodexResponsesHandler] Proxy ${apiType} -> ${backendUrl} stream=${codexRequest.stream === true}`)
 
@@ -763,20 +793,31 @@ export async function handleResponsesRequest(
   }
 
   try {
-    const upstreamResp = await fetchUpstream(backendUrl, apiKey, openaiRequest, timeoutMs, undefined, requestHeaders, config.proxyGuard === true)
+    let diagnostics: StreamDiagnostics | undefined
+    const convertsStream = apiType === 'chat_completions' && (codexRequest.stream === true || openaiRequest.stream === true)
+    const upstreamResp = await fetchUpstream(backendUrl, apiKey, openaiRequest, timeoutMs, undefined, requestHeaders, {
+      guarded: config.proxyGuard === true,
+      privateDiagnostics: privateStream || undefined,
+      onStreamDiagnostics: convertsStream ? info => { diagnostics = info } : undefined,
+    })
     if (!upstreamResp.ok) {
       const errorText = await upstreamResp.text().catch(() => '')
-      const { type, message } = getUpstreamError(upstreamResp.status, errorText, apiKey)
+      const { type, message, quotaExhausted } = getUpstreamError(upstreamResp.status, errorText, apiKey, { privateInput: privateStream })
+      if (privateStream) {
+        console.warn(`[CodexResponsesHandler] Private request rejected status=${upstreamResp.status} type=${type}`)
+        applyRetryPolicy(res, upstreamResp.status, quotaExhausted)
+      }
       return sendResponsesError(res, upstreamResp.status, type, message)
     }
 
+    const credentials = { apiKey, headers: requestHeaders }
     if (codexRequest.stream === true) {
       res.setHeader('Content-Type', 'text/event-stream')
       res.setHeader('Cache-Control', 'no-cache')
       res.setHeader('Connection', 'keep-alive')
 
       if (apiType === 'responses') {
-        await pipeNativeResponsesStream(upstreamResp.body, res, toolNamespaceMap)
+        await pipeNativeResponsesStream(upstreamResp.body, res, toolNamespaceMap, privateStream)
       } else {
         await streamOpenAIChatToAnthropic(
           upstreamResp.body,
@@ -784,21 +825,44 @@ export async function handleResponsesRequest(
           anthropicRequest.model,
           debug,
           deferInputTokensEstimate(anthropicRequest),
-          { credentials: { apiKey, headers: requestHeaders } },
+          privateStream,
+          tools?.capture,
+          diagnostics,
+          { credentials },
         )
       }
       return
     }
 
+    if (apiType === 'chat_completions' && openaiRequest.stream === true) {
+      const collected = await collectAnthropicMessage(sink => streamOpenAIChatToAnthropic(
+        upstreamResp.body, sink, anthropicRequest.model, debug, deferInputTokensEstimate(anthropicRequest),
+        privateStream, tools?.capture, diagnostics, { credentials, collecting: true }
+      ))
+      if ('error' in collected) return sendResponsesError(res, 500, collected.error.type, collected.error.message)
+      res.json(anthropicToCodexResponse(collected.message, anthropicRequest.model, toolNamespaceMap))
+      return
+    }
+
     const openaiResponse = await upstreamResp.json()
-    const credentials = { apiKey, headers: requestHeaders }
+    if (privateStream && isFailedResponse(openaiResponse)) {
+      console.warn('[CodexResponsesHandler] Suppressed private upstream failure response')
+      return sendResponsesError(res, 500, 'api_error', 'The model response failed. Please retry.')
+    }
     const anthropicResponse = apiType === 'responses'
       ? convertOpenAIResponsesToAnthropic(openaiResponse, credentials)
       : convertOpenAIChatToAnthropic(openaiResponse, anthropicRequest.model, credentials)
+    tools?.captureResponse(openaiResponse, anthropicResponse.content)
     fillResponseUsageFallback(anthropicResponse, anthropicRequest)
     res.json(anthropicToCodexResponse(anthropicResponse, anthropicRequest.model, toolNamespaceMap))
   } catch (error: any) {
-    const message = error?.message || String(error)
+    if (error instanceof ToolInputError) {
+      console.warn(`[CodexResponsesHandler] Rejected ${apiType} tool response: ${error.message}`)
+      return sendResponsesError(res, 500, 'api_error', error.message)
+    }
+    const detail = error?.message || String(error)
+    const message = privateStream ? privateTransportError(detail) : detail
+    if (privateStream) console.warn('[CodexResponsesHandler] Private request failed during transport or response conversion')
     // A client-error status, so the engine does not retry a refusal only the user can lift.
     if (parseProxyRequired(message)) return sendResponsesError(res, 403, 'proxy_required_error', message)
     return sendResponsesError(res, 500, 'api_error', message)
@@ -809,6 +873,7 @@ async function pipeNativeResponsesStream(
   stream: ReadableStream<Uint8Array> | null,
   res: ExpressResponse,
   toolNamespaceMap: CodexToolNamespaceMap,
+  privateStream: boolean,
 ): Promise<void> {
   if (!stream) {
     writeCodexSse(res, 'response.failed', { type: 'response.failed', response: { error: { message: 'Empty stream from provider' } } })
@@ -816,48 +881,83 @@ async function pipeNativeResponsesStream(
     return
   }
 
-  const decoder = new TextDecoder()
-  let pending = ''
-  const flushEvents = (): void => {
-    let boundary: RegExpMatchArray | null
-    while ((boundary = pending.match(/\r\n\r\n|\n\n|\r\r/))) {
-      const index = boundary.index!
-      res.write(restoreNativeToolNamespaces(pending.slice(0, index), toolNamespaceMap) + boundary[0])
-      pending = pending.slice(index + boundary[0].length)
+  const decoder = privateStream || toolNamespaceMap.size ? new NativeSSEDecoder() : undefined
+  let completed = false
+  let first = true
+  function forward(frame: string): void {
+    if (completed) {
+      if (frame.split(/\r\n?|\n/).every(line => !line || line.startsWith(':') || /^data:\s*\[DONE\]\s*$/.test(line))) {
+        res.write(frame)
+        return
+      }
+      console.warn('[CodexResponsesHandler] Stopped at unexpected data after response.completed')
+      throw new NativeStreamEnded()
     }
+    const bom = first && frame.startsWith('\uFEFF') ? '\uFEFF' : ''
+    first = false
+    const result = rewriteNativeFrame(frame.slice(bom.length), toolNamespaceMap, privateStream)
+    res.write(bom + result.text)
+    if (result.failed) throw new NativeStreamEnded()
+    completed = result.completed === true
   }
   try {
     await stream.pipeTo(new WritableStream({
       write(chunk) {
-        if (toolNamespaceMap.size === 0) { res.write(Buffer.from(chunk)); return }
-        pending += decoder.decode(chunk, { stream: true })
-        flushEvents()
+        if (!decoder) { res.write(Buffer.from(chunk)); return }
+        for (const frame of decoder.push(chunk)) forward(frame)
       },
       close() {
-        pending += decoder.decode()
-        flushEvents()
-        if (pending) res.write(restoreNativeToolNamespaces(pending, toolNamespaceMap))
-        res.end()
-      },
-      abort(error) {
-        writeCodexSse(res, 'response.failed', { type: 'response.failed', response: { error: { message: error?.message || String(error) } } })
-        res.end()
+        const tail = decoder?.finish()
+        if (tail) forward(tail)
       }
     }))
   } catch (error: any) {
-    writeCodexSse(res, 'response.failed', { type: 'response.failed', response: { error: { message: error?.message || String(error) } } })
-    res.end()
+    if (!(error instanceof NativeStreamEnded)) {
+      const invalid = error?.code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
+      const message = invalid ? MODEL_RESPONSE_INTEGRITY.damaged
+        : privateStream ? 'The model response stream failed. Please retry.' : error?.message || String(error)
+      console.warn(`[CodexResponsesHandler] Native response stream interrupted (reason=${invalid ? 'invalid_utf8' : 'stream_failure'}, completed=${completed})`)
+      if (!completed) writeCodexSse(res, 'response.failed', { type: 'response.failed', response: { error: { message } } })
+    }
   }
+  res.end()
 }
 
-// Upstream sees flattened tools even when it speaks Responses. Restore only
-// their identity; native reasoning, encrypted content and other events survive.
-function restoreNativeToolNamespaces(frame: string, toolNamespaceMap: CodexToolNamespaceMap): string {
-  if (!frame.includes('function_call')) return frame
+// Rejecting the sink cancels pipeTo's upstream reader after the terminal frame has already been sent.
+class NativeStreamEnded extends Error {}
+
+interface NativeFrame {
+  text: string
+  failed?: boolean
+  completed?: boolean
+}
+
+function privateFailureFrame(kind: unknown): NativeFrame {
+  const type = kind === 'error' || kind === 'response.error' ? kind : 'response.failed'
+  const message = 'The model response failed. Please retry.'
+  const error = { code: 'server_error', message }
+  const event = type === 'response.failed' ? { type, response: { status: 'failed', error } } : { type, ...error }
+  console.warn(`[CodexResponsesHandler] Suppressed private upstream error details (${type})`)
+  return { text: `event: ${type}\ndata: ${JSON.stringify(event)}\n\n`, failed: true }
+}
+
+// Preserve native reasoning, encrypted content and deltas byte-for-byte.
+function rewriteNativeFrame(frame: string, toolNamespaceMap: CodexToolNamespaceMap, privateStream: boolean): NativeFrame {
+  if (!privateStream && !frame.includes('function_call') && !frame.includes('response.completed')) return { text: frame }
   const lines = frame.split(/\r\n|\n|\r/)
   const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n')
+  const errorFrame = privateStream && lines.some(line => /^event:\s*(?:error|response\.(?:failed|error))\s*$/.test(line))
   let event: any
-  try { event = JSON.parse(data) } catch { return frame }
+  try { event = JSON.parse(data) } catch {
+    if (!privateStream || (!errorFrame && (!data || data.trim() === '[DONE]'))) return { text: frame }
+    return privateFailureFrame('response.failed')
+  }
+  if (privateStream && (errorFrame || event?.type === 'response.failed' || event?.type === 'error' || event?.type === 'response.error'
+    || event?.error || event?.response?.error || event?.response?.status === 'failed')) {
+    return privateFailureFrame(event?.type)
+  }
+  const completed = event?.type === 'response.completed'
+  if (!toolNamespaceMap.size) return { text: frame, completed }
   let changed = false
   const restore = (item: any): void => {
     if (item?.type !== 'function_call' || item.namespace) return
@@ -868,14 +968,14 @@ function restoreNativeToolNamespaces(frame: string, toolNamespaceMap: CodexToolN
   }
   restore(event?.item)
   if (Array.isArray(event?.response?.output)) event.response.output.forEach(restore)
-  if (!changed) return frame
+  if (!changed) return { text: frame, completed }
   let written = false
-  return lines.flatMap(line => {
-    if (!line.startsWith('data:')) return [line]
-    if (written) return []
+  const text = frame.replace(/(?<![^\r\n])data:[^\r\n]*(\r\n?|\n|$)/g, (_line, ending: string) => {
+    if (written) return ''
     written = true
-    return [`data: ${JSON.stringify(event)}`]
-  }).join(frame.includes('\r\n') ? '\r\n' : frame.includes('\r') ? '\r' : '\n')
+    return `data: ${JSON.stringify(event)}${ending}`
+  })
+  return { text, completed }
 }
 
 export function createCodexStreamBridgeForTest(

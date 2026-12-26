@@ -9,6 +9,7 @@
 import type { RunTokenUsage } from '../../../../shared/apps/app-types'
 import type { ExecutionReader, ExecutionSessionPort } from './types'
 import { readResultUsage } from '../result-usage'
+import { prepareToolMedia } from '../tool-result-images'
 
 /** What reading needs from the execution it belongs to. */
 export interface DriveSurface {
@@ -34,6 +35,11 @@ export async function driveSession(
   let ended = false
   do {
     for await (const frame of session.stream()) {
+      const preparing = prepareToolMedia(frame, session, reader.toolImagesDir, surface.isLive)
+      if (preparing) {
+        await preparing
+        if (!surface.isLive()) continue
+      }
       if (isResultFrame(frame)) {
         surface.addUsage(readResultUsage(frame))
         if (frame.is_error || frame.error_during_execution) failed = true

@@ -19,6 +19,7 @@ export interface CatalogMaps {
   modelNames?: Record<string, string>
   modelCapabilities?: Record<string, CatalogModelCapability | undefined>
   modelVision?: Record<string, boolean>
+  modelAudioInput?: Record<string, boolean>
   modelPresentation?: Record<string, unknown>
 }
 
@@ -120,11 +121,13 @@ export function sanitizePresentation(value: unknown): ModelPresentation {
 export function catalogModel(id: string, maps: CatalogMaps): ModelOption {
   const capabilities = maps.modelCapabilities?.[id]
   const vision = maps.modelVision?.[id]
+  const audioInput = maps.modelAudioInput?.[id]
   return {
     id,
     name: maps.modelNames?.[id] || id,
     ...(capabilities ? { capabilities } : {}),
     ...(typeof vision === 'boolean' ? { supportsVision: vision } : {}),
+    ...(typeof audioInput === 'boolean' ? { audioInput } : {}),
     ...sanitizePresentation(maps.modelPresentation?.[id])
   }
 }

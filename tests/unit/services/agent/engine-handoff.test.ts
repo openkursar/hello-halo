@@ -87,6 +87,59 @@ describe('neutral history serialization', () => {
     expect(result.truncated).toBe(false)
   })
 
+  it.each([
+    { type: 'audio', data: { codec: 'aac', track: 1, duration: 12 } },
+    { type: 'audio_file', name: 'meeting', duration: 12 },
+  ])('retains metadata-only $type records without exposing suspicious siblings', track => {
+    const record = message('tracks', 'Inspected', 'assistant')
+    const output = JSON.stringify([track])
+    const mixed = JSON.stringify([track, { type: 'audio', data: { codec: 'aac', data: 'c2VjcmV0' } },
+      { type: 'audio_file', name: 'meeting', duration: 12, path: '/private/clip.wav' }])
+    record.thoughts = [output, mixed].map((toolOutput, i) => ({
+      id: String(i), type: 'tool_result', content: '', timestamp: record.timestamp, toolOutput,
+    }))
+    const result = serializeEngineHandoff({ messages: [record], targetEngine: 'codex' })
+    const [plain, clip] = envelope(result.text).records[0].pastToolResults
+    expect(plain.output).toBe(output)
+    expect(clip.output).toBe(JSON.stringify(track))
+    expect(result.text).not.toMatch(/c2VjcmV0|private\/clip/)
+    expect(result.truncated).toBe(false)
+  })
+
+  it('hands over track inventories verbatim and preserves their metadata alongside private audio', () => {
+    const record = message('tracks', 'Inspected', 'assistant')
+    const track = { type: 'audio', codec: 'aac', track: 1, duration: 12 }
+    const output = JSON.stringify([track])
+    const mixed = JSON.stringify([{ type: 'text', text: 'Before' }, track,
+      { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data: 'c2VjcmV0' } },
+      { type: 'text', text: 'After' }], null, 2)
+    record.thoughts = [output, mixed].map((toolOutput, i) => ({
+      id: String(i), type: 'tool_result', content: '', timestamp: record.timestamp, toolOutput,
+    }))
+    const result = serializeEngineHandoff({ messages: [record], targetEngine: 'codex' })
+    const [plain, clip] = envelope(result.text).records[0].pastToolResults
+    expect(plain.output).toBe(output)
+    expect(clip.output).toBe(`Before${JSON.stringify(track)}After`)
+    expect(result.text).not.toMatch(/c2VjcmV0|savedAudio/)
+    expect(result.truncated).toBe(false)
+  })
+
+  it('hands over saved audio separately and never treats inline audio or arbitrary paths as output', () => {
+    const record = message('media', 'Reviewed', 'assistant')
+    const path = '/space/chat.images/0123456789abcdef.wav'
+    const output = JSON.stringify([
+      { type: 'text', text: 'Clip' }, { type: 'audio_file', path, media_type: 'audio/wav', bytes: 8 },
+      { type: 'audio_file', path: '/other/private.wav', media_type: 'audio/wav', bytes: 8 },
+      { type: 'audio', mimeType: 'audio/mpeg', data: 'c2VjcmV0' },
+    ])
+    record.thoughts = [{ id: 'clip', type: 'tool_result', content: '', timestamp: record.timestamp, toolOutput: output }]
+    const result = serializeEngineHandoff({ messages: [record], targetEngine: 'codex' })
+    const [step] = envelope(result.text).records[0].pastToolResults
+    expect(step).toMatchObject({ output: 'Clip', savedAudio: [path] })
+    expect(step.savedImages).toBeUndefined()
+    expect(result.text).not.toMatch(/private.wav|c2VjcmV0/)
+  })
+
   it('hands over an output kept from before images were saved as files exactly as before', () => {
     const record = message('old', 'Looked', 'assistant')
     const inline = JSON.stringify([{ type: 'text', text: 'Shot' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(6000) } }])

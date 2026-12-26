@@ -286,7 +286,7 @@ impl ActorState<'_> {
         };
         let mut budget = LoopBudget::Borrowed(self.budget);
         let request_assembly::Assembled { request, injected, .. } = request_assembly::assemble(
-            execution, self.options, self.context, &provider.capabilities,
+            execution, self.options, self.context, provider,
             request_assembly::History::ReadOnly(self.messages), &mut budget,
             request_assembly::Inputs {
                 definitions: &definitions,
@@ -303,7 +303,7 @@ impl ActorState<'_> {
         match result {
             Ok(_) => {
                 self.context.compaction.reset();
-                self.context.compaction.compacted_history_tokens = Some(budget.estimate_request(&json!({"messages":self.messages})));
+                self.context.compaction.compacted_history_tokens = Some(budget.estimate_history(self.messages, provider.accepts_audio(!definitions.is_empty()), &self.context.harness));
                 Ok(true)
             }
             Err(error) if error.code == "COMPACT_ERROR" && error.details.as_ref().is_some_and(|details| details["reason"] == "no_progress") => {

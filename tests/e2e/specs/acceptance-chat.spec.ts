@@ -6,6 +6,7 @@ import { test, expect, acceptance, sendAcceptanceMessage, waitForAcceptanceIdle,
 import { createModelGate, modelTool, startAcceptanceModel, type ModelRequest } from '../fixtures/acceptance-model'
 import type { HaloAPI } from '../../../src/preload'
 import { navigateToChat } from '../fixtures/helpers'
+import { conversationRow, openManagedConversation, refreshConversationList, seedManagedConversation } from '../fixtures/acceptance-management'
 
 test.setTimeout(90000)
 
@@ -223,7 +224,106 @@ function imageParts(value: unknown): Array<Record<string, any>> {
   return Object.values(part).flatMap(imageParts)
 }
 
+test('a refused deletion leaves the running answer intact', acceptance('conversations.organize.delete-running'), async ({ model, window }, info) => {
+  const gate = createModelGate()
+  model.respond(() => ({ text: 'Still working on this answer.', hold: gate.promise }))
+  const chat = await seedManagedConversation(window, 'halo-temp', 'Ongoing review', [])
+  await refreshConversationList(window)
+  await openManagedConversation(window, chat.title, 'halo-temp', { empty: true })
+  const turn = await sendAcceptanceMessage(window, 'Review this draft.', { expectedTarget: { spaceId: 'halo-temp', conversationId: chat.id } })
+  try {
+    await expect(window.locator('.message-assistant').last()).toContainText('Still working on this answer.')
+    const saved = await readAcceptanceConversation(window, turn.spaceId, chat.id)
+    for (const width of [1100, 390]) {
+      await window.setViewportSize({ width, height: 800 })
+      if (width === 390) {
+        await window.getByTitle('Conversation history', { exact: true }).click()
+        const row = window.locator('[data-item-index]').filter({ has: window.getByText(saved.title, { exact: true }) })
+        await row.getByTitle('More', { exact: true }).click()
+      } else {
+        const row = conversationRow(window, saved.title)
+        await row.hover()
+        await row.getByTitle('More', { exact: true }).click()
+      }
+      await window.getByRole('button', { name: 'Delete', exact: true }).click()
+      const warning = window.getByRole('alert').filter({ hasText: 'Stop the current task' })
+      await expect(warning).toBeInViewport({ ratio: 1 })
+      for (const theme of ['dark', 'light']) {
+        await window.evaluate(light => document.documentElement.classList.toggle('light', light), theme === 'light')
+        await window.screenshot({ path: info.outputPath(`delete-${theme}-${width}.png`), animations: 'disabled' })
+      }
+      await window.mouse.click(5, 80)
+    }
+    expect(model.exchanges[0]?.cancelled).not.toBe(true)
+  } finally { gate.release() }
+  await waitForAcceptanceIdle(window, chat.id)
+  expect((await readAcceptanceConversation(window, turn.spaceId, chat.id)).messages.at(-1)?.content).toContain('Still working on this answer.')
+})
+
+const ownedMediaTest = test.extend({ privateSessionStorage: true })
+
+ownedMediaTest('deleting a conversation reclaims only its own media after restart', acceptance('chat.attachments.owned-media'), async ({ acceptanceApp, model, window }) => {
+  const original = imageBudgetPng(22)
+  const file = join(acceptanceApp.profile, '.halo/temp/artifacts/shared.png')
+  writeFileSync(file, original)
+  const digest = createHash('sha256').update(original).digest('hex')
+  const userData = await acceptanceApp.app.evaluate(({ app }) => app.getPath('userData'))
+  expect(userData).toBe(join(acceptanceApp.profile, '.halo/electron-user-data'))
+  const projects = join(userData, 'claude-config/projects')
+  const chats = []
+  let reads = 0
+  model.respond(request => {
+    if (request.lastUserText.includes('Recall the frame.')) return { text: 'Still available.' }
+    if (request.toolResults.length) return { text: 'Saved frame.' }
+    return { tools: [modelTool(request, 'Read', { file_path: file }, `read-frame-${++reads}`)] }
+  })
+  await navigateToChat(window)
+  for (const title of ['First frame review', 'Second frame review']) {
+    const chat = await seedManagedConversation(window, 'halo-temp', title, [])
+    await refreshConversationList(window)
+    await openManagedConversation(window, title, 'halo-temp', { empty: true })
+    const turn = await sendAcceptanceMessage(window, title, { expectedTarget: { spaceId: 'halo-temp', conversationId: chat.id } })
+    await expect(window.locator('.message-assistant').last()).toContainText('Saved frame.')
+    await waitForAcceptanceIdle(window, turn.conversationId)
+    const stored = await readAcceptanceConversation(window, turn.spaceId, turn.conversationId)
+    const session = (stored as { sessionId?: string }).sessionId
+    expect(session).toBeTruthy()
+    const journals = readdirSync(projects, { recursive: true, encoding: 'utf8' }).filter(path => path.endsWith(`${session}.jsonl`))
+    expect(journals).toHaveLength(1)
+    const journal = join(projects, journals[0])
+    const asset = join(journal.slice(0, -6), 'media', digest)
+    const display = join(acceptanceApp.profile, '.halo/temp/conversations', `${turn.conversationId}.images`)
+    expect(readFileSync(asset).equals(original)).toBe(true)
+    expect(readdirSync(display).some(name => readFileSync(join(display, name)).equals(original))).toBe(true)
+    chats.push({ turn, journal, asset, display, title: stored.title })
+  }
+  const [removed, kept] = chats
+  expect(removed.journal).not.toBe(kept.journal)
+  const reopened = await acceptanceApp.restart()
+  await openManagedConversation(reopened, kept.title)
+  const deletion = await reopened.evaluate(({ spaceId, conversationId }) =>
+    (globalThis as unknown as { halo: HaloAPI }).halo.deleteConversation(spaceId, conversationId), removed.turn)
+  expect(deletion.success).toBe(true)
+  await expect.poll(() => [removed.journal, removed.asset, removed.display].filter(path => existsSync(path))).toEqual([])
+  expect(readFileSync(file).equals(original)).toBe(true)
+  expect(readFileSync(kept.asset).equals(original)).toBe(true)
+  expect(existsSync(kept.display)).toBe(true)
+  await sendAcceptanceMessage(reopened, 'Recall the frame.', { expectedTarget: kept.turn })
+  await expect(reopened.locator('.message-assistant').last()).toContainText('Still available.')
+  await waitForAcceptanceIdle(reopened, kept.turn.conversationId)
+  expect(reads).toBe(2)
+  const parts = imageParts(model.exchanges.at(-1)!.request.messages)
+  expect(parts).toHaveLength(1)
+  expect((parts[0].source?.data ?? parts[0].image_url.url.split(',')[1]) === original.toString('base64')).toBe(true)
+})
+
 const imageHistoryTest = test.extend({
+  // Exercise transport and native restoration independently of automatic model compaction.
+  aiSource: async ({ model, scriptedModel }, use) => {
+    const source = { provider: 'openai', apiKey: 'local-scripted-endpoint', apiUrl: model.url, model: scriptedModel,
+      modelOverrides: { [scriptedModel]: { contextWindow: 256_000, maxOutputTokens: 16_384 } } }
+    await use(source)
+  },
   model: async ({}, use) => {
     const endpoint = await startAcceptanceModel(52)
     try { await use(endpoint) } finally { await endpoint.close() }
@@ -324,18 +424,25 @@ imageHistoryTest('large multi-turn Read image history reaches the router without
   await waitForAcceptanceIdle(reopened, resumed.conversationId)
   const afterRestart = model.exchanges.find(exchange => exchange.reply?.text === answer)!.request
   expect(afterRestart.text.includes(checkpoint)).toBe(true)
-  checkRequest(afterRestart)
+  checkRequest(afterRestart, images.length)
   const history = await readAcceptanceConversation(reopened, first.spaceId, first.conversationId)
+  expect((history as { sessionId?: string }).sessionId).toBe(sessionId)
   expect(history.messages.filter(message => message.role === 'user')).toHaveLength(batches + 2)
 
   const projects = join(acceptanceApp.profile, 'sdk-state', 'projects')
   const journals = readdirSync(projects, { recursive: true, encoding: 'utf8' }).filter(path => path.endsWith(`${sessionId}.jsonl`))
   expect(journals).toHaveLength(1)
-  const journal = readFileSync(join(projects, journals[0]), 'utf8')
+  const journalPath = join(projects, journals[0])
+  const journal = readFileSync(journalPath, 'utf8')
+  const media = join(journalPath.slice(0, -'.jsonl'.length), 'media')
+  expect(Buffer.byteLength(journal)).toBeLessThan(total / 10)
+  expect(readdirSync(media)).toHaveLength(images.length)
   for (const image of images) {
-    const data = readFileSync(image.file, 'base64')
-    expect(imageDigest(data)).toBe(image.digest)
-    expect(journal.includes(data), `Missing original image for ${image.id}`).toBe(true)
+    const bytes = readFileSync(image.file)
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    expect(imageDigest(bytes.toString('base64'))).toBe(image.digest)
+    expect(journal.includes(digest), `Missing media reference for ${image.id}`).toBe(true)
+    expect(readFileSync(join(media, digest)).equals(bytes)).toBe(true)
   }
   await info.attach('image-history-budget', { body: JSON.stringify({ originalBase64Bytes: total, retainedOriginalImages: images.length, observations }), contentType: 'application/json' })
 })

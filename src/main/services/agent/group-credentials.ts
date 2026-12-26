@@ -5,6 +5,7 @@
  */
 
 import { membersAcceptImages, usableGroupMembers } from '../../../shared/ai-groups'
+import { resolveModelAudioInput } from '../../../shared/constants/model-capabilities'
 import { GROUP_MODEL_ID, type AIGroup, type AISource } from '../../../shared/types/ai-sources'
 import type { ApiCredentials, ResolvedModelCapabilities } from './types'
 
@@ -38,6 +39,7 @@ export function resolveGroupCredentials(group: AIGroup, deps: GroupCredentialDep
     isGroup: true,
     visionOverride: vision,
     supportsVision: vision,
+    audioInput: usable.every(({ source, modelId }) => resolveModelAudioInput(source, modelId)),
     capabilities: {
       maxOutputTokens: Math.min(...capabilities.map(item => item.maxOutputTokens)),
       contextWindow: Math.min(...capabilities.map(item => item.contextWindow)),

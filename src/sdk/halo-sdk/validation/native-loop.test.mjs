@@ -40,6 +40,41 @@ async function drain(iterator) { const events = []; for await (const event of it
 const call = (id, name, input = {}) => ({ type: 'tool_use', id, name, input });
 const text = value => ({ type: 'text', text: value });
 
+for (const [contextWindow, length, count] of [[16000, 33500, 1], [32768, 64500, 3]]) {
+  test(`compaction preserves the recent visual result when audio is unavailable at ${contextWindow}`, deadline, async t => {
+    const cwd = await temporary(t);
+    for (const recorded of [false, true]) {
+      const work = [], summaries = [], checkpoints = [];
+      const model = provider(request => frames(request, [text('Done.')]), work);
+      model.createMessage = async request => {
+        summaries.push(request);
+        return { id: 'summary', model: 'fixture', content: [text('Earlier reading completed.')], stopReason: 'end_turn', usage: { input_tokens: 10, output_tokens: 2 } };
+      };
+      const audio = { type: 'audio', source: { type: 'base64', media_type: 'audio/wav', data: 'YWJj' } };
+      const images = Array.from({ length: count }, () => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } }));
+      const parts = [text('Frame at 5s'), ...images, recorded ? audio : text('[Audio omitted: this request does not support audio input.]')];
+      const history = [
+        { role: 'user', content: 'Read the notes.' }, { role: 'assistant', content: [call('read', 'Read')] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'read', content: 'x'.repeat(length) }] },
+        { role: 'assistant', content: [call('clip', 'read_media')] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'clip', content: parts }] },
+        { role: 'user', content: 'Look at the last frame again.' },
+      ];
+      await drain(queryLoop(config(cwd, { contextWindow, turnEndChecks: { openWork: false, completion: false } }), model, [], history,
+        { onCompact: messages => checkpoints.push(messages) }));
+      const clip = messages => messages.flatMap(message => message.content).find(block => block.tool_use_id === 'clip')?.content;
+      assert.equal(summaries.length, 1);
+      assert.equal(checkpoints.length, 1);
+      for (const request of [summaries[0], work[0]]) {
+        assert.equal(clip(request.messages)?.filter(block => block.type === 'image').length, count);
+        assert.ok(!clip(request.messages).some(block => block.type === 'audio'));
+      }
+      assert.deepEqual(clip(checkpoints[0]), parts);
+      assert.ok(checkpoints[0].flatMap(message => message.content).some(block => block.id === 'clip'));
+    }
+  });
+}
+
 for (const checker of [true, false]) test(`shell approvals cover every command before execution (checker=${checker})`, deadline, async t => {
   const cwd = await temporary(t);
   const commands = ['mkdir ok-one && mkdir ok-two', 'mkdir ok-three && touch unlisted'];

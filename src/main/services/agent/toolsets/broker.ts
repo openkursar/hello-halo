@@ -9,7 +9,8 @@ import { emitAgentEvent } from '../events'
 import { buildBaseToolset } from './base'
 import { getImageSource } from '../../ai-sources'
 import { buildImageTools } from '../image-tools'
-import { IMAGE_SERVER_ID } from '../../../../shared/apps/builtin-mcp'
+import { IMAGE_SERVER_ID, MEDIA_SERVER_ID } from '../../../../shared/apps/builtin-mcp'
+import { buildMediaTools } from '../media-tools'
 import { getAvailableToolsets, getToolset } from './registry'
 import { getOpenToolsets, getExcludedToolsets, markOpen, markClosed, setToolsetContextMode } from './state'
 import { isToolsetIncluded, isToolsetConfigurable } from './selection'
@@ -123,12 +124,14 @@ export function buildMcpServerRecord(scope: ToolsetScope, installed: Record<stri
   // (see the seam above) — never true in the running app, only in a unit
   // test that imports this file without also calling
   // `setConversationInteropFactory`.
-  if (createConversationInteropMcpServer && getConfig().agent?.enableConversationInterop !== false) {
+  const agent = createConversationInteropMcpServer || (scope.mediaAccess && !scope.mediaAccess.denied)
+    ? getConfig().agent : undefined
+  if (createConversationInteropMcpServer && agent?.enableConversationInterop !== false) {
     const factory = createConversationInteropMcpServer
     add('halo-conversations', () =>
       factory(
         { spaceId: scope.spaceId, conversationId: scope.conversationId },
-        getConfig().agent?.enableConversationSend !== false
+        agent?.enableConversationSend !== false
       )
     )
   }
@@ -141,6 +144,10 @@ export function buildMcpServerRecord(scope: ToolsetScope, installed: Record<stri
   // On-demand toolsets currently enabled for this conversation
   const openIds = getOpenToolsets(scope.spaceId, scope.conversationId)
   const excludedIds = getExcludedToolsets(scope.spaceId, scope.conversationId)
+  if (scope.mediaAccess && !excludedIds.has(MEDIA_SERVER_ID)) {
+    const access = scope.mediaAccess
+    Object.assign(record, buildMediaTools(scope.workDir, installed, access.denied ? access : { ...access, denied: agent?.disabledTools }))
+  }
   const mode = scope.toolContextMode ?? 'manual'
   if (mode === 'manual') {
     for (const id of scope.requiredToolsets ?? []) {

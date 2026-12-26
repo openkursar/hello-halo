@@ -26,6 +26,8 @@ export interface AnthropicBase64ImageSource {
 export interface AnthropicURLImageSource {
   type: 'url'
   url: string
+  /** Preserved when replaying a Responses image through the router. */
+  detail?: 'auto' | 'low' | 'high' | 'original'
 }
 
 export type AnthropicImageSource = AnthropicBase64ImageSource | AnthropicURLImageSource
@@ -33,6 +35,13 @@ export type AnthropicImageSource = AnthropicBase64ImageSource | AnthropicURLImag
 export interface AnthropicImageBlock {
   type: 'image'
   source: AnthropicImageSource
+  cache_control?: AnthropicCacheControl
+}
+
+// Private loopback extension; never forward this block to the Messages API.
+export interface RouterAudioBlock {
+  type: 'audio'
+  source: { type: 'base64'; media_type: string; data: string } | { type: 'file'; file_id: string }
   cache_control?: AnthropicCacheControl
 }
 
@@ -80,6 +89,7 @@ export interface AnthropicWebSearchToolResultBlock {
 export type AnthropicContentBlock =
   | AnthropicTextBlock
   | AnthropicImageBlock
+  | RouterAudioBlock
   | AnthropicToolUseBlock
   | AnthropicToolResultBlock
   | AnthropicThinkingBlock

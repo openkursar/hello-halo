@@ -180,8 +180,8 @@ vi.mock('../../../../src/main/services/agent/image-attachments', () => ({
   OCR_TOOLSET_ID: 'ocr',
 }))
 vi.mock('../../../../src/main/services/agent/helpers', () => ({
-  getApiCredentials: vi.fn(async () => ({ provider: 'anthropic', model: 'm' })),
-  getApiCredentialsForSelection: vi.fn(async () => ({ provider: 'anthropic', model: 'm' })),
+  getApiCredentials: vi.fn(async () => ({ provider: 'anthropic', model: state.selectedModel })),
+  getApiCredentialsForSelection: vi.fn(async () => ({ provider: 'anthropic', model: state.selectedModel })),
   getWorkingDir: vi.fn(() => state.workDir),
   getHeadlessElectronPath: vi.fn(() => '/electron'),
   getDbMcpServers: vi.fn(() => null),
@@ -619,26 +619,26 @@ const ROWS = Object.keys(ROW_DRIVERS) as Row[]
  */
 const EXPECTED_SERVERS: Record<Row, readonly string[]> = {
   // A conversation someone has on screen can bring its work in front of them.
-  'space chat': ['canvas', 'capabilities', 'halo-apps', 'halo-conversations', 'halo-docs', 'halo-team', 'web-search'],
+  'space chat': ['canvas', 'capabilities', 'halo-apps', 'halo-conversations', 'halo-docs', 'halo-team', 'media', 'web-search'],
   // Operating Halo is no switch for a digital human: the owner's own turns and runs hold it.
   'digital human chat (owner)': [
-    'ai-browser', 'canvas', 'halo-api-ref', 'halo-apps', 'halo-docs', 'halo-notify', 'halo-reminders', 'halo-team', 'ocr', 'web-search',
+    'ai-browser', 'canvas', 'halo-api-ref', 'halo-apps', 'halo-docs', 'halo-notify', 'halo-reminders', 'halo-team', 'media', 'ocr', 'web-search',
   ],
   // Only what the strict policy classes as safe survives the guest filter
   // (reminders included: a guest is offered no switch for them).
   'digital human chat (IM guest)': ['web-search'],
   'team member': [
     'ai-browser', 'halo-api-ref', 'halo-apps', 'halo-docs', 'halo-notify', 'halo-report',
-    'halo-team', 'ocr', 'web-search',
+    'halo-team', 'media', 'ocr', 'web-search',
   ],
   // Like halo-apps, operating Halo would create what outlives the team.
   'team member (disposable)': [
-    'ai-browser', 'halo-docs', 'halo-notify', 'halo-report', 'halo-team', 'ocr', 'web-search',
+    'ai-browser', 'halo-docs', 'halo-notify', 'halo-report', 'halo-team', 'media', 'ocr', 'web-search',
   ],
   // The same guest filter, plus the team channel the member is reached on.
   'team-fronted IM chat (guest)': ['halo-report', 'halo-team', 'web-search'],
   'automation run': [
-    'ai-browser', 'halo-api-ref', 'halo-docs', 'halo-notify', 'halo-report', 'halo-team', 'ocr', 'web-search',
+    'ai-browser', 'halo-api-ref', 'halo-docs', 'halo-notify', 'halo-report', 'halo-team', 'media', 'ocr', 'web-search',
   ],
 }
 
@@ -703,6 +703,16 @@ describe('entry x capability: servers each entry starts with', () => {
       expect(observed.servers).toEqual([...EXPECTED_SERVERS[row]].sort())
     })
   }
+})
+
+describe('entry x local recordings', () => {
+  it.each(ROWS)('%s: only an authorized reader can inspect media', async row => {
+    state.engineId = 'halo'
+    state.selectedModel = 'gpt-4o'
+    expect((await ROW_DRIVERS[row]()).servers.includes('media')).toBe(!row.includes('guest'))
+    state.config.agent.disabledTools = ['Read(//restricted/**)']
+    expect((await ROW_DRIVERS[row]()).servers).not.toContain('media')
+  })
 })
 
 describe('entry x configured image generation', () => {

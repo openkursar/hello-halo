@@ -64,6 +64,26 @@
       "server"
     ]
   },
+  "tools.mcp.media_truncated": {
+    "text": "[Media omitted: result text was truncated.]",
+    "slots": []
+  },
+  "tools.mcp.audio": {
+    "text": "[Audio: {mime}]",
+    "slots": ["mime"]
+  },
+  "tools.mcp.audio_invalid": {
+    "text": "[Audio omitted: expected base64 audio/wav or audio/mpeg data.]",
+    "slots": []
+  },
+  "tools.mcp.audio_limit": {
+    "text": "[Audio omitted: one result can include at most 16 clips and 6 MiB of decoded audio.]",
+    "slots": []
+  },
+  "tools.mcp.binary_unsupported": {
+    "text": "[Unsupported binary content omitted.]",
+    "slots": []
+  },
   "tools.mcp.image_missing_data": {
     "text": "[Image dropped: invalid or missing image data ({mime})]",
     "slots": [

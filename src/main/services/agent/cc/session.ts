@@ -313,6 +313,8 @@ export class CcSession {
         if (uuid) frame = { type: 'user', isReplay: true, uuid }
       }
       frame ??= JSON.parse(line)
+      // CC can echo the raw tool payload outside the canonical tool_result blocks.
+      if (frame.type === 'user' && frame.tool_use_result !== undefined) delete frame.tool_use_result
       if (frame.type === 'system' && frame.subtype === 'init') {
         delete frame.agents
         if (Array.isArray(frame.slash_commands)) frame.slash_commands = this.skillPolicy!.filterCommands(frame.slash_commands)

@@ -39,6 +39,15 @@ boundary, including on bounded pre-output HTTP 413 recovery. History and other
 providers are unaffected. Image format validation and bounded tool-result
 ingestion remain separate concerns.
 
+MCP results preserve the order of text, images and audio in tool-result arrays.
+Direct Node callers also receive the legacy text and image views. A result can
+carry five images of up to 5 MiB each and up to 16 WAV/MP3 clips totaling 6 MiB.
+Custom providers declare `audioInput`; built-in Messages requires the explicit
+`anthropicLoopbackAudio` session option and a numeric loopback URL. Other routes
+replace audio with an omission notice on the request copy. When a request byte
+limit is configured, older audio and images are eligible for reduction; the last
+of each kind is retained.
+
 The JavaScript facade owns JavaScript callbacks and public iterator objects.
 Pure redaction helpers use an explicit versioned wire document into `JsValue` and
 `JsText`, preserving lone UTF-16 code units and non-finite truncation limits.

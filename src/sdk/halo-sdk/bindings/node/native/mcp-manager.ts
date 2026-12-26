@@ -34,6 +34,14 @@ interface McpBinding {
 type Descriptor = Pick<Tool, 'name' | 'description' | 'inputSchema' | 'permissionLevel' | 'mcpSource'> & { concurrencySafe?: boolean };
 const binding = (): McpBinding => loadBinding() as unknown as McpBinding;
 
+function parseResult(raw: string): ToolResult {
+  const result = parseNativeValue(raw) as ToolResult;
+  const images = result.contentBlocks?.flatMap(block => block.type === 'image'
+    ? [{ mimeType: block.source.media_type, data: block.source.data }] : []);
+  if (images?.length) result.images = images;
+  return result;
+}
+
 function parseDescriptor(raw: string): Descriptor {
   // Remote schemas may contain objects that resemble native control values.
   const { inputSchema, ...metadata } = JSON.parse(raw) as Descriptor;
@@ -115,7 +123,7 @@ class NativeMcpConnectionManager implements ManagerContract {
     try {
       const pending = handle.start(JSON.stringify(input), id, this.host.callback, initialError);
       if (context.abortSignal?.aborted) abort();
-      return parseNativeValue(await pending) as ToolResult;
+      return parseResult(await pending);
     } catch (error) { throw this.host.error(error); }
     finally { context.abortSignal?.removeEventListener('abort', abort); }
   }
@@ -153,7 +161,7 @@ class ExternalOwner {
           permissionLevel: descriptor.permissionLevel,
           isConcurrencySafe: () => descriptor.concurrencySafe === true,
           execute: async (input: Record<string, unknown>) => {
-            try { return parseNativeValue(await handle.start(JSON.stringify(input), this.host.callback)) as ToolResult; }
+            try { return parseResult(await handle.start(JSON.stringify(input), this.host.callback)); }
             catch (error) { throw this.host.error(error); }
           },
         } satisfies Tool;

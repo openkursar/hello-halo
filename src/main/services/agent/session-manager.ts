@@ -18,7 +18,7 @@ import os from 'os'
 import { app } from 'electron'
 import { createSession, getActiveEngine } from './resolved-sdk'
 import { isProjectMcpEnabled, onApiConfigChange, getCredentialsGeneration, type ApiConfigChange } from '../../foundation/config.service'
-import { getConversation } from '../conversation.service'
+import { getConversation, getTemporaryChat } from '../conversation.service'
 import { getProjectWorkingDir } from '../space.service'
 import type { McpAppChange } from '../app-bridge'
 import type {
@@ -49,7 +49,9 @@ import { startConsumer, type ConsumerHandle, type ConsumerContext } from './sess
 import { createConversationSink } from './conversation-sink'
 import { setSessionInvalidator, buildCreationTimeServers, publishToolsetContextMode, automaticToolsetsKey } from './toolsets/broker'
 import type { ToolsetContextMode } from './toolsets/types'
-import { IMAGE_SERVER_ID } from '../../../shared/apps/builtin-mcp'
+import { IMAGE_SERVER_ID, MEDIA_SERVER_ID } from '../../../shared/apps/builtin-mcp'
+import { bindMediaTurn } from './toolsets/media'
+import { mediaAccess } from './media-tools'
 import { bindImageTurn } from './toolsets/image'
 import { getMcpContextAppIds, recordSessionMcpApps, usesOnDemandToolLoading } from './tool-discovery'
 import { buildToolsetSection } from './toolsets/capability-index'
@@ -59,11 +61,12 @@ import { resolveConversationKnowledgeBases, resolveConversationKnowledgeBaseIds 
 import { appendToSystemPrompt, buildKnowledgeSection } from './system-prompt'
 import { assertWorkingDirCurrent } from './working-dir'
 import { prepareStoredSession } from './stored-session'
+import { forgetFreshHistory, hasConversationHistoryRegistration, noteHistoryAttachment, registerFreshHistory, protectResumedHistory, removeConversationHistory } from './conversation-history'
 import type { KBReference } from '../../../shared/types/tlon'
 import { getQuestionConversationsForSpace, rejectQuestionsForConversation, rejectQuestionsForSpace } from './permission-handler'
 import {
   assertSpaceOperationCurrent, beginSpaceOperationMaintenance, getSpaceOperationConversationIds, hasSpaceOperations,
-  recordMaintenanceCleanup, retainSpaceCleanup, runSpaceOperation, waitForSessionCleanup, withDrainTimeout,
+  recordMaintenanceCleanup, retainSpaceCleanup, runSpaceOperation, waitForSessionCleanup, withDrainTimeout, withConversationDeletion,
 } from './space-maintenance'
 
 /**
@@ -306,6 +309,7 @@ function leaseSession(
       dispatched = true
       if (!callerOwnsStream) {
         if (images === null || images?.length) {
+          if (images?.length && typeof message !== 'string' && v2Sessions.get(conversationId)?.engineId === 'halo') noteHistoryAttachment(session)
           const invalidate = v2Sessions.get(conversationId)?.invalidateImageAttachments
           // Engines may merge overlapping sends without telling us which message a tool answers.
           if (invalidate && (images === null || hasDispatchedTurn(conversationId))) invalidate()
@@ -456,6 +460,7 @@ function cleanupSession(conversationId: string, reason: string, failure?: Error)
   const pid = info.session.pid
   let closeError: unknown
 
+  if (info.engineId === 'halo') forgetFreshHistory(info.session)
   // Stop the persistent consumer first (if any)
   const consumer = consumers.get(conversationId)
   if (consumer) {
@@ -485,13 +490,24 @@ function cleanupSession(conversationId: string, reason: string, failure?: Error)
       console.warn(`[Agent][${conversationId}] Session close failed:`, e)
     }
   }
-  recordMaintenanceCleanup(info.spaceId, async () => {
-    if (closeError) {
-      info.session.close()
-      closeError = undefined
+  const strict = [...(pendingSessionClosures.get(conversationId) ?? [])].find(entry => entry.session.deref() === info.session)
+  if (strict) {
+    strict.closeFailed = Boolean(closeError)
+  } else if (info.engineId === 'halo' && isSpaceConversationId(conversationId)) {
+    const entry = trackSessionClosure(conversationId, info.spaceId, new WeakRef(info.session), pid)
+    entry.closeFailed = Boolean(closeError)
+    if (!recordMaintenanceCleanup(info.spaceId, entry.finish) && !closeError) {
+      void entry.finish().catch(error => console.warn(`[Agent] Native retirement incomplete conv=${conversationId}`, error))
     }
-    await waitForSessionCleanup(info.session, pid)
-  }, Boolean(closeError))
+  } else {
+    recordMaintenanceCleanup(info.spaceId, async () => {
+      if (closeError) {
+        info.session.close()
+        closeError = undefined
+      }
+      await waitForSessionCleanup(info.session, pid)
+    }, Boolean(closeError))
+  }
 
   unregisterProcess(conversationId, 'v2-session')
   v2Sessions.delete(conversationId)
@@ -1006,7 +1022,9 @@ async function getOrCreateSessionResult(
   // creation in flight was built with. Share only on a matching inputs
   // fingerprint; otherwise wait the creation out and re-evaluate against the
   // finished session, where the existing stale check applies.
-  const automaticTools = buildMcpServers ? automaticToolsetsKey() : undefined
+  const automaticTools = buildMcpServers
+    ? JSON.stringify([automaticToolsetsKey(), [...(sdkOptions.disallowedTools ?? [])].sort()])
+    : undefined
   const inFlight = inFlightSessionCreations.get(conversationId)
   if (inFlight) {
     const sameSource = inFlight.sourceId === getSdkSourceId(sdkOptions)
@@ -1427,6 +1445,7 @@ async function getOrCreateV2SessionInner(
     // A new harness process has no native history, even if given the previous id.
     await recoverNativeSession(new NativeSessionResumeError(engineId, sessionId))
   } else if (sessionId && workDir && engineId !== 'codex') {
+    protectResumedHistory(sessionId, spaceId, conversationId, engineId === 'halo' && !sdkOptions.forkSession)
     // Attempt to migrate session file from old config directory if needed
     const sessionExists = await migrateSessionIfNeeded(workDir, sessionId, sdkOptions.env?.CLAUDE_CONFIG_DIR, engineId, sdkOptions.strictNativeResume === true)
     if (sessionExists) {
@@ -1529,16 +1548,9 @@ async function getOrCreateV2SessionInner(
       session = await startSession()
     }
     if (creationAbort.signal.aborted) {
-      const pid = session.pid
-      let closed = false
-      const cleanup = async () => {
-        if (!closed) {
-          session.close()
-          closed = true
-        }
-        await waitForSessionCleanup(session, pid)
-      }
-      if (!recordMaintenanceCleanup(spaceId, cleanup)) await cleanup()
+      const entry = trackSessionClosure(conversationId, spaceId, new WeakRef(session), session.pid)
+      entry.closeFailed = true
+      if (!recordMaintenanceCleanup(spaceId, entry.finish)) await entry.finish()
       creationAbort.signal.throwIfAborted()
     }
     if (projectMcpNames?.size) recordProjectMcpMount(session, projectMcpNames)
@@ -1617,10 +1629,15 @@ async function getOrCreateV2SessionInner(
   // app chat). Automation runs drive their own processStream() and pass none, so
   // nothing competes for the stream.
   if (consumerOptions) {
+    const sink = engineId === 'halo' && gates?.toolsetInstructions && isSpaceConversationId(conversationId)
+      ? registerFreshHistory(consumerOptions.sink, spaceId, conversationId, session, sdkOptions)
+      : consumerOptions.sink
     const consumer = startConsumer(session, {
       spaceId, conversationId, ...consumerOptions, engineId,
-      sink: bindSinkToEngine(consumerOptions.sink, engineId),
+      sink: bindSinkToEngine(sink, engineId),
     })
+    const mediaServer = sdkOptions.mcpServers?.[MEDIA_SERVER_ID]
+    if (mediaServer) bindMediaTurn(mediaServer, () => consumer.getActiveSessionState()?.abortController.signal)
     const imageServer = sdkOptions.mcpServers?.[IMAGE_SERVER_ID]
     if (imageServer && bindImageTurn(imageServer, () => consumer.getActiveSessionState())) {
       registered.invalidateImageAttachments = () => {
@@ -1694,6 +1711,7 @@ async function ensureSessionWarmInner(spaceId: string, conversationId: string, m
     const record: Record<string, unknown> = dbMcpServers ? { ...dbMcpServers } : {}
     Object.assign(record, buildCreationTimeServers({
       spaceId, conversationId, workDir, toolContextMode,
+      mediaAccess: mediaAccess(credentials, engineId, sdkOptions.disallowedTools),
       executionOptions: () => captureToolsetExecutionOptions(sdkOptions, engineId, record),
       modelContext: credentials.sourceId ? () => getSessionDelegatedModelContext(v2Sessions.get(conversationId)?.session) ?? captureDelegatedModelContext(
         { modelSourceId: credentials.sourceId!, modelId: credentials.model }, engineId, sdkOptions, undefined, credentials.capabilities) : undefined,
@@ -2049,48 +2067,77 @@ export function beginSpaceMaintenance(spaceId: string): {
   }
 }
 
+/** Keep acquisition fenced through the last native write and the visible record's removal. */
+export async function deleteSpaceConversation(spaceId: string, conversationId: string, remove: () => boolean): Promise<boolean> {
+  if (!isSpaceConversationId(conversationId) || !/^[a-zA-Z0-9_-]+$/.test(conversationId)) return false
+  const resident = v2Sessions.get(conversationId)
+  if (resident && resident.spaceId !== spaceId) return false
+  const temporary = spaceId === 'halo-temp' ? getTemporaryChat(conversationId) : undefined
+  if (!temporary && hasDispatchedTurn(conversationId)) throw new Error('CONVERSATION_RUNNING')
+  return withConversationDeletion(spaceId, conversationId, async drained => {
+    if (!temporary && isEvictionUnsafe(conversationId)) throw new Error('CONVERSATION_BUSY')
+    if (!temporary && resident && resident.engineId !== 'halo' && !pendingSessionClosures.has(conversationId) &&
+        !hasConversationHistoryRegistration(spaceId, conversationId)) {
+      closeV2Session(conversationId)
+      return remove()
+    }
+    if (temporary) {
+      const { stopGeneration } = await import('./control')
+      try { await withDrainTimeout(stopGeneration(conversationId, { reason: 'user' })) }
+      catch (error) { console.warn(`[Agent] Temporary chat interrupt failed; closing conv=${conversationId}`, error) }
+    }
+    await Promise.all([withDrainTimeout(drained), closeSessionAndWait(conversationId, 'conversation deleted')])
+    // Cancelled creation can retire a writer after the first close captured its pending set.
+    if (temporary && pendingSessionClosures.has(conversationId)) await closeSessionAndWait(conversationId, 'temporary chat drained')
+    if (!remove()) return false
+    await removeConversationHistory(spaceId, conversationId, () => temporary?.workDir ?? getWorkingDir(spaceId))
+    return true
+  }, Boolean(temporary))
+}
+
 interface PendingSessionClosure {
-  session: V2SDKSession
-  pid: number | null | undefined
-  closeFailed?: boolean
-  forget?: () => void
+  session: WeakRef<V2SDKSession>
+  closeFailed: boolean
+  finish(timeoutMs?: number): Promise<void>
 }
 const pendingSessionClosures = new Map<string, Set<PendingSessionClosure>>()
+
+// Losing the writer to GC is not proof of shutdown. Keep the veto, not the session graph.
+function trackSessionClosure(conversationId: string, spaceId: string, session: WeakRef<V2SDKSession>, pid: number | null | undefined): PendingSessionClosure {
+  const pending = pendingSessionClosures.get(conversationId) ?? new Set<PendingSessionClosure>()
+  let attempt: Promise<void> | undefined
+  const finish = async (timeoutMs?: number) => {
+    const writer = session.deref()
+    if (!writer) throw new Error('The previous session could not be verified. Restart Halo before deleting its files.')
+    if (entry.closeFailed) {
+      writer.close()
+      entry.closeFailed = false
+    }
+    await waitForSessionCleanup(writer, pid, timeoutMs)
+    forget()
+    pending.delete(entry)
+    if (!pending.size && pendingSessionClosures.get(conversationId) === pending) pendingSessionClosures.delete(conversationId)
+  }
+  const entry: PendingSessionClosure = {
+    session, closeFailed: false,
+    finish: timeoutMs => attempt ??= finish(timeoutMs).catch(error => { attempt = undefined; throw error }),
+  }
+  const forget = retainSpaceCleanup(spaceId, entry.finish)
+  pending.add(entry)
+  pendingSessionClosures.set(conversationId, pending)
+  return entry
+}
 
 /** Closes the current manager-owned instance and requires persistence and process exit. */
 export async function closeSessionAndWait(conversationId: string, reason: string, timeoutMs = 10_000): Promise<void> {
   rejectQuestionsForConversation(conversationId)
-  const pending = pendingSessionClosures.get(conversationId) ?? new Set<PendingSessionClosure>()
   const info = v2Sessions.get(conversationId)
   if (info) {
-    const entry: PendingSessionClosure = { session: info.session, pid: info.session.pid, closeFailed: false }
-    pending.add(entry)
-    pendingSessionClosures.set(conversationId, pending)
-    entry.forget = retainSpaceCleanup(info.spaceId, async () => {
-      if (entry.closeFailed) {
-        entry.session.close()
-        entry.closeFailed = false
-      }
-      await waitForSessionCleanup(entry.session, entry.pid)
-      pending.delete(entry)
-      if (pending.size === 0 && pendingSessionClosures.get(conversationId) === pending) pendingSessionClosures.delete(conversationId)
-    })
+    trackSessionClosure(conversationId, info.spaceId, new WeakRef(info.session), info.session.pid)
     const closeError = closeV2SessionForRebuild(conversationId, reason)
-    if (closeError) {
-      entry.closeFailed = true
-      throw closeError
-    }
+    if (closeError) throw closeError
   }
-  await Promise.all([...pending].map(async entry => {
-    if (entry.closeFailed) {
-      entry.session.close()
-      entry.closeFailed = false
-    }
-    await waitForSessionCleanup(entry.session, entry.pid, timeoutMs)
-    entry.forget?.()
-    pending.delete(entry)
-  }))
-  if (pending.size === 0 && pendingSessionClosures.get(conversationId) === pending) pendingSessionClosures.delete(conversationId)
+  await Promise.all([...(pendingSessionClosures.get(conversationId) ?? [])].map(entry => entry.finish(timeoutMs)))
 }
 
 /**

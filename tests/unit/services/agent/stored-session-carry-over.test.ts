@@ -75,6 +75,9 @@ describe('copyStoredSessions', () => {
     mkdirSync(oldDir)
     mkdirSync(newDir)
     storedSession(oldDir, 'app-session')
+    const media = join(projectsOf(oldDir), 'app-session', 'media')
+    mkdirSync(media, { mode: 0o700 })
+    writeFileSync(join(media, 'snapshot'), 'original', { mode: 0o600 })
     storedSession(oldDir, 'app-session-extra')
     storedSession(oldDir, 'ordinary-session')
     writeFileSync(join(projectsOf(oldDir), 'sessions-index.json'), '{}')
@@ -82,6 +85,7 @@ describe('copyStoredSessions', () => {
     expect(await copyStoredSessions(oldDir, newDir, configDir, new Set(['app-session']))).toBe(1)
     expect(readdirSync(projectsOf(newDir)).sort()).toEqual(['app-session', 'app-session.jsonl'])
     expect(existsSync(join(projectsOf(newDir), 'app-session', 'subagents', 'agent-1.jsonl'))).toBe(true)
+    expect(readFileSync(join(projectsOf(newDir), 'app-session', 'media', 'snapshot'), 'utf8')).toBe('original')
     expect(existsSync(join(projectsOf(oldDir), 'app-session.jsonl'))).toBe(true)
   })
 

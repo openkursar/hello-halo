@@ -527,6 +527,24 @@ supplied to it. These records describe the harness input. Tests must still
 observe the actual application and engine to establish packaged behavior; a
 package supplied to one batch says nothing about another batch's runtime.
 
+Source scenarios requiring `media-runtime` use the checkout's pinned decoder,
+not a system FFmpeg. After verifying the build, `run` prepares it once for all
+unblocked, bound source cases, within the run timeout. Both local and CI runs
+use [the same build recipe and cache](../runtimes/media/README.md) as packaging.
+A clean host needs the documented build tools and network access to pinned
+archives, or a trusted prepopulated cache. A mixed CI plan packages first, so
+the source run can reuse the prepared host decoder. Preparation errors are
+reported in `media-runtime.log` and invalidate execution; `run.json` records
+the source decoder identity, checked again after execution.
+
+To compare both hosts, plan `--profile regression --case chat.media.review
+--case chat.media.packaged-review`. CI prepares the package automatically. For
+local execution run `node scripts/acceptance/cli.mjs package` after the controlled
+build and set `HALO_E2E_PACKAGED_APP` to its reported absolute executable path for
+`run`. Only the packaged case gets that path. It checks packaged mode before and
+after restart and uses the bundled decoder, not the source cache. This checks a
+directory package, not an installer or distribution signing.
+
 Selected, unblocked scenarios with a matching binding and `chromium-browser`
 requirement also trigger `ci-prepare.mjs browser`. It resolves Chromium, its
 headless shell and supporting runtime files from the installed Playwright version

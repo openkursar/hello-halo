@@ -208,6 +208,9 @@ src/
 │       │                              #   + transports (http-raw.log, halo-sdk.log) + redact utils.
 │       │                              #   Single subscriber for config.agent.developerMode;
 │       │                              #   transports expose setLevel/setEnabled only.
+│       ├── media-reader/              # Timed frames and sound from an authorized file descriptor; analysis/
+│       │                              #   streams low-resolution changes in a one-shot worker outside ASAR
+│       ├── media-runtime/             # Resolves the packaged decoder without a system PATH lookup
 │       ├── notify-channels/           # Outbound notification channels (Email/WeCom/DingTalk/Feishu/Webhook)
 │       ├── ocr/                       # On-device OCR (tesseract.js engine + ocr_image MCP server);
 │       │                              #   shared by tlon ingest, chat toolset, digital-human runtime
@@ -334,7 +337,7 @@ Go module shipping two binaries (the Windows update helper that performs the dir
 swap, and the packer that builds update archives — see `services/updater/DESIGN.md`),
 `runtimes/` holds the runtimes that ship inside the installer with their own dependency
 manifest (`dsh/`, `office/`; one self-contained directory each, output in
-`resources/<name>-runtime/`, see its README.md), and `tests/decentralized/` is the cluster regression tier that boots REAL multi-process
+`resources/<name>-runtime/`, see its README.md). `runtimes/media/` builds the standalone decoder and its notices for the packaging target; see its README for unpackaged runs. `tests/decentralized/` is the cluster regression tier that boots REAL multi-process
 nodes (see its README.md).
 
 ## 5) Data Types

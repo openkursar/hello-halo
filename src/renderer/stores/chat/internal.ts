@@ -227,7 +227,7 @@ export interface ChatState {
   preloadAllSpaceConversations: (spaceIds: string[]) => void
   createConversation: (spaceId: string) => Promise<Conversation | null>
   selectConversation: (conversationId: string) => void
-  deleteConversation: (spaceId: string, conversationId: string) => Promise<boolean>
+  deleteConversation: (spaceId: string, conversationId: string, onFailure?: (reason?: string) => void) => Promise<boolean>
   renameConversation: (spaceId: string, conversationId: string, newTitle: string) => Promise<boolean>
   toggleStarConversation: (spaceId: string, conversationId: string, starred: boolean) => Promise<boolean>
   setConversationModel: (spaceId: string, conversationId: string, modelSourceId: string, modelId: string) => Promise<boolean>

@@ -85,6 +85,10 @@ impl AnthropicProvider {
         cancellation: CancellationToken,
         harness: &crate::harness::ResolvedHarness,
     ) -> Result<AnthropicStream> {
+        let mut request = request;
+        if !self.http.loopback_only() || !super::anthropic_request::is_loopback(&self.config) {
+            super::provider::omit_audio(&mut request, harness);
+        }
         let mut body =
             build_body(&request, &self.config, self.bridge.as_ref(), &cancellation).await?;
         body["stream"] = json!(true);
@@ -102,8 +106,8 @@ impl AnthropicProvider {
             response_started: false,
             refused: false,
             delay_ms: None,
-            image_budget: self.config["anthropicMaxRequestBytes"].as_u64()
-                .map(|bytes| super::anthropic_payload::ImageBudget::new(bytes as usize, harness)),
+            media_budget: self.config["anthropicMaxRequestBytes"].as_u64()
+                .map(|bytes| super::anthropic_payload::MediaBudget::new(bytes as usize, harness)),
             body,
         })
     }
@@ -123,7 +127,7 @@ pub struct AnthropicStream {
     response_started: bool,
     refused: bool,
     delay_ms: Option<f64>,
-    image_budget: Option<super::anthropic_payload::ImageBudget>,
+    media_budget: Option<super::anthropic_payload::MediaBudget>,
     body: Value,
 }
 
@@ -229,7 +233,7 @@ impl AnthropicStream {
         let client = self.provider.http.client(&self.cancellation).await?;
         let mut encoded = super::transport::serialize_model_request(&self.body);
         let bytes = encoded.len();
-        if let Some(budget) = self.image_budget.as_ref().filter(|budget| bytes > budget.limit) {
+        if let Some(budget) = self.media_budget.as_ref().filter(|budget| bytes > budget.limit) {
             drop(encoded);
             encoded = budget.fit(&mut self.body, bytes, &self.cancellation).ok_or_else(|| {
                 if self.cancellation.is_cancelled() { return Error::cancelled(); }
@@ -254,7 +258,7 @@ impl AnthropicStream {
         let status = response.status().as_u16();
         if !(200..300).contains(&status) {
             let mut delay = retry_delay(response.headers(), status, self.attempt);
-            let allow_reduction = status == 413 && !self.response_started && self.image_budget.is_some()
+            let allow_reduction = status == 413 && !self.response_started && self.media_budget.is_some()
                 && !response.headers().get("x-should-retry").is_some_and(|hint| hint == "false");
             let body = tokio::select! {
                 _ = self.cancellation.cancelled() => return Err(Error::cancelled()),
@@ -291,13 +295,13 @@ impl AnthropicStream {
             if allow_reduction && error.details.as_ref().unwrap()["contextExceeded"] != true
                 && !super::context_rejection_message(&error.message)
             {
-                let reduced = self.attempt < crate::retry::MAX_RETRIES && self.image_budget.as_mut()
+                let reduced = self.attempt < crate::retry::MAX_RETRIES && self.media_budget.as_mut()
                     .is_some_and(|budget| budget.reduce(&mut self.body, &self.cancellation));
                 if self.cancellation.is_cancelled() { return Err(Error::cancelled()); }
                 error.details.as_mut().unwrap()["retryable"] = json!(reduced);
                 delay = reduced.then_some(delay.unwrap_or(0.0));
                 if !reduced {
-                    tracing::warn!(attempt = self.attempt, "Anthropic HTTP 413; no further image reduction available");
+                    tracing::warn!(attempt = self.attempt, "Anthropic HTTP 413; no further media reduction available");
                 }
             }
             let message = error.message.clone();
@@ -749,7 +753,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn image_budget_retries_only_smaller_bodies_and_preserves_the_latest_batch() {
+    async fn media_budget_retries_only_smaller_bodies_and_preserves_the_latest_batch() {
         use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -921,7 +925,7 @@ mod tests {
             provider, request: json!({}), cancellation: CancellationToken::new(),
             response: None, decoder: Default::default(), events: VecDeque::new(),
             done: false, attempt: 0, consecutive_overloads: 0, streaming_failures: 1,
-            response_started: false, refused: false, delay_ms: None, image_budget: None, body: json!({}),
+            response_started: false, refused: false, delay_ms: None, media_budget: None, body: json!({}),
         };
         let error = stream.retry(provider_error("invalid", Some(400), false, true), None).unwrap_err();
         assert_eq!(error.details.unwrap()["statusCode"], 400);
@@ -940,7 +944,7 @@ mod tests {
             request, cancellation: CancellationToken::new(), response: None,
             decoder: Default::default(), events: VecDeque::new(), done: false,
             attempt: 0, consecutive_overloads: 0, streaming_failures: 0,
-            response_started: false, refused: false, delay_ms: None, image_budget: None, body: json!({}),
+            response_started: false, refused: false, delay_ms: None, media_budget: None, body: json!({}),
         }
     }
 

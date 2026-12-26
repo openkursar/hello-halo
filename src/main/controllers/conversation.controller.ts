@@ -15,7 +15,7 @@ import {
   getMessageThoughts as serviceGetMessageThoughts,
   toggleStarConversation as serviceToggleStarConversation
 } from '../services/conversation.service'
-import { closeV2Session, resolveDefaultEngine, ensureEngineAvailable, assertEngineSourceSelection, getLegacyEngine, getConversationEngineMetadata } from '../services/agent'
+import { deleteSpaceConversation, resolveDefaultEngine, ensureEngineAvailable, assertEngineSourceSelection, getLegacyEngine, getConversationEngineMetadata } from '../services/agent'
 import { isEngineId } from '../../shared/types/engine'
 import { getConfig } from '../foundation/config.service'
 import { getTaskStateService } from '../platform/task-state'
@@ -122,17 +122,16 @@ export async function updateConversation(
 /**
  * Delete a conversation
  */
-export function deleteConversation(spaceId: string, conversationId: string): ControllerResponse {
+export async function deleteConversation(spaceId: string, conversationId: string): Promise<ControllerResponse> {
   try {
-    // Close the conversation's CC session (idempotent) so the subprocess dies
-    // with the record instead of lingering until the 30-min idle sweep.
-    closeV2Session(conversationId)
-    const result = serviceDeleteConversation(spaceId, conversationId)
-    getTaskStateService()?.remove(conversationId)
+    const result = await deleteSpaceConversation(spaceId, conversationId, () => serviceDeleteConversation(spaceId, conversationId))
+    if (result) getTaskStateService()?.remove(conversationId)
     return { success: result }
   } catch (error: unknown) {
-    const err = error as Error
-    return { success: false, error: err.message }
+    const reason = error instanceof Error ? error.message : ''
+    const code = reason === 'CONVERSATION_RUNNING' || reason === 'CONVERSATION_BUSY' ? reason : 'CONVERSATION_DELETE_FAILED'
+    console.warn(`[Conversation] Deletion refused conv=${conversationId} reason=${code}`)
+    return { success: false, error: code }
   }
 }
 
