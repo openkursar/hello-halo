@@ -72,6 +72,46 @@ beforeEach(() => {
 })
 
 describe('team input during background work', () => {
+  const batch = (count: number, bytes: number) => Array.from({ length: count }, (_, i) => {
+    const padding = (3 - bytes % 3) % 3
+    return { type: 'image', id: String(i), mediaType: 'image/png', data: 'a'.repeat(Math.ceil(bytes / 3) * 4 - padding) + '='.repeat(padding) }
+  })
+
+  it.each([2, 10])('submits %i images at the total batch limit and tracks their receipt', async count => {
+    session.isGenerating = false
+    render(false)
+    const composer = input.composer.mock.calls.at(-1)![0]
+    const images = batch(count, 20 * 1024 * 1024 / count)
+    const key = { conversationId: composer.draftKey, correlationId: `batch-${count}` }
+    input.appChatSend.mockResolvedValueOnce({ success: true, data: key })
+    vi.stubGlobal('requestAnimationFrame', vi.fn())
+    try {
+      expect(await composer.onSend('Compare these', images)).toBe(true)
+      expect(input.appChatSend).toHaveBeenCalledOnce()
+      expect(input.appChatSend.mock.calls[0][0].images).toBe(images)
+      expect(input.appChatSend.mock.calls[0][0].trackInput).toBe(true)
+      input.onAppChatReceipt.mock.calls[0][0]({ ...key, status: 'recorded' })
+      expect(input.setSessionError).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it.each([null, 'epoch'])('returns oversized drafts before creating or sending in task %s without changing turn errors', async epochId => {
+    session.isGenerating = false
+    const ensureEpochId = vi.fn(async () => 'created')
+    renderToStaticMarkup(createElement(TeamSessionChat, {
+      appId: 'member', spaceId: 'space', teamId: 'team', epochId, isRemote: false, ensureEpochId, renderMessages: () => null,
+    }))
+    const composer = input.composer.mock.calls.at(-1)![0]
+    for (const images of [batch(10, 6 * 1024 * 1024), batch(3, (20 * 1024 * 1024 + 1) / 3)]) {
+      expect(await composer.onSend('Compare these', images)).toBe(false)
+      expect(useNotificationStore.getState().toasts.at(-1)?.title).toBe('Request is too large. Reduce the attachment size or shorten the text.')
+      useNotificationStore.getState().clear()
+    }
+    expect(ensureEpochId).not.toHaveBeenCalled()
+    expect(input.appChatSend).not.toHaveBeenCalled()
+    expect(input.setSessionError).not.toHaveBeenCalled()
+  })
+
   it('keeps a rejected ordinary send recoverable after acknowledgement without replacing a new draft', async () => {
     session.isGenerating = false
     render(false)

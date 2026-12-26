@@ -43,6 +43,8 @@ export interface ToastItem {
   bodyFormat?: ToastBodyFormat
   /** Visual variant — controls icon and accent color */
   variant: ToastVariant
+  /** Keep feedback clear of actions at the bottom of the screen. */
+  placement?: 'top' | 'bottom'
   /** Primary action button (e.g. "Restart now", "View") */
   action?: ToastAction
   /** Secondary action button (e.g. "Later") */

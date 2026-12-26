@@ -162,6 +162,26 @@ describe('waiting after the turn', () => {
     expect(submit).toHaveBeenCalledTimes(2)
   })
 
+  it('reserves the full string budget for two members’ image batches until the first receipt settles', async () => {
+    let receive!: (receipt: AppChatInputReceipt) => void
+    const queue = createWaitingMessages(callback => { receive = callback; return vi.fn() })
+    const images = Array.from({ length: 3 }, (_, i) => ({
+      type: 'image' as const, id: String(i), mediaType: 'image/png' as const, data: 'a'.repeat(8 * 1024 * 1024),
+    }))
+    const batch = { content: '', images, at }
+    const key = { conversationId: 'a', correlationId: 'batch' }
+    const next = vi.fn(async () => true)
+    const pending = queue.send('a', batch, async () => key)
+    expect(queue.send('b', batch, next)).toBe(false)
+    expect(await pending).toBe(true)
+    expect(queue.get('a')[0].images).toBe(images)
+    expect(queue.send('b', batch, next)).toBe(false)
+    expect(next).not.toHaveBeenCalled()
+    receive({ ...key, status: 'recorded' })
+    expect(await queue.send('b', batch, next)).toBe(true)
+    expect(next).toHaveBeenCalledOnce()
+  })
+
   it('reserves capacity before injection and keeps refused input separate from newer work', async () => {
     const queue = createWaitingMessages(() => vi.fn())
     const images = [{ type: 'image' as const, id: 'i', mediaType: 'image/png' as const, data: 'aA==' }]

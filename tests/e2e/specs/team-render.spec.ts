@@ -622,6 +622,12 @@ test.describe('Task workbench interaction', () => {
     await expect(room.getByText('Your literal message is preserved.', { exact: true })).toBeVisible()
     await expect(room.getByText(notice)).toHaveCount(0)
     for (const text of [direct, older, response]) await expect(room.getByText(text, { exact: true })).toBeVisible()
+    for (const text of [direct, older]) await expect(room.locator('.justify-end').getByText(text, { exact: true })).toBeVisible()
+    for (const [label, text] of [['From a remote conversation', 'Check the source numbers.'], ['Operator A', 'Compare the totals.']]) {
+      const row = room.getByText(label, { exact: true }).locator('..')
+      await expect(row.locator('.justify-start').getByText(text, { exact: true })).toBeVisible()
+    }
+    await captureTeamView(window, 'remote-author', room.getByText('From a remote conversation', { exact: true }))
     await taskMemberRail(window).getByRole('button', { name: /View team progress$/ }).click()
     await window.getByRole('button', { name: /^Collaboration record/ }).click()
     const record = window.locator('article[data-message-id="stopped-system"]')

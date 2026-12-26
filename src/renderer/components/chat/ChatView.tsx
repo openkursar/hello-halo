@@ -289,11 +289,12 @@ export function ChatView({ isCompact = false, isVisible = true, collaboration, p
   )
   const isLoadingConversation = useChatStore(s => s.isLoadingConversation)
   const loadError = useChatStore(s => activeConversationId ? s.conversationLoadErrors.get(activeConversationId) ?? null : null)
-  const { isGenerating, isThinking, compactInfo, error, errorType, workDirIssue, pendingQuestion, hasStreamingContent } = useChatStore(
+  const { isGenerating, canAdd, isThinking, compactInfo, error, errorType, workDirIssue, pendingQuestion, hasStreamingContent } = useChatStore(
     useShallow(s => {
       const live = s.sessions.get(activeConversationId ?? '')
       return {
         isGenerating: live?.isGenerating ?? false,
+        canAdd: live?.inputTurnId !== null && !live?.stopRequested,
         isThinking: live?.isThinking ?? false,
         compactInfo: live?.compactInfo ?? null,
         error: live?.error ?? null,
@@ -580,7 +581,8 @@ export function ChatView({ isCompact = false, isVisible = true, collaboration, p
     <InputArea
       key={activeConversationId ?? 'none'}
       onSend={handleSend}
-      onInject={handleInject}
+      onInject={canAdd ? handleInject : undefined}
+      recoverAdditions
       onStop={handleStop}
       isGenerating={isGenerating}
       placeholder={composerPlaceholder}

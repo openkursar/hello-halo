@@ -418,7 +418,7 @@ function handleClientMessage(
       } else if (!wantsFederation && typeof token === 'string' && authenticateWebSocket(token, client.ip)) {
         client.authenticated = true
         client.credential = { type: 'remote-control' }
-        sendToClient(client, { type: 'auth:success', payload: { browserLive: true, browserCredentials: isServerMode() } })
+        sendToClient(client, { type: 'auth:success', payload: { browserLive: true, browserCredentials: isServerMode(), liveImages: true } })
         console.log(`[WS] Client ${client.id} authenticated successfully`)
         break
       }

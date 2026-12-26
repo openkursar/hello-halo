@@ -6,6 +6,7 @@ import {
   getAppChatConversationId,
   httpRequest,
   isElectron,
+  liveImageRefusal,
   onEvent,
   subscribeToConversation,
 } from './_shared'
@@ -491,13 +492,15 @@ export const appsApi = {
     if (isElectron()) {
       return window.halo.appChatInject(input)
     }
+    const refusal = input.images?.length && liveImageRefusal()
+    if (refusal) return refusal
     return httpRequest<AppChatInjectResult>('POST', `/api/apps/${input.appId}/chat/inject`, {
       conversationId: input.conversationId,
       message: input.message,
       ...(input.references ? { references: input.references } : {}),
       ...(input.images ? { images: input.images } : {}),
       clientSource: isCapacitor() ? 'mobile_app' : 'remote_web',
-    }, parseTeamSessionKey(input.conversationId) ? result => typeof result?.delivered === 'boolean' : undefined)
+    }, result => typeof result?.delivered === 'boolean')
   },
 
   // Take back a message still waiting behind a turn that serves someone else

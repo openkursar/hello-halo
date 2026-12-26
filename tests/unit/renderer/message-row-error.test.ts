@@ -66,6 +66,17 @@ describe('remote team transcript inputs', () => {
     expect(html).toContain('From a remote conversation')
   })
 
+  it('shows unsigned incoming words on the left without relabelling local history', () => {
+    const render = (input: Message) => renderToStaticMarkup(createElement(TeamInputViewer.Provider, { value: 'node-b' },
+      createElement(MessageRow, { message: input, remoteInputs: false, senderName: 'Recipient AI' })))
+    const incoming = render({ ...message, metadata: { remoteTeamInput: true } })
+    expect(incoming).toContain('From a remote conversation')
+    expect(incoming).toContain('justify-start')
+    expect(incoming).not.toContain('Recipient AI')
+    expect(render(message)).toContain('justify-end')
+    expect(render(message)).not.toContain('From a remote conversation')
+  })
+
   it('uses the recorded operator, not the machine that hosts the transcript', () => {
     const authored = { ...message, metadata: { teamInputAuthor: { nodeId: 'node-a', displayName: 'Operator A' } } }
     const render = (nodeId: string, remoteInputs: boolean) => renderToStaticMarkup(createElement(TeamInputViewer.Provider, { value: nodeId },

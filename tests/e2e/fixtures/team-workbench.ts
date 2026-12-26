@@ -179,7 +179,7 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
       })
     }
     bind('team:list', () => ({ success: true, data: [{ ...team, memberCount: roster.length, hasWaitingUser: false, updatedAt: now, localMembers: roster.filter(member => member.sameMachine), roster }] }))
-    bind('team:get-detail', () => ({ success: true, data: detail }))
+    bind('team:get-detail', () => ({ success: true, data: provenanceMessages ? { ...detail, viewerNodeId: 'viewer' } : detail }))
     const modelChecks: string[][] = (globalThis as any).modelChecks = []
     if (failedTurn === 'model') bind('team:check-models', ({ epochId, activityIds }) => {
       if (epochId !== 'epoch-0') throw new Error('Unexpected model check')
@@ -240,6 +240,8 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
         { id: 'human-system-quote', role: 'user', content: '[System] This is my literal message, not a system event.', timestamp: new Date(now + 15000).toISOString(), metadata: { teamTriggerKind: 'human_message' } },
         { id: 'human-legacy-quote', role: 'user', content: '[System] This older human message has no origin metadata.', timestamp: new Date(now + 16000).toISOString() },
         { id: 'human-quote-answer', role: 'assistant', content: 'Your literal message is preserved.', timestamp: new Date(now + 17000).toISOString() },
+        { id: 'incoming-unsigned', role: 'user', content: 'Check the source numbers.', timestamp: new Date(now + 18000).toISOString(), metadata: { teamTriggerKind: 'human_message', remoteTeamInput: true } },
+        { id: 'incoming-named', role: 'user', content: 'Compare the totals.', timestamp: new Date(now + 19000).toISOString(), metadata: { teamTriggerKind: 'human_message', teamInputAuthor: { nodeId: 'other', displayName: 'Operator A' } } },
       ] : []),
     ] : [] }
     })

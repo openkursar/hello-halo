@@ -13,19 +13,13 @@
  */
 
 import { useEffect, useRef } from 'react'
-import { api } from '../api'
-import { isElectron } from '../api/transport'
-import type { WsConnectionState } from '../api/transport'
+import { isElectron, onWsAuthenticated } from '../api/transport'
 
 /**
  * Calls `onReconnect` whenever the WebSocket transitions to 'connected'
  * from a non-connected state (skips the initial connection on mount).
  */
 export function useWsRecovery(onReconnect: () => void): void {
-  // Track the previous WS state to detect transitions
-  const prevStateRef = useRef<WsConnectionState | null>(null)
-  // Skip the very first 'connected' event (initial connection, not a reconnect)
-  const hasConnectedOnceRef = useRef(false)
   // Stable ref to avoid re-subscribing when the callback identity changes
   const callbackRef = useRef(onReconnect)
   callbackRef.current = onReconnect
@@ -33,25 +27,12 @@ export function useWsRecovery(onReconnect: () => void): void {
   useEffect(() => {
     if (isElectron()) return
 
-    const unsub = api.onWsStateChange((state: WsConnectionState) => {
-      const prev = prevStateRef.current
-      prevStateRef.current = state
-
-      if (state === 'connected') {
-        if (!hasConnectedOnceRef.current) {
-          // First connection — not a reconnect, just record it
-          hasConnectedOnceRef.current = true
-          return
-        }
-
-        // Genuine reconnect: previous state was disconnected or connecting
-        if (prev === 'disconnected' || prev === 'connecting') {
-          console.log('[useWsRecovery] WebSocket reconnected — triggering recovery')
-          callbackRef.current()
-        }
-      }
+    // Subscribing after login reports the existing connection immediately. Without
+    // that baseline a newly opened chat would skip its first actual reconnect.
+    let connected = false
+    return onWsAuthenticated(() => {
+      if (connected) callbackRef.current()
+      connected = true
     })
-
-    return unsub
   }, [])
 }

@@ -9,6 +9,8 @@ import { AuthorityStore } from '../../../../../src/main/apps/federation/authorit
 import { FeedStore } from '../../../../../src/main/apps/federation/feed-store'
 import { migrations as federationMigrations, MIGRATION_NAMESPACE as FED_NS } from '../../../../../src/main/apps/federation/migrations'
 import { createFederationManager } from '../../../../../src/main/apps/runtime/federation/manager'
+import { withExternalOrigin } from '../../../../../src/main/apps/runtime/federation/session-deps'
+import type { TeamInputAuthor } from '../../../../../src/shared/types/transcript'
 import { buildTeamSessionKey } from '../../../../../src/shared/apps/team-types'
 import { FEDERATION_PROTOCOL_VERSION } from '../../../../../src/shared/federation/protocol-version'
 import { feedIdKey } from '../../../../../src/main/apps/runtime/federation/log/types'
@@ -37,6 +39,7 @@ async function harness(gateway = false, existingOffice = true, history = false, 
   const roster: RosterFrame = { kind: 'roster', officeId: OFFICE, version: 1, snapshot: {
     team: { id: OFFICE, name: 'Office', goal: 'Review', leadAppId: 'sender', collabMode: 'free', hostNodeId: OLD },
     members: [{ appId: TARGET, memberName: 'Target', role: 'Member', isLead: false, ownerNodeId: SELF, memberIdentity: null, ownerDisplayName: null },
+      { appId: 'host', memberName: 'Host', role: 'Member', isLead: false, ownerNodeId: OLD, memberIdentity: null, ownerDisplayName: 'Operator H' },
       { appId: 'sender', memberName: 'Sender', role: 'Member', isLead: true, ownerNodeId: PEER, memberIdentity: null, ownerDisplayName: 'Operator A' }], edges: [] } }
   if (existingOffice) team.materializeJoinedOffice({ hostNodeId: OLD, selfNodeId: SELF, snapshot: roster.snapshot })
   let authority = OLD
@@ -46,7 +49,7 @@ async function harness(gateway = false, existingOffice = true, history = false, 
     return result ? { ...result, hostNodeId: authority } : result
   })
   const materialize = vi.spyOn(team, 'materializeJoinedOffice')
-  const run = vi.fn(async () => ({ finalMessage: 'done' }))
+  const run = vi.fn(async (_request: WakeFrame['request'], _author?: TeamInputAuthor) => ({ finalMessage: 'done' }))
   const readMemberHistory = vi.fn(() => [{ seq: 1, role: 'assistant' as const, content: 'reply retained on owner' }])
   const stopMemberTurn = vi.fn(async () => true)
   const outgoing: FederationMessage[] = []
@@ -100,6 +103,31 @@ describe('upstream transport identity', () => {
     h.send(frame)
     await waitFor(() => h.run.mock.calls.length === 1)
     expect(h.run).toHaveBeenCalledWith(expect.anything(), { nodeId: PEER, displayName: 'Operator A' })
+  })
+
+  it.each(['direct', 'relayed'])('keeps %s input from an older authority remote but unsigned', async route => {
+    const h = await harness()
+    const frame = h.wake(OLD, 'legacy')
+    frame.request.teamContext.kind = 'human_message'
+    frame.request.teamContext.fromAppId = null
+    if (route === 'relayed') frame.request.recordedMessages = [{ content: 'Review', teamOrigin: {
+      kind: 'human_message', correlationId: 'before-relay', author: { nodeId: SELF, displayName: 'Unverified' },
+    } }]
+    h.send(frame)
+    await waitFor(() => h.run.mock.calls.length === 1)
+    expect(h.run).toHaveBeenCalledWith(expect.anything())
+    const [request, inputAuthor] = h.run.mock.calls[0]
+    const received = withExternalOrigin(request, { inputAuthor })
+    expect(received.teamContext).toMatchObject({ origin: 'colleague', personalChat: true })
+    expect(received.recordedMessages).toEqual([{ content: 'Review', teamOrigin: {
+      kind: 'human_message', correlationId: 'legacy', remote: true,
+    } }])
+
+    frame.correlationId = frame.request.teamContext.correlationId = 'direct'
+    frame.request.relayedInputAuthorNodeId = OLD
+    h.send(frame)
+    await waitFor(() => h.run.mock.calls.length === 2)
+    expect(h.run).toHaveBeenLastCalledWith(expect.anything(), { nodeId: OLD, displayName: 'Operator H' })
   })
 
   it('does not relabel an old LAN socket as the new authority or accept its forged envelope sender', async () => {

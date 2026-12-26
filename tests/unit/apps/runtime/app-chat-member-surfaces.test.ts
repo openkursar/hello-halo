@@ -1311,6 +1311,46 @@ describe('owned source chats share the collaboration tools with explicit guest g
     expect(createServer.mock.calls.map(([scope]) => scope.conversationId)).toEqual([getAppChatConversationId(app.id), local, other])
   })
 
+  it('lets a due native reminder delegate after a stop without reviving the previous request', async () => {
+    const conversationId = getAppChatConversationId(app.id)
+    const database = createDatabaseManager(':memory:')
+    try {
+      database.runMigrations(database.getAppDatabase(), MIGRATION_NAMESPACE, migrations)
+      const store = new TeamStore(database.getAppDatabase())
+      const participants = createParticipantService({ store, getRuntime: () => null })
+      teamAuthority.real = participants
+      participants.beginRequest(conversationId, 'previous')
+      const previous = participants.captureSource(conversationId)
+      await participants.stopSource(conversationId)
+      const message = 'Ask a collaborator to check the report.'
+      const reminder = {
+        ...ownerTurn(conversationId), message,
+        recorded: { content: message, provenance: { source: 'reminder' as const, metadata: { inputMode: 'turn' as const } } },
+      }
+      const { emitHumanRequest } = await import('../../../../src/main/services/agent/events')
+      vi.mocked(emitHumanRequest).mockClear()
+      await sendAppChatMessage({ ...reminder, refreshBeforeDelivery: () => undefined })
+      expect(send).not.toHaveBeenCalled()
+      expect(() => participants.captureSource(conversationId)()).toThrow(/stopped/)
+
+      let admitted: string | undefined
+      send.mockImplementationOnce(async () => {
+        participants.captureSource(conversationId)()
+        admitted = createServer.mock.calls.at(-1)?.[2]?.()
+      })
+      await sendAppChatMessage({ ...reminder, refreshBeforeDelivery: () => reminder })
+      expect(admitted).toBeTruthy()
+      expect(admitted).toBe(participants.sourceRequestId(conversationId))
+      expect(participants.requestAllowed(admitted!)).toBe(true)
+      expect(participants.requestAllowed('previous')).toBe(false)
+      expect(previous).toThrow(/stopped/)
+      expect(emitHumanRequest).not.toHaveBeenCalled()
+    } finally {
+      teamAuthority.real = null
+      database.closeAll()
+    }
+  })
+
   it('offers IM collaboration to its owner and to an explicitly granted guest', async () => {
     const conversationId = `app-chat:${app.id}:wecom-bot:group:group-7`
     const turn = {

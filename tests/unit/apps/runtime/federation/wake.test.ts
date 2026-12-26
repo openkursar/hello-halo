@@ -356,6 +356,16 @@ describe('federation remote wake (position transparency)', () => {
     expect(onCompletion).toHaveBeenCalledWith({ kind: 'undelivered', reason: 'task-closed-before-completion' })
   })
 
+  it('attests the authority as the author of its own direct human input', () => {
+    const run = vi.fn(async (_request: SerializedWakeRequest) => ({ finalMessage: 'done' }))
+    const { hostManager } = wireNodes(federationStore, teamStore, run)
+    const request = makeRequest(MEMBER_M)
+    request.teamContext.kind = 'human_message'
+    expect(hostManager.sendWakeToMember({ officeId: OFFICE, ownerNodeId: NODE_B,
+      correlationId: request.teamContext.correlationId, request })).toBe(true)
+    expect(run.mock.calls[0][0].relayedInputAuthorNodeId).toBe(NODE_A)
+  })
+
   it('marks a member remote-busy while its wake is in flight, and clears on turn-complete', async () => {
     // Deferred owner turn: the wake stays in flight until the test releases it.
     let releaseTurn: (v: { finalMessage: string | null }) => void = () => {}
@@ -706,8 +716,17 @@ describe('untrusted wake fields', () => {
     legacy.teamContext.fromAppId = null
     expect(withExternalOrigin(legacy).recordedMessages).toEqual([{
       content: legacy.message,
-      teamOrigin: { kind: 'human_message', correlationId: legacy.teamContext.correlationId },
+      teamOrigin: { kind: 'human_message', correlationId: legacy.teamContext.correlationId, remote: true },
     }])
+    const unsigned = withExternalOrigin(person)
+    expect(unsigned.teamContext.origin).toBe('colleague')
+    expect(unsigned.recordedMessages?.[0].teamOrigin).toEqual({
+      kind: 'human_message', correlationId: person.teamContext.correlationId, remote: true,
+    })
+    person.teamContext.origin = 'guest'
+    const guest = withExternalOrigin(person, { inputAuthor: author })
+    expect(guest.teamContext.origin).toBe('guest')
+    expect(guest.recordedMessages).toEqual(unsigned.recordedMessages)
   })
 
   it('removes local runtime controls, fake IM standing and owner transcript origins from peer JSON', () => {

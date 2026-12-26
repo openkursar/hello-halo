@@ -190,7 +190,7 @@ export const MessageRow = memo(function MessageRow({
   const author = message.metadata?.teamInputAuthor
   const pendingOwnInput = message.id.startsWith('pending-user-')
   const fromOther = message.role === 'user' && !pendingOwnInput && (author && viewerNodeId
-    ? author.nodeId !== viewerNodeId : !!remoteInputs)
+    ? author.nodeId !== viewerNodeId : !!remoteInputs || message.metadata?.remoteTeamInput === true)
   const senderLabel = message.role !== 'assistant'
     ? fromOther ? <div className="mb-2 text-sm font-semibold text-foreground">{author?.displayName || t('From a remote conversation')}</div> : null
     : openersLine ? openersLine

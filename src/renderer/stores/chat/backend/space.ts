@@ -5,7 +5,7 @@
  */
 import { api } from '../internal'
 import { selectActiveConversationId } from '../active'
-import type { Conversation, ConversationMeta, Message, Thought } from '../internal'
+import type { Conversation, ConversationMeta, Thought } from '../internal'
 import i18n from '../../../i18n'
 import { useNotificationStore } from '../../notification.store'
 import { previewFromMessages, titleFromFirstMessage } from '../../../../shared/conversation-title'
@@ -13,8 +13,8 @@ import type { QueuedMessage } from '../../../types'
 import type { ContentReference } from '../../../../shared/types/content-reference'
 import { buildCanvasContext } from './canvas-context'
 import { cacheConversation, cacheLoadedThoughts } from './cache'
-import { recoverSessionState } from './recover'
-import { beginTurn, endTurnWithError, finishedTurnState } from './turn'
+import { recoverSessionState, trackSpaceSend } from './recover'
+import { captureAdditionTarget, endTurnWithError, finishedTurnState, reportAdditionFailure, startedTurnState } from './turn'
 import { createPendingUserMessage, isPendingMessage, joinFromAnchor, reconcileTranscript, rereadAnchor } from './reconcile'
 import type { ChatBackend, SendRequest, BackendContext, OpenOptions } from './types'
 import { noteTurnEnded } from '../../../services/home-telemetry'
@@ -184,7 +184,11 @@ async function send(ctx: BackendContext, conversationId: string, request: SendRe
   const { content, images, thinkingEnabled, options } = request
   const goal = options?.goal
   const references = options?.references?.length ? options.references : undefined
-  let userMessage: Message | undefined
+  const starting = { ...startedTurnState(get().sessions.get(conversationId)), inputTurnId: null }
+  const userMessage = createPendingUserMessage(content, images, {
+    ...(goal ? { goal } : {}),
+    ...(references ? { references } : {}),
+  })
 
   // Main titles a conversation from its first message the moment it records
   // it; mirror that now instead of waiting for the turn-end reload.
@@ -200,21 +204,23 @@ async function send(ctx: BackendContext, conversationId: string, request: SendRe
       ? { ...item, title: previousTitle }
       : item
 
-  // Take back the optimistic bubble and end "generating" for a message no
-  // agent event will ever finish.
+  // A refusal can arrive after a different client has started the next reply.
   const withdraw = (error: string | null) => set((state) => {
+    const current = state.sessions.get(conversationId)
+    const ownsTurn = current?.turnId === starting.turnId && !current.stopRequested
     const sessions = new Map(state.sessions)
-    sessions.set(conversationId, endTurnWithError(sessions.get(conversationId), error))
+    if (ownsTurn) sessions.set(conversationId, endTurnWithError(current, error))
 
     const conversationCache = new Map(state.conversationCache)
     const cached = conversationCache.get(conversationId)
-    if (cached && userMessage) {
-      conversationCache.set(conversationId, restoreOwnedTitle({ ...cached, messages: cached.messages.filter((m) => m !== userMessage) }))
+    if (cached) {
+      const updated = { ...cached, messages: cached.messages.filter(m => m !== userMessage) }
+      conversationCache.set(conversationId, ownsTurn ? restoreOwnedTitle(updated) : updated)
     }
 
     const spaceStates = new Map(state.spaceStates)
     const spaceState = spaceStates.get(currentSpaceId)
-    if (spaceState && userMessage) {
+    if (ownsTurn && spaceState) {
       spaceStates.set(currentSpaceId, {
         ...spaceState,
         conversations: spaceState.conversations.map((c) =>
@@ -225,21 +231,17 @@ async function send(ctx: BackendContext, conversationId: string, request: SendRe
     return { sessions, conversationCache, spaceStates }
   })
 
+  const finishSend = trackSpaceSend(conversationId, starting.turnId)
   try {
-    beginTurn(set, conversationId)
-
-    userMessage = createPendingUserMessage(content, images, {
-      ...(goal ? { goal } : {}),
-      ...(references ? { references } : {}),
-    })
-
     set((state) => {
+      const sessions = new Map(state.sessions)
+      sessions.set(conversationId, starting)
       const conversationCache = new Map(state.conversationCache)
       const cached = conversationCache.get(conversationId)
       if (cached) {
         conversationCache.set(conversationId, withTitle({
           ...cached,
-          messages: [...cached.messages, userMessage!],
+          messages: [...cached.messages, userMessage],
           updatedAt: new Date().toISOString()
         }, autoTitle))
       }
@@ -256,13 +258,14 @@ async function send(ctx: BackendContext, conversationId: string, request: SendRe
           )
         })
       }
-      return { spaceStates, conversationCache }
+      return { sessions, spaceStates, conversationCache }
     })
 
     const response = await api.sendMessage({
       spaceId: currentSpaceId,
       conversationId,
       message: content,
+      ...(request.expectedTurnId ? { expectedTurnId: request.expectedTurnId } : {}),
       images,
       thinkingEnabled,
       canvasContext: buildCanvasContext(),
@@ -288,6 +291,8 @@ async function send(ctx: BackendContext, conversationId: string, request: SendRe
       withdraw(null)
       return false
     }
+    const current = get().sessions.get(conversationId)
+    if (current?.turnId !== starting.turnId || current.stopRequested) return true
     noteTurnEnded(conversationId, 'error')
     set((state) => {
       const sessions = new Map(state.sessions)
@@ -295,13 +300,16 @@ async function send(ctx: BackendContext, conversationId: string, request: SendRe
       return { sessions }
     })
     return true
+  } finally {
+    finishSend()
   }
 }
 
 async function stop(ctx: BackendContext, conversationId: string): Promise<void> {
+  const turnId = ctx.get().sessions.get(conversationId)?.turnId
   try {
     await api.stopGeneration(conversationId)
-    ctx.get().markSessionStopped(conversationId)
+    if (ctx.get().sessions.get(conversationId)?.turnId === turnId) ctx.get().markSessionStopped(conversationId)
   } catch (error) {
     console.error('Failed to stop generation:', error)
   }
@@ -309,10 +317,19 @@ async function stop(ctx: BackendContext, conversationId: string): Promise<void> 
 
 async function inject(ctx: BackendContext, conversationId: string, message: string, queued: QueuedMessage, references?: ContentReference[]): Promise<boolean> {
   const { images } = queued
-  const response = await api.injectMessage({ conversationId, message, ...(images?.length ? { images } : {}), ...(references?.length ? { references } : {}) })
-  if (!response || response.success !== false) return true
-  if (response.code === 'PROJECT_TURN_DESKTOP_ONLY') {
+  const session = ctx.get().sessions.get(conversationId)
+  const expectedTurnId = session?.inputTurnId
+  if (expectedTurnId === null || session?.stopRequested) {
+    console.warn('[ChatStore] Addition withheld while reply is starting or stopping', { conversationId })
     ctx.get().dequeueMessage(conversationId, queued)
+    return false
+  }
+  const canStart = captureAdditionTarget(ctx.get, conversationId)
+  const response = await api.injectMessage({ conversationId, message, ...(expectedTurnId ? { expectedTurnId } : {}),
+    ...(images?.length ? { images } : {}), ...(references?.length ? { references } : {}) })
+  if (response?.success === true) return true
+  ctx.get().dequeueMessage(conversationId, queued)
+  if (response?.code === 'PROJECT_TURN_DESKTOP_ONLY') {
     useNotificationStore.getState().show({
       title: i18n.t('Only the desktop app can add to this reply while it uses project tools.'),
       variant: 'warning',
@@ -320,15 +337,12 @@ async function inject(ctx: BackendContext, conversationId: string, message: stri
     })
     return false
   }
-  if (response.code === 'PAYLOAD_TOO_LARGE' || response.data?.retryable === false) {
-    useNotificationStore.getState().show({ title: i18n.t('Failed to add message'), body: response.error, variant: 'warning', duration: 8000 })
-    throw new Error(response.error || i18n.t('Failed to add message'))
+  if (response?.code === 'STALE_TURN') return false
+  if (response?.success === false && response.code === 'NO_ACTIVE_TURN') {
+    return canStart() && send(ctx, conversationId, { content: message, images, expectedTurnId, ...(references?.length ? { options: { references } } : {}) })
   }
-  // No live session took it (the turn ended in the meantime): the text still
-  // has to go somewhere, and a fresh turn is where it belongs.
-  console.warn(`[ChatStore] Injection into ${conversationId} refused (${response.error ?? 'unknown'}); sending it as a new message`)
-  ctx.get().dequeueMessage(conversationId, queued)
-  return send(ctx, conversationId, { content: message, images, ...(references?.length ? { options: { references } } : {}) })
+  reportAdditionFailure(response)
+  return false
 }
 
 async function settleTurn(ctx: BackendContext, { spaceId, conversationId }: { spaceId: string; conversationId: string }, turnId: number): Promise<void> {

@@ -407,7 +407,7 @@ export const createAgentEventsSlice: ChatSlice<'handleAgentInputArrived' | 'hand
 
     set((state) => {
       const newSessions = new Map(state.sessions)
-      newSessions.set(conversationId, startedTurnState(newSessions.get(conversationId)))
+      newSessions.set(conversationId, { ...startedTurnState(newSessions.get(conversationId)), inputTurnId: data.inputTurnId })
       return { sessions: newSessions }
     })
 

@@ -54,6 +54,131 @@ scenarios:
     requirements:
       - halo-sdk
       - chromium-browser
+  - id: remote.session.lost-addition-receipt
+    title:
+      en: Lose the reply to a live image addition after the host accepted it
+      zh: 主机接收图文追加后，客户端丢失回执
+    verifies: [chat, reconnect]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, chromium-browser]
+    steps:
+      - en: Add a screenshot and instructions from a remote browser during a streaming reply. Let the real host accept the addition, then drop only its HTTP response.
+        zh: 回复进行时，远程浏览器追加一张截图和指令。让真实主机接收追加消息，仅丢弃该次 HTTP 回执。
+    expected:
+      - en: The client warns that delivery is unconfirmed, restores the draft with its image and never resends. The next model step and the saved transcript each contain the addition once.
+        zh: 客户端提示送达未确认，恢复含图片的草稿且不自动重发。下一次模型请求和保存的对话分别只包含一次追加内容。
+  - id: remote.session.concurrent-draft
+    title:
+      en: Keep a previous addition separate from a new draft when confirmation is lost
+      zh: 图文追加送达未确认时与新草稿分开保留
+    verifies: [chat, reconnect]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, chromium-browser]
+    variants:
+      loss: [before-host, after-host]
+    steps:
+      - en: Add a screenshot and text while a reply streams. Start another draft, then lose the first submission before the host reads it or after the host accepts it.
+        zh: 工作中追加图文，立即写另一条草稿，分别模拟请求未到主机或主机已接收但回执丢失。
+      - en: Attempt recovery with the editor occupied, submit the new text alone, then restore the original.
+        zh: 有新草稿时尝试恢复，单独发出新文字后再恢复原图文。
+    expected:
+      - en: Neither draft overwrites the other. The second message contains no old image. Restoring the original returns its text and image without another submission.
+        zh: 新旧草稿互不覆盖，新消息不带旧图；恢复原消息时图文齐全且不会自动发送。
+  - id: remote.session.late-addition
+    title:
+      en: Do not reopen stopped work with a late addition
+      zh: 停止后迟到的追加消息不会重新开工
+    verifies: [chat]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, chromium-browser]
+    variants:
+      ending: [stopped, replaced, completed]
+    steps:
+      - en: Delay an addition sent from a remote browser. Stop the original reply, stop and start a replacement, or let the reply finish normally before releasing the request.
+        zh: 浏览器发出追加后延迟其到达。分别停止原回复、停止后另发新消息、让原回复自然结束，再放行追加请求。
+    expected:
+      - en: A late addition never reopens stopped work or enters the replacement reply. It returns to the draft. A natural finish sends it once in the original conversation.
+        zh: 旧追加不会重启已停止的工作，也不会进入下一轮，而是退回草稿。自然结束时只在原对话发送一次。
+  - id: remote.session.starting-reply
+    title:
+      en: Keep a quick follow-up intact while the original send is starting
+      zh: 首条消息尚未到达主机时保留紧接着输入的补充
+    verifies: [chat]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, chromium-browser]
+    steps:
+      - en: Hold the first request in transit, type a second message and press Enter. Resume the tab and reconnect while the host still has no request. Press Enter again, let the reply start, stop it and start unrelated work.
+        zh: 延迟首条请求到达，写第二条消息并按回车。在主机尚未收到首条消息时恢复网页前台并重连，再次按回车。待首轮开始后停止，再发起无关工作。
+    expected:
+      - en: The first message and Stop stay visible across recovery. The follow-up remains editable, does not overtake the first request and never joins the other work.
+        zh: 恢复后首条消息及停止按钮仍可见。补充留在输入框，不抢先发送，也不会进入另一轮工作。
+  - id: remote.session.replaced-fallback
+    title:
+      en: A rejected late message does not stop a replacement reply
+      zh: 迟到消息被拒不影响另一端发起的新回复
+    verifies: [chat]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, chromium-browser]
+    steps:
+      - en: Let a reply finish while a browser addition is in transit. Start another reply on desktop before the browser’s fallback reaches the host.
+        zh: 浏览器追加消息在途时让原回复自然结束；浏览器改为普通发送，尚未到达时由桌面发起新回复。
+    expected:
+      - en: Only the rejected message returns to the editor. The browser can still stop the new reply, which never receives the old message.
+        zh: 只有被拒的消息退回输入框，新回复不接收旧消息，浏览器仍可以停止新回复。
+  - id: remote.session.reconnect-replacement
+    title:
+      en: Add to the current desktop reply after missing its start
+      zh: 网页断线期间桌面换轮，重连后能追加到当前回复
+    verifies: [chat, reconnect]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, chromium-browser]
+    steps:
+      - en: Disconnect the browser while the desktop is answering. Stop the old reply and start another on desktop, reconnect, then add new instructions from the browser.
+        zh: 桌面回答时断开浏览器连接。由桌面停止旧回复并开启新回复，网页重连后追加新指令。
+    expected:
+      - en: The new instructions reach the current reply once without creating another conversation or replaying the cancelled work.
+        zh: 新指令只进入当前回复一次，不另建对话，不重发已取消的工作。
+  - id: remote.session.two-refusals
+    title:
+      en: Recover an unconfirmed addition and a refused new send separately
+      zh: 追加未确认且普通发送也被拒时分别恢复两条图文
+    verifies: [chat, reconnect]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, chromium-browser]
+    steps:
+      - en: Hold an addition until the old reply ends. Submit a new image and text. Drop the old request, then refuse the new one with HTTP 413.
+        zh: 追加请求延迟到旧回复结束，再普通发送不同的图文。先断开追加请求，再让新请求收到 HTTP 413。
+    expected:
+      - en: The new text and image stay together. The earlier pair can be restored separately without another request. Neither pair reaches the model.
+        zh: 新图文原样保留，旧图文可单独恢复，恢复不会发请求，两条均未进入模型。
   - id: remote.session.images
     title:
       en: Send images from a remote browser and reopen the conversation

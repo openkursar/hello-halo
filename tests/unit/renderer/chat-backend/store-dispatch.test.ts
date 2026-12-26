@@ -50,6 +50,7 @@ vi.mock('../../../../src/renderer/i18n', () => ({
 
 import { createGettersSlice } from '../../../../src/renderer/stores/chat/getters'
 import { useNotificationStore } from '../../../../src/renderer/stores/notification.store'
+import { setActiveServerUrl } from '../../../../src/renderer/api/transport'
 import { createConversationsSlice } from '../../../../src/renderer/stores/chat/conversations'
 import { createMessagingSlice } from '../../../../src/renderer/stores/chat/messaging'
 import { createAgentEventsSlice } from '../../../../src/renderer/stores/chat/agent-events'
@@ -866,7 +867,7 @@ describe('space conversations through the same verbs', () => {
 
   it.each([true, false])('forwards image-only additions and late-turn fallback (live=%s)', async live => {
     const store = spaceStore()
-    apiMock.injectMessage.mockResolvedValue({ success: live, error: live ? undefined : 'No active session' })
+    apiMock.injectMessage.mockResolvedValue(live ? { success: true } : { success: false, error: 'No active session', code: 'NO_ACTIVE_TURN' })
     apiMock.sendMessage.mockResolvedValue({ success: true })
     expect(await store.getState().injectMessage('c1', '', undefined, images)).toBe(true)
     expect(apiMock.injectMessage).toHaveBeenCalledWith({ conversationId: 'c1', message: '', images })
@@ -878,6 +879,9 @@ describe('space conversations through the same verbs', () => {
   })
 
   it.each([
+    { error: 'No active V2 session' },
+    { error: 'Gateway retry', data: { retryable: true } },
+    { error: 'Network error', code: 'RESPONSE_UNCONFIRMED' },
     { error: 'Images require OCR in this turn', data: { retryable: false } },
     { error: 'Request is too large', code: 'PAYLOAD_TOO_LARGE' },
   ])('restores a rejected live addition without starting another turn: $error', async refusal => {
@@ -896,6 +900,11 @@ describe('space conversations through the same verbs', () => {
     apiMock.injectMessage.mockResolvedValue({ success: true })
 
     await store.getState().sendMessage('hi')
+    expect(await store.getState().injectMessage('c1', 'before start')).toBe(false)
+    expect(apiMock.injectMessage).not.toHaveBeenCalled()
+    expect(store.getState().getSession('c1').queuedMessages).toEqual([])
+    // An older host still announces the start even though it does not issue a turn id.
+    store.getState().handleAgentTurnStart({ spaceId: SPACE, conversationId: 'c1' })
     expect(await store.getState().injectMessage('c1', 'more')).toBe(true)
     await store.getState().stopGeneration()
 
@@ -905,9 +914,144 @@ describe('space conversations through the same verbs', () => {
     expect(apiMock.appChatSend).not.toHaveBeenCalled()
   })
 
+  it.each(['starting', 'started', 'finished', 'refused', 'stopped', 'notified'])('does not retire an in-transit send on resume: %s', async outcome => {
+    const store = spaceStore()
+    const chat = store.getState()
+    let settle!: () => void
+    apiMock.sendMessage.mockImplementationOnce(() => new Promise(resolve => {
+      settle = () => resolve({ success: outcome !== 'refused' })
+    }))
+    apiMock.getConversation.mockResolvedValue({ success: true, data: conversation })
+    apiMock.getSessionState.mockResolvedValue({ success: true, data: { isActive: false, thoughts: [] } })
+    const sending = chat.sendMessage('in transit')
+    await chat.recoverRunningTurn('c1', { spaceId: SPACE })
+    await chat.refreshConversation('c1')
+    expect(store.getState().getSession('c1')).toMatchObject({ isGenerating: true, inputTurnId: null })
+    expect(store.getState().conversationCache.get('c1')!.messages.map(m => m.content)).toEqual(['in transit'])
+    expect(await chat.injectMessage('c1', 'too early')).toBe(false)
+    expect(apiMock.injectMessage).not.toHaveBeenCalled()
+    expect(apiMock.getSessionState).not.toHaveBeenCalled()
+    if (outcome === 'stopped') await chat.stopGeneration('c1')
+    if (outcome === 'notified') chat.handleAgentTurnStart({ spaceId: SPACE, conversationId: 'c1', inputTurnId: 'actual' })
+    if (outcome === 'started') apiMock.getSessionState.mockResolvedValue({ success: true, data: { isActive: true, inputTurnId: 'actual', thoughts: [] } })
+    if (outcome === 'starting') apiMock.getSessionState.mockResolvedValue({ success: true, data: { isActive: false, awaitingTurnStart: true, thoughts: [] } })
+    settle()
+    expect(await sending).toBe(outcome !== 'refused')
+    await vi.waitFor(() => {
+      const live = store.getState().getSession('c1')
+      if (outcome === 'starting') expect(live).toMatchObject({ isGenerating: true, inputTurnId: null })
+      else if (outcome === 'started' || outcome === 'notified') expect(live).toMatchObject({ isGenerating: true, inputTurnId: 'actual' })
+      else expect(live.isGenerating).toBe(false)
+    })
+    expect(apiMock.getSessionState).toHaveBeenCalledTimes(['started', 'starting', 'finished'].includes(outcome) ? 1 : 0)
+    expect(apiMock.sendMessage).toHaveBeenCalledOnce()
+  })
+
+  it.each(['stop', 'switch space', 'new turn', 'natural end'])('resolves a delayed missed-turn response after %s', async transition => {
+    const store = spaceStore()
+    const chat = store.getState()
+    chat.handleAgentTurnStart({ conversationId: 'c1', spaceId: SPACE, inputTurnId: 'first' })
+    let finish!: () => void
+    apiMock.injectMessage.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ success: false, code: 'NO_ACTIVE_TURN', error: 'No turn in progress' })
+    }))
+    apiMock.sendMessage.mockResolvedValue({ success: true })
+    const pending = chat.injectMessage('c1', 'late', undefined, images)
+    expect(apiMock.injectMessage).toHaveBeenCalledWith(expect.objectContaining({ expectedTurnId: 'first' }))
+    let stopped: Promise<void> | undefined
+    let settleStop!: () => void
+    if (transition === 'stop') {
+      apiMock.stopGeneration.mockImplementationOnce(() => new Promise<void>(resolve => { settleStop = resolve }))
+      stopped = chat.stopGeneration('c1')
+    } else if (transition === 'switch space') chat.setCurrentSpace('other')
+    else if (transition === 'new turn') chat.handleAgentTurnStart({ conversationId: 'c1', spaceId: SPACE, inputTurnId: 'second' })
+    else {
+      apiMock.getConversation.mockResolvedValue({ success: true, data: conversation })
+      await chat.handleAgentComplete({ conversationId: 'c1', spaceId: SPACE })
+    }
+    finish()
+    expect(await pending).toBe(transition === 'natural end')
+    if (transition === 'natural end') {
+      expect(apiMock.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ spaceId: SPACE, conversationId: 'c1', expectedTurnId: 'first', message: 'late', images }))
+    } else expect(apiMock.sendMessage).not.toHaveBeenCalled()
+    if (stopped) {
+      chat.handleAgentTurnStart({ conversationId: 'c1', spaceId: SPACE, inputTurnId: 'second' })
+      settleStop()
+      await stopped
+      expect(store.getState().getSession('c1').isGenerating).toBe(true)
+    }
+  })
+
+  it('withdraws only the old fallback when another client has already started work', async () => {
+    const store = spaceStore()
+    const chat = store.getState()
+    apiMock.isConversationDetailRetained.mockReturnValue(false)
+    chat.handleAgentTurnStart({ spaceId: SPACE, conversationId: 'c1', inputTurnId: 'first' })
+    apiMock.injectMessage.mockResolvedValueOnce({ success: false, code: 'NO_ACTIVE_TURN' })
+    let decline!: () => void
+    apiMock.sendMessage.mockImplementationOnce(() => new Promise(resolve => {
+      decline = () => resolve({ success: false, error: 'Stopped or replaced' })
+    }))
+    const pending = chat.injectMessage('c1', 'late')
+    await vi.waitFor(() => expect(apiMock.sendMessage).toHaveBeenCalledOnce())
+    expect(store.getState().conversationCache.get('c1')!.messages.map(m => m.content)).toEqual(['late'])
+    chat.handleAgentTurnStart({ spaceId: SPACE, conversationId: 'c1', inputTurnId: 'replacement' })
+    const current = store.getState().getSession('c1')
+    store.setState({ spaceStates: new Map([[SPACE, { currentConversationId: 'c1', conversations: [{ ...conversation, messageCount: 6, title: 'Replacement' }] }]]) })
+    decline()
+    expect(await pending).toBe(false)
+    expect(store.getState().getSession('c1')).toBe(current)
+    expect(current).toMatchObject({ inputTurnId: 'replacement', isGenerating: true, error: null })
+    expect(store.getState().conversationCache.get('c1')!.messages).toHaveLength(0)
+    expect(store.getState().spaceStates.get(SPACE)!.conversations[0]).toMatchObject({ messageCount: 6, title: 'Replacement' })
+    apiMock.isConversationDetailRetained.mockReturnValue(true)
+  })
+
+  it.each(['reconnect', 'resume', 'open'])('targets the replacement after %s even before its first thought', async path => {
+    const store = spaceStore()
+    const chat = store.getState()
+    store.setState({ sessions: new Map([['c1', { ...createEmptySessionState(), isGenerating: true, inputTurnId: 'old', streamingContent: 'old text' }]]) })
+    apiMock.getConversation.mockResolvedValue({ success: true, data: conversation })
+    apiMock.getSessionState.mockResolvedValue({ success: true, data: { isActive: true, inputTurnId: 'new', thoughts: [] } })
+    let late!: () => void
+    apiMock.injectMessage.mockImplementationOnce(() => new Promise(resolve => {
+      late = () => resolve({ success: false, code: 'NO_ACTIVE_TURN' })
+    })).mockResolvedValueOnce({ success: true })
+    const old = chat.injectMessage('c1', 'old')
+    if (path === 'open') await chat.openConversation('c1', { warm: false })
+    else if (path === 'resume') await chat.recoverRunningTurn('c1', { spaceId: SPACE })
+    else await chat.refreshConversation('c1')
+    expect(apiMock.getSessionState).toHaveBeenCalledOnce()
+    expect(store.getState().getSession('c1')).toMatchObject({ inputTurnId: 'new', isGenerating: true, streamingContent: '' })
+    late()
+    expect(await old).toBe(false)
+    expect(apiMock.sendMessage).not.toHaveBeenCalled()
+    expect(await chat.injectMessage('c1', 'new')).toBe(true)
+    expect(apiMock.injectMessage.mock.calls.map(([r]) => [r.message, r.expectedTurnId])).toEqual([['old', 'old'], ['new', 'new']])
+  })
+
+  it.each(['stop', 'new turn', 'switch host and back'])('ignores a delayed foreground snapshot after %s', async change => {
+    const store = spaceStore()
+    const chat = store.getState()
+    store.setState({ sessions: new Map([['c1', { ...createEmptySessionState(), isGenerating: true, inputTurnId: 'first' }]]) })
+    let finish!: () => void
+    apiMock.getSessionState.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ success: true, data: { isActive: true, thoughts: [], inputTurnId: 'stale', pendingQuestion: { id: 'stale', questions: [] } } })
+    }))
+    const recovering = chat.recoverRunningTurn('c1', { spaceId: SPACE })
+    if (change === 'stop') await chat.stopGeneration('c1')
+    else if (change === 'new turn') chat.handleAgentTurnStart({ spaceId: SPACE, conversationId: 'c1', inputTurnId: 'second' })
+    else { setActiveServerUrl('https://other.test'); setActiveServerUrl(null) }
+    const latest = store.getState().getSession('c1')
+    finish()
+    await recovering
+    expect(store.getState().getSession('c1')).toBe(latest)
+    expect(latest.pendingQuestion).toBeNull()
+  })
+
   it('sends an injection no live turn took as a new message', async () => {
     const store = spaceStore()
-    apiMock.injectMessage.mockResolvedValue({ success: false, error: 'No active V2 session' })
+    apiMock.injectMessage.mockResolvedValue({ success: false, error: 'No turn in progress', code: 'NO_ACTIVE_TURN' })
     apiMock.sendMessage.mockResolvedValue({ success: true })
 
     expect(await store.getState().injectMessage('c1', 'more')).toBe(true)
@@ -918,7 +1062,7 @@ describe('space conversations through the same verbs', () => {
 
   it('reports nothing sent when an injection went nowhere', async () => {
     const store = spaceStore()
-    apiMock.injectMessage.mockResolvedValue({ success: false, error: 'No active V2 session' })
+    apiMock.injectMessage.mockResolvedValue({ success: false, error: 'No turn in progress', code: 'NO_ACTIVE_TURN' })
     apiMock.sendMessage.mockResolvedValue({ success: false, error: 'refused' })
     expect(await store.getState().injectMessage('c1', 'more')).toBe(false)
     expect(store.getState().sessions.get('c1')!.queuedMessages).toEqual([])

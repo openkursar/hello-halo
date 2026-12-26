@@ -333,6 +333,7 @@ class AppChatSink implements TurnSink {
     const metadata = {
       ...(teamOrigin ? { teamTriggerKind: teamOrigin.kind ?? 'human_message', correlationId: teamOrigin.correlationId } : {}),
       ...(teamOrigin?.author ? { teamInputAuthor: teamOrigin.author } : {}),
+      ...(teamOrigin?.remote ? { remoteTeamInput: true as const } : {}),
       ...provenance?.metadata,
       ...(references?.length ? { references } : {}),
     }

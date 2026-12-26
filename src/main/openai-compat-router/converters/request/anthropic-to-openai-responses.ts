@@ -69,6 +69,9 @@ export function convertAnthropicToOpenAIResponses(
     stream: anthropicRequest.stream
   }
 
+  // Responses stores replies by default. A Chat compatibility rewrite must not opt the caller in.
+  if (options?.autoResponses) request.store = false
+
   // Issue #181 (Responses-specific nuance): the native OpenAI Responses API
   // rejects `stream_options` (`Unknown parameter: 'stream_options.include_usage'`)
   // and returns usage in `response.completed` anyway, so the caller tells us

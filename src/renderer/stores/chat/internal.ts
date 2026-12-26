@@ -97,6 +97,9 @@ export interface SessionState {
   // Monotonically increasing turn counter — used to detect stale handleAgentComplete callbacks.
   // Incremented by sendMessage() and handleAgentTurnStart(); checked by handleAgentComplete().
   turnId: number
+  /** Null until the space host starts the reply. Older hosts omit the id at start. */
+  inputTurnId?: string | null
+  stopRequested?: boolean
   // Wall-clock start of the current turn, set by sendMessage()/handleAgentTurnStart().
   // Task panel elapsed-time display reads this instead of approximating from
   // conversation metadata (which only updates once the turn completes).
@@ -258,8 +261,8 @@ export interface ChatState {
   sendMessage: (content: string, images?: ImageAttachment[], thinkingEnabled?: boolean, options?: SendMessageOptions) => Promise<boolean>
   stopGeneration: (conversationId?: string) => Promise<void>
   /**
-   * Add to the running turn; references may carry the message alone. Resolves
-   * false when nothing went out, so the caller can restore the draft.
+   * False asks the composer to return the draft. The addition may have
+   * reached the host if the acknowledgement was lost.
    */
   injectMessage: (conversationId: string, message: string, references?: ContentReference[], images?: ImageAttachment[]) => Promise<boolean>
   /** Drop a message from the "queued for the running turn" list. */
@@ -280,13 +283,8 @@ export interface ChatState {
   ensureMessageLoaded: (conversationId: string, messageId: string) => Promise<void>
   /** Re-read a conversation after events may have been missed (reconnect). */
   refreshConversation: (conversationId: string) => Promise<void>
-  /**
-   * Pick up a turn already running when a view that keeps its own transcript
-   * (IM, team member) opens it: the steps so far, an unanswered question, a
-   * retry the engine is waiting on. Reads only while this window holds the
-   * conversation as running.
-   */
-  recoverRunningTurn: (conversationId: string) => Promise<void>
+  /** Resume also settles work that finished while disconnected. A null space has no chat transcript. */
+  recoverRunningTurn: (conversationId: string, resume?: { spaceId: string | null }) => Promise<void>
 
   // Tool approval
   approveTool: (conversationId: string) => Promise<void>
@@ -319,7 +317,7 @@ export interface ChatState {
   handleAgentCompact: (data: AgentEventBase & { trigger: 'manual' | 'auto'; preTokens: number }) => void
   handleAgentApiRetry: (data: ApiRetryEvent) => void
   handleAgentSessionInfo: (data: AgentEventBase & SessionInitInfo) => void
-  handleAgentTurnStart: (data: AgentEventBase & { autonomous?: boolean }) => void
+  handleAgentTurnStart: (data: AgentEventBase & { autonomous?: boolean; inputTurnId?: string }) => void
 
   // AskUserQuestion handlers
   handleAskQuestion: (data: AgentEventBase & { id: string; questions: Question[] }) => void

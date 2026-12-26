@@ -51,6 +51,23 @@ scenarios:
     expected:
       - en: The reminder reaches only that conversation with current valid authority.
         zh: 提醒仅送达该对话，并使用当前有效权限。
+  - id: automation.reminders.delegate-after-stop
+    title:
+      en: Delegate from a due reminder after stopping unrelated work
+      zh: 停止另一轮工作后，到期提醒仍能委派协作者
+    verifies: [target]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: Set a one-time reminder in a digital human’s own chat. Start another reply and stop it before the reminder is due. Send nothing else.
+        zh: 在数字人原生对话中设置一次性提醒，另起一轮回复并在提醒到期前停止，之后不再发消息。
+    expected:
+      - en: The reminder starts in the original conversation and can assign work to one collaborator. The stopped request is not replayed.
+        zh: 提醒在原对话中启动，并能向一位协作者派发工作。已停止的请求不会重放。
   - id: automation.reminders.mixed-history
     title:
       en: Reopen a reminder turn with an unhandled addition

@@ -25,7 +25,7 @@ vi.mock('../../../src/main/services/proxy-fetch', () => ({
 }))
 
 import { createBalancer } from '../../../src/main/openai-compat-router/balancing'
-import { encodeBackendConfig } from '../../../src/main/openai-compat-router/utils'
+import { encodeBackendConfig, resolveOpenAIWireEndpoint } from '../../../src/main/openai-compat-router/utils'
 import { createApp } from '../../../src/main/openai-compat-router/server/router'
 import { getGroupHealth, replaceGroupBalancer } from '../../../src/main/openai-compat-router/server/group-balancer'
 import { setGroupPlanResolver, type GroupPlan } from '../../../src/main/openai-compat-router/server/request-groups'
@@ -130,6 +130,73 @@ async function ask(plan: GroupPlan | BackendConfig, options: { stream?: boolean;
 }
 
 const hosts = () => seen.map(call => call.host.replace('.test', ''))
+
+describe('OpenAI Responses storage', () => {
+  const chat = 'https://api.openai.com/v1/chat/completions'
+  const model = 'gpt-5.4'
+  const automatic = { ...resolveOpenAIWireEndpoint(chat, model), model, key: 'fixture' }
+
+  it.each([
+    ['gpt-5.4', 'max_completion_tokens'], ['gpt-6.2-astra', 'max_completion_tokens'],
+    ['chat-latest', 'max_completion_tokens'], ['openai/gpt-5.4', 'max_tokens'],
+  ])('keeps the configured gateway Chat request for %s', async (model, limit) => {
+    upstreams.set('openai.test', () => openAiText('answer'))
+    const { text } = await ask({ ...CONFIGS.openai, model })
+    expect(text).toContain('answer')
+    expect(seen[0].body).toMatchObject({ model, [limit]: 100, stream_options: { include_usage: true } })
+    expect(seen[0].body).not.toHaveProperty('store')
+  })
+
+  it('keeps storage off on a streaming retry and does not pass that choice to the next group member', async () => {
+    const plan = planOf('responses', 'backup')
+    plan.materialize = async member => member.sourceId === 'responses' ? automatic : CONFIGS.backup
+    upstreams.set('api.openai.com', () => seen.length === 1
+      ? json(400, { error: { message: 'stream must be set to true' } })
+      : json(503, { error: { message: 'temporarily unavailable' } }))
+    upstreams.set('backup.test', () => json(200, { model: 'backup-x', choices: [{ message: { role: 'assistant', content: 'backup' }, finish_reason: 'stop' }] }))
+    const { text } = await ask(plan, { stream: false })
+    expect(text).toContain('backup')
+    expect(hosts()).toEqual(['api.openai.com', 'api.openai.com', 'backup'])
+    expect(seen.map(call => call.body.store)).toEqual([false, false, undefined])
+    expect(seen.map(call => call.body.stream)).toEqual([false, true, false])
+    expect(seen[1].body).not.toHaveProperty('stream_options')
+  })
+
+  it('continues with tool history and reasoning effort without relying on a stored response', async () => {
+    upstreams.set('api.openai.com', () => json(200, {
+      id: `resp_${seen.length}`, model, status: 'completed', usage: { input_tokens: 12, output_tokens: 8 },
+      output: seen.length === 1 ? [
+        { type: 'reasoning', id: 'rs_1', summary: [] },
+        { type: 'function_call', call_id: 'call_1', name: 'lookup', arguments: '{"id":1}' },
+      ] : [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Finished' }] }],
+    }))
+    const request = async (messages: AnthropicRequest['messages']) => {
+      const response = await fetch(`${baseUrl}/v1/messages`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': encodeBackendConfig(automatic) },
+        body: JSON.stringify({ model, max_tokens: 4096, stream: false, messages,
+          thinking: { type: 'enabled', budget_tokens: 2048 },
+          tools: [{ name: 'lookup', input_schema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] } }],
+        }),
+      })
+      expect(response.ok).toBe(true)
+      return response.json()
+    }
+    const question = { role: 'user', content: 'hello' } as const
+    const reply = await request([question])
+    expect(reply.content).toContainEqual({ type: 'tool_use', id: 'call_1', name: 'lookup', input: { id: 1 } })
+    const answer = await request([question, { role: 'assistant', content: reply.content },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'found' }] },
+    ])
+    expect(answer.content).toContainEqual({ type: 'text', text: 'Finished' })
+    expect(seen[1].body).not.toHaveProperty('previous_response_id')
+    expect(seen[1].body).toMatchObject({ store: false, max_output_tokens: 4096, reasoning: { effort: expect.any(String) }, input: [
+      { role: 'user' }, { type: 'function_call', call_id: 'call_1', name: 'lookup' },
+      { type: 'function_call_output', call_id: 'call_1', output: 'found' },
+    ] })
+    await ask({ ...resolveOpenAIWireEndpoint(automatic.url, model), model, key: 'fixture' }, { stream: false })
+    expect(seen.map(call => call.body.store)).toEqual([false, false, undefined])
+  })
+})
 
 /** Real handlers with virtual time, without making an HTTP socket wait for that clock. */
 class TimedConnection extends EventEmitter {

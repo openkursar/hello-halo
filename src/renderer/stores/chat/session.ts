@@ -8,6 +8,7 @@ import { conversationKind, backendFor } from './backend'
 import { shedBackgroundDetail } from './backend/cache'
 import { selectViewedConversationId } from './active'
 import { readTransition } from './task-read'
+import { forgetReturnedInputs } from '../returned-inputs.store'
 
 // Store-level timer for pulseReadAt cleanup (independent of UI components)
 let _pulseCleanupTimer: ReturnType<typeof setTimeout> | null = null
@@ -293,6 +294,7 @@ export const createSessionSlice: ChatSlice<'answerQuestion' | 'loadMessageThough
 
   // Reset all state (use sparingly - e.g., logout)
   reset: () => {
+    forgetReturnedInputs()
     if (_pulseCleanupTimer) { clearTimeout(_pulseCleanupTimer); _pulseCleanupTimer = null }
     set({
       spaceStates: new Map(),
@@ -332,6 +334,7 @@ export const createSessionSlice: ChatSlice<'answerQuestion' | 'loadMessageThough
       const newSpaceStates = new Map(state.spaceStates)
       newSpaceStates.delete(spaceId)
 
+      forgetReturnedInputs(orphanIds)
       // Clean up conversation-level maps for orphan IDs
       const newCache = new Map(state.conversationCache)
       const newSessions = new Map(state.sessions)
@@ -382,6 +385,7 @@ export const createSessionSlice: ChatSlice<'answerQuestion' | 'loadMessageThough
   },
 
   forgetConversation: (conversationId: string) => {
+    forgetReturnedInputs(conversationId)
     set((state) => {
       const drop = <V,>(map: Map<string, V>): Map<string, V> => {
         if (!map.has(conversationId)) return map

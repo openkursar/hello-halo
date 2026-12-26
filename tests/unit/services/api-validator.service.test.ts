@@ -39,7 +39,12 @@ describe('validateApiConnection captured credentials', () => {
     createSessionMock.mockResolvedValue({ send: vi.fn(), close: vi.fn(), stream: async function* () { yield reply; yield { type: 'result', subtype: 'success', is_error: false, result: 'OK' } } })
     const result = await validateApiConnection({ provider: 'openai', apiKey: 'test-key', apiUrl: 'https://api.openai.com/v1', model: 'gpt-5' })
     expect(result).toMatchObject({ valid: true, normalizedUrl: 'https://api.openai.com/v1/chat/completions' })
-    expect(getSdkApiCredentials(createSessionMock.mock.calls.at(-1)![0])).toMatchObject({ baseUrl: 'https://api.openai.com/v1/responses' })
+    const options = createSessionMock.mock.calls.at(-1)![0]
+    for (const snapshot of [options, { env: options.env }]) {
+      expect(getSdkApiCredentials(snapshot)).toMatchObject({ baseUrl: 'https://api.openai.com/v1/responses', autoResponses: true })
+    }
+    await validateApiConnection({ provider: 'openai', apiKey: 'test-key', apiUrl: 'https://api.openai.com/v1/responses', model: 'gpt-5' })
+    expect(getSdkApiCredentials({ env: createSessionMock.mock.calls.at(-1)![0].env }).autoResponses).toBeUndefined()
   })
 
   it('validates an explicit OpenAI model unchanged even if Anthropic retired that identifier', async () => {

@@ -62,23 +62,25 @@ describe('isNativeOpenAIHost', () => {
 describe('resolveOpenAIWireEndpoint', () => {
   it('rewrites the default chat endpoint for GPT-5.x/GPT-6.x on the native host', () => {
     expect(resolveOpenAIWireEndpoint('https://api.openai.com/v1/chat/completions', 'gpt-6.2-astra'))
-      .toEqual({ url: 'https://api.openai.com/v1/responses', apiType: 'responses' })
+      .toEqual({ url: 'https://api.openai.com/v1/responses', apiType: 'responses', autoResponses: true })
   })
 
   it('honours a base URL already normalised to /v1/chat/completions', () => {
     // normalizeApiUrl turns https://api.openai.com/v1 into this.
     expect(resolveOpenAIWireEndpoint('https://api.openai.com/v1/chat/completions', 'gpt-5.4'))
-      .toEqual({ url: 'https://api.openai.com/v1/responses', apiType: 'responses' })
+      .toEqual({ url: 'https://api.openai.com/v1/responses', apiType: 'responses', autoResponses: true })
   })
 
   it('leaves an already-Responses endpoint alone but pins apiType', () => {
-    expect(resolveOpenAIWireEndpoint('https://api.openai.com/v1/responses', 'gpt-6'))
-      .toEqual({ url: 'https://api.openai.com/v1/responses', apiType: 'responses' })
+    const explicit = { url: 'https://api.openai.com/v1/responses', apiType: 'responses' }
+    expect(resolveOpenAIWireEndpoint(explicit.url, 'gpt-6')).toEqual(explicit)
+    expect(resolveOpenAIWireEndpoint(explicit.url, 'gpt-6', 'chat_completions')).toEqual(explicit)
+    expect(resolveOpenAIWireEndpoint('https://api.openai.com/v1/chat/completions', 'gpt-6', 'responses')).toEqual(explicit)
   })
 
   it('forces apiType over a stale stored chat_completions', () => {
     expect(resolveOpenAIWireEndpoint('https://api.openai.com/v1/chat/completions', 'gpt-6.1-sol', 'chat_completions'))
-      .toEqual({ url: 'https://api.openai.com/v1/responses', apiType: 'responses' })
+      .toEqual({ url: 'https://api.openai.com/v1/responses', apiType: 'responses', autoResponses: true })
   })
 
   it('does not touch GPT-4.x models', () => {

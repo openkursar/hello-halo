@@ -1693,7 +1693,10 @@ create a digital human for a reminder.
 - **Stopping or clearing a chat leaves its reminders.** `/stop` stops the turn
   that is running, not a reminder: one that came due and was waiting for the
   chat starts its turn as soon as the stopped turn has wound down — it is due,
-  and nobody cancelled it. `/clear` and "Clear all conversations" empty the
+  and nobody cancelled it. When only due reminders open a native chat turn after
+  a stop, they may delegate under a fresh request. The old request stays cancelled.
+  Joining a live turn or a batch with other inputs never renews work this way.
+  `/clear` and "Clear all conversations" empty the
   chat's history and keep its reminders (cancelled on the page, or by asking in
   the chat). The clear holds the chat from its abort to its last step, so one
   that was waiting, like one coming due later, starts in the fresh

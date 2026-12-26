@@ -636,8 +636,17 @@ it for a space user's concurrent message, preserving references, original images
 and the existing injection source. Image preparation reads the running session's
 captured model capabilities and OCR availability, not a newly selected model.
 A non-vision turn without OCR returns the whole draft rather than dropping images
-or restarting the turn. A late-turn refusal leaves no persisted duplicate: the
-UI's normal-send fallback starts the next turn with the original attachments.
+or restarting the turn. An OCR connection failure at startup or during a call
+makes it unavailable until the session is rebuilt. Only an explicit `no_turn`
+permits normal-send fallback with the original attachments. The host publishes an
+opaque input turn id at space turn start and on session recovery. A natural end
+retains it on the resident session; Stop invalidates it before withdrawal. Both
+an addition and its fallback must match any supplied id. It grants no authority.
+During the interval between dispatch and `system:init`, a space session snapshot
+reports `awaitingTurnStart` separately from active work so reconnect cannot treat
+an unacknowledged send as a completed reply.
+An unconfirmed response returns the draft for verification and never triggers an
+automatic resend.
 
 Every stop states its reason (`stopGeneration(id, { reason })`). A person's stop
 (`'user'`: the Stop button, a review stop, and whatever the surfaces classify so)

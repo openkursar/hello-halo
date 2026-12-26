@@ -13,6 +13,7 @@ references:
   - src/renderer/components/canvas/DESIGN.md
   - src/main/apps/team/DESIGN.md
   - tests/e2e/specs/team-render.spec.ts
+  - tests/e2e/specs/acceptance-team-work-status.spec.ts
 promises:
   scope:
     en: Selecting a member changes the member view within the selected task.
@@ -20,6 +21,9 @@ promises:
   draft:
     en: Each task/member draft remains recoverable after a rejected send.
     zh: 各任务及成员草稿在发送被拒绝后可恢复。
+  images:
+    en: A local task member receives my images together. A batch over 20 MiB after processing stays in the composer instead of starting a task with missing images.
+    zh: 本机任务成员会同时收到我的多张图片。处理后合计超过 20 MiB 的一批图片会留在输入框，不会在缺图的情况下启动任务。
   ownership:
     en: A teammate-owned member remains read-only and does not grant private chat access.
     zh: 队友拥有的成员保持只读，不因此获得私聊权限。
@@ -427,6 +431,30 @@ scenarios:
     expected:
       - en: Each task shows its own conversation and activity and the original draft returns.
         zh: 各任务显示自己的对话与活动，原草稿恢复。
+  - id: teams.tasks.image-batch
+    title:
+      en: Reduce a large image batch before starting a team task and continue after restart
+      zh: 缩减过大的图片批次后发起团队任务，重启后继续追问
+    verifies: [images, draft, scope]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A team with a local member has no tasks. A local scripted vision endpoint records the actual requests.
+        zh: 团队有一名本机成员，尚无任务。本地脚本视觉模型端点记录实际请求。
+    steps:
+      - en: Select that member in a new task, type a question and paste ten PNGs exceeding the batch limit. Press Enter while the images are processing and again when ready.
+        zh: 在新任务中选择该成员，输入问题并粘贴十张合计超限的 PNG，分别在图片处理期间、处理完成后按回车。
+      - en: Remove eight images, send again, restart Halo and ask a follow-up in the same member conversation.
+        zh: 移除八张图片后再次发送，重启 Halo，在同一任务的同一成员对话中追问。
+    expected:
+      - en: Enter never sends the text ahead of the images. The size warning explains how to proceed without covering Send. The entire draft remains, with no task created and no model request.
+        zh: 回车不会提前单发文字，超限提示说明如何缩小消息且不遮挡发送按钮。完整草稿保留，不建任务、不请求模型。
+      - en: Exactly one task starts. Its member history and both model requests retain the original question and the two remaining images in order, including after restart.
+        zh: 只创建一个任务。重启前后的成员历史和两次模型请求均保留原问题和顺序正确的两张图片。
   - id: teams.tasks.queue-recovery
     title:
       en: Recover queued input when startup fails

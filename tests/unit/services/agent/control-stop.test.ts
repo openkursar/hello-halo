@@ -18,13 +18,14 @@ vi.mock('../../../../src/main/services/agent/session-manager', () => ({
   closeV2Session: (id: string) => { m.order.push(`closeV2Session:${id}`); m.v2Sessions.delete(id) },
   getConsumerHandle: (id: string) => m.consumers.get(id),
   getRunningConsumerIds: () => [...m.consumers.keys()],
+  isSpaceTurnStarting: () => false,
 }))
 vi.mock('../../../../src/main/services/agent/permission-handler', () => ({ getActivePendingQuestion: () => null }))
 vi.mock('../../../../src/main/services/agent/live-turn', () => ({
   withdrawUnreadLiveInput: async (id: string) => { m.order.push(`withdraw:${id}`); await m.withdraw() },
 }))
 
-import { onUserStop, onUserStopSettled, stopGeneration } from '../../../../src/main/services/agent/control'
+import { getSessionState, onUserStop, onUserStopSettled, stopGeneration } from '../../../../src/main/services/agent/control'
 
 function liveSession(id: string) {
   const session = {
@@ -81,6 +82,21 @@ describe('stopGeneration reasons', () => {
     await stopGeneration('chat', { reason: 'controller', isCurrent: () => false })
     expect(m.order).toEqual([])
     expect(running.signal.aborted).toBe(false)
+  })
+
+  it('invalidates the recovered input target before withdrawal, only for the stopped conversation', async () => {
+    for (const id of ['a', 'b']) {
+      liveSession(id)
+      runningConsumer(id)
+      m.v2Sessions.get(id).inputTurnId = id
+    }
+    expect(getSessionState('a').inputTurnId).toBe('a')
+    m.withdraw.mockImplementationOnce(async () => {
+      expect(getSessionState('a').inputTurnId).toBeUndefined()
+      expect(getSessionState('b').inputTurnId).toBe('b')
+    })
+    await stopGeneration('a', { reason: 'user' })
+    expect(m.withdraw).toHaveBeenCalledOnce()
   })
 
   it('announces a person stop, withdraws unread input, interrupts, then reports it settled', async () => {

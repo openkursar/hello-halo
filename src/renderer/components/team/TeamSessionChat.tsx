@@ -18,6 +18,7 @@ import { AutomationAvatar } from '../apps/AutomationAvatar'
 import { ChangesScopeContext, type ChangesScope } from '../chat/changes-scope'
 import { api } from '../../api'
 import { injectTeamSessionMessage } from './session-input'
+import { exceedsWaitingBudget } from './waiting-messages'
 import { useWaitingAfterTurn, WaitingAfterTurnPanel } from './WaitingAfterTurn'
 import { mergeArrivingMessages, withoutLiveInputs, withStoppedInputs } from '../../utils/live-inputs'
 import { usePeopleViewStore } from '../../stores/people-view.store'
@@ -44,6 +45,18 @@ import type { ContentReference } from '../../../shared/types/content-reference'
 import { messageSummaryText } from '../../../shared/content-reference'
 import { shouldShowRelayedTranscript } from '../../../shared/apps/team-types'
 import { buildTeamSessionKey } from '../../../shared/apps/im-keys'
+import { MAX_IMAGE_SIZE } from '../../../shared/constants/chat-attachments'
+
+// Use the live input budget to leave room for the rest of the model request and history record.
+function exceedsImageBatchLimit(images: readonly ImageAttachment[]): boolean {
+  let remaining = MAX_IMAGE_SIZE
+  for (const { data } of images) {
+    const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0
+    remaining -= data.length / 4 * 3 - padding
+    if (remaining < 0) return true
+  }
+  return false
+}
 
 export interface TeamSessionChatProps {
   /** The member (or lead) whose team-channel session is shown. */
@@ -405,6 +418,13 @@ export function TeamSessionChat({
       )
       return false
     }
+    if (!isRemote && ((images && exceedsImageBatchLimit(images)) || exceedsWaitingBudget({ content, images, references }))) {
+      console.warn('[TeamSessionChat] Draft exceeds the single input limit', { conversationId })
+      useNotificationStore.getState().show({
+        title: t('Request is too large. Reduce the attachment size or shorten the text.'), variant: 'warning', duration: 8000, placement: 'top',
+      })
+      return false
+    }
     // Draft mode: create the conversation on the first send, then use its epoch
     // for the whole turn (session key + teamContext). No pre-click gate.
     let eid = epochId
@@ -559,7 +579,9 @@ export function TeamSessionChat({
       if (isCurrent()) warn(error instanceof Error ? error.message : undefined)
       return false
     }), () => restoreUnsentInput(key, referenceScope?.conversationId ?? key, item))
-    if (!result) warn(t('Too many messages are waiting. Try again after some have been handled.'))
+    if (!result) warn(exceedsWaitingBudget(item)
+      ? t('Request is too large. Reduce the attachment size or shorten the text.')
+      : t('Too many messages are waiting. Try again after some have been handled.'))
     return result
   }, [appId, spaceId, conversationId, epochId, isRemote, readonly, waitingAfter.send, draftKey, referenceScope?.conversationId, t])
 

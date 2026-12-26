@@ -277,7 +277,7 @@ async function consumeLoop(v2Session: V2SDKSession, state: ConsumerState): Promi
             state.currentSessionState = sessionState
             // The dispatched turn is acknowledged — hand the busy-window
             // ownership from turnsAwaitingInit over to currentSessionState.
-            markTurnInitReceived(conversationId, sessionState)
+            const inputTurnId = markTurnInitReceived(conversationId, sessionState)
 
             sink.onTurnStart?.()
             if (state.consumerAbort.signal.aborted) return
@@ -285,6 +285,7 @@ async function consumeLoop(v2Session: V2SDKSession, state: ConsumerState): Promi
             // Notify frontend to transition to generating state
             emitAgentEvent('agent:turn-start', spaceId, conversationId, {
               type: 'turn-start',
+              ...(inputTurnId ? { inputTurnId } : {}),
             })
           },
         },

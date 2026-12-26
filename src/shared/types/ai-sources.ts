@@ -531,6 +531,8 @@ export interface BackendRequestConfig {
   model?: string
   headers?: Record<string, string>
   apiType?: 'chat_completions' | 'responses' | 'anthropic_passthrough' | 'kiro'
+  /** Halo switched a native OpenAI Chat endpoint to Responses, not an explicit Responses selection. */
+  autoResponses?: true
   forceStream?: boolean
   filterContent?: boolean
   /** AWS CodeWhisperer profile ARN (Kiro Desktop auth only) */

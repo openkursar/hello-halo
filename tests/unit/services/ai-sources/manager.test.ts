@@ -170,6 +170,18 @@ describe('getBackendConfig — API key path', () => {
     const bc = new AISourceManager().getBackendConfig()
     expect(bc!.url).toBe('https://api.openai.com/v1/responses')
     expect(bc!.apiType).toBe('responses')
+    expect(bc!.autoResponses).toBe(true)
+  })
+
+  it('distinguishes a pinned model upgrade from explicit Responses on the same endpoint', async () => {
+    const auto = apiKeySource({ id: 'auto', apiUrl: 'https://api.openai.com/v1', model: 'gpt-4o' })
+    const explicit = apiKeySource({ id: 'explicit', apiUrl: 'https://api.openai.com/v1/responses' })
+    seed({ currentId: auto.id, sources: [auto, explicit] })
+    const manager = new AISourceManager()
+    expect(manager.getBackendConfig()?.autoResponses).toBeUndefined()
+    expect(manager.getBackendConfigForSource(auto.id, 'gpt-5.4')?.autoResponses).toBe(true)
+    expect((await manager.resolveMemberBackend(auto.id, 'gpt-5.4')).autoResponses).toBe(true)
+    expect((await manager.resolveMemberBackend(explicit.id, 'gpt-5.4')).autoResponses).toBeUndefined()
   })
 
   it('keeps third-party gateway endpoints for GPT-6 ids', () => {

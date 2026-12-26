@@ -47,6 +47,7 @@ export function toAgentRequest(body: unknown): { ok: true; request: AgentRequest
     return { ok: false, error: 'Missing required fields: spaceId, conversationId' }
   }
   if (typeof fields.message !== 'string') return { ok: false, error: 'message must be a string' }
+  if (fields.expectedTurnId !== undefined && !optionalString(fields.expectedTurnId)) return { ok: false, error: 'Invalid expected turn' }
   const references = parseTurnReferences(fields.references)
   if (!references.ok) return references
   const canvasContext = parseCanvasContext(fields.canvasContext)
@@ -58,6 +59,7 @@ export function toAgentRequest(body: unknown): { ok: true; request: AgentRequest
       spaceId: fields.spaceId,
       conversationId: fields.conversationId,
       message: fields.message,
+      ...(typeof fields.expectedTurnId === 'string' ? { expectedTurnId: fields.expectedTurnId } : {}),
       ...(resumeSessionId ? { resumeSessionId } : {}),
       ...(Array.isArray(fields.images) && fields.images.length > 0 ? { images: fields.images as AgentRequest['images'] } : {}),
       ...(typeof fields.thinkingEnabled === 'boolean' ? { thinkingEnabled: fields.thinkingEnabled } : {}),
@@ -93,7 +95,7 @@ export async function sendMessage(body: unknown, requester?: 'desktop-owner'): P
 /**
  * Add a message to the turn a space conversation is running.
  */
-export function injectMessage(body: unknown, requester?: 'desktop-owner'): ControllerResponse<AgentInjectResult> & { code?: ProjectTurnInputError['code'] } {
+export function injectMessage(body: unknown, requester?: 'desktop-owner'): ControllerResponse<AgentInjectResult> & { code?: ProjectTurnInputError['code'] | 'NO_ACTIVE_TURN' | 'STALE_TURN' } {
   const fields = (body && typeof body === 'object' ? body : {}) as Partial<Record<keyof AgentInjectRequest, unknown>>
   const references = parseTurnReferences(fields.references)
   if (!references.ok) return { success: false, error: references.error }
@@ -107,8 +109,21 @@ export function injectMessage(body: unknown, requester?: 'desktop-owner'): Contr
   if (typeof fields.conversationId !== 'string' || !fields.conversationId || (!message.trim() && !references.references && !images)) {
     return { success: false, error: 'Missing required fields: conversationId, message' }
   }
+  const expectedTurnId = optionalString(fields.expectedTurnId)
+  if (fields.expectedTurnId !== undefined && !expectedTurnId) {
+    console.warn('[Agent] Addition refused: invalid expected turn')
+    return { success: false, error: 'Invalid expected turn', data: { retryable: false } }
+  }
   try {
-    agentInjectMessage(fields.conversationId, message, references.references, images, requester)
+    const result = agentInjectMessage(fields.conversationId, message, references.references, images, requester, expectedTurnId)
+    if (result === 'stale') {
+      console.warn(`[Agent][${fields.conversationId}] Addition refused: original turn stopped or replaced`)
+      return { success: false, error: 'The original reply was stopped or replaced.', code: 'STALE_TURN', data: { retryable: false } }
+    }
+    if (result === 'no_turn') {
+      console.warn(`[Agent][${fields.conversationId}] Addition not accepted: no turn in progress`)
+      return { success: false, error: 'No turn in progress', code: 'NO_ACTIVE_TURN' }
+    }
     return { success: true }
   } catch (error: unknown) {
     const err = error as Error

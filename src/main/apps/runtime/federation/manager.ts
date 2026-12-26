@@ -2239,6 +2239,9 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
     correlationId: string
   }): boolean {
     const selfNode = deps.getLocalNodeId()
+    const { request } = params
+    const fromAuthority = () => request.teamContext?.kind === 'human_message' && request.teamContext.fromAppId === null && !request.relayedInputAuthorNodeId
+      ? { ...request, relayedInputAuthorNodeId: selfNode } : request
     const expectReceipt = (peerId: NodeId): void => {
       receipts.bind(params.correlationId, { officeId: params.officeId, peerId, ownerId: params.ownerNodeId,
         appId: params.request.appId, epochId: params.request.teamContext?.epochId })
@@ -2270,7 +2273,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
         kind: 'wake',
         officeId: params.officeId,
         correlationId: params.correlationId,
-        request: params.request,
+        request: fromAuthority(),
         fromNode: selfNode,
       })
       // The member now runs on its owner: overlay 'working' into the roster
@@ -2303,7 +2306,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
           kind: 'wake',
           officeId: params.officeId,
           correlationId: params.correlationId,
-          request: params.request,
+          request: fromAuthority(),
           fromNode: selfNode,
         })
         remoteBusy.mark(params.correlationId, params.officeId, params.request.appId, params.ownerNodeId)
@@ -2471,21 +2474,21 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       return
     }
     const humanInput = request.teamContext.kind === 'human_message' && request.teamContext.fromAppId === null
-    // Only the authenticated authority can attest which node a relayed input came from.
-    const relayedFrom = request.relayedInputAuthorNodeId
-    const authorNode = humanInput && from === believedAuthorityNode(officeId) && typeof relayedFrom === 'string'
-      ? relayedFrom : from
     const owner = member.ownerNodeId
     if (!owner || owner === SELF_NODE_ID || owner === self) {
-      const displayName = humanInput ? deps.federationStore.getNode(officeId, authorNode)?.displayName?.trim()
-        || deps.teamStore.listMembersByTeam(officeId).find(m => m.ownerNodeId === authorNode)?.ownerDisplayName?.trim() : undefined
+      if (!humanInput) return deps.runLocalTurn!(request)
+      // An older authority cannot distinguish its own input from a relay. Leave it unsigned.
+      const authorNode = from === believedAuthorityNode(officeId) ? request.relayedInputAuthorNodeId : from
+      if (typeof authorNode !== 'string' || !authorNode) return deps.runLocalTurn!(request)
+      const displayName = deps.federationStore.getNode(officeId, authorNode)?.displayName?.trim()
+        || deps.teamStore.listMembersByTeam(officeId).find(m => m.ownerNodeId === authorNode)?.ownerDisplayName?.trim()
       return displayName ? deps.runLocalTurn!(request, { nodeId: authorNode, displayName }) : deps.runLocalTurn!(request)
     }
 
     const correlationId = randomUUID()
     const forwardedRequest = {
       ...request,
-      relayedInputAuthorNodeId: humanInput ? authorNode : undefined,
+      relayedInputAuthorNodeId: humanInput ? from : undefined,
       teamContext: { ...request.teamContext, correlationId },
     }
     console.log(`${LOG_TAG} relay wake app=${request.appId} → owner=${owner} office=${officeId} corr=${correlationId}`)

@@ -413,7 +413,10 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
           return false
         },
       }
-      void run({ ...request, onHeldBack: heldBack, onSessionRetired: () => releaseDispatch(conversationId, generation) }).then(
+      // A returned input already in the transcript is still part of this batch.
+      const reminderOnly = requests.every(item => item.recorded?.provenance?.source === 'reminder' && item.refreshBeforeDelivery
+        && !item.collaborationRequestId && !item.recordedMessages && !item.teamContext && !item.imSession && !item.imPermission && !item.relayOrigin)
+      void run({ ...request, reminderOnly, onHeldBack: heldBack, onSessionRetired: () => releaseDispatch(conversationId, generation) }).then(
         () => { for (const message of job.messages) message.resolve() },
         error => { for (const message of job.messages) message.reject(error) },
       ).finally(() => releaseDispatch(conversationId, generation))

@@ -20,9 +20,15 @@ export interface WaitingMessage {
 const EMPTY: WaitingMessage[] = []
 const MAX_BYTES = 96 * 1024 * 1024
 
-function estimate(item: Omit<WaitingMessage, 'key'>): number {
+type WaitingInput = Pick<WaitingMessage, 'content' | 'images' | 'references'>
+
+function estimate(item: WaitingInput): number {
   return 256 + 2 * (item.content.length + (item.images?.reduce((n, image) => n + image.data.length, 0) ?? 0)
     + (item.references?.reduce((n, ref) => n + (ref.quote?.length ?? 0) + (ref.note?.length ?? 0) + 512, 0) ?? 0))
+}
+
+export function exceedsWaitingBudget(item: WaitingInput): boolean {
+  return estimate(item) > MAX_BYTES
 }
 
 interface RemoteRecovery {

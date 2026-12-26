@@ -249,6 +249,8 @@ const turnSenders = new Map<string, ImPermissionContext | undefined>()
 export interface AppChatRequest {
   /** Host-assigned identity for a human input, carried through admission and queuing. */
   collaborationRequestId?: string
+  /** The mailbox dispatched only due reminders with no existing assignment or channel authority. */
+  reminderOnly?: boolean
   /** One logical message's identity, retained across queueing and redelivery. */
   messageId?: string
   /** The client path this message actually arrived through, set by the transport. */
@@ -848,6 +850,12 @@ async function runAppChatTurn(
   const sourceRequest = sourceProvenance?.source === 'team-message'
     ? sourceProvenance.metadata?.requestId : undefined
   let teamRequestId = request.collaborationRequestId ?? teamContext?.requestId ?? (typeof sourceRequest === 'string' ? sourceRequest : undefined)
+  // A native reminder starts new work, not a continuation of the cancelled request.
+  if (request.reminderOnly && !teamRequestId && !permCtx && !turnContext.start.cancelled
+    && parseNativeChatKey(conversationId)?.appId === appId && participants?.sourceState(conversationId).stopped) {
+    teamRequestId = randomUUID()
+    participants.beginRequest(conversationId, teamRequestId)
+  }
   let reportAllowed = () => true
   if (teamContext && participants) {
     assertCollaborationDelivery(request)

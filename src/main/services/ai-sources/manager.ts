@@ -601,20 +601,11 @@ class AISourceManager {
       url = `http://${url}`
     }
     // The native Anthropic SDK appends /v1/messages; routed APIs need the full endpoint.
-    let apiType = source.apiType
-    if (!isAnthropic) {
-      url = normalizeApiUrl(url, source.apiType === 'anthropic_passthrough' ? 'anthropic_passthrough' : 'openai')
-      // GPT-5.x/GPT-6.x are Responses-first on OpenAI's own API. A user who
-      // configured only the common base URL — or the default
-      // /v1/chat/completions — must still reach /v1/responses.
-      const wire = resolveOpenAIWireEndpoint(url, model, source.apiType)
-      url = wire.url
-      apiType = wire.apiType ?? source.apiType
-    }
-
     const config: BackendRequestConfig = { url, key: normalizeApiKey(source.apiKey), model }
-    if (!isAnthropic && apiType) {
-      config.apiType = apiType
+    if (!isAnthropic) {
+      const normalized = normalizeApiUrl(url, source.apiType === 'anthropic_passthrough' ? 'anthropic_passthrough' : 'openai')
+      if (source.apiType) config.apiType = source.apiType
+      Object.assign(config, resolveOpenAIWireEndpoint(normalized, model, source.apiType))
     }
     this.stampVisionCapability(source, config)
     return config

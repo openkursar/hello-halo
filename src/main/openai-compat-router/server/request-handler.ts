@@ -501,8 +501,7 @@ async function handleOpenAIConversion(
       visionOverride: config.visionOverride,
       reasoningEffort: config.reasoningEffort,
       pickedReasoningEffort: config.pickedReasoningEffort,
-      // OpenAI's own /v1/responses rejects stream_options; gateways need it
-      // for usage. apiType === 'responses' here, so this only affects that path.
+      autoResponses: config.autoResponses,
       omitStreamOptions: isNativeOpenAIHost(backendUrl)
     }
     const openaiRequest = apiType === 'responses'

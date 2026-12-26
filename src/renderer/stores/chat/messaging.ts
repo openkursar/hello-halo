@@ -40,6 +40,14 @@ export const createMessagingSlice: ChatSlice<'sendMessage' | 'stopGeneration' | 
       }
       return
     }
+    // Stop takes precedence even while its own acknowledgement is still in flight.
+    set(state => {
+      const session = state.sessions.get(targetId)
+      if (!session) return state
+      const sessions = new Map(state.sessions)
+      sessions.set(targetId, { ...session, stopRequested: true })
+      return { sessions }
+    })
     noteTurnEnded(targetId, 'stopped')
     await backendFor(targetId).stop({ set, get }, targetId)
   },

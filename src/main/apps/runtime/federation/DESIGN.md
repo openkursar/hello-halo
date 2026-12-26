@@ -526,8 +526,12 @@ Shared per-node state (all keyed by officeId): `hosted`, `joined`,
   an in-memory admission buffer; durable feed receipt means received, not executed.
   Completion deduplication is scoped to the authenticated sender. An authority
   forwarding to another owner allocates its own correlation id, then returns the
-  original receipt to the original peer. Each outgoing receipt waiter binds its
-  office and expected peer before dispatch, so another peer cannot resolve it.
+  original receipt to the original peer. For display, the authority stamps the
+  original operator's node on relayed and direct human inputs. An older authority
+  without a stamp is not assumed to be the author. The recipient records an
+  unsigned human input as remote for both live display and history. Unmarked
+  local history stays unchanged. Each outgoing receipt waiter binds its office
+  and expected peer before dispatch, so another peer cannot resolve it.
   **The permission-aware gate is on the OWNER.** `runLocalTurn` marks where each
   arriving request came from (`withExternalOrigin`: a colleague's, or a guest's
   where the frame narrows to one; a turn-end notice with readable facts to the

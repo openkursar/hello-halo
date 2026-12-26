@@ -117,11 +117,7 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
     // Route through OpenAI compat router
     const routerInfo = await ensureOpenAICompatRouter({ debug: false })
 
-    const backendConfig: BackendConfig = {
-      url: wire.url,
-      key: apiKey
-    }
-    if (wire.apiType) backendConfig.apiType = wire.apiType
+    const backendConfig: BackendConfig = { ...wire, key: apiKey }
 
     anthropicBaseUrl = routerInfo.baseUrl
     anthropicApiKey = encodeBackendConfig(backendConfig)
@@ -146,7 +142,8 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
   }
   const testModel = model || DEFAULT_MODEL
 
-  return validateSession({ baseUrl: wire.url, apiKey, model: testModel, provider }, normalizedUrl, anthropicBaseUrl, anthropicApiKey, testModel)
+  const { url: baseUrl, ...routing } = wire
+  return validateSession({ baseUrl, apiKey, model: testModel, provider, ...routing }, normalizedUrl, anthropicBaseUrl, anthropicApiKey, testModel)
 }
 
 /** Use the saved account's complete routing descriptor, including OAuth, headers and proxy policy. */

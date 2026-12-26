@@ -15,6 +15,7 @@ import { bindSinkToEngine } from './turn-sink'
 
 import path from 'path'
 import os from 'os'
+import { randomUUID } from 'crypto'
 import { app } from 'electron'
 import { createSession, getActiveEngine } from './resolved-sdk'
 import { isProjectMcpEnabled, onApiConfigChange, getCredentialsGeneration, type ApiConfigChange } from '../../foundation/config.service'
@@ -390,18 +391,25 @@ export function markTurnDispatched(conversationId: string): void {
   turnsAwaitingInit.add(conversationId)
 }
 
+export function isSpaceTurnStarting(conversationId: string): boolean {
+  return turnsAwaitingInit.has(conversationId) && isSpaceConversationId(conversationId)
+}
+
 /** Called by the session consumer when CC acknowledges the turn (system:init). */
-export function markTurnInitReceived(conversationId: string, turn?: SessionState): void {
+export function markTurnInitReceived(conversationId: string, turn?: SessionState): string | undefined {
   turnsAwaitingInit.delete(conversationId)
-  const session = v2Sessions.get(conversationId)?.session
-  if (!session) return
-  const pending = pendingSessionTurns.get(session)
-  if (!pending) return
+  const info = v2Sessions.get(conversationId)
+  if (!info) return
+  const inputTurnId = isSpaceConversationId(conversationId) ? randomUUID() : undefined
+  if (inputTurnId) info.inputTurnId = inputTurnId
+  const pending = pendingSessionTurns.get(info.session)
+  if (!pending) return inputTurnId
   // SDK turns are correlated by dispatch order, not by a request id.
   for (const lease of pending) {
     if (lease.acknowledge(turn)) break
   }
   if ([...pending].some(lease => lease.awaitingInit)) turnsAwaitingInit.add(conversationId)
+  return inputTurnId
 }
 
 /**
@@ -2352,6 +2360,9 @@ function serversFoundGoneByCalls(content: unknown): string[] | undefined {
  */
 function spendMcpRebuilds(conversationId: string, failed: string[], byCall: boolean, now = Date.now()): void {
   if (failed.length === 0) return
+  // A mounted server that failed at init or during a call is unavailable until the session is rebuilt.
+  const imageInput = v2Sessions.get(conversationId)?.imageInput
+  if (imageInput && failed.includes('ocr')) imageInput.ocrAvailable = false
   const spent = mcpRebuildsSpent.get(conversationId) ?? new Map<string, McpRebuildSpent>()
   const retry: string[] = []
   const capped: string[] = []

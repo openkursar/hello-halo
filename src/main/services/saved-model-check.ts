@@ -7,7 +7,13 @@ type Selection = Parameters<typeof getApiCredentialsForSelection>[0]
 /** Share only in-flight probes. Never reuse an earlier connection result after a settings change. */
 export function createSavedModelCheck(selection: (appId: string) => Selection | false) {
   const pending = new Map<string, Promise<boolean>>()
-  const fingerprint = (c: ApiCredentials) => createHash('sha256').update(JSON.stringify([c.sourceId, c.credentialsGeneration, c.model, c.baseUrl, c.apiKey, c.customHeaders])).digest('hex')
+  function fingerprint(c: ApiCredentials): string {
+    // Claude assigns a new request ID on every read, even for the same saved account.
+    const headers = Object.entries(c.customHeaders ?? {}).filter(([name]) => name.toLowerCase() !== 'x-client-request-id')
+    return createHash('sha256').update(JSON.stringify([
+      c.sourceId, c.credentialsGeneration, c.model, c.baseUrl, c.apiType, c.autoResponses, c.apiKey, headers,
+    ])).digest('hex')
+  }
   async function read(appId: string) {
     const current = selection(appId)
     return current === false ? null : getApiCredentialsForSelection(current)

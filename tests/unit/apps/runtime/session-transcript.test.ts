@@ -650,10 +650,15 @@ describe('provenance', () => {
       const writer = openSessionWriter(dir, 'app-1', 'run-1')
       const author = { nodeId: 'node-a', displayName: 'Operator A' }
       writer.writeTrigger('new input', undefined, { kind: 'human_message', correlationId: 'input', author })
-      writer.writeTrigger('old input')
-      const [input, legacy] = readSessionTranscript(dir, 'app-1', 'run-1', { limit: 10 }).messages
+      writer.writeTrigger('unsigned remote input', undefined, { kind: 'human_message', correlationId: 'remote', remote: true })
+      writer.writeTrigger('old input', undefined, { kind: 'human_message', correlationId: 'legacy' })
+      const [input, remote, legacy] = readSessionTranscript(dir, 'app-1', 'run-1', { limit: 10 }).messages
       expect(input).toMatchObject({ role: 'user', metadata: { teamInputAuthor: author } })
+      expect(input.metadata?.remoteTeamInput).toBeUndefined()
+      expect(remote).toMatchObject({ role: 'user', metadata: { remoteTeamInput: true } })
+      expect(remote.metadata?.teamInputAuthor).toBeUndefined()
       expect(legacy.metadata?.teamInputAuthor).toBeUndefined()
+      expect(legacy.metadata?.remoteTeamInput).toBeUndefined()
     })
 
     it('keeps a pasted reminder visible alongside an identical legacy and scheduled reminder', () => {

@@ -59,6 +59,7 @@ import { join } from 'node:path'
 import type { SdkMcpServerConfig } from '../../../../src/main/services/agent/mcp/types'
 import { imageTools } from '../../../../src/main/services/agent/toolsets/image'
 import { sendIntoLiveTurn } from '../../../../src/main/services/agent/live-turn'
+import { getSessionState } from '../../../../src/main/services/agent/control'
 import type { SessionState } from '../../../../src/main/services/agent/types'
 import {
   getOrCreateV2Session,
@@ -118,8 +119,10 @@ describe('isSessionBusy', () => {
     await withConsumer('conv-awaiting', { isRunning: true, turn: null, teamThoughts: [] })
     markTurnDispatched('conv-awaiting')
     expect(isSessionBusy('conv-awaiting')).toBe(true)
+    expect(getSessionState('conv-awaiting')).toMatchObject({ isActive: false, awaitingTurnStart: true })
     markTurnInitReceived('conv-awaiting')
     expect(isSessionBusy('conv-awaiting')).toBe(false)
+    expect(getSessionState('conv-awaiting').awaitingTurnStart).toBeUndefined()
   })
 
   it('is busy while the consumer is processing a turn', async () => {

@@ -213,7 +213,7 @@ export function withExternalOrigin(
     if (teamContext.personalChat) {
       return { content: record.content, teamOrigin: {
         kind: 'human_message' as const, correlationId: teamContext.correlationId,
-        ...(!claimsGuest && local?.inputAuthor ? { author: local.inputAuthor } : {}),
+        ...(!claimsGuest && local?.inputAuthor ? { author: local.inputAuthor } : { remote: true as const }),
       } }
     }
     // Display only, and bounded: the sender's own words for the card.

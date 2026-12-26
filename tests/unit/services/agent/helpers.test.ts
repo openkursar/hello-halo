@@ -179,6 +179,15 @@ describe('account-specific credential resolution', () => {
     expect(manager.getBackendConfigForSource).toHaveBeenCalledWith('account-a', 'gpt-test')
   })
 
+  it('preserves the automatic Responses route across account and engine descriptors', async () => {
+    const id = 'account-a'
+    const url = 'https://api.openai.com/v1/responses'
+    sourceState.sources.set(id, { ...sourceState.sources.get(id)!, provider: 'openai', authType: 'api-key' })
+    sourceState.backends.set(id, { url, key: 'fixture', apiType: 'responses', autoResponses: true })
+    const credentials = await getApiCredentialsForSelection({ modelSourceId: id, modelId: 'gpt-5' })
+    expect(credentialsToBackendConfig(credentials)).toMatchObject({ url, model: 'gpt-5', autoResponses: true })
+  })
+
   it('keeps two accounts and their request capabilities independent', async () => {
     const first = await getApiCredentialsForSelection({ modelSourceId: 'account-a', modelId: 'gpt-test' })
     const second = await getApiCredentialsForSelection({ modelSourceId: 'account-b', modelId: 'gpt-test' })

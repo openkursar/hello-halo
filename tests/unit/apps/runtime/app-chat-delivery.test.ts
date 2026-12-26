@@ -133,6 +133,30 @@ describe('digital-human message admission', () => {
     delivery.dispose()
   })
 
+  it.each([true, false])('classifies a returned reminder by the full next batch, not just new records (reminders only: %s)', async remindersOnly => {
+    env.busy = true
+    env.identity = 'owner'
+    const run = vi.fn(async (_request: AppChatRequest) => {})
+    const delivery = createAppChatDelivery(run)
+    const reminder = (text: string): AppChatRequest => request(text, {
+      recorded: { content: text, provenance: { source: 'reminder' } },
+      refreshBeforeDelivery: () => reminder(text),
+    })
+    void delivery.send(reminder('first'))
+    const [, , takeBack] = env.inject.mock.calls[0] as unknown as [string, unknown[], (indexes: number[]) => void]
+    delivery.holdAfterStop(KEY)
+    takeBack([0])
+    await idle()
+    expect(run).not.toHaveBeenCalled()
+    await delivery.send(remindersOnly ? reminder('second') : request('second'))
+    expect(run).toHaveBeenCalledOnce()
+    const next = run.mock.calls[0][0]
+    expect(next.message).toBe('first\n\nsecond')
+    expect(next.recordedMessages?.map(item => item.content)).toEqual(['second'])
+    expect(!!next.reminderOnly).toBe(remindersOnly)
+    delivery.dispose()
+  })
+
   it('limits reconnect lookups to recent outcomes in the exact conversation', () => {
     const receipts = createChatInputReceipts()
     const key = { conversationId: KEY, correlationId: '0' }

@@ -84,7 +84,8 @@ describe('injectMessage with references', () => {
     expect(m.addMessage).not.toHaveBeenCalled()
   })
 
-  it('throws without a live session', () => {
-    expect(() => injectMessage('missing', 'x')).toThrow('No active V2 session')
+  it('allows fallback without a live session and does not record the addition', () => {
+    expect(injectMessage('missing', 'x')).toBe('no_turn')
+    expect(m.addMessage).not.toHaveBeenCalled()
   })
 })

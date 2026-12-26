@@ -91,7 +91,7 @@ export function resolveOpenAIWireEndpoint(
   url: string,
   model: string | undefined | null,
   apiType?: string
-): { url: string; apiType?: 'responses' } {
+): { url: string; apiType?: 'responses'; autoResponses?: true } {
   if (apiType === 'anthropic_passthrough' || apiType === 'kiro') return { url }
   if (!isNativeOpenAIHost(url) || !isResponsesApiModelById(model)) return { url }
 
@@ -103,7 +103,9 @@ export function resolveOpenAIWireEndpoint(
     // Not an endpoint we recognise (e.g. only `/v1`): point at the Responses API.
     return { url: `${url.replace(/\/+$/, '')}/responses`, apiType: 'responses' }
   }
-  return { url: rewritten, apiType: 'responses' }
+  return apiType === 'responses'
+    ? { url: rewritten, apiType: 'responses' }
+    : { url: rewritten, apiType: 'responses', autoResponses: true }
 }
 
 /**

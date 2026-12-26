@@ -713,6 +713,7 @@ export async function handleResponsesRequest(
     visionOverride: config.visionOverride,
     reasoningEffort: config.reasoningEffort,
     pickedReasoningEffort: config.pickedReasoningEffort,
+    autoResponses: config.autoResponses,
     omitStreamOptions: apiType === 'responses' && isNativeOpenAIHost(backendUrl)
   }
   const openaiRequest = apiType === 'responses'

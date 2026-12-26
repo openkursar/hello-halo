@@ -25,6 +25,7 @@ export interface ConversationRef {
 
 export interface SendRequest {
   content: string
+  expectedTurnId?: string
   images?: ImageAttachment[]
   thinkingEnabled?: boolean
   options?: SendMessageOptions
@@ -54,8 +55,8 @@ export interface ChatBackend {
   /**
    * Add a message to the turn that is running. If that turn ended in the
    * meantime, the message goes out as a new one instead, its queued entry
-   * taken back first. Resolves false when that new message was refused, so
-   * nothing went out; throws when the message could not be handed over at all.
+   * taken back first. False restores the draft on rejection or an unconfirmed
+   * delivery; only a confirmed missed turn permits automatic fallback.
    */
   inject(ctx: BackendContext, conversationId: string, message: string, queued: QueuedMessage, references?: ContentReference[]): Promise<boolean>
 

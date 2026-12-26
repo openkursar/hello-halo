@@ -231,23 +231,29 @@ it('does not send or clear images on an injection surface without image support'
   expect(attachedImages(render())).toHaveLength(1)
 })
 
-it('waits for image processing before injecting by button or Enter', async () => {
-  props.isGenerating = true
-  props.draftKey = 'image-processing'
+it.each([true, false])('waits for all image batches before sending by button or Enter (live=%s)', async live => {
+  props.isGenerating = live
+  props.draftKey = `image-processing-${live}`
   let finish!: (value: any) => void
   vi.mocked(processImage).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
   const { render, type } = mount()
+  type('wait for image')
   const dropping = drop(render(), [PNG])
-  const tree = type('wait for image')
+  await drop(render(), [{ ...PNG, name: 'other.png' }])
+  const tree = render()
   expect(toolbar(tree).props.canSend).toBe(false)
   toolbar(tree).props.onSend()
   pressEnter(tree)
   expect(props.onInject).not.toHaveBeenCalled()
+  expect(props.onSend).not.toHaveBeenCalled()
   finish({ mediaType: 'image/png', data: 'aW1hZ2U=', compressedSize: 5 })
   await dropping
+  expect(textarea(render()).props.value).toBe('wait for image')
   expect(toolbar(render()).props.canSend).toBe(true)
   pressEnter(render())
-  expect(props.onInject.mock.calls[0][2]).toHaveLength(1)
+  const sender = live ? props.onInject : props.onSend
+  expect(sender).toHaveBeenCalledOnce()
+  expect(sender.mock.calls[0][live ? 2 : 1]).toHaveLength(2)
 })
 
 const PDF = { name: 'q3 report.pdf', type: 'application/pdf', path: '/Users/me/Docs/q3 report.pdf' }

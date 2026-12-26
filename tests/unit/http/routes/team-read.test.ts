@@ -184,7 +184,7 @@ it('checks only an explicit recorded end for a remote owner, not an office crede
     expect((await check(base)).status).toBe(400)
     expect(archiveConversation).not.toHaveBeenCalled()
     expect(await (await check(base, 100)).json()).toEqual({ success: true })
-    expect(archiveConversation).toHaveBeenCalledWith('X', 'task', undefined, 100)
+    expect(archiveConversation).toHaveBeenCalledWith('X', 'task', 100)
   })
 })
 

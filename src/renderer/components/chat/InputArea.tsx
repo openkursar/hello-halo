@@ -38,6 +38,8 @@ import { commitCommentEdits, ComposerReferenceChips, notifyReferenceLimit, useHa
 import { api } from '../../api'
 import { isElectron } from '../../api/transport'
 import { ImageAttachmentPreview } from './ImageAttachmentPreview'
+import { ReturnedAdditions } from './ReturnedAdditions'
+import { reserveAddition, settleAddition } from '../../stores/returned-inputs.store'
 import { KnowledgeBaseButton } from './KnowledgeBaseButton'
 import { processImage, isValidImageType, formatFileSize } from '../../utils/imageProcessor'
 import { continueDigitalHumanConversation } from '../../utils/conversation-navigation'
@@ -171,6 +173,8 @@ interface InputAreaProps {
    */
   onInject?: (content: string, references?: ContentReference[], images?: ImageAttachment[]) => false | Promise<void | boolean>
   supportsImageInjection?: boolean
+  /** Board chats own their drafts here; team chats have a separate receipt queue. */
+  recoverAdditions?: boolean
   /** Stop the current generation. Omit for inject-only inputs that cannot stop the
    *  underlying process (e.g. the automation run-detail supplement input); the Stop
    *  button is then hidden. */
@@ -252,12 +256,14 @@ interface InputAreaProps {
 // The cards live in the composer-references store under the reference key.
 interface InputDraft { content: string; images: ImageAttachment[] }
 const inputDrafts = new Map<string, InputDraft>()
+// A cleared editor is still occupied while its ordinary send may need to come back.
+const pendingSends = new Map<string, number>()
 // A failed send can settle after its original input has been replaced.
 const draftRecoverySubscribers = new Map<string, Set<(draft: InputDraft) => void>>()
 /** A queued message is independent of anything composed since. Restore the whole input or leave both untouched. */
 export function restoreUnsentInput(key: string, referenceKey: string, input: { content: string; images?: ImageAttachment[]; references?: ContentReference[] }): boolean {
   const cards = useComposerReferencesStore.getState()
-  if (inputDrafts.has(key) || cards.drafts.get(referenceKey)?.length) return false
+  if (pendingSends.has(key) || inputDrafts.has(key) || cards.drafts.get(referenceKey)?.length) return false
   const draft = { content: input.content, images: input.images ?? [] }
   inputDrafts.set(key, draft)
   cards.restore(referenceKey, input.references ?? [])
@@ -291,7 +297,7 @@ interface ImageError {
 }
 
 // Memoized: the composer is large and its parent re-renders on every turn-state change.
-export const InputArea = memo(function InputArea({ onSend, onInject, supportsImageInjection = true, onStop, isGenerating, placeholder, isCompact = false, toolbarSlot, leadingSlot, sendSlot, draftKey, referenceKey: referenceKeyProp, slashCommands = [], mentionSpaceId, mentionConversations = [], hideToolsetControls = false, hideKnowledgeControls = false, standalone = false, digitalHumanSelector, goal, imagesViaOcr = false }: InputAreaProps) {
+export const InputArea = memo(function InputArea({ onSend, onInject, supportsImageInjection = true, recoverAdditions, onStop, isGenerating, placeholder, isCompact = false, toolbarSlot, leadingSlot, sendSlot, draftKey, referenceKey: referenceKeyProp, slashCommands = [], mentionSpaceId, mentionConversations = [], hideToolsetControls = false, hideKnowledgeControls = false, standalone = false, digitalHumanSelector, goal, imagesViaOcr = false }: InputAreaProps) {
   const { t } = useTranslation()
   const sendKeyMode = useAppStore(state => state.config?.chat?.sendKeyMode ?? 'enter')
   const currentDraftKey = useRef(draftKey)
@@ -325,14 +331,9 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
       if (!listeners.size) draftRecoverySubscribers.delete(draftKey)
     }
   }, [draftKey])
-  useEffect(() => {
-    if (draftKey) {
-      if (content || images.length) inputDrafts.set(draftKey, { content, images })
-      else inputDrafts.delete(draftKey)
-    }
-  }, [draftKey, content, images])
   const [isDragOver, setIsDragOver] = useState(false)
-  const [isProcessingImages, setIsProcessingImages] = useState(false)
+  const [imageBatches, setImageBatches] = useState(0)
+  const isProcessingImages = imageBatches > 0
   // Files a remote client is still uploading into the space (see uploadFiles).
   // Their cards are not in the message yet, so no way of sending goes out until they land.
   const [uploadingCount, setUploadingCount] = useState(0)
@@ -359,6 +360,12 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
   const cardRef = useRef<HTMLDivElement>(null)
   const plusTriggerRef = useRef<HTMLButtonElement>(null)
   const goalMode = !!goal?.active
+  const composing = isProcessingImages || uploading || writingComment || goalMode
+  useEffect(() => {
+    if (!draftKey) return
+    if (content || images.length || composing) inputDrafts.set(draftKey, { content, images })
+    else inputDrafts.delete(draftKey)
+  }, [draftKey, content, images, composing])
   // A remote client's files are not on the host, so only uploaded images make sense there.
   const canAttachLocalPaths = isElectron()
 
@@ -523,7 +530,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
     const filesToProcess = files.slice(0, remainingSlots)
 
     // Show loading state during compression
-    setIsProcessingImages(true)
+    setImageBatches(count => count + 1)
 
     try {
       const newImages = await Promise.all(filesToProcess.map(processFileWithCompression))
@@ -533,7 +540,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
         setImages(prev => [...prev, ...validImages])
       }
     } finally {
-      setIsProcessingImages(false)
+      setImageBatches(count => count - 1)
     }
   }
 
@@ -1053,12 +1060,12 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
 
   // Handle send — routes to inject path when generation is in progress
   const handleSend = () => {
-    if (uploading) return
+    if (uploading || isProcessingImages || (isGenerating && !goalMode && !onInject)) return
     const textToSend = isOnboardingSendStep ? onboardingPrompt : content.trim()
     // Sending means the writing is done: comments still open in the content go in as written.
     commitCommentEdits(referenceKey)
     const referenceCount = useComposerReferencesStore.getState().drafts.get(referenceKey)?.length ?? 0
-    // Resolving false (or failing) means nothing went out: what was taken comes back, in order.
+    // Rejected and unconfirmed submissions both return the draft. Neither is replayed here.
     const handBackIfRefused = (result: unknown, sentImages: ImageAttachment[], sentReferences: ContentReference[], inject: boolean) => {
       if (!draftKey || !(result instanceof Promise)) return
       const key = draftKey
@@ -1066,34 +1073,54 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
         const recoveryKey = currentDraftKey.current ?? key
         const saved = inputDrafts.get(recoveryKey)
         const restored = {
-          content: saved?.content || textToSend,
+          content: saved?.content || content,
           images: [...new Map([...sentImages, ...(saved?.images ?? [])].map(image => [image.id, image])).values()],
         }
         inputDrafts.set(recoveryKey, restored)
         useComposerReferencesStore.getState().restore(currentReferenceKey.current, sentReferences)
         draftRecoverySubscribers.get(recoveryKey)?.forEach(listener => listener(restored))
       }
-      void result.then(accepted => {
+      if (recoverAdditions) pendingSends.set(key, (pendingSends.get(key) ?? 0) + 1)
+      const finish = (accepted: unknown) => {
+        if (recoverAdditions) {
+          const count = pendingSends.get(key) ?? 0
+          if (count > 1) pendingSends.set(key, count - 1)
+          else pendingSends.delete(key)
+        }
         if (accepted === false) restoreDraft()
-      }).catch(error => {
+      }
+      void result.then(finish, error => {
         console.warn('[InputArea] Send failed', { draftKey: key, inject, error })
-        restoreDraft()
+        finish(false)
       })
     }
 
     if (isGenerating && !goalMode) {
-      if (isProcessingImages) return
       const sentImages = supportsImageInjection ? images : []
       if ((textToSend || referenceCount > 0 || sentImages.length > 0) && onInject) {
         const injected = useComposerReferencesStore.getState().take(referenceKey)
+        const reservation = recoverAdditions && draftKey
+          ? reserveAddition(draftKey, { content, images: sentImages, references: injected }) : undefined
+        if (recoverAdditions && draftKey && !reservation) {
+          useComposerReferencesStore.getState().restore(referenceKey, injected)
+          showError(t('Too many messages are waiting. Try again after some have been handled.'))
+          return
+        }
         const result = onInject(textToSend, injected.length > 0 ? injected : undefined, sentImages.length > 0 ? sentImages : undefined)
         if (result === false) {
+          if (reservation) settleAddition(reservation)
           useComposerReferencesStore.getState().restore(referenceKey, injected)
           return
         }
         trackSend(textToSend, sentImages, true)
         if (draftKey && supportsImageInjection) inputDrafts.delete(draftKey)
-        handBackIfRefused(result, sentImages, injected, true)
+        if (reservation) {
+          const restore = () => restoreUnsentInput(reservation.conversationId, referenceKey, reservation)
+          void result.then(accepted => settleAddition(reservation, accepted === false ? restore : undefined), error => {
+            console.warn('[InputArea] Addition failed', { draftKey, error })
+            settleAddition(reservation, restore)
+          })
+        } else handBackIfRefused(result, sentImages, injected, true)
         setContent('')
         if (supportsImageInjection) setImages([])
         if (draftKey) useChatStore.getState().clearComposerDraft(draftKey)
@@ -1346,6 +1373,11 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
       ${standalone ? '' : isCompact ? 'px-3 py-2' : 'pt-3 px-6 pb-[18px]'}
     `}>
       <div className={standalone ? '' : isCompact ? '' : 'max-w-chat mx-auto'}>
+        {recoverAdditions && draftKey && <ReturnedAdditions conversationId={draftKey} restore={item => {
+          if (composing || content || images.length || !restoreUnsentInput(draftKey, referenceKey, item)) return false
+          requestAnimationFrame(focusText)
+          return true
+        }} />}
         {/* Error toast notification */}
         {imageError && (
           <div className="mb-2 p-3 rounded-xl bg-destructive/10 border border-destructive/20

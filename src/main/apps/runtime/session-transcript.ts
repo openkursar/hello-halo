@@ -572,11 +572,13 @@ export function convertEventsToTranscript(events: StoredEvent[], lines?: readonl
           ? event._references
           : undefined
         if (textContent || images.length > 0 || references) {
-          const author = event._isTrigger && !source ? readTeamInputAuthor(event._teamOrigin?.author) : undefined
+          const teamInput = event._isTrigger && !source ? event._teamOrigin : undefined
+          const author = readTeamInputAuthor(teamInput?.author)
           const metadata = {
             ...origin,
             ...provenance,
             ...(author ? { teamInputAuthor: author } : {}),
+            ...(teamInput?.remote === true ? { remoteTeamInput: true as const } : {}),
             ...(references ? { references } : {}),
           }
           const record: TranscriptMessage = {

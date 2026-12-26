@@ -144,7 +144,7 @@ export interface RejoinRequest {
  */
 export interface SerializedWakeRequest {
   acceptsReceiptWait?: boolean
-  /** Original operator's node, attested only when an office authority forwards a wake. */
+  /** Original operator's node as attested by the authority, including its own direct sends. */
   relayedInputAuthorNodeId?: NodeId
   coalescingKey?: string
   recordedMessages?: Array<{ content: string; teamOrigin?: import('../../../../shared/types/transcript').TeamInputOrigin; provenance?: TranscriptProvenance }>

@@ -153,6 +153,8 @@ export interface TeamInputOrigin {
   kind?: import('../apps/team-types').TeamTriggerContext['kind']
   correlationId: string
   author?: TeamInputAuthor
+  /** Received from another machine without a verified author. */
+  remote?: true
 }
 
 /**
@@ -163,6 +165,8 @@ export interface TeamInputOrigin {
 export interface TranscriptProvenanceMetadata {
   /** Display-only snapshot of the operator of a team input. Never grants authority. */
   teamInputAuthor?: TeamInputAuthor
+  /** Display-only fallback for an unsigned incoming team chat on the receiving machine. */
+  remoteTeamInput?: true
   /**
    * Cross-conversation delivery. The title is a snapshot taken at delivery
    * time — the source may since be renamed or deleted.

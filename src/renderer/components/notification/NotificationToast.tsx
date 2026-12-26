@@ -1,7 +1,7 @@
 /**
  * NotificationToast — Unified in-app toast notification overlay
  *
- * Renders a stack of floating toasts in the bottom-right corner.
+ * Toasts default to the bottom right. Composer warnings leave the input clear.
  *
  * Each toast auto-dismisses after its `duration` (0 = sticky). A toast marked
  * `dismissible: false` drops the close button and outlives its own action.
@@ -187,13 +187,16 @@ export function NotificationToast() {
   return (
     <>
       <ToastAnnouncer toasts={toasts} />
-      {toasts.length > 0 && (
-        <div className="fixed bottom-4 inset-x-4 sm:inset-x-auto sm:right-4 z-50 flex flex-col items-stretch sm:items-end gap-2 pointer-events-none">
-          {toasts.map((toast) => (
-            <Toast key={toast.id} toast={toast} />
-          ))}
-        </div>
-      )}
+      {toasts.length > 0 && (['bottom', 'top'] as const).map(placement => {
+        const stack = toasts.filter(toast => (toast.placement ?? 'bottom') === placement)
+        if (!stack.length) return null
+        const edge = placement === 'top' ? 'top-[calc(3.5rem+var(--sat,0px))]' : 'bottom-4'
+        return (
+          <div key={placement} className={`fixed ${edge} inset-x-4 sm:inset-x-auto sm:right-4 z-50 flex flex-col items-stretch sm:items-end gap-2 pointer-events-none`}>
+            {stack.map(toast => <Toast key={toast.id} toast={toast} />)}
+          </div>
+        )
+      })}
     </>
   )
 }

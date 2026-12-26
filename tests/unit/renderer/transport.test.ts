@@ -1,7 +1,6 @@
 /**
  * Unit tests for platform detection, URL derivation, Git repository API routing
  * and HTTP error responses across desktop, remote-browser and Capacitor transports.
- * The WebSocket lifecycle is out of scope.
  *
  * The test env is node, so window/document/Capacitor are stubbed on globalThis
  * per-test and torn down afterwards. The module reads these globals at call
@@ -9,7 +8,10 @@
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest'
+import { agentApi } from '../../../src/renderer/api/agent.api'
 import { appsApi } from '../../../src/renderer/api/apps.api'
+import { authApi } from '../../../src/renderer/api/auth.api'
+import { useServerStore } from '../../../src/renderer/stores/server.store'
 import { gitApi } from '../../../src/renderer/api/git.api'
 import { teamApi } from '../../../src/renderer/api/team.api'
 
@@ -25,7 +27,13 @@ import {
   isRemoteClient,
   getRemoteServerUrl,
   setServerUrl,
+  setActiveServerUrl,
+  setAuthToken,
   clearServerUrl,
+  subscribeToConversation,
+  forceReconnectWebSocket,
+  connectWebSocket,
+  disconnectWebSocket,
   httpRequest,
   unsubscribeFromConversation,
 } from '../../../src/renderer/api/transport'
@@ -185,6 +193,197 @@ describe('getRemoteServerUrl', () => {
     setGlobal('window', {})
     setGlobal('document', { baseURI: 'https://host.example.com/' })
     expect(getRemoteServerUrl()).toBe('https://host.example.com')
+  })
+})
+
+describe('remote additions', () => {
+  const input = { conversationId: 'chat', message: 'Use this screenshot' }
+  const images = [{ id: 'screenshot', type: 'image' as const, mediaType: 'image/png' as const, data: 'aA==' }]
+
+  it('only accepts a well-formed response and preserves an explicit missed turn', async () => {
+    setGlobal('window', {})
+    setGlobal('document', { baseURI: 'https://remote.test/' })
+    const missed = { success: false, code: 'NO_ACTIVE_TURN', error: 'No turn in progress' }
+    const fetcher = vi.spyOn(globalThis, 'fetch')
+    for (const response of [Response.json(null), Response.json({}), Response.json(missed, { status: 504 }), new Response('<html>')]) {
+      fetcher.mockResolvedValueOnce(response)
+      expect(await agentApi.injectMessage({ ...input, images })).toMatchObject({ success: false, code: 'RESPONSE_UNCONFIRMED' })
+    }
+    fetcher.mockResolvedValueOnce(Response.json(missed)).mockResolvedValueOnce(Response.json({ success: true }))
+    expect(await agentApi.injectMessage(input)).toEqual(missed)
+    expect(await agentApi.injectMessage(input)).toEqual({ success: true })
+    expect(fetcher).toHaveBeenCalledTimes(6)
+  })
+
+  it('never treats contradictory status or payload as permission to resend', async () => {
+    setGlobal('window', {})
+    setGlobal('document', { baseURI: 'https://remote.test/' })
+    const missed = { success: false, code: 'NO_ACTIVE_TURN', error: 'No turn in progress' }
+    const fetcher = vi.spyOn(globalThis, 'fetch')
+    for (const status of [202, 400, 403, 413, 500, 502, 503, 504]) {
+      fetcher.mockResolvedValueOnce(Response.json(missed, { status }))
+      expect((await agentApi.injectMessage(input)).code).toBe('RESPONSE_UNCONFIRMED')
+    }
+    for (const body of [{ ...missed, success: true }, { ...missed, data: { retryable: false } }, { ...missed, error: '' }]) {
+      fetcher.mockResolvedValueOnce(Response.json(body))
+      expect((await agentApi.injectMessage(input)).code).toBe('RESPONSE_UNCONFIRMED')
+    }
+    const redirected = Response.json(missed)
+    Object.defineProperty(redirected, 'redirected', { value: true })
+    fetcher.mockResolvedValueOnce(redirected)
+    expect((await agentApi.injectMessage(input)).code).toBe('RESPONSE_UNCONFIRMED')
+    fetcher.mockResolvedValueOnce(Response.json({ success: false, code: 'PAYLOAD_TOO_LARGE' }, { status: 413 }))
+    expect((await agentApi.injectMessage(input)).code).toBe('PAYLOAD_TOO_LARGE')
+    fetcher.mockResolvedValueOnce(Response.json({ success: true, data: { delivered: false } }, { status: 202 }))
+    expect((await appsApi.appChatInject({ ...input, appId: 'person' })).code).toBe('RESPONSE_UNCONFIRMED')
+  })
+
+  it.each(['device', 'credential'])('rejects a stale no-turn reply after switching %s and back', async change => {
+    setGlobal('window', { Capacitor: { isNativePlatform: () => true } })
+    let token = 'first'
+    setGlobal('localStorage', { getItem: () => token, setItem: (_key: string, value: string) => { token = value } })
+    setServerUrl('https://first.test')
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => {
+      if (change === 'device') {
+        setServerUrl('https://second.test')
+        setServerUrl('https://first.test')
+      } else {
+        setAuthToken('second')
+        setAuthToken('first')
+      }
+      return Response.json({ success: false, code: 'NO_ACTIVE_TURN', error: 'No turn in progress' })
+    })
+    expect((await agentApi.injectMessage(input)).code).toBe('RESPONSE_UNCONFIRMED')
+  })
+
+  it('does not use a late no-turn reply to start work on a different server', async () => {
+    setGlobal('window', { Capacitor: { isNativePlatform: () => true } })
+    setServerUrl('https://first.test')
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => {
+      setServerUrl('https://second.test')
+      return Response.json({ success: false, code: 'NO_ACTIVE_TURN', error: 'No turn in progress' })
+    })
+    expect(await agentApi.injectMessage(input)).toEqual({ success: false, code: 'RESPONSE_UNCONFIRMED' })
+  })
+
+  class Socket {
+    static OPEN = 1
+    static current: Socket
+    readyState = Socket.OPEN
+    onopen?: () => void
+    onclose?: () => void
+    onmessage?: (event: { data: string }) => void
+    constructor(readonly url: string) { Socket.current = this }
+    close = vi.fn(() => { this.readyState = 3 })
+    send = vi.fn()
+    authenticate(liveImages?: boolean) {
+      this.onmessage?.({ data: JSON.stringify({ type: 'auth:success', payload: { liveImages } }) })
+    }
+  }
+
+  it('switches mobile devices only after successful login and waits for the new socket’s own support', async () => {
+    vi.stubGlobal('WebSocket', Socket)
+    const dispatchEvent = vi.fn()
+    setGlobal('window', { Capacitor: { isNativePlatform: () => true }, dispatchEvent })
+    const storage = new Map<string, string>()
+    setGlobal('localStorage', { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) })
+    const servers = useServerStore.getState()
+    const a = servers.addServer({ name: 'First', url: 'https://a.test/', token: 'first' })
+    const b = { name: 'Second', url: 'https://b.test/mount', token: 'second' }
+    const fetcher = vi.spyOn(globalThis, 'fetch')
+    const addition = () => agentApi.injectMessage({ ...input, images })
+    const person = () => appsApi.appChatInject({ ...input, appId: 'person', conversationId: 'app-chat:person', images })
+    try {
+      connectWebSocket()
+      const first = Socket.current
+      first.authenticate(true)
+      subscribeToConversation('only-on-a')
+      const controller = new AbortController()
+      fetcher.mockResolvedValueOnce(Response.json({ success: false }, { status: 401 }))
+      expect((await authApi.login(b.url, 'wrong', controller.signal)).success).toBe(false)
+      expect(fetcher).toHaveBeenCalledWith(`${b.url}/api/remote/login`, expect.objectContaining({
+        headers: { 'Content-Type': 'application/json' }, credentials: 'omit', body: JSON.stringify({ token: 'wrong' }),
+      }))
+      expect(dispatchEvent).not.toHaveBeenCalled()
+      expect(getRemoteServerUrl()).toBe('https://a.test')
+      expect(storage.get('halo_remote_token')).toBe(a.token)
+      fetcher.mockResolvedValueOnce(Response.json({ success: true }))
+      expect((await addition()).success).toBe(true)
+      fetcher.mockResolvedValueOnce(Response.json({ success: true }))
+      expect((await authApi.login(b.url, b.token, controller.signal)).success).toBe(true)
+      expect(first.close).not.toHaveBeenCalled()
+      servers.addServer(b)
+      connectWebSocket()
+      const second = Socket.current
+      expect(first.close).toHaveBeenCalledOnce()
+      expect(second.url).toBe('wss://b.test/mount/ws')
+      second.readyState = 0
+      connectWebSocket()
+      expect(Socket.current).toBe(second)
+      second.readyState = Socket.OPEN
+      second.onopen?.()
+      first.authenticate(true)
+      first.onclose?.()
+      expect((await addition()).error).toBe('Cannot connect to server. Check the address and make sure Halo is running.')
+      expect((await person()).success).toBe(false)
+      expect(fetcher).toHaveBeenCalledTimes(3)
+      second.authenticate(true)
+      expect(second.send.mock.calls.map(([data]) => JSON.parse(data))).toEqual([{ type: 'auth', payload: { token: b.token } }])
+      fetcher.mockResolvedValueOnce(Response.json({ success: true })).mockResolvedValueOnce(Response.json({ success: true, data: { delivered: true } }))
+      expect((await addition()).success).toBe(true)
+      expect((await person()).success).toBe(true)
+      for (const [url, init] of fetcher.mock.calls.slice(-2)) {
+        expect(String(url)).toMatch(/^https:\/\/b\.test\/mount\/api\//)
+        expect(init?.headers).toMatchObject({ Authorization: `Bearer ${b.token}` })
+        expect(JSON.parse(String(init?.body)).images).toEqual(images)
+      }
+      servers.addServer(b)
+      connectWebSocket()
+      forceReconnectWebSocket()
+      expect(Socket.current).toBe(second)
+      servers.addServer({ ...b, token: 'replacement' })
+      connectWebSocket()
+      expect(second.close).toHaveBeenCalledOnce()
+      expect((await addition()).success).toBe(false)
+      Socket.current.authenticate()
+      expect((await addition()).error).toContain('Not in this version')
+      servers.setActive(a.id)
+      connectWebSocket()
+      expect(Socket.current.url).toBe('wss://a.test/ws')
+      expect((await addition()).success).toBe(false)
+    } finally {
+      disconnectWebSocket()
+      setActiveServerUrl(null)
+      useServerStore.setState({ servers: [], activeId: null })
+    }
+  })
+
+  it('does not send partial input to an older mobile host or reuse another host’s support', async () => {
+    vi.stubGlobal('WebSocket', Socket)
+    setGlobal('window', { Capacitor: { isNativePlatform: () => true } })
+    setGlobal('localStorage', { getItem: () => 'fixture' })
+    setServerUrl('https://desktop.test')
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ success: true }))
+    const addition = () => agentApi.injectMessage({ ...input, images })
+    const person = () => appsApi.appChatInject({ ...input, appId: 'person', conversationId: 'app-chat:person', images })
+    try {
+      connectWebSocket()
+      Socket.current.authenticate()
+      expect((await addition()).success).toBe(false)
+      expect((await person()).success).toBe(false)
+      expect(fetcher).not.toHaveBeenCalled()
+      expect((await agentApi.injectMessage(input)).success).toBe(true)
+      disconnectWebSocket()
+      connectWebSocket()
+      Socket.current.authenticate(true)
+      expect((await addition()).success).toBe(true)
+      fetcher.mockResolvedValueOnce(Response.json({ success: true, data: { delivered: true } }))
+      expect((await person()).success).toBe(true)
+      expect(fetcher.mock.calls.map(call => JSON.parse(String(call[1]?.body)).images)).toEqual([undefined, images, images])
+      setServerUrl('https://other.test')
+      expect((await addition()).success).toBe(false)
+      expect(fetcher).toHaveBeenCalledTimes(3)
+    } finally { disconnectWebSocket() }
   })
 })
 

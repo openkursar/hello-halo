@@ -54,6 +54,8 @@ scenarios:
     expected:
       - en: Human exchanges and internal coordination are separated by provenance without cross-task leakage.
         zh: 按来源区分人的交流与内部协作，不串入其他任务。
+      - en: In a local member’s conversation, incoming messages appear on the left with the sender’s name when known and a neutral remote label otherwise. Older local messages stay on the right.
+        zh: 查看本机成员对话时，异机来信在左侧，有署名时显示姓名，未知时显示中性来源。本机旧消息仍在右侧。
   - id: teams.decisions.delivery
     title:
       en: Recover missing history and inspect a failed delivery

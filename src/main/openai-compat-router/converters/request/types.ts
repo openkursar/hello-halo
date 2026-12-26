@@ -31,4 +31,5 @@ export interface ConvertRequestOptions {
    * still need it, so the caller omits it only for the native host.
    */
   omitStreamOptions?: boolean
+  autoResponses?: true
 }

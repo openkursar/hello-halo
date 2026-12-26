@@ -6,6 +6,7 @@ import type { EngineId } from '../../shared/types/engine'
 import {
   httpRequest,
   isElectron,
+  liveImageRefusal,
   sendWsMessage,
   subscribeToConversation,
 } from './_shared'
@@ -91,7 +92,9 @@ export const agentApi = {
     if (isElectron()) {
       return window.halo.injectMessage(data)
     }
-    return httpRequest('POST', '/api/agent/inject-message', { ...data })
+    const refusal = data.images?.length && liveImageRefusal()
+    if (refusal) return refusal
+    return httpRequest<AgentInjectResult>('POST', '/api/agent/inject-message', { ...data }, result => result === undefined)
   },
 
   // Test MCP server connections
