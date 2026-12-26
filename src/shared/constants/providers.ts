@@ -446,6 +446,26 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     notes: 'The /v1/models catalog also lists image, audio and video models. Model list fetched dynamically'
   },
   {
+    id: 'martllm',
+    name: 'MartLLM',
+    authType: 'api-key',
+    apiUrl: 'https://api.martllm.com/v1',
+    modelsUrl: 'https://api.martllm.com/v1/models',
+    models: [
+      { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+      { id: 'openai/gpt-6.1-sol', name: 'GPT-6.1 Sol' },
+      { id: 'google/gemini-3.1-pro-preview', name: 'Gemini 3.1 Pro' },
+      { id: 'moonshotai/kimi-k3', name: 'Kimi K3' },
+      { id: 'openai/gpt-6-luna', name: 'GPT-6 Luna' },
+      { id: 'z-ai/glm-5', name: 'GLM-5' }
+    ],
+    description: 'MartLLM OpenAI-compatible API: one key for text, image, video and audio models',
+    website: 'https://martllm.com/',
+    region: 'global',
+    icon: 'route',
+    notes: 'Open market pricing: each request is served by the cheapest working offer. Model list fetched dynamically'
+  },
+  {
     id: 'standardcompute',
     name: 'Standard Compute',
     authType: 'api-key',
