@@ -65,7 +65,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         const kind: string | undefined = event.content_block?.type
         if (!kind || this.serverTools.has(event.index) || this.toolCallMap.has(event.index)) {
           this.rejectTool('invalid_block_start')
-        } else if (kind === 'server_tool_use') {
+        } else if (kind === 'server_tool_use' || kind === 'mcp_tool_use') {
           // Its argument deltas belong to the provider, never to a local tool.
           this.serverTools.add(event.index)
         } else {
@@ -128,8 +128,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         break
 
       case 'tool_use': {
-        const input = block.input == null ? {} : toolInputObject(block.input)
-        if (!input || !block.id || !block.name) {
+        if (!block.id || !block.name) {
           this.rejectTool('invalid_tool_start')
           return
         }
@@ -137,7 +136,12 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
         const reasoningClosed = this.state.reasoningClosed
         this.startToolUseBlock(event.index, block.id, block.name, true)
         this.state.reasoningClosed = reasoningClosed
-        if (Object.keys(input).length) this.writeToolInputDelta(event.index, JSON.stringify(input))
+        if (block.input != null) {
+          const input = toolInputObject(block.input)
+          if (!input || Object.keys(input).length) {
+            this.writeToolInputDelta(event.index, JSON.stringify(input ?? block.input), 'fallback')
+          }
+        }
         break
       }
 

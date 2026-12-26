@@ -38,7 +38,7 @@ export interface OpenAIChatToolCall {
 }
 
 export interface OpenAIChatToolCallDelta {
-  index: number
+  index?: number
   id?: string
   type?: 'function'
   function?: {
@@ -289,7 +289,7 @@ export interface OpenAIChatResponse {
 
 export interface OpenAIChatChunkDelta {
   role?: 'assistant'
-  content?: string
+  content?: string | []
   tool_calls?: OpenAIChatToolCallDelta[]
   refusal?: string
   // Extended fields for reasoning/thinking
@@ -306,9 +306,9 @@ export interface OpenAIChatChunkDelta {
 }
 
 export interface OpenAIChatChunkChoice {
-  index: number
+  index: number | '0'
   delta: OpenAIChatChunkDelta
-  finish_reason: OpenAIChatFinishReason
+  finish_reason: OpenAIChatFinishReason | 'null'
   logprobs?: OpenAIChatLogprobs | null
 }
 

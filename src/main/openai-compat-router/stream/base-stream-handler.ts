@@ -7,7 +7,6 @@
  * - SSE parsing utilities
  */
 
-import { Readable } from 'node:stream'
 import type { Response as ExpressResponse } from 'express'
 import { jsonrepair } from 'jsonrepair'
 import { SSEWriter } from './sse-writer'
@@ -56,6 +55,7 @@ interface ToolCallState extends StreamToolCallState {
   emittedChars: number
   complete: boolean
   waitForStop: boolean
+  initialInput?: 'prefix' | 'fallback'
   sealed: boolean
 }
 
@@ -174,11 +174,17 @@ export abstract class BaseStreamHandler {
       }
     }
 
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    let needsCancel = false
     try {
-      const source = Readable.fromWeb(stream as Parameters<typeof Readable.fromWeb>[0])
-      for await (const chunk of source) {
-        consume(decoder.push(chunk))
-        if (this.isFinished) break
+      reader = (stream as ReadableStream<Uint8Array>).getReader()
+      while (!this.isFinished) {
+        // A rejected read already closed the stream; cancelling it would report the same error twice.
+        needsCancel = false
+        const chunk = await reader.read()
+        if (chunk.done) break
+        needsCancel = true
+        consume(decoder.push(chunk.value))
       }
       if (!this.isFinished) {
         // EOF can expose a complete last line, but cannot authorize filling in missing tool input.
@@ -210,6 +216,11 @@ export abstract class BaseStreamHandler {
         this.handleStreamError(error)
       }
     } finally {
+      // A provider may keep the connection open even after its last event.
+      if (reader) {
+        if (needsCancel) void reader.cancel().catch(() => console.warn('[StreamHandler] Could not cancel the upstream reader'))
+        reader.releaseLock()
+      }
       await this.finishMessage()
     }
   }
@@ -726,7 +737,7 @@ export abstract class BaseStreamHandler {
     }
   }
 
-  protected writeToolInputDelta(toolIndex: number, partialJson: string): void {
+  protected writeToolInputDelta(toolIndex: number, partialJson: string, initial?: ToolCallState['initialInput']): void {
     if (this.isFinished) return
     const state = this.toolCallMap.get(toolIndex)
     if (!state || typeof partialJson !== 'string') {
@@ -738,6 +749,22 @@ export abstract class BaseStreamHandler {
       if (partialJson.trim()) this.writeError(MODEL_RESPONSE_INTEGRITY.late, 'late_tool_arguments', state)
       return
     }
+    // Messages deltas replace the opening input. Never send a provisional value we cannot retract.
+    if (initial === 'fallback') {
+      state.initialInput = initial
+      state.arguments = partialJson
+      return
+    }
+    if (state.initialInput === 'fallback') {
+      if (!partialJson.trim()) return
+      state.initialInput = undefined
+      state.arguments = ''
+    } else if (state.initialInput === 'prefix') {
+      // Responses gateways can echo an entire initial argument object as their first delta.
+      state.initialInput = undefined
+      if (toolInputObject(partialJson) && sameToolInput(state.arguments, partialJson)) return
+    }
+    if (initial) state.initialInput = initial
     state.arguments += partialJson
     if (state.output === 'streaming' && !this.deferredBlocks) {
       this.writer.writeInputJsonDelta(state.contentBlockIndex, partialJson)

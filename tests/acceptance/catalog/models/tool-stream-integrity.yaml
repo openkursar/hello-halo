@@ -12,6 +12,7 @@ references:
   - src/sdk/halo-sdk/crates/halo-core/src/core/DESIGN.md
   - src/main/services/agent/DESIGN.md
   - src/main/apps/runtime/DESIGN.md
+  - src/main/openai-compat-router/stream/anthropic-stream.ts
   - src/main/openai-compat-router/stream/openai-chat-stream.ts
   - src/main/openai-compat-router/stream/openai-responses-stream.ts
   - src/main/openai-compat-router/converters/response/openai-responses-to-anthropic.ts
@@ -33,9 +34,15 @@ promises:
   compatible:
     en: A confirmed command still returns its result when a gateway omits it from the final summary. Changes to text fragment IDs do not interrupt the answer.
     zh: 网关未在结尾重复列出已完成的命令时，仍能回传结果；正文片段换编号不会中断回答。
+  streamed-input:
+    en: When a Messages gateway streams a replacement for a tool's opening input, only the streamed command runs. If no replacement arrives, the opening command still works.
+    zh: Messages 网关为同一次调用补发参数时，只执行补发的命令；没有补发时，仍使用开始时给出的命令。
+  unindexed:
+    en: When a gateway omits sequence numbers but the calls can still be told apart, Halo runs each one once and returns its own result, even for two uses of the same tool.
+    zh: 网关没有提供顺序编号，但各次调用仍可区分时，即使两次用的是同一个工具，Halo 也会各执行一次，并分别回传对应的结果。
   ambiguous:
-    en: A tool must not run if its output ID already belongs to text, or if only an unterminated last line would allow missing arguments to be inferred.
-    zh: 工具复用正文的输出编号，或只有借助未换行末行才能补齐参数时，命令不能执行。
+    en: A tool must not run if its output ID already belongs to text, if its input could belong to several calls, or if only an unterminated last line would allow missing arguments to be inferred.
+    zh: 工具复用正文的输出编号、参数无法确定属于哪次调用，或只有借助未换行末行才能补齐参数时，命令不能执行。
   text-limit:
     en: A text-only fallback that reports its output limit without requesting continuation does not trigger another request.
     zh: 非流式回退只返回文字、仅报告输出达到上限而没有续写信号时，不追加模型请求。
@@ -141,6 +148,54 @@ scenarios:
       - Ask once to append a batch number. Finish the call with complete arguments, then end successfully with an empty output list. Send the next answer in two text fragments with the same position and different IDs.
     expected:
       - The file contains one correct line. The second request carries the single matching result. The full answer appears in the original chat and its saved history, without a retry or third request.
+  - id: models.tool-stream-integrity.streamed-input
+    title:
+      en: Record the requested batch once when the gateway revises a command
+      zh: 网关补发命令参数时，只记录一次用户要求的批次
+    verifies: [streamed-input]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      shape: [opening-only, replacement, fragmented]
+    preconditions:
+      - An isolated space uses a local third-party Messages endpoint and has Bash available. The receipt file does not exist.
+    steps:
+      - Ask once to append batch-17. For opening-only, supply the command at block start with no argument deltas.
+      - For replacement and fragmented, start the same call with batch-99, then supply the batch-17 command in one piece or split across the batch number before closing the block.
+      - Check the file, the command and its result in the follow-up request, and the original conversation.
+    expected:
+      - The file contains just one line, batch-17. Only the batch-17 command and its matching successful result are recorded under the original call ID.
+      - The gateway receives exactly the question and one follow-up. The answer is displayed and saved once without a retry.
+  - id: models.tool-stream-integrity.unindexed
+    title:
+      en: Record both batches once without mixing up their receipts
+      zh: 两个批次各记录一次，回执不串号
+    verifies: [unindexed]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      shape: [gemini-separate, kimi-positional, mixed-reversed]
+    preconditions:
+      - An isolated space uses a local Chat Completions endpoint and has Bash available. Neither receipt file exists.
+    steps:
+      - Ask once to append batch-17 to west.txt and batch-42 to east.txt. The endpoint requests two Bash calls with distinct IDs and no tool indexes.
+      - For gemini-separate, send each complete call in a separate event and finish with stop. For kimi-positional, send both calls with empty arguments together, then both argument strings in the same order without IDs or indexes, and finish with tool_calls.
+      - For mixed-reversed, announce west and east together, then send the east command with its ID before the west command without an ID in the same event.
+      - Use the results returned for the two original IDs to answer in the same chat.
+    expected:
+      - Each file contains just its own batch on one line. The saved command history pairs each original input with its successful result exactly once.
+      - The endpoint receives only the question and one follow-up with both original calls and their matching results. There is no retry. The chat displays and saves one correct answer without an error.
+    notes:
+      en: The variant names describe scripted event layouts only. This does not test live providers or the separate path for signed tool calls.
+      zh: 变体名只代表本地脚本模拟的事件格式，不验证真实供应商或带签名工具调用的专用路径。
   - id: models.tool-stream-integrity.ambiguous
     title:
       en: Retry without running a command with conflicting identity or incomplete input
@@ -153,11 +208,13 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     variants:
-      fault: [text-id, cut-stop]
+      fault: [text-id, cut-stop, unassigned-input]
     preconditions:
       - The isolated chat has Bash available and no receipt file.
     steps:
-      - Ask to append a batch number. The local Responses endpoint reuses the ID of text with no position for a completed command, or the Chat Completions endpoint omits the closing brace and ends on an unterminated DONE. Answer the next request without any command.
+      - Ask to append a batch number. For text-id, the local Responses endpoint reuses the ID of text with no position for a completed command. For cut-stop, the Chat Completions endpoint omits the closing brace and ends on an unterminated DONE.
+      - For unassigned-input, announce three unnumbered Bash calls. Send a runnable command without an ID between two copies of the middle header, leaving two calls it could belong to.
+      - Answer the next request without any command.
     expected:
       - No command runs or writes a file. A conflict before the tool starts leaves no Bash step; an interrupted command already announced in the stream is marked as not run. The original input reaches the endpoint twice without a tool result. The final answer is visible and saved.
   - id: models.tool-stream-integrity.text-limit

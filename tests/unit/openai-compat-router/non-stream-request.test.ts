@@ -167,6 +167,11 @@ describe('non-streaming tool integrity', () => {
     return (await send(request({ stream: false }), responsesSource)).jsonBody
   }
 
+  it('keeps text with an empty item ID instead of treating it as a tool conflict', async () => {
+    const result = await responses([{ type: 'message', id: '', content: [{ type: 'output_text', text: 'OK' }] }])
+    expect(result).toMatchObject({ content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' })
+  })
+
   it('uses a nested call’s nonempty aliases without discarding an explicit invalid value', async () => {
     const fallback = { arguments: '', function_arguments: call.arguments, name: '', function: { name: call.name } }
     expect(await responses([nested(fallback)])).toMatchObject({ content: [{ id: call.call_id, name: call.name, input: { batch: 17 } }] })

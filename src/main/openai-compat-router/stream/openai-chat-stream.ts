@@ -11,6 +11,7 @@ import {
   type StreamContext
 } from './base-stream-handler'
 import { normalizeOpenAIUsage } from '../converters/response/usage'
+import { indexChatCalls } from './chat-tool-indices'
 import type { OpenAIChatChunk, OpenAIChatAnnotation, OpenAIChatToolCallDelta } from '../types'
 
 export class OpenAIChatStreamHandler extends BaseStreamHandler {
@@ -34,7 +35,7 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
     if (choices == null || (Array.isArray(choices) && !choices.length)) return !!usage
     if (!Array.isArray(choices) || choices.length !== 1) return false
     const choice = choices[0]
-    if (!choice?.finish_reason && !usage) return false
+    if ((!choice?.finish_reason || choice.finish_reason === 'null') && !usage) return false
     return Object.entries(choice?.delta ?? {}).every(([key, value]) =>
       (key === 'role' && value === 'assistant') || value == null || value === '' || (Array.isArray(value) && !value.length))
   }
@@ -60,13 +61,14 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
     // Process choice
     const choice = chunk.choices?.[0]
     if (!choice) return
-    if ((choice.index != null && choice.index !== 0) || chunk.choices.length > 1) {
+    if ((choice.index != null && choice.index !== 0 && choice.index !== '0') || chunk.choices.length > 1) {
       this.rejectTool('ambiguous_choice')
       return
     }
 
     const delta = choice.delta
-    if (delta?.content != null && typeof delta.content !== 'string') return this.rejectTool('invalid_text_delta')
+    const text = Array.isArray(delta?.content) && !delta.content.length ? '' : delta?.content
+    if (text != null && typeof text !== 'string') return this.rejectTool('invalid_text_delta')
     // Text and citations can close a tool. Apply all changes to existing calls before either can do so.
     const opening = delta?.tool_calls == null ? undefined : this.prepareToolCalls(delta.tool_calls)
     if (this.isFinished) return
@@ -93,9 +95,7 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
     }
 
     // Process text content (with <think> tag detection)
-    if (delta?.content !== undefined && delta?.content !== null && delta?.content !== '') {
-      this.processTextWithThinkTags(delta.content)
-    }
+    if (text) this.processTextWithThinkTags(text)
 
     // Process annotations (web search results)
     if (delta?.annotations?.length) {
@@ -114,7 +114,7 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
     // LiteLLM emit the terminal usage frame in a separate chunk AFTER the
     // finish_reason chunk. Stream termination is driven by SSE `[DONE]` or
     // upstream EOF instead.
-    if (choice.finish_reason) {
+    if (choice.finish_reason && choice.finish_reason !== 'null') {
       const stopReason = OPENAI_CHAT_STOP_REASON_MAP[choice.finish_reason] || 'end_turn'
       this.setStopReason(stopReason)
       this.awaitingUsage = Object.hasOwn(OPENAI_CHAT_STOP_REASON_MAP, choice.finish_reason)
@@ -189,16 +189,17 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
       this.rejectTool('invalid_tool_batch')
       return
     }
+    const indexed = indexChatCalls(calls, this.toolCallMap)
+    if (!indexed) return this.rejectTool('ambiguous_tool_delta')
     // An index identifies a call, not a fragment. Fold the entire event before opening another block.
     const fragments = new Map<number, { id: string; name: string; args: string; structured: boolean }>()
-    for (const call of calls) {
+    for (const call of indexed) {
       if (!call || typeof call !== 'object' || (call.type && call.type !== 'function') ||
-          (call.function != null && (typeof call.function !== 'object' || Array.isArray(call.function))) ||
-          (call.index == null && (calls.length > 1 || this.toolCallMap.size > 1))) {
-        this.rejectTool('ambiguous_tool_delta')
+          (call.function != null && (typeof call.function !== 'object' || Array.isArray(call.function)))) {
+        this.rejectTool('invalid_tool_delta')
         return
       }
-      const index = call.index ?? 0
+      const index = call.index
       const id = call.id ?? ''
       const name = call.function?.name ?? ''
       const args = call.function?.arguments ?? ''

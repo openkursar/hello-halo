@@ -28,6 +28,8 @@ interface ResponseEvent extends ResponseSnapshot {
   event?: string
   response?: ResponseSnapshot
   output_index?: number
+  content_index?: number
+  text?: string
   item_id?: string
   item?: OutputItem
   name?: string
@@ -42,6 +44,9 @@ interface OutputSlot {
   tool: boolean
   inProgress: boolean
   messageOpen?: boolean
+  textStart?: number
+  textPart?: number
+  summaryStart?: number
   bufferedText?: string
   paragraphs?: string[]
 }
@@ -97,10 +102,27 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
         if (type === 'response.output_text.delta' || type === 'response.output_text.done') {
           const done = type === 'response.output_text.done'
           if (!done && typeof event.delta !== 'string') return this.rejectTool('invalid_text_delta')
-          if (slot) slot.inProgress = !done
+          if (slot) {
+            slot.inProgress = !done
+            if (done) {
+              // Only extend an exact prefix of this part. A repeated or revised snapshot must not echo text.
+              if (slot.textStart != null && slot.textPart === event.content_index && typeof event.text === 'string') {
+                const sent = this.state.accumulatedText.length - slot.textStart
+                if (sent > 0 && sent < event.text.length && !slot.bufferedText &&
+                    event.text.startsWith(this.state.accumulatedText.slice(slot.textStart))) {
+                  this.outputText(slot, event.text.slice(sent))
+                }
+              }
+              slot.textStart = undefined
+            } else if (event.content_index != null && (slot.textStart == null || slot.textPart !== event.content_index)) {
+              slot.textStart = this.state.accumulatedText.length
+              slot.textPart = event.content_index
+            }
+          }
           this.outputText(slot, done ? undefined : event.delta)
         } else if (type === 'response.reasoning_summary_text.delta') {
           if (typeof event.delta !== 'string') return this.rejectTool('invalid_text_delta')
+          if (slot) slot.summaryStart ??= this.state.accumulatedThinking.length
           this.writeThinkingDelta(event.delta)
         } else if (slot && type !== 'response.reasoning_summary_text.done') {
           slot.inProgress = type === 'response.content_part.added'
@@ -121,9 +143,10 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
             if (done) slot.inProgress = false
           }
           if (done && item.type === 'reasoning' && Array.isArray(item.summary)) {
-            for (const part of item.summary) {
-              if (part.type === 'summary_text' && typeof part.text === 'string') this.writeThinkingDelta(part.text)
-            }
+            const summary = item.summary.filter(part => part.type === 'summary_text' && typeof part.text === 'string').map(part => part.text).join('')
+            const streamed = slot?.summaryStart == null ? '' : this.state.accumulatedThinking.slice(slot.summaryStart)
+            if (summary.startsWith(streamed)) this.writeThinkingDelta(summary.slice(streamed.length))
+            else this.writeThinkingDelta(summary)
           }
           if (slot?.index === this.nextOutput) this.openContiguousItems()
         } else {
@@ -238,7 +261,7 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
     if (!this.registerTool(index, item.call_id || item.id || '', item.name ?? '', true)) return
     this.lastOrderedIndex = Math.max(this.lastOrderedIndex, index)
     this.openContiguousItems()
-    if (item.arguments != null && (item.arguments !== '{}' || item.status === 'completed')) this.writeToolInputDelta(index, item.arguments)
+    if (item.arguments != null && (item.arguments !== '{}' || item.status === 'completed')) this.writeToolInputDelta(index, item.arguments, 'prefix')
   }
 
   private completeCall(index: number, item: OutputItem, batch: boolean): void {
@@ -282,7 +305,12 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
             return this.rejectTool('unfinished_tool_item')
           }
           this.completeCall(index, item, true)
-        } else if (item && !this.matchItem(index, item.id, false)) return
+        } else if (item) {
+          // A compact summary can omit gaps between output items. It must never reassign a tool.
+          const original = item.id ? this.itemIndices.get(item.id) : undefined
+          const position = original != null && !this.slots.has(index) ? original : index
+          if (!this.matchItem(position, item.id, false)) return
+        }
         if (this.isFinished) return
       }
     }
