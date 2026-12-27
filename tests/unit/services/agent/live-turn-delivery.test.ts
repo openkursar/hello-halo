@@ -28,6 +28,20 @@ beforeEach(() => {
 })
 
 describe('live input acceptance', () => {
+  it.each(['rejected', 'unconfirmed'])('records %s on the original supplement and announces it', outcome => {
+    const send = vi.fn((_message: string, _options: any) => true)
+    state.sessions.set('chat', { spaceId: 'space', session: { sendIntoLiveTurn: send } })
+    const recorded = { id: 'm1', role: 'user', content: 'wait', source: 'injection', timestamp: 't', metadata: { references: [] } }
+    state.addMessage.mockReturnValueOnce(recorded)
+    state.updateMessageById.mockImplementationOnce((_space, _chat, _id, patch) => ({ ...recorded, ...patch }))
+    injectMessage('chat', 'wait')
+    send.mock.calls[0][1].onDeliveryFailed(outcome)
+    const metadata = { references: [], inputOutcome: outcome }
+    expect(state.updateMessageById).toHaveBeenCalledWith('space', 'chat', 'm1', { metadata })
+    expect(state.emit).toHaveBeenLastCalledWith('agent:input-stopped', 'space', 'chat', { messages: [{ ...recorded, metadata }] })
+    expect(send).toHaveBeenCalledOnce()
+  })
+
   it('joins the running turn even while a rebuild is deferred to the turn end', () => {
     const send = vi.fn((_message: any, _options: any) => true)
     state.sessions.set('chat', { session: { sendIntoLiveTurn: send } })

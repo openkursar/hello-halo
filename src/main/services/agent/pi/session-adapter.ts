@@ -35,7 +35,7 @@ import { randomUUID } from 'crypto'
 import { rmSync } from 'fs'
 import { PiEventNormalizer } from './event-normalizer'
 import type { SessionLiveInputOptions } from '../types'
-import type { PiLaunchSpec, PiRpcClient, PiSessionEvent } from './types'
+import { PiCommandRejectedError, type PiLaunchSpec, type PiRpcClient, type PiSessionEvent } from './types'
 
 /**
  * Builds the wire client for one pi child process. The transport half of the
@@ -55,6 +55,8 @@ export function setPiClientFactory(factory: PiClientFactory): void {
 interface LiveInput {
   text: string
   options?: SessionLiveInputOptions
+  withdrawn?: boolean
+  notQueued?: boolean
 }
 
 export class PiSession {
@@ -77,10 +79,9 @@ export class PiSession {
 
   /** True between the first `agent_start` of our run and its `agent_settled`. */
   private turnOpen = false
-  /** True while a `prompt` command awaits its response. */
-  private dispatching = false
-  /** Live input accepted but not yet read by the engine (withdrawable). */
-  private livePending: LiveInput[] = []
+  private dispatching = 0
+  private readonly livePending = new Set<LiveInput>()
+  private liveFailure?: string
   /** Queued steering/follow-up input, as last reported by `queue_update`. */
   private queuedInputCount = 0
 
@@ -242,8 +243,7 @@ export class PiSession {
   sendIntoLiveTurn(message: any, options?: SessionLiveInputOptions): boolean {
     if (!this.query.transport.isReady()) return false
     const input = toPromptInput(message)
-    this.livePending.push({ text: input.message, options })
-    this.dispatch(input, true)
+    this.dispatch(input, { text: input.message, options })
     return true
   }
 
@@ -255,9 +255,10 @@ export class PiSession {
    * `onWithdrawn` runs. Delivered input stays read, like every other engine.
    */
   async withdrawUnreadInput(): Promise<number> {
-    if (this.livePending.length === 0) return 0
+    if (this.livePending.size === 0) return 0
     const client = this.client
     if (!client) return 0
+    const candidates = Array.from(this.livePending)
     let removed: { steering: string[]; followUp: string[] }
     try {
       removed = await client.clearQueue()
@@ -265,10 +266,22 @@ export class PiSession {
       console.error(`[pi][session] clear_queue failed: session=${this.sessionId}`, error)
       return 0
     }
-    const withdrawnTexts = new Set([...removed.steering, ...removed.followUp])
-    const withdrawn = this.livePending.filter((input) => withdrawnTexts.has(input.text))
-    this.livePending = this.livePending.filter((input) => !withdrawnTexts.has(input.text))
-    for (const input of withdrawn) {
+    // Pi reads FIFO and returns only text. Match from the back so an older
+    // identical input already consumed by the model stays read.
+    const remaining = new Map<string, number>()
+    for (const text of [...removed.steering, ...removed.followUp]) {
+      remaining.set(text, (remaining.get(text) ?? 0) + 1)
+    }
+    const withdrawn: LiveInput[] = []
+    for (const input of candidates.reverse()) {
+      this.livePending.delete(input)
+      const count = remaining.get(input.text)
+      if (!count || input.notQueued || input.withdrawn) continue
+      remaining.set(input.text, count - 1)
+      input.withdrawn = true
+      withdrawn.push(input)
+    }
+    for (const input of withdrawn.reverse()) {
       try {
         input.options?.onWithdrawn?.()
       } catch (err) {
@@ -279,7 +292,7 @@ export class PiSession {
   }
 
   hasPendingInput(): boolean {
-    return !this.closed && (this.dispatching || this.turnOpen || this.queuedInputCount > 0 || this.livePending.length > 0)
+    return !this.closed && (this.dispatching > 0 || this.turnOpen || this.queuedInputCount > 0 || this.livePending.size > 0)
   }
 
   /**
@@ -304,6 +317,7 @@ export class PiSession {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.livePending.clear()
     const client = this.client
     this.detachClient()
     try { await client?.close() } catch { /* best-effort */ }
@@ -345,22 +359,31 @@ export class PiSession {
   // Turn interval
   // --------------------------------------------------------------------------
 
-  private dispatch(input: { message: string; images?: unknown[] }, live = false): void {
+  private dispatch(input: { message: string; images?: unknown[] }, live?: LiveInput): void {
     if (this.closed) throw new Error('pi session is closed')
     const client = this.client
     if (!client) throw new Error('pi session is not started')
     const steering = this.turnOpen
-    this.dispatching = true
-    client.prompt({ ...input, ...(steering ? { streamingBehavior: 'steer' as const } : {}) })
+    const response = client.prompt({ ...input, ...(steering ? { streamingBehavior: 'steer' as const } : {}) })
+    this.dispatching++
+    if (live) this.livePending.add(live)
+    response
       .then(({ disposition }) => {
+        if (live && disposition === 'handled') {
+          live.notQueued = true
+          this.livePending.delete(live)
+        }
         if (!this.closed && disposition === 'handled' && !steering) {
           // An extension consumed the input without starting a run — close the
           // turn immediately so the consumer is not left waiting for events
           // that will never arrive.
           this.pushFrames([...this.normalizer.beginTurn(), ...this.normalizer.endTurn()])
         }
-      })
-      .catch((error) => {
+      }, (error) => {
+        if (live) {
+          this.reportLiveFailure(live, error)
+          return
+        }
         if (this.closed) return
         console.error(`[pi][session] prompt dispatch failed: session=${this.sessionId}`, error)
         if (!steering) {
@@ -373,8 +396,33 @@ export class PiSession {
         }
       })
       .finally(() => {
-        this.dispatching = false
+        this.dispatching--
       })
+  }
+
+  private reportLiveFailure(input: LiveInput, error: unknown): void {
+    if (input.withdrawn) return
+    const rejected = error instanceof PiCommandRejectedError
+    input.notQueued = rejected
+    if (rejected || !this.turnOpen) this.livePending.delete(input)
+    const outcome = rejected ? 'rejected' : 'unconfirmed'
+    console.error(`[pi][session] Live input ${outcome}: session=${this.sessionId}`)
+    // Settlement can precede the RPC response. The callback belongs to this
+    // specific send, even if a different turn is already running.
+    if (input.options?.onDeliveryFailed) {
+      try {
+        input.options.onDeliveryFailed(outcome)
+        return
+      } catch (err) {
+        console.error(`[pi][session] Delivery failure handler failed: session=${this.sessionId}`, err)
+      }
+    }
+    if (this.closed) return
+    const reason = rejected
+      ? 'Pi rejected a follow-up message. Please send it again.'
+      : 'Pi did not confirm delivery of a follow-up message. Check the reply before resending.'
+    if (this.turnOpen) this.liveFailure = reason
+    else this.pushFrames([...this.normalizer.beginTurn(), ...this.normalizer.endTurn(reason)])
   }
 
   private onEvent(event: PiSessionEvent): void {
@@ -394,9 +442,10 @@ export class PiSession {
       // `settled` means no automatic work is left, which also means pi's
       // steering/follow-up queues drained (anything left would have kept the
       // run going), so the pending-input counters reset here.
-      this.livePending = []
+      this.livePending.clear()
       this.queuedInputCount = 0
-      this.pushFrames(this.normalizer.endTurn())
+      this.pushFrames(this.normalizer.endTurn(this.liveFailure))
+      this.liveFailure = undefined
       return
     }
 

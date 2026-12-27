@@ -12,12 +12,13 @@ export interface AgentInputArrivedEvent {
 
 /**
  * What became of a person's live addition, stored as `metadata.inputOutcome`.
- * Absent: the engine read it, or the record predates outcomes.
+ * Absent: no problem was reported.
  * `stopped`: the person stopped the turn before the engine read it; it was never handled.
+ * `rejected`: the engine refused it. `unconfirmed`: it may still have been read.
  */
-export type LiveInputOutcome = 'stopped'
+export type LiveInputOutcome = 'stopped' | 'rejected' | 'unconfirmed'
 
-/** A person's live additions a stop voided, as stored records now carrying their outcome. */
+/** Live additions with a stop or delivery outcome, as stored records. */
 export interface AgentInputStoppedEvent {
   spaceId: string
   conversationId: string
@@ -53,7 +54,8 @@ function isInputRecordBatch(messages: TranscriptMessage[] | undefined): messages
         if (metadata[key] !== undefined && typeof metadata[key] !== 'string') return false
       }
       if (metadata.inputMode !== undefined && metadata.inputMode !== 'live' && metadata.inputMode !== 'turn') return false
-      if (metadata.inputOutcome !== undefined && metadata.inputOutcome !== 'stopped') return false
+      if (metadata.inputOutcome !== undefined && metadata.inputOutcome !== 'stopped'
+        && metadata.inputOutcome !== 'rejected' && metadata.inputOutcome !== 'unconfirmed') return false
       if (metadata.fromMemberName !== undefined && metadata.fromMemberName !== null && typeof metadata.fromMemberName !== 'string') return false
       if (metadata.references !== undefined && !parseReferences(metadata.references).ok) return false
     }

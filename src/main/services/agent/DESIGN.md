@@ -673,6 +673,14 @@ own their SDK session directly and keep reading `stream()` until its pending
 input is consumed. `agent:turn-start` follows the consumer's active-state update,
 so delivery mailboxes can flush messages that arrived during session startup.
 
+- **Pi:** a live prompt can fail after synchronous acceptance, even after
+  `agent_settled`. The optional `onDeliveryFailed` callback reports `rejected`
+  for an explicit refusal or `unconfirmed` for an uncertain delivery. Neither
+  is resubmitted automatically. Space chat records the outcome on that input
+  and publishes it through the same detail-only event as a stop. Without a
+  callback the stream reports the failure. Only a confirmed removal from
+  `clear_queue` invokes `onWithdrawn`. Pi reads FIFO, so each returned text
+  matches one occurrence, starting with the newest eligible copy.
 - **Claude Code:** `cc/session` implements synchronous live-input ownership with
   UUIDs and `--replay-user-messages` consumption acknowledgments. A pending input
   consumed as a local command without replay stops counting at the second result.

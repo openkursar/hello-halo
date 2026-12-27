@@ -15,6 +15,7 @@ import { getProjectMcpMount } from './project-mcp'
 import { getWorkingDir } from './helpers'
 import { formatReferencesBlock } from './references'
 import type { ContentReference } from '../../../shared/types/content-reference'
+import type { LiveInputOutcome } from '../../../shared/types/agent-input'
 
 /**
  * Inject a message into an active V2 session mid-turn.
@@ -48,21 +49,24 @@ export function injectMessage(conversationId: string, message: string, reference
 
   const text = formatReferencesBlock(references, getWorkingDir(spaceId)) + message
   let recorded: Message | undefined
-  const onWithdrawn = () => {
+  const markOutcome = (inputOutcome: LiveInputOutcome) => {
     if (!recorded) {
-      console.warn(`[Agent][${conversationId}] Stopped live input has no record to mark`)
+      console.warn(`[Agent][${conversationId}] No live input record for outcome=${inputOutcome}`)
       return
     }
-    const stopped = updateMessageById(spaceId, conversationId, recorded.id, {
-      metadata: { ...recorded.metadata, inputOutcome: 'stopped' },
+    const updated = updateMessageById(spaceId, conversationId, recorded.id, {
+      metadata: { ...recorded.metadata, inputOutcome },
     })
-    if (!stopped) {
-      console.warn(`[Agent][${conversationId}] Stopped live input ${recorded.id} is no longer stored; mark skipped`)
+    if (!updated) {
+      console.warn(`[Agent][${conversationId}] Live input ${recorded.id} is no longer stored; mark skipped`)
       return
     }
-    emitAgentEvent('agent:input-stopped', spaceId, conversationId, { messages: [stopped] })
+    emitAgentEvent('agent:input-stopped', spaceId, conversationId, { messages: [updated] })
   }
-  if (!sendIntoLiveTurn(conversationId, text, undefined, { onWithdrawn }, requester)) {
+  if (!sendIntoLiveTurn(conversationId, text, undefined, {
+    onWithdrawn: () => markOutcome('stopped'),
+    onDeliveryFailed: markOutcome,
+  }, requester)) {
     throw new Error('The live turn cannot accept input; send this message through the normal send entry')
   }
   try {

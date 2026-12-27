@@ -17,7 +17,8 @@ const ANNOUNCED_ID = 'pending-live-'
  */
 export function isSameInputRecord(held: Message, record: Message): boolean {
   return held.id === record.id || held.clientKey === record.id
-    || (!held.id.startsWith(PROVISIONAL_ID) && held.timestamp === record.timestamp && sameTranscriptInput(held, record))
+    // Space injections already carry their stored id, even for identical sends in one millisecond.
+    || (record.source !== 'injection' && !held.id.startsWith(PROVISIONAL_ID) && held.timestamp === record.timestamp && sameTranscriptInput(held, record))
 }
 
 /** Whether `held` is its sender's optimistic bubble for `record`; a person's team chat record also names its trigger. */
@@ -42,7 +43,7 @@ export function mergeArrivingMessages(prior: readonly Message[], arrivals: reado
 }
 
 /**
- * Carry a stop's outcome onto the person's inputs it voided: the stored record,
+ * Carry the reported outcome onto the affected input: the stored record,
  * the record as announced, or the sender's own optimistic bubble. A voided input
  * this view never showed is added, so it still reads as sent and not handled.
  */
@@ -53,7 +54,7 @@ export function withStoppedInputs(prior: readonly Message[], stopped: readonly M
     let at = next.findIndex(item => isSameInputRecord(item, record))
     if (at < 0) at = next.findIndex(item => isOptimisticTwin(item, record))
     if (at < 0) next.push({ ...record, clientKey: record.id })
-    else next[at] = { ...next[at], metadata: { ...next[at].metadata, inputOutcome: 'stopped' } }
+    else next[at] = { ...next[at], metadata: { ...next[at].metadata, inputOutcome: record.metadata?.inputOutcome ?? 'stopped' } }
   }
   return next
 }
@@ -61,10 +62,11 @@ export function withStoppedInputs(prior: readonly Message[], stopped: readonly M
 /** The same outcome on the running turn's placement overlay. */
 export function withStoppedLiveInputs(inputs: readonly LiveInput[], stopped: readonly Message[]): LiveInput[] {
   let changed = false
-  const next = inputs.map(input => {
-    if (!stopped.some(record => isSameInputRecord(input.message, record))) return input
+  const next = inputs.map((input): LiveInput => {
+    const record = stopped.find(record => isSameInputRecord(input.message, record))
+    if (!record) return input
     changed = true
-    return { ...input, message: { ...input.message, metadata: { ...input.message.metadata, inputOutcome: 'stopped' as const } } }
+    return { ...input, message: { ...input.message, metadata: { ...input.message.metadata, inputOutcome: record.metadata?.inputOutcome ?? 'stopped' } } }
   })
   return changed ? next : inputs as LiveInput[]
 }

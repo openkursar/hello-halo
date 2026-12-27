@@ -8,9 +8,9 @@
  * involved.
  */
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { PiSession } from '../../../../../src/main/services/agent/pi/session-adapter'
-import type { PiRpcClient, PiSessionEvent } from '../../../../../src/main/services/agent/pi/types'
+import { PiCommandRejectedError, type PiRpcClient, type PiSessionEvent } from '../../../../../src/main/services/agent/pi/types'
 
 const SESSION = 'pi-sess-a'
 
@@ -189,6 +189,92 @@ describe('PiSession — turn interval', () => {
 })
 
 describe('PiSession — live input and interrupt', () => {
+  it('returns a rejected supplement even when the turn settles before the RPC response', async () => {
+    const { session, client } = await createSession()
+    client.emit({ type: 'agent_start' }, ...textTurnEvents('original reply'))
+    const onDeliveryFailed = vi.fn()
+    const onWithdrawn = vi.fn()
+    client.promptError = new PiCommandRejectedError('cannot steer')
+    expect(session.sendIntoLiveTurn('extra', { onDeliveryFailed, onWithdrawn })).toBe(true)
+    client.emit({ type: 'agent_settled' })
+    expect(session.hasPendingInput()).toBe(true)
+    await settle()
+    expect(onDeliveryFailed.mock.calls).toEqual([['rejected']])
+    expect(onWithdrawn).not.toHaveBeenCalled()
+    expect(client.prompts).toHaveLength(1)
+    expect((await collectTurn(session)).at(-1)).toMatchObject({ result: 'original reply', is_error: false })
+    expect(session.hasPendingInput()).toBe(false)
+  })
+
+  it('reports uncertain delivery without resending a timed-out prompt', async () => {
+    const { session, client } = await createSession()
+    client.emit({ type: 'agent_start' })
+    client.promptError = new Error('pi command "prompt" timed out')
+    const onDeliveryFailed = vi.fn()
+    session.sendIntoLiveTurn('extra', { onDeliveryFailed })
+    await settle()
+    client.emit({ type: 'agent_settled' })
+    await settle()
+    expect(onDeliveryFailed.mock.calls).toEqual([['unconfirmed']])
+    expect(client.prompts).toHaveLength(1)
+    expect(session.hasPendingInput()).toBe(false)
+  })
+
+  it('surfaces rejection in the result when the sender has no delivery callback', async () => {
+    const { session, client } = await createSession()
+    client.emit({ type: 'agent_start' })
+    client.promptError = new PiCommandRejectedError('cannot steer')
+    session.sendIntoLiveTurn('extra')
+    await settle()
+    expect(await session.withdrawUnreadInput()).toBe(0)
+    expect(client.cleared).toBe(0)
+    client.emit({ type: 'agent_settled' })
+    expect((await collectTurn(session)).at(-1)).toMatchObject({
+      is_error: true, result: expect.stringContaining('send it again'),
+    })
+    client.emit({ type: 'agent_start' }, ...textTurnEvents('next'), { type: 'agent_settled' })
+    expect((await collectTurn(session)).at(-1)).toMatchObject({ result: 'next', is_error: false })
+  })
+
+  it('does not let a rejected duplicate claim the withdrawal of an earlier queued copy', async () => {
+    const { session, client } = await createSession()
+    client.emit({ type: 'agent_start' })
+    client.disposition = 'queued'
+    const first = vi.fn()
+    const second = vi.fn()
+    const failed = vi.fn()
+    session.sendIntoLiveTurn('same', { onWithdrawn: first })
+    client.promptError = new PiCommandRejectedError('cannot steer')
+    session.sendIntoLiveTurn('same', { onWithdrawn: second, onDeliveryFailed: failed })
+    client.removedQueue = { steering: ['same'], followUp: [] }
+    expect(await session.withdrawUnreadInput()).toBe(1)
+    expect(first).toHaveBeenCalledOnce()
+    expect(second).not.toHaveBeenCalled()
+    expect(failed.mock.calls).toEqual([['rejected']])
+  })
+
+  it('withdraws only the unread occurrences in order, excluding sends after the stop', async () => {
+    const { session, client } = await createSession()
+    client.emit({ type: 'agent_start' })
+    client.disposition = 'queued'
+    const withdrawn: number[] = []
+    const send = (text: string, id: number) => session.sendIntoLiveTurn(text, {
+      onWithdrawn: () => { withdrawn.push(id) },
+    })
+    send('same', 1)
+    send('other', 2)
+    send('same', 3)
+    await settle()
+    client.removedQueue = { steering: ['other', 'same'], followUp: [] }
+    const stopping = session.withdrawUnreadInput()
+    send('same', 4)
+    expect(await stopping).toBe(2)
+    expect(withdrawn).toEqual([2, 3])
+    client.removedQueue = { steering: ['same'], followUp: [] }
+    expect(await session.withdrawUnreadInput()).toBe(1)
+    expect(withdrawn).toEqual([2, 3, 4])
+  })
+
   it('steers live input during an open turn', async () => {
     const { session, client } = await createSession()
     session.send('start')

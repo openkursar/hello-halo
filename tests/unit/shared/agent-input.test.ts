@@ -37,6 +37,9 @@ describe('stopped-input transport', () => {
 
   it('accepts stopped records and refuses malformed ones', () => {
     expect(isAgentInputStoppedEvent(stopped)).toBe(true)
+    for (const inputOutcome of ['rejected', 'unconfirmed']) {
+      expect(isAgentInputStoppedEvent({ ...stopped, messages: [{ ...record, metadata: { inputOutcome } }] })).toBe(true)
+    }
     expect(isAgentInputStoppedEvent({ ...stopped, messages: [{ ...record, metadata: { inputOutcome: 'other' } }] })).toBe(false)
     expect(isAgentInputStoppedEvent({ ...stopped, conversationId: 3 })).toBe(false)
     expect(isAgentInputStoppedEvent({ ...stopped, messages: [null] })).toBe(false)

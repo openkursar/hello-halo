@@ -8,6 +8,16 @@ const message = (id: string, content = 'report', timestamp = '2026-10-09T10:00:0
 const thought = (id: string): Thought => ({ id, type: 'tool_use', content: '', timestamp: '2026-10-09T10:00:00.000Z', toolName: 'Read' })
 
 describe('accepted input arrival', () => {
+  it('keeps the delivery outcome on the right copy even with identical timestamps', () => {
+    const first: Message = { id: 'a', role: 'user', source: 'injection', content: 'again', timestamp: 'now' }
+    const second = { ...first, id: 'b' }
+    const messages = mergeArrivingMessages([first], [second])
+    const overlay = appendLiveInputs([], messages, { textBlockVersion: 0, textOffset: 0 })
+    const update: Message[] = [{ ...second, metadata: { inputOutcome: 'rejected' } }]
+    expect(withStoppedInputs(messages, update).map(item => item.metadata?.inputOutcome)).toEqual([undefined, 'rejected'])
+    expect(withStoppedLiveInputs(overlay, update).map(item => item.message.metadata?.inputOutcome)).toEqual([undefined, 'rejected'])
+  })
+
   it('preserves history and reconciles provisional source records without duplicating them', () => {
     const old = message('old', 'old report')
     const input = message('pending-live-1')

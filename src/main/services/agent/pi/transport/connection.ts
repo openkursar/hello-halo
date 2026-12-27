@@ -24,7 +24,7 @@
 import { spawn, type ChildProcess } from 'child_process'
 import { piCommand } from '../resolve'
 import { randomUUID } from 'crypto'
-import type { PiLaunchSpec, PiPromptDisposition, PiRpcClient, PiSessionEvent } from '../types'
+import { PiCommandRejectedError, type PiLaunchSpec, type PiPromptDisposition, type PiRpcClient, type PiSessionEvent } from '../types'
 
 /** How long one command may go unanswered before the client fails it. */
 const COMMAND_TIMEOUT_MS = 30_000
@@ -230,7 +230,7 @@ class PiRpcConnection implements PiRpcClient {
       this.pending.delete(id!)
       clearTimeout(entry.timer)
       if (record.success === false) {
-        entry.reject(new Error(String(record.error ?? 'pi command failed')))
+        entry.reject(new PiCommandRejectedError(String(record.error ?? 'pi command failed')))
       } else {
         entry.resolve(record.data)
       }

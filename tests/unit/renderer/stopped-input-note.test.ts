@@ -38,6 +38,17 @@ import type { Message } from '../../../src/renderer/types'
 const sent: Message = { id: 'm1', role: 'user', content: 'also check the logs', timestamp: '2026-10-13T10:00:00.000Z' }
 const stopped: Message = { ...sent, metadata: { inputOutcome: 'stopped' } }
 
+it('distinguishes a rejected addition from one that might have been delivered', () => {
+  const html = renderToStaticMarkup(createElement(InjectionAnnotation, {
+    messages: [
+      { ...sent, source: 'injection', metadata: { inputOutcome: 'rejected' } },
+      { ...sent, id: 'm2', source: 'injection', content: 'verify', metadata: { inputOutcome: 'unconfirmed' } },
+    ],
+  }))
+  expect(html).toMatch(/also check the logs.*Not delivered.*send this message again.*verify.*Check the reply before resending/)
+  expect(html).not.toContain('Stopped, not handled')
+})
+
 describe('a person’s input voided by Stop', () => {
   it('keeps its bubble, with the note under it', () => {
     const html = renderToStaticMarkup(createElement(MessageItem, { message: stopped }))

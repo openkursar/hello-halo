@@ -509,6 +509,11 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
                           {!available && <span className="ml-2 text-xs font-normal text-muted-foreground">{t('Not included in this build')}</span>}
                         </p>
                         <p className="text-xs text-muted-foreground">{copy.description}</p>
+                        {engineId === 'pi' && (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {t('Digital humans cannot run on Pi. If Pi is the default, select an engine with MCP support for each digital human.')}
+                          </p>
+                        )}
                         {!available && engineUnavailableReason(engineId) && <p className="mt-1 text-xs text-muted-foreground">{engineUnavailableReason(engineId)}</p>}
                       </div>
                     </label>

@@ -29,6 +29,7 @@ test('connect a local Pi installation and recover a moved executable', binding, 
   const moved = join(profile, 'moved pi')
   await navigateToSettings(window)
   const card = window.getByRole('group', { name: 'Pi', exact: true })
+  await expect(card.getByText(/Digital humans cannot run on Pi.*default.*MCP/)).toBeVisible()
   await card.getByRole('button', { name: 'Set up Pi' }).click()
   if (engineSetupVisualOutput) await captureEngineSetup(window, 'pi', async () => card)
   await card.getByRole('button', { name: 'Scan for installations' }).click()

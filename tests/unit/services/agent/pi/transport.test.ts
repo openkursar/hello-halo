@@ -19,6 +19,7 @@ vi.mock('child_process', () => ({
 }))
 
 import { createPiRpcClient } from '../../../../../src/main/services/agent/pi/transport'
+import { PiCommandRejectedError } from '../../../../../src/main/services/agent/pi/types'
 
 function fakeChild() {
   const child = new EventEmitter() as EventEmitter & {
@@ -47,6 +48,18 @@ beforeEach(() => {
 })
 
 describe('pi transport failure contract', () => {
+  it('distinguishes an explicit refusal from a missing response', async () => {
+    const child = fakeChild()
+    spawnMock.mockReturnValue(child)
+    const client = createPiRpcClient({ launch: LAUNCH })
+    const pending = client.prompt({ message: 'extra', streamingBehavior: 'steer' })
+    const { id } = JSON.parse(child.stdin.read().toString())
+    child.stdout.write(JSON.stringify({ type: 'response', id, success: false, error: 'refused' }) + '\n')
+    await expect(pending).rejects.toBeInstanceOf(PiCommandRejectedError)
+    child.emit('exit', 0, null)
+    await client.close()
+  })
+
   it('a write to a dead child (EPIPE on stdin) rejects pending commands, not the process', async () => {
     const child = fakeChild()
     spawnMock.mockReturnValue(child)

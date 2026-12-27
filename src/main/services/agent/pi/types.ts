@@ -22,6 +22,9 @@ export interface PiLaunchSpec {
   cwd: string
 }
 
+/** Only an explicit negative RPC response proves the command was refused. */
+export class PiCommandRejectedError extends Error {}
+
 /** Disposition of an accepted input, straight from the pi `prompt` response. */
 export type PiPromptDisposition = 'started' | 'queued' | 'handled'
 
