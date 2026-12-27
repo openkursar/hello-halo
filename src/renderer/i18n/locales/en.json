@@ -2696,7 +2696,7 @@
   "Permissions": "Permissions",
   "Persistent memory across runs (memory.md)": "Persistent memory across runs (memory.md)",
   "Pi": "Pi",
-  "Pi connection was saved. Reopen this settings panel to refresh its status.": "Pi connection was saved. Reopen this settings panel to refresh its status.",
+  "Pi connection was saved. Reopen settings to refresh its status.": "Pi connection was saved. Reopen settings to refresh its status.",
   "Pi executable path": "Pi executable path",
   "Pick a digital human to share": "Pick a digital human to share",
   "Pick a skill to share": "Pick a skill to share",

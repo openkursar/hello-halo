@@ -17,8 +17,9 @@ const ANNOUNCED_ID = 'pending-live-'
  */
 export function isSameInputRecord(held: Message, record: Message): boolean {
   return held.id === record.id || held.clientKey === record.id
-    // Space injections already carry their stored id, even for identical sends in one millisecond.
-    || (record.source !== 'injection' && !held.id.startsWith(PROVISIONAL_ID) && held.timestamp === record.timestamp && sameTranscriptInput(held, record))
+    // Distinct stored space ids never merge on timestamp alone, but a
+    // `pending-live-` stop announcement still matches its stored row by writer time.
+    || (!held.id.startsWith(PROVISIONAL_ID) && (record.id.startsWith(PROVISIONAL_ID) || record.source !== 'injection') && held.timestamp === record.timestamp && sameTranscriptInput(held, record))
 }
 
 /** Whether `held` is its sender's optimistic bubble for `record`; a person's team chat record also names its trigger. */

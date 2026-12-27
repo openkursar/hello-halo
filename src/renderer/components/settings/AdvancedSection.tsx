@@ -320,7 +320,8 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
       setConfig(updated)
       setSdkEngineState(updated.agent?.sdkEngine ?? 'halo')
     }
-    if (choice === engineChoice.current && availability.success && availability.data) setEngineAvailability(availability.data as EngineAvailabilityReport)
+    if (!availability.success || !availability.data) throw new Error('Engine availability could not be refreshed')
+    if (choice === engineChoice.current) setEngineAvailability(availability.data as EngineAvailabilityReport)
     await useEngineStore.getState().reload()
     return choice === engineChoice.current && updated.agent?.sdkEngine === runtimeId
   }

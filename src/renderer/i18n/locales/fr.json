@@ -1209,7 +1209,7 @@
   "Could not resume. Please try again.": "Impossible de reprendre. Veuillez réessayer.",
   "Could not revoke this link. Please try again.": "Impossible de révoquer ce lien. Veuillez réessayer.",
   "Could not save Pi connection. Check that the Halo configuration file is writable and try again.": "Impossible d’enregistrer la connexion à Pi. Vérifiez que le fichier de configuration de Halo est accessible en écriture, puis réessayez.",
-  "Pi connection was saved. Reopen this settings panel to refresh its status.": "Connexion à Pi enregistrée. Rouvrez ce panneau de paramètres pour actualiser son statut.",
+  "Pi connection was saved. Reopen settings to refresh its status.": "Connexion à Pi enregistrée. Rouvrez les paramètres pour actualiser son statut.",
   "Could not save the change.": "Impossible d'enregistrer la modification.",
   "Could not save the change. Please try again.": "Impossible d’enregistrer la modification. Veuillez réessayer.",
   "Could not save the custom copy.": "Impossible d'enregistrer la copie personnalisée.",

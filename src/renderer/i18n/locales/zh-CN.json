@@ -2696,7 +2696,7 @@
   "Permissions": "权限",
   "Persistent memory across runs (memory.md)": "跨运行持久记忆（memory.md）",
   "Pi": "Pi",
-  "Pi connection was saved. Reopen this settings panel to refresh its status.": "已保存 Pi 连接。请重新打开此设置面板以刷新状态。",
+  "Pi connection was saved. Reopen settings to refresh its status.": "已保存 Pi 连接。请重新打开设置以刷新状态。",
   "Pi executable path": "Pi 可执行文件路径",
   "Pick a digital human to share": "选择一个数字人进行分享",
   "Pick a skill to share": "选择一个技能进行分享",

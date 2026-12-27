@@ -42,14 +42,16 @@ export function AppEngineSelector({ app, onChange }: Props) {
     setLoading(true)
     setError(null)
     try {
-      const [report, ...descriptors] = await Promise.all([
-        api.getEngineAvailability(),
-        ...ENGINE_IDS.map(engineId => api.getEngineCapabilities(engineId)),
-      ])
-      if (!report.success || !report.data || descriptors.some(result => !result.success || !result.data)) throw new Error('Engine settings unavailable')
+      const report = await api.getEngineAvailability()
+      if (!report.success || !report.data) throw new Error('Engine settings unavailable')
+      const reportData = report.data as EngineAvailabilityReport
+      // A newer client may pair with a pre-Pi host that does not report Pi.
+      const requestedIds = ENGINE_IDS.filter(engineId => reportData.engines.some(item => item.engineId === engineId))
+      const descriptors = await Promise.all(requestedIds.map(engineId => api.getEngineCapabilities(engineId)))
+      if (descriptors.some(result => !result.success || !result.data)) throw new Error('Engine settings unavailable')
       if (!mounted.current) return
-      setAvailability(report.data as EngineAvailabilityReport)
-      setCapabilities(Object.fromEntries(descriptors.map((result, index) => [ENGINE_IDS[index], result.data])) as Partial<Record<EngineId, EngineCapabilities>>)
+      setAvailability(reportData)
+      setCapabilities(Object.fromEntries(descriptors.map((result, index) => [requestedIds[index], result.data])) as Partial<Record<EngineId, EngineCapabilities>>)
     } catch (cause) {
       console.warn('[AppEngineSelector] Engine choices could not be loaded', { name: cause instanceof Error ? cause.name : 'UnknownError' })
       if (mounted.current) setError(t('Engine availability could not be checked. Please try again.'))

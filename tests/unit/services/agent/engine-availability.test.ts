@@ -254,6 +254,20 @@ describe('engine availability', () => {
     })
   })
 
+  it('makes zero config reads on warm (and bundled package) Halo lookups', async () => {
+    writePackage(
+      HALO_PACKAGE,
+      { name: HALO_PACKAGE, version: '1.0.0', main: 'dist/index.js' },
+      { 'dist/index.js': 'export const query = () => {}' },
+      true,
+    )
+    const { getEngineAvailability } = await loadProbe()
+    runtime.getConfigCalls = 0
+
+    for (let i = 0; i < 20; i++) await getEngineAvailability(['halo'])
+    expect(runtime.getConfigCalls).toBe(0)
+  })
+
   it('shares a single config snapshot across availability probes when one is passed', async () => {
     runtime.config = { agent: { piRuntime: { selectedPath: '/snapshot/pi', version: '1.0.0', stamp: 's' } } }
     const { getEngineAvailability } = await loadProbe()

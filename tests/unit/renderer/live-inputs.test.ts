@@ -8,6 +8,21 @@ const message = (id: string, content = 'report', timestamp = '2026-10-09T10:00:0
 const thought = (id: string): Thought => ({ id, type: 'tool_use', content: '', timestamp: '2026-10-09T10:00:00.000Z', toolName: 'Read' })
 
 describe('accepted input arrival', () => {
+  it('marks a stored injection without clientKey from a provisional stop announcement without duplicating it', () => {
+    const stored: Message = { id: 'stored-injection-1', role: 'user', source: 'injection', content: 'check this too', timestamp: 't5' }
+    const stopped: Message = { id: 'pending-live-stop-9', role: 'user', source: 'injection', content: 'check this too', timestamp: 't5', metadata: { inputOutcome: 'stopped' } }
+    const merged = withStoppedInputs([stored], [stopped])
+    expect(merged).toHaveLength(1)
+    expect(merged[0].id).toBe('stored-injection-1')
+    expect(merged[0].metadata?.inputOutcome).toBe('stopped')
+
+    const overlay = appendLiveInputs([], [stored], { textBlockVersion: 0, textOffset: 0 })
+    const live = withStoppedLiveInputs(overlay, [stopped])
+    expect(live).toHaveLength(1)
+    expect(live[0].message.id).toBe('stored-injection-1')
+    expect(live[0].message.metadata?.inputOutcome).toBe('stopped')
+  })
+
   it('keeps the delivery outcome on the right copy even with identical timestamps', () => {
     const first: Message = { id: 'a', role: 'user', source: 'injection', content: 'again', timestamp: 'now' }
     const second = { ...first, id: 'b' }

@@ -48,7 +48,7 @@ const probes = new Map<EngineId, Promise<EngineAvailability>>()
  */
 export async function getEngineAvailability(
   engineIds: readonly EngineId[] = ALL_ENGINE_IDS,
-  config: ReturnType<typeof getConfig> = getConfig(),
+  config?: ReturnType<typeof getConfig>,
 ): Promise<EngineAvailability[]> {
   // External installations can change while running; pi is the user's own
   // install like CC/Codex, so its probe re-runs instead of being cached for
@@ -69,7 +69,7 @@ export async function getEngineAvailability(
   return results
 }
 
-function probeEngine(engineId: EngineId, config: ReturnType<typeof getConfig>): Promise<EngineAvailability> {
+function probeEngine(engineId: EngineId, config?: ReturnType<typeof getConfig>): Promise<EngineAvailability> {
   if (engineId === 'anthropic') return probeCc(config)
   if (engineId === 'codex') return probeCodex(config)
   if (engineId === 'dsh') return probeDsh()
@@ -130,8 +130,9 @@ function probeHaloNative(pkgDir: string, manifest: Record<string, unknown>): str
   }
 }
 
-async function probeCc(config: ReturnType<typeof getConfig>): Promise<EngineAvailability> {
+async function probeCc(snapshot?: ReturnType<typeof getConfig>): Promise<EngineAvailability> {
   try {
+    const config = snapshot ?? getConfig()
     if (!hasExplicitCcSelection(config.agent?.ccRuntime, config.aiSources)) {
       return { engineId: 'anthropic', available: false, version: '', fingerprint: '', reason: 'No Claude Code installation is explicitly selected. Select an installation once in the Halo desktop app under Settings > Advanced, even if the same installation is already listed. Your history and engine choice are kept.' }
     }
@@ -145,7 +146,8 @@ async function probeCc(config: ReturnType<typeof getConfig>): Promise<EngineAvai
   }
 }
 
-async function readExternalStatus(engineId: 'anthropic' | 'codex', config: ReturnType<typeof getConfig>): Promise<EngineAvailability> {
+async function readExternalStatus(engineId: 'anthropic' | 'codex', snapshot?: ReturnType<typeof getConfig>): Promise<EngineAvailability> {
+  const config = snapshot ?? getConfig()
   if (engineId === 'anthropic' && !hasExplicitCcSelection(config.agent?.ccRuntime, config.aiSources)) {
     return probeCc(config)
   }
@@ -161,9 +163,9 @@ async function readExternalStatus(engineId: 'anthropic' | 'codex', config: Retur
   }
 }
 
-async function probeCodex(config: ReturnType<typeof getConfig>): Promise<EngineAvailability> {
+async function probeCodex(snapshot?: ReturnType<typeof getConfig>): Promise<EngineAvailability> {
   const absent: EngineAvailability = { engineId: 'codex', available: false, version: '', fingerprint: '', reason: 'No compatible Codex installation is selected' }
-  if (!config.agent?.codexRuntime?.selectedPath) return absent
+  if (!(snapshot ?? getConfig()).agent?.codexRuntime?.selectedPath) return absent
   try {
     const { resolveExternalRuntimeLaunch } = await import('../external-runtime')
     const launch = await resolveExternalRuntimeLaunch('codex')
@@ -246,9 +248,9 @@ export async function connectLocalEngine(executable: string): Promise<LocalEngin
   return selected
 }
 
-async function probePi(config: ReturnType<typeof getConfig>): Promise<EngineAvailability> {
+async function probePi(snapshot?: ReturnType<typeof getConfig>): Promise<EngineAvailability> {
   const absent = { engineId: 'pi', available: false, version: '', fingerprint: '' } as const
-  const selected = config.agent?.piRuntime
+  const selected = (snapshot ?? getConfig()).agent?.piRuntime
   if (!selected) return { ...absent, reason: 'Connect a local Pi installation in Settings' }
   const { selectedPiExecutable } = await import('./pi/resolve')
   if (!await selectedPiExecutable(selected)) {

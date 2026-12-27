@@ -6,10 +6,9 @@ import { readFileSync } from 'fs'
 import { resolve } from 'path'
 import { describe, expect, it } from 'vitest'
 
-const code = readFileSync(
-  resolve(__dirname, '../../../src/renderer/components/settings/LocalEnginePanel.tsx'),
-  'utf-8',
-)
+const read = (file: string) => readFileSync(resolve(__dirname, '../../../src', file), 'utf-8')
+const code = read('renderer/components/settings/LocalEnginePanel.tsx')
+const section = read('renderer/components/settings/AdvancedSection.tsx')
 
 describe('LocalEnginePanel failure messages', () => {
   it('distinguishes settings persistence failure from a bad executable path without raw errors', () => {
@@ -19,7 +18,7 @@ describe('LocalEnginePanel failure messages', () => {
     expect(code).not.toMatch(/setMessage\(.*response\.error/)
   })
 
-  it('keeps the typed path when connection fails and tells the user to reopen settings when refresh fails after a save', () => {
+  it('keeps the typed path when connection fails and hides the stale moved warning when post-save refresh fails', () => {
     const failureIndex = code.indexOf('if (!response.success)')
     const refreshIndex = code.indexOf('await onConnected()')
     const catchIndex = code.indexOf('} catch {')
@@ -35,8 +34,17 @@ describe('LocalEnginePanel failure messages', () => {
     expect(failureBranch).not.toContain('setPaths([])')
 
     const catchBranch = code.slice(catchIndex, code.indexOf('finally {'))
-    expect(catchBranch).toContain('saved')
-    expect(catchBranch).toContain("t('Pi connection was saved. Reopen this settings panel to refresh its status.')")
-    expect(catchBranch).toContain("t('Could not connect Pi. Check the executable path and try again.')")
+    expect(catchBranch).toContain('if (saved) setRefreshFailed(true)')
+    expect(catchBranch).toContain("t('Pi connection was saved. Reopen settings to refresh its status.')")
+    expect(code).toContain('{available === false && !refreshFailed &&')
+  })
+
+  it('handleRuntimeReady rejects unsuccessful availability responses instead of resolving with stale availability', () => {
+    const fnStart = section.indexOf('const handleRuntimeReady = async')
+    const fnEnd = section.indexOf('const handleMaxTurnsChange', fnStart)
+    const body = section.slice(fnStart, fnEnd)
+    const availabilityThrow = body.indexOf("if (!availability.success || !availability.data) throw new Error(")
+    expect(availabilityThrow).toBeGreaterThan(body.indexOf('setConfig(updated)'))
+    expect(availabilityThrow).toBeLessThan(body.indexOf('setEngineAvailability('))
   })
 })
