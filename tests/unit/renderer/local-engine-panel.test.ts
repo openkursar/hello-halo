@@ -4,7 +4,8 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ENGINE_IDS, type EngineId } from '../../../src/shared/types/engine'
+import { ENGINE_IDS, type EngineId, type LocalEngineInstallation } from '../../../src/shared/types/engine'
+import { DEFAULT_MAX_TURNS } from '../../../src/shared/constants/agent-limits'
 import type { EngineAvailabilityReport, HaloConfig } from '../../../src/renderer/types'
 
 interface Runner {
@@ -169,16 +170,20 @@ function availabilityReport(available: EngineId[], defaultEngine: EngineId = 'ha
   }
 }
 
-function makeConfig(sdkEngine: EngineId, piPath = '/old/pi'): HaloConfig {
+function makeInstallation(selectedPath = '/old/pi', stamp = 'stamp-old'): LocalEngineInstallation {
+  return {
+    selectedPath,
+    version: '1.11.0',
+    stamp,
+  }
+}
+
+function makeConfig(sdkEngine: EngineId, piPath = '/old/pi', stamp = 'stamp-old'): HaloConfig {
   return {
     agent: {
+      maxTurns: DEFAULT_MAX_TURNS,
       sdkEngine,
-      piRuntime: {
-        selectedPath: piPath,
-        version: '1.11.0',
-        fingerprint: 'fp',
-        selectedAt: '2026-12-27T00:00:00.000Z',
-      },
+      piRuntime: makeInstallation(piPath, stamp),
     },
   } as HaloConfig
 }
@@ -497,7 +502,7 @@ describe('Pi availability refresh and recovery in AdvancedSection', () => {
         const promise = new Promise<T>(r => { resolve = r })
         return { promise, resolve }
       }
-      const piConnect = deferred<{ success: boolean; data: NonNullable<NonNullable<HaloConfig['agent']>['piRuntime']> }>()
+      const piConnect = deferred<{ success: boolean; data: LocalEngineInstallation }>()
       const intentAck = deferred<{ success: boolean }>()
 
       env.getEngineAvailability
@@ -528,7 +533,7 @@ describe('Pi availability refresh and recovery in AdvancedSection', () => {
       // Let Pi Connect succeed BEFORE the other engine's intent acknowledgement returns.
       piConnect.resolve({
         success: true,
-        data: { selectedPath: '/new/pi', version: '1.11.0', fingerprint: 'fp-new', selectedAt: '2026-12-27T11:25:00.000Z' },
+        data: makeInstallation('/new/pi', 'stamp-new'),
       })
       await flush()
 
