@@ -54,9 +54,9 @@ export class EngineUnavailableError extends Error {
   }
 }
 
-function preference(): { engineId: EngineId; key: string } {
-  const agent = getConfig().agent
-  const engineId = resolveHistoricalEngine(isEngineId(agent?.sdkEngine) ? agent.sdkEngine : 'halo')
+function preference(config: ReturnType<typeof getConfig> = getConfig()): { engineId: EngineId; key: string } {
+  const agent = config.agent
+  const engineId = resolveHistoricalEngine(isEngineId(agent?.sdkEngine) ? agent.sdkEngine : 'halo', config)
   return { engineId, key: JSON.stringify([engineId, agent?.ccRuntime?.selectedPath ?? '', agent?.codexRuntime?.selectedPath ?? '', agent?.piRuntime?.selectedPath ?? '']) }
 }
 
@@ -203,8 +203,8 @@ export async function resolveDefaultEngine(): Promise<EngineId> {
 }
 
 /** Synchronous compatibility view; execution paths use resolveDefaultEngine before binding. */
-export function getDefaultEngine(): EngineId {
-  const wanted = preference().engineId
+export function getDefaultEngine(config: ReturnType<typeof getConfig> = getConfig()): EngineId {
+  const wanted = preference(config).engineId
   if (requiresLocalInstallation(wanted)) return wanted
   return defaultEngine ?? 'halo'
 }
@@ -223,13 +223,14 @@ export interface EngineAvailabilityReport {
  * while pickers get the configured choice and the runnable alternatives.
  */
 export async function getEngineAvailabilityReport(): Promise<EngineAvailabilityReport> {
+  const config = getConfig()
   try { await resolveDefaultEngine() } catch (error) {
     if (!(error instanceof EngineUnavailableError)) throw error
   }
   return {
-    engines: await getEngineAvailability(),
+    engines: await getEngineAvailability(ENGINE_IDS, config),
     activeEngine: getActiveEngine(),
-    defaultEngine: getDefaultEngine(),
+    defaultEngine: getDefaultEngine(config),
     degradedFrom: getDegradedFromEngine(),
   }
 }

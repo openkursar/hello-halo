@@ -2696,6 +2696,7 @@
   "Permissions": "権限",
   "Persistent memory across runs (memory.md)": "実行をまたぐ永続メモリ (memory.md)",
   "Pi": "Pi",
+  "Pi connection was saved. Reopen this settings panel to refresh its status.": "Pi の接続を保存しました。この設定パネルを開き直してステータスを更新してください。",
   "Pi executable path": "Pi 実行ファイルのパス",
   "Pick a digital human to share": "共有するデジタルヒューマンを選択",
   "Pick a skill to share": "共有するスキルを選択",

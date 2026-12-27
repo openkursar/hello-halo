@@ -12,6 +12,8 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 const state = vi.hoisted(() => ({
   configuredEngine: 'pi' as string,
   piAvailable: false,
+  getConfigCalls: 0,
+  connectLocalEngine: null as ((path: string) => Promise<any>) | null,
   ipcHandlers: new Map<string, (...args: any[]) => Promise<any>>(),
 }))
 
@@ -25,7 +27,7 @@ vi.mock('electron', () => ({
 
 vi.mock('../../../../src/main/foundation/config.service', async importOriginal => ({
   ...await importOriginal<Record<string, unknown>>(),
-  getConfig: () => ({ agent: { sdkEngine: state.configuredEngine } }),
+  getConfig: () => { state.getConfigCalls++; return { agent: { sdkEngine: state.configuredEngine } } },
 }))
 
 vi.mock('../../../../src/main/services/agent/engine-availability', () => ({
@@ -39,7 +41,11 @@ vi.mock('../../../../src/main/services/agent/engine-availability', () => ({
     },
     { engineId: 'halo', available: true, version: '3.2.0', fingerprint: 'abc' },
   ],
-  connectLocalEngine: vi.fn(),
+  PiConnectionPersistError: class PiConnectionPersistError extends Error {},
+  connectLocalEngine: async (path: string) => {
+    if (!state.connectLocalEngine) throw new Error('unconfigured')
+    return state.connectLocalEngine(path)
+  },
   scanLocalEngine: vi.fn(),
 }))
 
@@ -76,6 +82,8 @@ describe('engine availability report with a moved Pi default', () => {
     state.ipcHandlers.clear()
     state.configuredEngine = 'pi'
     state.piAvailable = false
+    state.getConfigCalls = 0
+    state.connectLocalEngine = null
   })
 
   afterEach(() => {
@@ -100,5 +108,33 @@ describe('engine availability report with a moved Pi default', () => {
       expect(response.data.engines.find((item: any) => item.engineId === 'halo')).toMatchObject({ available: true })
     }
     expect(ipc.data).toEqual(http.data)
+  })
+
+  it('maps persistence and verification errors distinctly on connect IPC without raw errors', async () => {
+    class MockPersistError extends Error {}
+    // The mocked module's exported class is what `instanceof` checks.
+    const engineAvailability = await import('../../../../src/main/services/agent/engine-availability')
+    const PersistError = (engineAvailability as any).PiConnectionPersistError as typeof MockPersistError
+
+    const { registerAgentHandlers } = await import('../../../../src/main/ipc/agent')
+    registerAgentHandlers()
+    const handler = state.ipcHandlers.get('agent:connect-local-engine')!
+
+    state.connectLocalEngine = async () => { throw new PersistError() }
+    expect(await handler({}, '/typed/pi')).toEqual({ success: false, code: 'persist' })
+
+    state.connectLocalEngine = async () => { throw new Error('Installation could not be verified') }
+    const verifyResult = await handler({}, '/typed/pi')
+    expect(verifyResult).toEqual({ success: false })
+    expect(JSON.stringify(verifyResult)).not.toContain('Installation could not be verified')
+  })
+
+  it('uses a request-local config snapshot for defaultEngine without extra getConfig reads', async () => {
+    const sdk = await import('../../../../src/main/services/agent/resolved-sdk')
+    await sdk.initSdk()
+
+    state.getConfigCalls = 0
+    expect(sdk.getDefaultEngine({ agent: { sdkEngine: 'pi' } } as never)).toBe('pi')
+    expect(state.getConfigCalls).toBe(0)
   })
 })

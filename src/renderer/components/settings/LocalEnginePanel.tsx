@@ -23,6 +23,7 @@ export function LocalEnginePanel({ id, selected, available, onConnected }: Props
     if (busy) return
     setBusy(true)
     setMessage('')
+    let saved = false
     try {
       if (!executable) {
         const response = await api.scanLocalEngine()
@@ -38,11 +39,14 @@ export function LocalEnginePanel({ id, selected, available, onConnected }: Props
           : t('Could not connect Pi. Check the executable path and try again.'))
         return
       }
-      await onConnected()
       setPath('')
       setPaths([])
+      saved = true
+      await onConnected()
     } catch {
-      setMessage(executable ? t('Could not connect Pi. Check the executable path and try again.') : t('Could not scan for installations. Try again.'))
+      setMessage(saved
+        ? t('Pi connection was saved. Reopen this settings panel to refresh its status.')
+        : executable ? t('Could not connect Pi. Check the executable path and try again.') : t('Could not scan for installations. Try again.'))
     } finally {
       setBusy(false)
     }

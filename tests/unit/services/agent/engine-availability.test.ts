@@ -13,8 +13,11 @@ import fs from 'fs'
 import path from 'path'
 import { createHash } from 'node:crypto'
 
-const runtime = vi.hoisted(() => ({ launch: null as any, config: {} as any, resolve: vi.fn(), checkPiInstallation: vi.fn(), saveConfig: vi.fn() }))
-vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: () => runtime.config, saveConfig: runtime.saveConfig }))
+const runtime = vi.hoisted(() => ({ launch: null as any, config: {} as any, resolve: vi.fn(), checkPiInstallation: vi.fn(), saveConfig: vi.fn(), getConfigCalls: 0 }))
+vi.mock('../../../../src/main/foundation/config.service', () => ({
+  getConfig: () => { runtime.getConfigCalls++; return runtime.config },
+  saveConfig: runtime.saveConfig,
+}))
 vi.mock('../../../../src/main/services/agent/pi/resolve', () => ({
   checkPiInstallation: runtime.checkPiInstallation,
   findPiInstallations: vi.fn(),
@@ -78,6 +81,7 @@ describe('engine availability', () => {
     runtime.config = {}
     runtime.resolve.mockReset().mockImplementation(async () => runtime.launch)
     runtime.checkPiInstallation.mockReset()
+    runtime.getConfigCalls = 0
     runtime.saveConfig.mockReset().mockImplementation((patch: any) => {
       runtime.config = { ...runtime.config, agent: { ...runtime.config.agent, ...patch.agent } }
     })
@@ -238,6 +242,29 @@ describe('engine availability', () => {
       await expect(connectLocalEngine('/bad/pi')).rejects.toThrow(/could not be verified/)
       expect(runtime.saveConfig).not.toHaveBeenCalled()
     })
+
+    it.each(['EACCES', 'ENOSPC'])('classifies a throwing save (%s) as a persistence failure, not a path failure', async code => {
+      runtime.checkPiInstallation.mockResolvedValue(installation)
+      runtime.saveConfig.mockImplementation(() => {
+        throw Object.assign(new Error(`${code}: permission denied`), { code })
+      })
+      const { connectLocalEngine, PiConnectionPersistError } = await import('../../../../src/main/services/agent/engine-availability')
+
+      await expect(connectLocalEngine('/typed/pi')).rejects.toBeInstanceOf(PiConnectionPersistError)
+    })
+  })
+
+  it('shares a single config snapshot across availability probes when one is passed', async () => {
+    runtime.config = { agent: { piRuntime: { selectedPath: '/snapshot/pi', version: '1.0.0', stamp: 's' } } }
+    const { getEngineAvailability } = await loadProbe()
+    const snapshot = runtime.config
+    runtime.getConfigCalls = 0
+
+    await getEngineAvailability(['pi'], snapshot)
+    expect(runtime.getConfigCalls).toBe(0)
+
+    await getEngineAvailability(['pi'])
+    expect(runtime.getConfigCalls).toBe(1)
   })
 
   it('rejects a native manifest without the current platform library', async () => {

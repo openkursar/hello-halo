@@ -19,16 +19,24 @@ describe('LocalEnginePanel failure messages', () => {
     expect(code).not.toMatch(/setMessage\(.*response\.error/)
   })
 
-  it('keeps the typed path on any failure and clears it only after success and refresh', () => {
+  it('keeps the typed path when connection fails and tells the user to reopen settings when refresh fails after a save', () => {
     const failureIndex = code.indexOf('if (!response.success)')
-    const clearIndex = code.indexOf("setPath('')")
     const refreshIndex = code.indexOf('await onConnected()')
+    const catchIndex = code.indexOf('} catch {')
+    const clearIndex = code.indexOf("setPath('')")
     expect(failureIndex).toBeGreaterThan(-1)
-    expect(clearIndex).toBeGreaterThan(refreshIndex)
     expect(refreshIndex).toBeGreaterThan(failureIndex)
-    // The early-return failure branch never clears the manual input.
-    const failureBranch = code.slice(failureIndex, code.indexOf('await onConnected()'))
+    expect(catchIndex).toBeGreaterThan(refreshIndex)
+    expect(clearIndex).toBeGreaterThan(failureIndex)
+    expect(clearIndex).toBeLessThan(refreshIndex)
+
+    const failureBranch = code.slice(failureIndex, clearIndex)
     expect(failureBranch).not.toContain("setPath('')")
     expect(failureBranch).not.toContain('setPaths([])')
+
+    const catchBranch = code.slice(catchIndex, code.indexOf('finally {'))
+    expect(catchBranch).toContain('saved')
+    expect(catchBranch).toContain("t('Pi connection was saved. Reopen this settings panel to refresh its status.')")
+    expect(catchBranch).toContain("t('Could not connect Pi. Check the executable path and try again.')")
   })
 })

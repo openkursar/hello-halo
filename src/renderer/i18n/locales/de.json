@@ -2696,6 +2696,7 @@
   "Permissions": "Berechtigungen",
   "Persistent memory across runs (memory.md)": "Persistenter Speicher über Ausführungen hinweg (memory.md)",
   "Pi": "Pi",
+  "Pi connection was saved. Reopen this settings panel to refresh its status.": "Pi-Verbindung wurde gespeichert. Öffnen Sie diesen Einstellungsbereich erneut, um den Status zu aktualisieren.",
   "Pi executable path": "Pfad zur ausführbaren Pi-Datei",
   "Pick a digital human to share": "Wählen Sie einen digitalen Menschen zum Teilen aus.",
   "Pick a skill to share": "Wählen Sie einen Skill zum Teilen aus.",
