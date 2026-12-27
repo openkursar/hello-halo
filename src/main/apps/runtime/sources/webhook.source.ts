@@ -86,7 +86,7 @@ export class WebhookSource implements EventSourceAdapter {
   readonly id = 'webhook'
   readonly type = 'webhook' as const
 
-  private emitFn: ((event: AutomationEventInput) => void) | null = null
+  private emitFn: ((event: AutomationEventInput, verify?: (secret: string) => boolean) => void | boolean) | null = null
   private router: Router | null
   private mounted = false
   private active = false
@@ -169,25 +169,14 @@ export class WebhookSource implements EventSourceAdapter {
       ? rawParam.join('/')
       : typeof rawParam === 'string' ? rawParam : ''
 
-    // ── HMAC signature verification ──────────────────────────
-    if (this.secretResolver) {
-      const secret = this.secretResolver(hookPath)
-      if (secret) {
-        const rawBody = getRawBody(req)
-        if (!rawBody) {
-          // Cannot verify without raw body -- reject
-          console.warn(`[WebhookSource] Rejecting ${hookPath}: raw body not available for HMAC verification`)
-          res.status(400).json({ error: 'Cannot verify signature: raw body unavailable' })
-          return
-        }
-
-        if (!verifySignature(rawBody, secret, req.headers)) {
-          console.warn(`[WebhookSource] Rejecting ${hookPath}: HMAC signature verification failed`)
-          res.status(401).json({ error: 'Invalid webhook signature' })
-          return
-        }
-      }
+    const pathSecret = this.secretResolver?.(hookPath)
+    const rawBody = getRawBody(req)
+    const reject = () => {
+      console.warn('[WebhookSource] Rejected webhook', { reason: rawBody ? 'invalid signature' : 'missing raw body' })
+      if (rawBody) res.status(401).json({ error: 'Invalid webhook signature' })
+      else res.status(400).json({ error: 'Cannot verify signature: raw body unavailable' })
     }
+    if (pathSecret && (!rawBody || !verifySignature(rawBody, pathSecret, req.headers))) return reject()
 
     // Build payload
     const body = typeof req.body === 'object' && req.body !== null
@@ -214,8 +203,7 @@ export class WebhookSource implements EventSourceAdapter {
       dedupKey = `wh:${hookPath}:${hash}`
     }
 
-    // Emit event
-    this.emitFn({
+    const event: AutomationEventInput = {
       type: 'webhook.received',
       source: this.id,
       payload: {
@@ -227,7 +215,9 @@ export class WebhookSource implements EventSourceAdapter {
         ip: req.ip || req.socket?.remoteAddress || 'unknown'
       },
       dedupKey
-    })
+    }
+    const verify = (secret: string) => secret === pathSecret || !!rawBody && verifySignature(rawBody, secret, req.headers)
+    if (this.emitFn(event, verify) === false) return reject()
 
     // Respond immediately (webhook callers expect fast acknowledgment)
     res.status(200).json({ ok: true, received: true })

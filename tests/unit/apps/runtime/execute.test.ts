@@ -1085,14 +1085,42 @@ describe('executeRun — a run that asks the user', () => {
     expect(nextSession.yielded).not.toContain(unsafe)
   })
 
-  it('reports accepted but unconsumed additions when an escalation safety cut ends the engine', async () => {
+  it('accepts live updates after the last answer while another tool is still running', async () => {
+    const store = makeStore()
+    const calls: SdkMessage = { type: 'assistant', message: { content: [
+      { type: 'tool_use', id: 'ask', name: 'mcp__halo-report__report_to_user' },
+      { type: 'tool_use', id: 'read', name: 'Read' },
+    ] } }
+    const result: SdkMessage = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'ask' }] } }
+    const remaining: SdkMessage = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'read' }] } }
+    const states: Array<boolean | undefined> = []
+    nextSession = new FakeSession({ script: [calls, result, remaining], onYield: message => {
+      if (message === calls) raiseEscalation?.('question')
+      if (message !== result) return
+      const live = vi.mocked(registerActiveRun).mock.calls.at(-1)![0]
+      states.push(live.awaitingDecision)
+      store.getEntry.mockReturnValue({ userResponse: { text: 'Yes' } })
+      live.onDecisionDelivered?.('question')
+      states.push(live.awaitingDecision)
+    } })
+    await executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory() })
+    expect(states).toEqual([true, false])
+    expect(nextSession.yielded).toContain(remaining)
+  })
+
+  it.each(['success', 'failure'])('uses individual withdrawal receipts at a decision cut: %s', async outcome => {
     const calls: SdkMessage = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'ask', name: 'mcp__halo-report__report_to_user' }] } }
     const result: SdkMessage = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'ask' }] } }
     nextSession = new FakeSession({ script: [calls, result], onYield: message => { if (message === calls) raiseEscalation?.('new-question') } })
-    Object.assign(nextSession, { hasPendingInput: () => true })
+    const withdrawUnreadInput = vi.fn(async () => {
+      if (outcome === 'failure') throw new Error('No withdrawal receipt')
+      return 1
+    })
+    Object.assign(nextSession, { hasPendingInput: () => true, withdrawUnreadInput })
     const abandoned = vi.fn()
     await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory(), onPendingInputAbandoned: abandoned })
-    expect(abandoned).toHaveBeenCalledOnce()
+    expect(abandoned.mock.calls).toEqual(outcome === 'failure' ? [['unconfirmed']] : [])
+    expect(withdrawUnreadInput).toHaveBeenCalledOnce()
     expect(nextSession.streamCalls).toBe(1)
   })
 

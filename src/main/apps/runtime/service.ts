@@ -185,18 +185,28 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
    * queued run acquires its slot.
    */
   const pendingTriggers = new Map<string, number>()
-  const liveDecisionEntries = new Map<string, ActivityEntry[]>()
+  const queuedEvents = new Set<AbortController>()
+  const liveDecisionEntries = new Map<string, Array<{ entry: ActivityEntry; withdrawn: boolean }>>()
+
+  // A batch that yielded to a decision must not join that decision's session on readiness.
+  const independentEvents = new WeakSet<TriggerContext[]>()
+  function returnIndependentEvents(appId: string, triggers: TriggerContext[]) {
+    independentEvents.add(triggers)
+    eventGate.putBack(appId, [triggers])
+  }
 
   const eventGate = createTurnGate<TriggerContext[]>({
-    isBusy: (appId) => !!pendingWorkspaceChange(appId) || isAppBusy(appId) || store.hasPendingSoloEscalation(appId) || store.hasQueuedSoloContinuation(appId),
-    getJobIdentity: () => 'owner',
+    isBusy: (appId) => !!pendingWorkspaceChange(appId) || isAppBusy(appId),
+    getJobIdentity: triggers => independentEvents.has(triggers) ? 'independent' : 'owner',
     getActiveIdentity: (appId) => listActiveRuns(appId).length === 1 ? 'owner' : undefined,
     mergeJobs: (jobs) => jobs.flat(),
     deliverMidTurn: (appId, triggers) => {
       const runs = listActiveRuns(appId)
-      // Unread when a person stopped the run: they wait for the app's next run.
-      return !pendingWorkspaceChange(appId) && runs.length === 1 && tryInjectIntoActiveRun(appId, runs[0].runId, triggers.map((trigger) => ({ text: renderEventInput(trigger) })),
-        () => eventGate.putBack(appId, [triggers]))
+      if (pendingWorkspaceChange(appId) || runs.length !== 1) return false
+      const run = runs[0]
+      if (run.awaitingDecision) return false
+      return tryInjectIntoActiveRun(appId, run.runId, triggers.map((trigger) => ({ text: renderEventInput(trigger) })),
+        () => run.awaitingDecision ? returnIndependentEvents(appId, triggers) : eventGate.putBack(appId, [triggers]))
     },
     dispatch: async (appId, triggers) => {
       const admission = admitAutomaticRun(appId)
@@ -208,6 +218,11 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       void executeWithConcurrency(admission.app, trigger, {
         ...(triggers.length > 1 ? { recordedInputs: triggers.map((entry) => ({ text: renderEventInput(entry) })) } : {}),
       }).catch((error) => {
+        if (error === yieldToDecision) {
+          if (!shuttingDown && activations.has(appId)) returnIndependentEvents(appId, triggers)
+          else console.warn('[Runtime] Pending events cancelled after deactivation', { appId, count: triggers.length })
+          return
+        }
         console.error('[Runtime] Event execution failed', { appId, error })
       }).finally(() => {
         eventGate.release(appId)
@@ -248,19 +263,14 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
 
   async function deliverAutomationEvent(appId: string, event: AutomationEvent, subscription: string): Promise<void> {
     const app = appManager.getApp(appId)
-    if (!app || !['active', 'waiting_user'].includes(app.status)) {
+    if (!app || !automaticEnabled(app.status)) {
       console.warn('[Runtime] Event ignored for unavailable automation', { appId, eventType: event.type, status: app?.status })
       return
     }
-    if (!isAppBusy(appId)) {
-      const admission = admitAutomaticRun(appId)
-      if ('skipReason' in admission) {
-        console.log('[Runtime] Event execution paused', { appId, reason: admission.skipReason })
-        return
-      }
-    }
     try {
-      await eventGate.deliver(appId, [buildEventTriggerContext(event.type, event.payload, app, subscription)])
+      const batch = [buildEventTriggerContext(event.type, event.payload, app, subscription)]
+      if (listActiveRuns(appId).some(run => run.awaitingDecision)) independentEvents.add(batch)
+      await eventGate.deliver(appId, batch)
     } catch (error) {
       console.error('[Runtime] Event delivery failed', { appId, eventType: event.type, error })
     }
@@ -447,17 +457,8 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
   function admitAutomaticRun(appId: string): { app: InstalledApp } | { skipReason: string } {
     const app = appManager.getApp(appId)
     if (!app) return { skipReason: 'app no longer installed' }
-    if (app.status !== 'active' && app.status !== 'waiting_user') return { skipReason: `status=${app.status}` }
-
-    // A question put to the user is the app declaring it cannot proceed alone.
-    // Starting the next run regardless would work around the person it just
-    // asked. Read from the stored questions rather than the app's status, which
-    // is a cache of the same fact and can be absent.
-    if (store.hasPendingSoloEscalation(appId)) return { skipReason: 'awaiting a user decision' }
-
-    // The previous run may still be going when the next trigger lands (a long
-    // run, or one held behind the global slot limit).
-    if (isAppBusy(appId) || store.hasQueuedSoloContinuation(appId)) return { skipReason: 'previous run still active or continuation queued' }
+    if (!automaticEnabled(app.status)) return { skipReason: `status=${app.status}` }
+    if (isAppBusy(appId)) return { skipReason: 'previous run still active' }
 
     return { app }
   }
@@ -562,6 +563,8 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     return false
   }
 
+  const yieldToDecision = Symbol('yieldToDecision')
+
   interface ExecutionOptions {
     existingRunId?: string
     existingSessionKey?: string
@@ -609,11 +612,23 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         const queued = queuedAutomatic.get(app.id) ?? new Set<AbortController>()
         queued.add(queuedController)
         queuedAutomatic.set(app.id, queued)
+        if (trigger.type === 'event') queuedEvents.add(queuedController)
       }
+      let acquired = false
+      let cancelled = false
       try {
         await semaphore.acquire(queuedController.signal)
+        acquired = true
+        if (queuedController.signal.aborted) throw queuedController.signal.reason
+        if (options?.existingRunId && store.isRunClosed(options.existingRunId)) {
+          console.warn('[Runtime] Queued continuation cancelled after task closure', { appId: app.id, runId: options.existingRunId })
+          throw new Error('The original task was closed before continuing')
+        }
       } catch (error) {
+        cancelled = true
+        if (acquired) semaphore.release()
         if (!queuedController.signal.aborted) throw error
+        if (queuedController.signal.reason === yieldToDecision) throw yieldToDecision
         const reason = typeof queuedController.signal.reason === 'string' ? queuedController.signal.reason : 'Queued execution cancelled'
         if (!automatic) {
           console.warn('[Runtime] Queued execution stopped before it started; decisions retained', { appId: app.id, runId: options?.existingRunId, reason })
@@ -621,6 +636,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         }
         return recordSkippedAutomatic(app, trigger, reason)
       } finally {
+        queuedEvents.delete(queuedController)
         allQueued.delete(queuedController)
         if (allQueued.size === 0) queuedExecutions.delete(app.id)
         const automaticQueue = queuedAutomatic.get(app.id)
@@ -634,9 +650,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         } else {
           pendingTriggers.set(app.id, remaining)
         }
-        if (queuedController.signal.aborted) {
+        if (cancelled) {
           broadcastAppStatus(app.id)
           drainContinuations()
+          eventGate.drain(app.id)
         }
       }
     }
@@ -654,19 +671,16 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     }
     // Permissions may be revoked while this execution waits for a resource slot.
     app = currentApp
-    if (trigger.type === 'schedule' || trigger.type === 'event') {
-      const current = currentApp
-      if (!current || !['active', 'waiting_user'].includes(current.status) || store.hasPendingSoloEscalation(app.id) || store.hasQueuedSoloContinuation(app.id)) {
-        semaphore.release()
-        return recordSkippedAutomatic(app, trigger, 'Automatic execution is paused or waiting for a decision')
-      }
+    if ((trigger.type === 'schedule' || trigger.type === 'event') && !automaticEnabled(app.status)) {
+      semaphore.release()
+      return recordSkippedAutomatic(app, trigger, 'Automatic execution is paused')
     }
-    if (options?.existingRunId && store.isRunClosed(options.existingRunId)) {
+    if (immediateSlot && options?.existingRunId && store.isRunClosed(options.existingRunId)) {
       semaphore.release()
       throw new Error('The original task was closed before continuing')
     }
     let executingRunId: string | undefined
-    let pendingInputAbandoned = false
+    let withdrawalIssue: 'unsupported' | 'unconfirmed' | undefined
     const abortController = new AbortController()
     // Use a unique per-run key so concurrent runs of the same App
     // each get their own abort controller entry.
@@ -689,7 +703,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         existingRunId: options?.existingRunId,
         existingSessionKey: options?.existingSessionKey,
         recordedInputs: options?.recordedInputs,
-        onPendingInputAbandoned: () => { pendingInputAbandoned = true },
+        onPendingInputAbandoned: reason => { withdrawalIssue = reason },
         onCleanupFailure: cleanup => {
           const pending = failedWorkspaceCleanup.get(app.id) ?? new Set<() => Promise<void>>()
           pending.add(cleanup)
@@ -728,12 +742,14 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       if (executingRunId) {
         const decisions = liveDecisionEntries.get(executingRunId) ?? []
         liveDecisionEntries.delete(executingRunId)
-        for (const entry of decisions) {
-          if (pendingInputAbandoned && !abortController.signal.aborted) {
+        for (const { entry, withdrawn } of decisions) {
+          if ((withdrawn || withdrawalIssue === 'unsupported') && !abortController.signal.aborted) {
             continuationDispatches.delete(entry.id)
             store.updateContinuation(entry.id, 'queued')
             publishDecision(store.getEntry(entry.id)!)
             console.warn('[Runtime] Decision input retained after an escalation cut', { appId: app.id, runId: executingRunId, entryId: entry.id })
+          } else if (withdrawalIssue === 'unconfirmed') {
+            finishContinuation(entry, 'Could not confirm whether the answer was processed. Check the task before retrying.', 'manual')
           } else {
             finishContinuation(entry, abortController.signal.aborted ? 'Execution stopped before the decision follow-up completed'
               : result.outcome === 'error' ? result.errorMessage || 'Continuation failed' : undefined)
@@ -874,7 +890,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       if (executingRunId) {
         const decisions = liveDecisionEntries.get(executingRunId) ?? []
         liveDecisionEntries.delete(executingRunId)
-        for (const entry of decisions) finishContinuation(entry, error instanceof Error ? error.message : String(error))
+        for (const { entry } of decisions) finishContinuation(entry, error instanceof Error ? error.message : String(error))
       }
       if (options?.existingRunId) {
         const message = error instanceof Error ? error.message : String(error)
@@ -932,9 +948,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     }
   }
 
-  function finishContinuation(entry: ActivityEntry, error?: string): void {
+  function finishContinuation(entry: ActivityEntry, error?: string, retry: 'on-restart' | 'manual' = 'on-restart'): void {
     continuationDispatches.delete(entry.id)
-    store.updateContinuation(entry.id, error ? shuttingDown ? 'queued' : 'failed' : 'completed', error)
+    const requeue = shuttingDown && retry === 'on-restart'
+    store.updateContinuation(entry.id, error ? requeue ? 'queued' : 'failed' : 'completed', error)
     console[error ? 'error' : 'log']('[Runtime] Decision continuation settled', { appId: entry.appId, entryId: entry.id, error })
     const current = store.getEntry(entry.id)
     if (current) publishDecision(current)
@@ -991,13 +1008,21 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       if (!team && store.getEntriesForRun(entry.runId).some(question =>
         question.type === 'escalation' && !question.userResponse && !question.content.resolution)) continue
       if (!team && isAppBusy(entry.appId)) {
-        const answer = formatEscalationAnswer(getEscalationQuestions(entry.content), entry.userResponse)
+        // Events can return to the mailbox. An admitted schedule has no mailbox and keeps its slot request.
+        for (const controller of queuedAutomatic.get(entry.appId) ?? []) {
+          if (queuedEvents.has(controller)) controller.abort(yieldToDecision)
+        }
+        const questions = getEscalationQuestions(entry.content)
+        const text = formatEscalationAnswer(questions, entry.userResponse)
+        const modelText = questions.length === 1 ? `Your question: ${questions[0].question}\nUser's response: ${text}` : text
         // A stop settles the decision with the run it joined (see executeWithConcurrency).
-        if (tryInjectIntoActiveRun(entry.appId, entry.runId, [{ text: answer }], () => {})) {
+        const delivery = { entry, withdrawn: false }
+        if (tryInjectIntoActiveRun(entry.appId, entry.runId, [{ text, modelText }], () => { delivery.withdrawn = true })) {
+          getActiveRun(entry.runId)?.onDecisionDelivered?.(entry.id)
           continuationDispatches.add(entry.id)
           store.updateContinuation(entry.id, 'running')
           const entries = liveDecisionEntries.get(entry.runId) ?? []
-          entries.push(entry)
+          entries.push(delivery)
           liveDecisionEntries.set(entry.runId, entries)
           publishDecision(store.getEntry(entry.id)!)
         }
@@ -1109,15 +1134,18 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
 
   function checkEscalationTimeouts(): void {
     try {
-      for (const entry of store.expireDecisions(Date.now())) {
+      const expired = store.expireDecisions(Date.now())
+      for (const entry of expired) {
         console.log('[Runtime] Decision expired', { appId: entry.appId, entryId: entry.id, runId: entry.runId })
         publishDecision(entry)
         getActiveTeamRuntime()?.reconcileAwaitingDecision(entry.appId)
         const run = store.getRun(entry.runId)
-        if (run && !store.getEntriesForRun(run.runId).some(item => item.type === 'escalation' && !item.userResponse && !item.content.resolution)) {
+        // An active follow-up owns its final status and must remain stoppable until it settles.
+        if (run && !activeExecutions.has(run.runId) && !store.getEntriesForRun(run.runId).some(item => item.type === 'escalation' && !item.userResponse && !item.content.resolution)) {
           store.updateRunStatus(run.runId, 'error', 'Decision deadline expired without an answer')
         }
       }
+      if (expired.length) drainContinuations()
       console.log('[Runtime] Durable continuation state', store.getContinuationSummary())
       pruneOldDataIfNeeded()
     } catch (error) {
@@ -1511,10 +1539,11 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         else if (latestRun.status === 'error') state.lastStatus = 'error'
         else if (latestRun.status === 'skipped') state.lastStatus = 'skipped'
 
-        if (latestRun.status === 'running') {
-          state.runningAtMs = activeExecutions.get(latestRun.runId)?.startedAt ?? latestRun.startedAt
-          state.runningRunId = latestRun.runId
-          state.runningSessionKey = latestRun.sessionKey
+        const running = latestRun.status === 'running' ? latestRun : isRunning && store.getRunningRunForApp(appId)
+        if (running) {
+          state.runningAtMs = activeExecutions.get(running.runId)?.startedAt ?? running.startedAt
+          state.runningRunId = running.runId
+          state.runningSessionKey = running.sessionKey
         }
       }
 
@@ -1552,7 +1581,6 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       if (!existing || existing.appId !== appId) throw new EscalationNotFoundError(appId, entryId)
       if (!decisionActor(existing)) throw new AppNotFoundError(appId)
       const entry = store.acceptDecision(appId, entryId, response)
-      if (!entry.content.teamContext) for (const controller of queuedAutomatic.get(appId) ?? []) controller.abort('An accepted answer takes priority over queued automatic work')
       console.log('[Runtime] Decision accepted durably', { appId, entryId, continuation: entry.continuation?.status })
       publishDecision(entry)
       getActiveTeamRuntime()?.reconcileAwaitingDecision(appId)
@@ -1569,7 +1597,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       console.log('[Runtime] Decision dismissed by user', { appId, entryId })
       publishDecision(entry)
       getActiveTeamRuntime()?.reconcileAwaitingDecision(appId)
-      // Nothing will answer it now, so release the wait it was holding.
+      drainContinuations()
       if (appManager.getApp(appId)?.status === 'waiting_user' &&
         !store.getAllPendingEscalations().some(item => item.appId === appId)) {
         appManager.updateStatus(appId, 'active')
@@ -1582,6 +1610,11 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       if (!entry || entry.appId !== appId || !entry.userResponse || entry.continuation?.status !== 'failed') throw new Error('No failed continuation to retry')
       if (entry.content.resolution || store.isRunClosed(entry.runId)) throw new Error('This task is closed')
       store.updateContinuation(entryId, 'queued')
+      if (!entry.content.teamContext && store.hasQueuedSoloContinuation(appId)) {
+        for (const controller of queuedAutomatic.get(appId) ?? []) {
+          if (!queuedEvents.has(controller)) controller.abort('A manual retry takes priority over the queued schedule')
+        }
+      }
       console.log('[Runtime] Decision continuation retry queued', { appId, entryId })
       publishDecision(store.getEntry(entryId)!)
       drainContinuations()

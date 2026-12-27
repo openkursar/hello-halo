@@ -5,6 +5,7 @@
  */
 
 import type { EventFilter, FilterRule } from './event-types'
+import { protectWebhook } from './sources/webhook-secret'
 
 /**
  * Build the EventRouter filter for an event-source trigger.
@@ -53,6 +54,7 @@ export function sourceConfigToEventFilter(
     }
     case 'webhook': {
       const filter: EventFilter = { types: ['webhook.received'] }
+      if (typeof config.secret === 'string' && config.secret) protectWebhook(filter, config.secret)
       // Add path-based filtering if a webhook path is specified
       const webhookPath = config.path as string | undefined
       if (webhookPath) {

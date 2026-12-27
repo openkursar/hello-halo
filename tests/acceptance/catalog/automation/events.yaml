@@ -44,6 +44,26 @@ scenarios:
     expected:
       - en: Only the intended work is created and the duplicate does not cause a second result.
         zh: 只创建预期任务，重复事件不造成第二份结果。
+  - id: automation.events.decision
+    title:
+      en: Receive a webhook while another run awaits a decision
+      zh: 一项任务等待决策期间收到新 webhook
+    verifies: [busy]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: An isolated digital human has asked its owner a question and released its execution slot.
+        zh: 隔离数字人已提出问题并释放执行资源。
+    steps:
+      - en: Send a local webhook, restart with both questions open, then answer in reverse order.
+        zh: 发送本地 HTTP webhook，在两题都待答时重启，再倒序回答。
+    expected:
+      - en: The new payload reaches a fresh session. Each answer resumes only its own task once.
+        zh: 新内容进入独立会话，每个回答只恢复对应任务一次。
   - id: automation.events.busy
     title:
       en: Deliver an event during active work
