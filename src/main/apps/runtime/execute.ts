@@ -130,7 +130,7 @@ export interface ExecuteRunOptions {
   /** Original inputs retained as separate transcript rows when one turn receives a batch. */
   recordedInputs?: RunSupplement[]
   /** Accepted additions still pending when a safety cut closes the engine remain unprocessed. */
-  onPendingInputAbandoned?: () => void
+  onPendingInputAbandoned?: (reason: 'unsupported' | 'unconfirmed') => void
   /** Retain failed writer cleanup so workspace maintenance can retry it before moving files. */
   onCleanupFailure?: (cleanup: () => Promise<void>) => void
   /**
@@ -751,6 +751,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       triggerType: trigger.type,
       startedAt,
       session: agentExecution.session,
+      get awaitingDecision() { return escalationEntryIds.size > 0 },
       writer: sessionWriter,
     }
     registerActiveRun(activeRunHandle)
@@ -800,7 +801,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       turnContext
     )
 
-    // A free-text follow-up to an already-completed run (continue.interactive) is
+    // A free-text follow-up to a completed or waiting run (continue.interactive) is
     // a conversational turn: reply once and stop. The report_to_user auto-continue
     // enforcement below applies only to autonomous execution and the premature-error
     // "Continue" recovery — never to a chat follow-up, which must not be nagged.
@@ -862,9 +863,14 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
 
     // Escalation is detected via the onEscalation callback closure,
     // which sets escalationEntryId when report_to_user(type="escalation") is called.
-    if (hasUnansweredEscalation()) {
+    const decision = isInteractiveFollowup ? store.runDecisionBlock(runId) : undefined
+    if (hasUnansweredEscalation() || (decision === 'pending' && !streamResult.engineError)) {
       finalStatus = 'waiting_user'
-      outcome = 'useful'
+      outcome = stopped ? 'noop' : 'useful'
+    } else if (decision === 'expired') {
+      finalStatus = 'error'
+      outcome = 'error'
+      finalErrorMessage = 'Decision deadline expired without an answer'
     } else if (streamResult.engineError) {
       finalStatus = 'error'
       outcome = 'error'
@@ -920,7 +926,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
         type: 'run_error',
         ts: finishedAt,
         sessionKey,
-        content: streamResult.engineError
+        content: streamResult.engineError || decision === 'expired'
           ? {
             summary: streamResult.reportToolCalled
               ? `This run finally ended with an error: ${reason}`
@@ -1120,7 +1126,7 @@ interface RunTurnContext {
   /** Whether this turn has raised an escalation; when it has, the run ends at the next safe point (see escalation-cut.ts). */
   turnAskedUser?: () => boolean
   runId?: string
-  onPendingInputAbandoned?: () => void
+  onPendingInputAbandoned?: (reason: 'unsupported' | 'unconfirmed') => void
   engineId: EngineId
   appId: string
   conversationId: string
@@ -1187,6 +1193,7 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
   let streamFailed = false
   let streamErrorText: string | undefined
   const cutPoint = new TurnCutPoint()
+  let cutForDecision = false
   let stopNoticed = false
 
   const readMessage = (sdkMessage: unknown): 'stop' | void => {
@@ -1253,6 +1260,7 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     // answer will resume against is now complete.
     if (cutPoint.observe(sdkMessage) && turnAskedUser?.()) {
       console.log(`[Runtime][${runTag}] Escalation raised — ending the run here; the answer resumes it`)
+      cutForDecision = true
       abortController.abort()
       return 'stop'
     }
@@ -1280,9 +1288,19 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
       )
     }
   } finally {
-    // Close acceptance before any asynchronous run finalization can receive a late message.
-    if (runId) unregisterActiveRun(runId)
-    if (abortController.signal.aborted && execution.session.hasPendingInput?.()) onPendingInputAbandoned?.()
+    // A decision cut already closed admission. Keep the writer reachable until withdrawal receipts are recorded.
+    if (runId && !cutForDecision) unregisterActiveRun(runId)
+    if (abortController.signal.aborted && execution.session.hasPendingInput?.()) {
+      // Prefer per-input receipts: an unread event does not imply that an earlier decision was unread.
+      if (cutForDecision && execution.session.withdrawUnreadInput) {
+        try { await execution.session.withdrawUnreadInput() }
+        catch (error) {
+          console.warn('[Runtime] Could not recover unread inputs at decision boundary', { appId, runId, error })
+          onPendingInputAbandoned?.('unconfirmed')
+        }
+      } else onPendingInputAbandoned?.('unsupported')
+    }
+    if (runId && cutForDecision) unregisterActiveRun(runId)
     callTelemetry.finish({
       failed: streamFailed || abortController.signal.aborted || !!result.engineError,
       errorText: result.engineError?.detail ?? streamErrorText

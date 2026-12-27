@@ -15,6 +15,7 @@ import type { InstalledApp, AppManagerService, RunOutcome, AppStatus } from '../
 import { AppNotFoundError } from '../manager'
 import type { AutomationSpec, SubscriptionDef } from '../spec'
 import { usesWorkdayCalendar } from '../../../shared/apps/spec-types'
+import { RUN_DECISION_ERRORS } from '../../../shared/apps/run-decision'
 import type { SchedulerService, SchedulerJob, SchedulerJobCreate } from '../../platform/scheduler'
 import type { EventRouter } from './event-router'
 import type { EventFilter, AutomationEvent } from './event-types'
@@ -185,17 +186,22 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
    * queued run acquires its slot.
    */
   const pendingTriggers = new Map<string, number>()
-  const liveDecisionEntries = new Map<string, ActivityEntry[]>()
+  const deferredSchedules = new Map<string, { dueAt: number; stopped: boolean }>()
+  const checkingSchedules = new Map<string, Promise<boolean>>()
+  const liveDecisionEntries = new Map<string, Array<{ entry: ActivityEntry; withdrawn: boolean }>>()
 
   const eventGate = createTurnGate<TriggerContext[]>({
-    isBusy: (appId) => !!pendingWorkspaceChange(appId) || isAppBusy(appId) || store.hasPendingSoloEscalation(appId) || store.hasQueuedSoloContinuation(appId),
+    isBusy: (appId) => !!pendingWorkspaceChange(appId) || isAppBusy(appId),
     getJobIdentity: () => 'owner',
     getActiveIdentity: (appId) => listActiveRuns(appId).length === 1 ? 'owner' : undefined,
     mergeJobs: (jobs) => jobs.flat(),
     deliverMidTurn: (appId, triggers) => {
       const runs = listActiveRuns(appId)
       // Unread when a person stopped the run: they wait for the app's next run.
-      return !pendingWorkspaceChange(appId) && runs.length === 1 && tryInjectIntoActiveRun(appId, runs[0].runId, triggers.map((trigger) => ({ text: renderEventInput(trigger) })),
+      if (pendingWorkspaceChange(appId) || runs.length !== 1) return false
+      const run = runs[0]
+      if (run.awaitingDecision) return false
+      return tryInjectIntoActiveRun(appId, run.runId, triggers.map((trigger) => ({ text: renderEventInput(trigger) })),
         () => eventGate.putBack(appId, [triggers]))
     },
     dispatch: async (appId, triggers) => {
@@ -208,6 +214,11 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       void executeWithConcurrency(admission.app, trigger, {
         ...(triggers.length > 1 ? { recordedInputs: triggers.map((entry) => ({ text: renderEventInput(entry) })) } : {}),
       }).catch((error) => {
+        if (error === yieldToDecision) {
+          if (!shuttingDown && activations.has(appId)) eventGate.putBack(appId, [triggers])
+          else console.warn('[Runtime] Pending events cancelled after deactivation', { appId, count: triggers.length })
+          return
+        }
         console.error('[Runtime] Event execution failed', { appId, error })
       }).finally(() => {
         eventGate.release(appId)
@@ -239,6 +250,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
    */
   async function stopForPerson(appId: string, runId: string): Promise<void> {
     eventGate.park(appId)
+    for (const id of activations.get(appId)?.schedulerJobIds ?? []) {
+      const deferred = deferredSchedules.get(id)
+      if (deferred) deferred.stopped = true
+    }
     try {
       await getActiveRun(runId)?.session.withdrawUnreadInput?.()
     } catch (error) {
@@ -248,16 +263,9 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
 
   async function deliverAutomationEvent(appId: string, event: AutomationEvent, subscription: string): Promise<void> {
     const app = appManager.getApp(appId)
-    if (!app || !['active', 'waiting_user'].includes(app.status)) {
+    if (!app || !automaticEnabled(app.status)) {
       console.warn('[Runtime] Event ignored for unavailable automation', { appId, eventType: event.type, status: app?.status })
       return
-    }
-    if (!isAppBusy(appId)) {
-      const admission = admitAutomaticRun(appId)
-      if ('skipReason' in admission) {
-        console.log('[Runtime] Event execution paused', { appId, reason: admission.skipReason })
-        return
-      }
     }
     try {
       await eventGate.deliver(appId, [buildEventTriggerContext(event.type, event.payload, app, subscription)])
@@ -447,17 +455,8 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
   function admitAutomaticRun(appId: string): { app: InstalledApp } | { skipReason: string } {
     const app = appManager.getApp(appId)
     if (!app) return { skipReason: 'app no longer installed' }
-    if (app.status !== 'active' && app.status !== 'waiting_user') return { skipReason: `status=${app.status}` }
-
-    // A question put to the user is the app declaring it cannot proceed alone.
-    // Starting the next run regardless would work around the person it just
-    // asked. Read from the stored questions rather than the app's status, which
-    // is a cache of the same fact and can be absent.
-    if (store.hasPendingSoloEscalation(appId)) return { skipReason: 'awaiting a user decision' }
-
-    // The previous run may still be going when the next trigger lands (a long
-    // run, or one held behind the global slot limit).
-    if (isAppBusy(appId) || store.hasQueuedSoloContinuation(appId)) return { skipReason: 'previous run still active or continuation queued' }
+    if (!automaticEnabled(app.status)) return { skipReason: `status=${app.status}` }
+    if (isAppBusy(appId)) return { skipReason: 'previous run still active' }
 
     return { app }
   }
@@ -506,16 +505,14 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     return { appId: app.id, runId, sessionKey, outcome: 'noop', startedAt: now, finishedAt: now, durationMs: 0 }
   }
 
-  /**
-   * Say on the run's latest entry how many of the person's scheduled times came
-   * due while this execution kept it busy. Each was skipped (one run per
-   * person) and left no other trace on the timeline.
-   */
+  /** A delivery still due after this execution is not a missed occurrence. */
   function noteSkippedSchedules(appId: string, runId: string, busySince: number): void {
     const until = Date.now()
     let skipped = 0
     for (const jobId of activations.get(appId)?.schedulerJobIds ?? []) {
-      skipped += scheduler.countDueTimes(jobId, busySince, until)
+      const due = scheduler.countDueTimes(jobId, busySince, until)
+      const deferred = deferredSchedules.get(jobId)
+      skipped += deferred && !deferred.stopped && deferred.dueAt > busySince ? Math.max(0, due - 1) : due
     }
     if (skipped === 0) return
     const latest = store.getEntriesForRun(runId)[0]
@@ -542,7 +539,8 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     const found = app ? subscriptionForJob(job, app) : null
     if (!app || found?.sub.source.type !== 'schedule' || !found.sub.source.config.workday_calendar) return true
     // A broken calendar must not read as a failing schedule, which the scheduler would back off and disable.
-    const status = await workdayStatusOn(new Date()).catch((error: unknown) => {
+    const today = new Date()
+    const status = await workdayStatusOn(today).catch((error: unknown) => {
       console.error(`[Runtime] Holiday calendar check failed, app=${appId}:`, error)
       return 'not_covered' as const
     })
@@ -552,9 +550,9 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       return false
     }
     console.warn(`[Runtime] Scheduled run not started: the holiday calendar does not cover today, app=${appId}`)
-    const today = new Date().toDateString()
-    if (calendarGapNotedOn.get(appId) !== today) {
-      calendarGapNotedOn.set(appId, today)
+    const day = today.toDateString()
+    if (calendarGapNotedOn.get(appId) !== day) {
+      calendarGapNotedOn.set(appId, day)
       recordSkippedAutomatic(app, buildScheduleTriggerContext(job, app),
         'The holiday calendar does not cover today, so this scheduled run was skipped. Run it manually if needed.',
         { workdayCalendarGap: true })
@@ -562,10 +560,13 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     return false
   }
 
+  const yieldToDecision = Symbol('yieldToDecision')
+
   interface ExecutionOptions {
     existingRunId?: string
     existingSessionKey?: string
     recordedInputs?: RunSupplement[]
+    schedule?: SchedulerJob
     onQueued?: () => void
     onStarted?: (info: { runId: string; sessionKey: string; startedAt: number }) => void
   }
@@ -587,7 +588,6 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
 
   // ── Helper: Execute with concurrency control ────────
   async function executeAdmittedRun(app: InstalledApp, trigger: TriggerContext, options?: ExecutionOptions): Promise<AppRunResult> {
-    // From here the person is busy (queued or running): its scheduled times are skipped.
     const busySince = Date.now()
     // Try to acquire a slot immediately without blocking.
     // If no slot is available, transition to 'queued' state and block.
@@ -610,10 +610,17 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         queued.add(queuedController)
         queuedAutomatic.set(app.id, queued)
       }
+      let acquired = false
+      let cancelled = false
       try {
         await semaphore.acquire(queuedController.signal)
+        acquired = true
+        if (queuedController.signal.aborted) throw queuedController.signal.reason
       } catch (error) {
+        cancelled = true
+        if (acquired) semaphore.release()
         if (!queuedController.signal.aborted) throw error
+        if (queuedController.signal.reason === yieldToDecision) throw yieldToDecision
         const reason = typeof queuedController.signal.reason === 'string' ? queuedController.signal.reason : 'Queued execution cancelled'
         if (!automatic) {
           console.warn('[Runtime] Queued execution stopped before it started; decisions retained', { appId: app.id, runId: options?.existingRunId, reason })
@@ -634,9 +641,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         } else {
           pendingTriggers.set(app.id, remaining)
         }
-        if (queuedController.signal.aborted) {
+        if (cancelled) {
           broadcastAppStatus(app.id)
           drainContinuations()
+          eventGate.drain(app.id)
         }
       }
     }
@@ -654,19 +662,24 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     }
     // Permissions may be revoked while this execution waits for a resource slot.
     app = currentApp
-    if (trigger.type === 'schedule' || trigger.type === 'event') {
-      const current = currentApp
-      if (!current || !['active', 'waiting_user'].includes(current.status) || store.hasPendingSoloEscalation(app.id) || store.hasQueuedSoloContinuation(app.id)) {
-        semaphore.release()
-        return recordSkippedAutomatic(app, trigger, 'Automatic execution is paused or waiting for a decision')
-      }
+    if ((trigger.type === 'schedule' || trigger.type === 'event') && !automaticEnabled(app.status)) {
+      semaphore.release()
+      return recordSkippedAutomatic(app, trigger, 'Automatic execution is paused')
+    }
+    if (!immediateSlot && options?.schedule && !isCurrentSchedule(options.schedule)) {
+      semaphore.release()
+      drainContinuations()
+      eventGate.drain(app.id)
+      const result = recordSkippedAutomatic(app, trigger, 'Schedule changed before execution')
+      broadcastAppStatus(app.id)
+      return result
     }
     if (options?.existingRunId && store.isRunClosed(options.existingRunId)) {
       semaphore.release()
       throw new Error('The original task was closed before continuing')
     }
     let executingRunId: string | undefined
-    let pendingInputAbandoned = false
+    let withdrawalIssue: 'unsupported' | 'unconfirmed' | undefined
     const abortController = new AbortController()
     // Use a unique per-run key so concurrent runs of the same App
     // each get their own abort controller entry.
@@ -689,7 +702,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         existingRunId: options?.existingRunId,
         existingSessionKey: options?.existingSessionKey,
         recordedInputs: options?.recordedInputs,
-        onPendingInputAbandoned: () => { pendingInputAbandoned = true },
+        onPendingInputAbandoned: reason => { withdrawalIssue = reason },
         onCleanupFailure: cleanup => {
           const pending = failedWorkspaceCleanup.get(app.id) ?? new Set<() => Promise<void>>()
           pending.add(cleanup)
@@ -728,12 +741,14 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       if (executingRunId) {
         const decisions = liveDecisionEntries.get(executingRunId) ?? []
         liveDecisionEntries.delete(executingRunId)
-        for (const entry of decisions) {
-          if (pendingInputAbandoned && !abortController.signal.aborted) {
+        for (const { entry, withdrawn } of decisions) {
+          if ((withdrawn || withdrawalIssue === 'unsupported') && !abortController.signal.aborted) {
             continuationDispatches.delete(entry.id)
             store.updateContinuation(entry.id, 'queued')
             publishDecision(store.getEntry(entry.id)!)
             console.warn('[Runtime] Decision input retained after an escalation cut', { appId: app.id, runId: executingRunId, entryId: entry.id })
+          } else if (withdrawalIssue === 'unconfirmed') {
+            finishContinuation(entry, 'Could not confirm whether the answer was processed. Check the task before retrying.', 'manual')
           } else {
             finishContinuation(entry, abortController.signal.aborted ? 'Execution stopped before the decision follow-up completed'
               : result.outcome === 'error' ? result.errorMessage || 'Continuation failed' : undefined)
@@ -874,7 +889,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       if (executingRunId) {
         const decisions = liveDecisionEntries.get(executingRunId) ?? []
         liveDecisionEntries.delete(executingRunId)
-        for (const entry of decisions) finishContinuation(entry, error instanceof Error ? error.message : String(error))
+        for (const { entry } of decisions) finishContinuation(entry, error instanceof Error ? error.message : String(error))
       }
       if (options?.existingRunId) {
         const message = error instanceof Error ? error.message : String(error)
@@ -932,9 +947,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     }
   }
 
-  function finishContinuation(entry: ActivityEntry, error?: string): void {
+  function finishContinuation(entry: ActivityEntry, error?: string, retry: 'on-restart' | 'manual' = 'on-restart'): void {
     continuationDispatches.delete(entry.id)
-    store.updateContinuation(entry.id, error ? shuttingDown ? 'queued' : 'failed' : 'completed', error)
+    const requeue = shuttingDown && retry === 'on-restart'
+    store.updateContinuation(entry.id, error ? requeue ? 'queued' : 'failed' : 'completed', error)
     console[error ? 'error' : 'log']('[Runtime] Decision continuation settled', { appId: entry.appId, entryId: entry.id, error })
     const current = store.getEntry(entry.id)
     if (current) publishDecision(current)
@@ -991,13 +1007,16 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       if (!team && store.getEntriesForRun(entry.runId).some(question =>
         question.type === 'escalation' && !question.userResponse && !question.content.resolution)) continue
       if (!team && isAppBusy(entry.appId)) {
+        // Only yield an unstarted automatic delivery. The saved answer takes the next turn.
+        for (const controller of queuedAutomatic.get(entry.appId) ?? []) controller.abort(yieldToDecision)
         const answer = formatEscalationAnswer(getEscalationQuestions(entry.content), entry.userResponse)
         // A stop settles the decision with the run it joined (see executeWithConcurrency).
-        if (tryInjectIntoActiveRun(entry.appId, entry.runId, [{ text: answer }], () => {})) {
+        const delivery = { entry, withdrawn: false }
+        if (tryInjectIntoActiveRun(entry.appId, entry.runId, [{ text: answer }], () => { delivery.withdrawn = true })) {
           continuationDispatches.add(entry.id)
           store.updateContinuation(entry.id, 'running')
           const entries = liveDecisionEntries.get(entry.runId) ?? []
-          entries.push(entry)
+          entries.push(delivery)
           liveDecisionEntries.set(entry.runId, entries)
           publishDecision(store.getEntry(entry.id)!)
         }
@@ -1232,7 +1251,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
               JSON.stringify(existingJob.schedule) !== JSON.stringify(jobCreate.schedule)
             if (scheduleChanged) {
               // Schedule changed -- remove and re-add so anchorMs resets to now
-              scheduler.removeJob(jobCreate.id)
+              removeSchedule(jobCreate.id)
               scheduler.addJob(jobCreate)
             } else {
               scheduler.resumeJob(jobCreate.id)
@@ -1287,7 +1306,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       // Remove scheduler jobs
       for (const jobId of state.schedulerJobIds) {
         try {
-          scheduler.removeJob(jobId)
+          removeSchedule(jobId)
         } catch (err) {
           console.error(`[Runtime] Failed to remove scheduler job ${jobId}:`, err)
         }
@@ -1338,7 +1357,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
           const scheduleChanged =
             JSON.stringify(existingJob.schedule) !== JSON.stringify(jobCreate.schedule)
           if (scheduleChanged) {
-            scheduler.removeJob(jobCreate.id)
+            removeSchedule(jobCreate.id)
             scheduler.addJob(jobCreate)
             console.log(`[Runtime] Schedule hot-updated: ${jobCreate.id}`)
           }
@@ -1356,7 +1375,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       // Remove stale jobs that are no longer in the subscription list
       for (const jobId of [...state.schedulerJobIds]) {
         if (!desiredJobIds.has(jobId)) {
-          scheduler.removeJob(jobId)
+          removeSchedule(jobId)
           state.schedulerJobIds = state.schedulerJobIds.filter(id => id !== jobId)
           console.log(`[Runtime] Stale scheduler job removed: ${jobId}`)
         }
@@ -1511,10 +1530,11 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         else if (latestRun.status === 'error') state.lastStatus = 'error'
         else if (latestRun.status === 'skipped') state.lastStatus = 'skipped'
 
-        if (latestRun.status === 'running') {
-          state.runningAtMs = activeExecutions.get(latestRun.runId)?.startedAt ?? latestRun.startedAt
-          state.runningRunId = latestRun.runId
-          state.runningSessionKey = latestRun.sessionKey
+        const running = latestRun.status === 'running' ? latestRun : isRunning && store.getRunningRunForApp(appId)
+        if (running) {
+          state.runningAtMs = activeExecutions.get(running.runId)?.startedAt ?? running.startedAt
+          state.runningRunId = running.runId
+          state.runningSessionKey = running.sessionKey
         }
       }
 
@@ -1552,7 +1572,6 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       if (!existing || existing.appId !== appId) throw new EscalationNotFoundError(appId, entryId)
       if (!decisionActor(existing)) throw new AppNotFoundError(appId)
       const entry = store.acceptDecision(appId, entryId, response)
-      if (!entry.content.teamContext) for (const controller of queuedAutomatic.get(appId) ?? []) controller.abort('An accepted answer takes priority over queued automatic work')
       console.log('[Runtime] Decision accepted durably', { appId, entryId, continuation: entry.continuation?.status })
       publishDecision(entry)
       getActiveTeamRuntime()?.reconcileAwaitingDecision(appId)
@@ -1748,17 +1767,15 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       }
       if (store.isRunClosed(runId)) throw new Error('This task is closed')
       if (run.transcriptClearedAt) throw new Error(RUN_PROCESS_CLEARED_MESSAGE)
+      const blockedBy = store.runDecisionBlock(runId)
+      if (blockedBy && blockedBy !== 'pending') throw new Error(RUN_DECISION_ERRORS[blockedBy])
       const appIsRunning = isAppBusy(appId) || store.hasQueuedSoloContinuation(appId)
       if (appIsRunning) {
         throw new Error(`App ${appId} is busy with another run — try again once it finishes`)
       }
 
-      // A follow-up to a run that already completed successfully (status 'ok' ⇒
-      // report_to_user was called) is a conversation, not task execution: mark it
-      // interactive so executeRun replies without the report_to_user enforcement.
-      // A follow-up to a prematurely-ended run (status 'error', report never
-      // called) is left non-interactive so it still drives the task to completion.
-      const interactive = run.status === 'ok'
+      // Asking for context is not a decision. Only the answer transaction resolves the question.
+      const interactive = run.status === 'ok' || blockedBy === 'pending'
       const trigger = buildContinueTriggerContext(app, run.sessionId, trimmed, interactive, references)
       executeWithConcurrency(app, trigger, {
         existingRunId: run.runId,
@@ -1905,26 +1922,75 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     },
   }
 
-  // ── Register scheduler handler ──────────────────────
-  // This connects the scheduler's onJobDue to our execution logic.
-  scheduler.onJobDue('app', async (job: SchedulerJob): Promise<RunOutcome> => {
+  function removeSchedule(jobId: string): void {
+    scheduler.removeJob(jobId)
+    deferredSchedules.delete(jobId)
+  }
+
+  function isCurrentSchedule(job: SchedulerJob): boolean {
+    if (job.runningAtMs == null) return true
+    const current = scheduler.getJob(job.id)
+    return !!current?.enabled && current.status !== 'paused' && current.status !== 'disabled' && current.createdAt === job.createdAt
+      && JSON.stringify(current.schedule) === JSON.stringify(job.schedule)
+  }
+
+  function deferSchedule(job: SchedulerJob, appId: string) {
+    const work = executionSettlements.get(appId)
+    // A continuation may already have finished (or failed to open) before the scheduler gets control back.
+    if (!work?.size) return { deferUntil: Promise.resolve() }
+    if (!deferredSchedules.has(job.id)) {
+      deferredSchedules.set(job.id, { dueAt: job.nextRunAtMs, stopped: false })
+    }
+    return { deferUntil: Promise.allSettled(work).then(() => {}) }
+  }
+
+  scheduler.onJobDue('app', async (job: SchedulerJob) => {
     const appId = (job.metadata as any)?.appId
     if (!appId) {
       console.warn(`[Runtime] Scheduler job ${job.id} has no appId in metadata`)
       return 'skipped'
     }
 
-    while (pendingWorkspaceChange(appId)) await pendingWorkspaceChange(appId)
-    // Admission is checked on both sides of the calendar: before it, so a person
-    // who would not run anyway gets no calendar note; after it, because the
-    // calendar may wait for its first download and the answer can change.
-    const precheck = admitAutomaticRun(appId)
-    if ('skipReason' in precheck) {
-      console.log(`[Runtime] Skipping scheduled run: app=${appId}, ${precheck.skipReason}`)
+    const maintenance = pendingWorkspaceChange(appId)
+    if (maintenance) return { deferUntil: maintenance }
+    const deferred = deferredSchedules.get(job.id)
+    const current = appManager.getApp(appId)
+    if (shuttingDown || !current || !automaticEnabled(current.status) || deferred?.stopped) {
+      deferredSchedules.delete(job.id)
+      console.log('[Runtime] Schedule unavailable', { appId, jobId: job.id, status: current?.status, stopped: deferred?.stopped })
       return 'skipped'
     }
-    if (!await workdayAllows(job, appId)) return 'skipped'
-
+    if (isAppBusy(appId)) {
+      if (deferred || store.hasPendingSoloEscalation(appId) || store.hasQueuedSoloContinuation(appId)) {
+        return deferSchedule(job, appId)
+      }
+      console.log('[Runtime] Skipping scheduled run while busy', { appId, jobId: job.id })
+      return 'skipped'
+    }
+    // The earliest due job keeps its place even if checking its calendar takes longer.
+    const checking = checkingSchedules.get(appId)
+    if (checking && (deferred || store.hasPendingSoloEscalation(appId) || store.hasQueuedSoloContinuation(appId))) {
+      if (!deferred) deferredSchedules.set(job.id, { dueAt: job.nextRunAtMs, stopped: false })
+      return { deferUntil: checking.then(() => {}) }
+    }
+    const eligibility = workdayAllows(job, appId)
+    checkingSchedules.set(appId, eligibility)
+    try {
+      if (!await eligibility) {
+        deferredSchedules.delete(job.id)
+        return 'skipped'
+      }
+    } finally {
+      if (checkingSchedules.get(appId) === eligibility) checkingSchedules.delete(appId)
+    }
+    if (!isCurrentSchedule(job)) {
+      console.warn('[Runtime] Schedule changed during admission', { appId, jobId: job.id })
+      return 'skipped'
+    }
+    if (isAppBusy(appId) && (deferred || store.hasPendingSoloEscalation(appId) || store.hasQueuedSoloContinuation(appId))) {
+      return deferSchedule(job, appId)
+    }
+    deferredSchedules.delete(job.id)
     const admission = admitAutomaticRun(appId)
     if ('skipReason' in admission) {
       console.log(`[Runtime] Skipping scheduled run: app=${appId}, ${admission.skipReason}`)
@@ -1935,9 +2001,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     const trigger = buildScheduleTriggerContext(job, app)
 
     try {
-      const result = await executeWithConcurrency(app, trigger)
-
-      // IM forwarding is now AI-driven via notify_bot tool (no more system auto-push)
+      const result = await executeWithConcurrency(app, trigger, { schedule: job })
 
       // Stopping or closing a run is not its schedule failing: the scheduler
       // must neither back the next time off nor disable the job after repeats.
@@ -1946,6 +2010,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       }
       return result.outcome as RunOutcome
     } catch (err) {
+      if (err === yieldToDecision) {
+        if (!isCurrentSchedule(job) || shuttingDown) return 'skipped'
+        return deferSchedule(job, appId)
+      }
       console.error(`[Runtime] Scheduled run failed: app=${appId}, job=${job.id}:`, err)
       return 'error'
     }

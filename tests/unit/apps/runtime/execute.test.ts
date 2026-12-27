@@ -290,6 +290,7 @@ vi.mock('../../../../src/main/apps/runtime/prompt', () => ({
 }))
 
 import { executeRun } from '../../../../src/main/apps/runtime/execute'
+import { autoSyncRunResult } from '../../../../src/main/apps/runtime/im-auto-sync'
 import { registerAppBridge } from '../../../../src/main/services/app-bridge'
 import type { ExecutionWorkHost } from '../../../../src/main/services/agent'
 import { ENGINE_STOP_GRACE_MS } from '../../../../src/main/services/agent/execution'
@@ -393,6 +394,7 @@ function makeStore() {
   return {
     getRun: vi.fn(),
     getEntry: vi.fn(),
+    runDecisionBlock: vi.fn(),
     pinRunEnvironment: vi.fn(),
     replaceRunEnvironment: vi.fn(),
     insertRun: vi.fn(),
@@ -1085,14 +1087,36 @@ describe('executeRun — a run that asks the user', () => {
     expect(nextSession.yielded).not.toContain(unsafe)
   })
 
-  it('reports accepted but unconsumed additions when an escalation safety cut ends the engine', async () => {
+  it.each(['stopped', 'expired'])('does not publish a partial explanation as a completed decision: %s', async reason => {
+    const controller = new AbortController()
+    const store = makeStore()
+    const last = assistantCall('last')
+    nextSession = new FakeSession({ script: [assistantCall('partial', 'Preliminary explanation'), last], onYield: message => {
+      if (message === last && reason === 'stopped') controller.abort()
+    } })
+    store.runDecisionBlock.mockReturnValue(reason === 'expired' ? 'expired' : 'pending')
+    vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
+    vi.mocked(autoSyncRunResult).mockClear()
+    await executeRun({ app: makeApp(), store, memory: makeMemory(), existingRunId: 'asking', existingSessionKey: 'original', abortSignal: controller.signal,
+      trigger: { type: 'continue_followup', description: 'Discussion', continue: { sessionId: 'native', userMessage: 'Why?', interactive: true } } })
+    expect(nextSession.send).toHaveBeenCalledWith('Why?')
+    expect(store.completeRun).toHaveBeenCalledWith('asking', expect.objectContaining({ status: reason === 'expired' ? 'error' : 'waiting_user' }))
+    expect(autoSyncRunResult).not.toHaveBeenCalled()
+  })
+
+  it.each(['success', 'failure'])('uses individual withdrawal receipts at a decision cut: %s', async outcome => {
     const calls: SdkMessage = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'ask', name: 'mcp__halo-report__report_to_user' }] } }
     const result: SdkMessage = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'ask' }] } }
     nextSession = new FakeSession({ script: [calls, result], onYield: message => { if (message === calls) raiseEscalation?.('new-question') } })
-    Object.assign(nextSession, { hasPendingInput: () => true })
+    const withdrawUnreadInput = vi.fn(async () => {
+      if (outcome === 'failure') throw new Error('No withdrawal receipt')
+      return 1
+    })
+    Object.assign(nextSession, { hasPendingInput: () => true, withdrawUnreadInput })
     const abandoned = vi.fn()
     await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory(), onPendingInputAbandoned: abandoned })
-    expect(abandoned).toHaveBeenCalledOnce()
+    expect(abandoned.mock.calls).toEqual(outcome === 'failure' ? [['unconfirmed']] : [])
+    expect(withdrawUnreadInput).toHaveBeenCalledOnce()
     expect(nextSession.streamCalls).toBe(1)
   })
 

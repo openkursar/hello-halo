@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import { setTheme } from '../fixtures/helpers'
 import type { ActivityEntry } from '../../../src/shared/apps/app-types'
+import type { HaloAPI } from '../../../src/preload'
+import { freePort, installRemoteLoopbackGuard, readRemoteLoopbackGuard } from '../fixtures/acceptance-remote-lifecycle'
 import {
   test, expect, acceptance, openAutomation, startAutomation, readAutomationActivity,
   readAutomationRuns, readAutomationTranscript, decisionCard, readDecision, pendingDecisions,
@@ -10,6 +13,44 @@ import { createModelGate, type ModelReply, type ModelRequest } from '../fixtures
 test.setTimeout(180000)
 
 test('two independent decisions resume only their own runs and an answered card cannot submit twice', acceptance('people.decisions.answer-once'), async ({ model, automation, window }, info) => {
+  await verifyRouting({ model, automation, window }, info, 'manual')
+})
+
+test('a webhook opens independent work during a decision', acceptance('automation.events.decision'), async ({ model, automation, window }, info) => {
+  await verifyRouting({ model, automation, window }, info, 'webhook')
+})
+
+async function captureDecisionNotice(page: import('@playwright/test').Page, info: import('@playwright/test').TestInfo, label: string, notice: import('@playwright/test').Locator) {
+  const original = await page.evaluate(() => ({ width: innerWidth, height: innerHeight, light: document.documentElement.classList.contains('light') }))
+  try {
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 844 })
+      for (const theme of ['dark', 'light'] as const) {
+        await setTheme(page, theme)
+        await notice.scrollIntoViewIfNeeded()
+        await expect(notice).toBeInViewport()
+        expect(await notice.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+        await info.attach(`${label}-${width}-${theme}`, { body: await page.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
+      }
+    }
+  } finally {
+    await page.setViewportSize({ width: original.width, height: original.height })
+    await setTheme(page, original.light ? 'light' : 'dark')
+  }
+}
+
+interface DecisionFixtures {
+  model: import('../fixtures/acceptance-model').AcceptanceModel
+  automation: Parameters<typeof openAutomation>[1]
+  window: import('@playwright/test').Page
+}
+
+async function verifyRouting({ model, automation, window }: DecisionFixtures, info: import('@playwright/test').TestInfo, source: 'manual' | 'webhook') {
+  const order = randomUUID()
+  const followup = `Explain the risks without making a decision. ${randomUUID()}`
+  const explanation = `The current release has a compatibility risk. ${randomUUID()}`
+  const hook = `orders-${randomUUID()}`
+  let listening = false
   const tasks = ['alpha', 'beta'].map(label => ({
     label,
     question: `Which release should ${label} use? Reference ${randomUUID()}`,
@@ -48,6 +89,7 @@ test('two independent decisions resume only their own runs and an answered card 
         return { text: task.summary }
       }
     }
+    if (request.lastUserText.includes(followup)) return { text: explanation }
     const answered = tasks.find(task => request.lastUserText.includes(task.answer))
     if (answered) {
       const other = tasks.find(task => task !== answered)!
@@ -61,16 +103,52 @@ test('two independent decisions resume only their own runs and an answered card 
     }
     // The runtime may cut a turn after its report result; never invent another question at that boundary.
     if (request.toolResults.some(result => tasks.some(task => task.askToolId === result.id))) return { text: 'Waiting for the owner to answer the saved question.' }
-    if (launching) return report(request, launching, 'escalation')
+    if (launching) {
+      if (source === 'webhook' && launching.label === 'beta' && !request.lastUserText.includes(order)) {
+        scriptIssues.push({ sequence: request.sequence, reason: 'Missing webhook order in the independent request' })
+      }
+      return report(request, launching, 'escalation')
+    }
     scriptIssues.push({ sequence: request.sequence, reason: 'A request arrived without its independent launch or decision answer' })
     return { text: 'No decision answer has reached this request.' }
   })
 
   try {
+    const appId = automation.appId
+    let port = 0
+    if (source === 'webhook') {
+      await automation.session.app.evaluate(installRemoteLoopbackGuard)
+      port = await freePort()
+      const enabled = await window.evaluate(async ({ appId, hook, port }) => {
+        const api = (globalThis as unknown as { halo: HaloAPI }).halo
+        const updated = await api.appUpdateSpec({ appId, specPatch: { subscriptions: [
+          { id: 'orders', source: { type: 'webhook', config: { path: hook } } },
+          { id: 'daily', source: { type: 'schedule', config: { every: '24h' } } },
+        ] } })
+        if (!updated.success) throw new Error(String(updated.error))
+        return (await api.enableRemoteAccess(port)).success
+      }, { appId, hook, port })
+      expect(enabled).toBe(true)
+      listening = true
+      const bound = await automation.session.app.evaluate(readRemoteLoopbackGuard)
+      expect(bound.violations).toEqual([])
+      expect(bound.attempts.some(item => item.listening && item.actual?.port === port && item.actual.address === '127.0.0.1')).toBe(true)
+    }
     await openAutomation(window, automation)
     for (const task of tasks) {
       launching = task
-      const run = await startAutomation(window, automation.appId)
+      let run: Awaited<ReturnType<typeof startAutomation>>
+      if (source === 'webhook' && task.label === 'beta') {
+        const response = await fetch(`http://127.0.0.1:${port}/hooks/${hook}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order }),
+        })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toMatchObject({ received: true })
+        const events = async () => (await readAutomationRuns(window, appId)).filter(item => item.triggerType === 'event')
+        await expect.poll(async () => (await events()).length, { timeout: 30000 }).toBe(1)
+        run = (await events())[0]
+        expect(run.sessionKey).not.toBe(initialRuns.get('alpha')!.sessionKey)
+      } else run = await startAutomation(window, appId)
       const entry = await waitForDecisionQuestion(window, automation.appId, run.runId, task.question)
       entries.set(task.label, entry)
       initialRuns.set(task.label, { runId: run.runId, sessionKey: run.sessionKey })
@@ -79,6 +157,26 @@ test('two independent decisions resume only their own runs and an answered card 
     }
     expect(new Set([...entries.values()].map(entry => entry.id)).size).toBe(2)
     expect(new Set([...entries.values()].map(entry => entry.runId)).size).toBe(2)
+    if (source === 'webhook') {
+      expect(await window.evaluate(async () => (await (globalThis as unknown as { halo: HaloAPI }).halo.disableRemoteAccess()).success)).toBe(true)
+      listening = false
+      await decisionCard(window, entries.get('alpha')!.id).getByRole('button', { name: /Independent execution/ }).click()
+      const composer = window.getByPlaceholder('Reply to continue this run...', { exact: true })
+      await composer.fill(followup)
+      await composer.press('Enter')
+      const reply = window.locator('.message-assistant [data-message-content]').filter({ hasText: explanation })
+      await expect(reply).toBeVisible({ timeout: 30000 })
+      await expect(composer).toHaveValue('')
+      await captureDecisionNotice(window, info, 'followup', reply)
+      const saved = await readAutomationTranscript(window, appId, entries.get('alpha')!.runId)
+      expect(saved.filter(item => item.role === 'user' && item.content.includes(followup))).toHaveLength(1)
+      expect(saved.filter(item => item.role === 'assistant' && item.content.includes(explanation))).toHaveLength(1)
+      expect(await pendingDecisions(window, appId)).toHaveLength(2)
+      expect((await readDecision(window, appId, entries.get('alpha')!.id)).userResponse).toBeUndefined()
+      window = await automation.session.restart()
+      await openAutomation(window, automation)
+      expect((await readAutomationRuns(window, appId)).map(run => run.status)).toEqual(['waiting_user', 'waiting_user'])
+    }
     expect((await pendingDecisions(window, automation.appId)).map(entry => entry.id).sort()).toEqual([...entries.values()].map(entry => entry.id).sort())
     expect(observations).toEqual([])
 
@@ -102,6 +200,11 @@ test('two independent decisions resume only their own runs and an answered card 
       await expect.poll(() => observations.filter(item => item.task === task.label).length, { timeout: 30000 }).toBe(1)
       expect(observations.find(item => item.task === task.label)).toMatchObject({ ownQuestion: true, ownAnswer: true, otherQuestion: false, otherAnswer: false })
       if (task.label === 'beta') {
+        if (source === 'webhook') {
+          const schedule = window.getByText(/one run per schedule is kept for later/)
+          await expect(schedule).toBeVisible()
+          await captureDecisionNotice(window, info, 'schedule', schedule)
+        }
         const unanswered = await readDecision(window, automation.appId, entries.get(other.label)!.id)
         expect(unanswered.userResponse).toBeUndefined()
         expect(unanswered.continuation).toBeUndefined()
@@ -115,7 +218,11 @@ test('two independent decisions resume only their own runs and an answered card 
       const completions = (await readAutomationActivity(window, automation.appId)).filter(item => item.runId === entry.runId && item.type === 'run_complete')
       expect(completions).toHaveLength(1)
       expect(completions[0].content.summary).toBe(task.summary)
-      await expect(window.locator(`[id="activity-${completions[0].id}"]`)).toContainText(task.summary)
+      const completion = window.locator(`[id="activity-${completions[0].id}"]`)
+      const updates = window.getByRole('button', { name: /^Show \d+ new updates$/ })
+      await expect(completion.or(updates).first()).toBeAttached()
+      if (await updates.isVisible()) await updates.click()
+      await expect(completion).toContainText(task.summary)
       const transcript = await readAutomationTranscript(window, automation.appId, entry.runId)
       expect(transcript.filter(message => message.role === 'user' && message.content.includes(task.answer))).toHaveLength(1)
       expect(transcript.filter(message => message.role === 'assistant' && message.content === task.summary)).toHaveLength(1)
@@ -137,6 +244,7 @@ test('two independent decisions resume only their own runs and an answered card 
     expect(scriptIssues).toEqual([])
   } finally {
     for (const task of tasks) task.gate.release()
+    if (listening) expect(await window.evaluate(async () => (await (globalThis as unknown as { halo: HaloAPI }).halo.disableRemoteAccess()).success)).toBe(true)
     await info.attach('independent-decision-routing', { body: JSON.stringify({ appId: automation.appId, initialRuns: Object.fromEntries(initialRuns), questions: Object.fromEntries(entries), decisions: Object.fromEntries(savedDecisions), finalRuns, observations, reports, scriptIssues }, null, 2), contentType: 'application/json' })
   }
-})
+}

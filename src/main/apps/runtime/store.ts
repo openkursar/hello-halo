@@ -913,11 +913,21 @@ export class ActivityStore {
   }
 
   hasUnfinishedRunDecision(runId: string): boolean {
-    return !!this.db.prepare(`SELECT 1 FROM activity_entries e LEFT JOIN decision_continuations c ON c.entry_id = e.id
-      WHERE e.run_id = ? AND e.type = 'escalation' AND (
-        (e.user_response_json IS NULL AND json_extract(e.content_json, '$.resolution') IS NULL)
-        OR json_extract(e.content_json, '$.resolution.reason') = 'expired'
-        OR c.status IN ('queued', 'running', 'failed')) LIMIT 1`).get(runId)
+    return !!this.runDecisionBlock(runId)
+  }
+
+  runDecisionBlock(runId: string) {
+    const row = this.db.prepare(`SELECT CASE
+        WHEN json_extract(e.content_json, '$.resolution.reason') = 'expired' THEN 'expired'
+        WHEN e.user_response_json IS NULL AND json_extract(e.content_json, '$.resolution') IS NULL THEN
+          CASE WHEN json_extract(e.content_json, '$.deadlineAt') <= ? AND COALESCE(json_extract(e.content_json, '$.deadlineReviewRequired'), 0) = 0
+            THEN 'expired' ELSE 'pending' END
+        WHEN c.status = 'failed' THEN 'failed'
+        WHEN c.status IN ('queued', 'running') THEN 'running'
+      END AS reason FROM activity_entries e LEFT JOIN decision_continuations c ON c.entry_id = e.id
+      WHERE e.run_id = ? AND e.type = 'escalation' AND reason IS NOT NULL
+      ORDER BY e.ts DESC LIMIT 1`).get(Date.now(), runId) as { reason: 'expired' | 'pending' | 'failed' | 'running' } | undefined
+    return row?.reason
   }
 
   markRunStopped(runId: string): void {

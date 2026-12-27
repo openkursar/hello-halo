@@ -689,6 +689,44 @@ describe('SchedulerTimer', () => {
     expect(handler.mock.calls[0][0].id).toBe(job.id)
   })
 
+  it('wakes a batch of deferred jobs with one timer scan and no premature results', async () => {
+    let wake!: () => void
+    const ready = new Promise<void>(resolve => { wake = resolve })
+    let available = false
+    timer.setHandler('app', async () => available ? 'useful' : { deferUntil: ready })
+    for (let i = 0; i < 20; i++) store.insertJob(makeJob({ id: `waiting-${i}`, nextRunAtMs: currentTime }))
+    timer.start()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(store.getRunLog('waiting-0')).toEqual([])
+    const reads = vi.spyOn(store, 'getEnabledJobs')
+    available = true
+    wake()
+    await ready
+    await Promise.resolve()
+    expect(reads).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    for (let i = 0; i < 20; i++) expect(store.getRunLog(`waiting-${i}`)).toMatchObject([{ outcome: 'useful' }])
+  })
+
+  it('never writes an old result into a replacement registered under the same id', async () => {
+    let release!: () => void
+    timer.setHandler('app', async () => {
+      await new Promise<void>(resolve => { release = resolve })
+      return 'useful'
+    })
+    store.insertJob(makeJob({ id: 'replace', nextRunAtMs: currentTime }))
+    timer.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.getJob('replace')?.status).toBe('running')
+    store.deleteJob('replace')
+    const replacement = makeJob({ id: 'replace', schedule: { kind: 'every', every: '2h' }, nextRunAtMs: currentTime + 7200000 })
+    store.insertJob(replacement)
+    release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.getJob('replace')).toMatchObject(replacement)
+    expect(store.getRunLog('replace')).toEqual([])
+  })
+
   it('should NOT call handler for a future job', async () => {
     const handler = vi.fn().mockResolvedValue('useful' as RunOutcome)
     timer.setHandler('app', handler)
@@ -847,6 +885,24 @@ describe('SchedulerTimer', () => {
 
       release[0]()
       await vi.advanceTimersByTimeAsync(0)
+    })
+
+    it('keeps the result of a long execution that finished after cleanup but before another attempt', async () => {
+      let finish!: () => void
+      timer.setHandler('app', async () => {
+        await new Promise<void>(resolve => { finish = resolve })
+        return 'error'
+      })
+      store.insertJob(makeJob({ id: 'long', nextRunAtMs: currentTime }))
+      timer.start()
+      await vi.advanceTimersByTimeAsync(0)
+      currentTime += 2 * 60 * 60 * 1000 + 5000
+      await vi.advanceTimersByTimeAsync(60000)
+      expect(store.getJob('long')?.runningAtMs).toBeUndefined()
+      finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.getRunLog('long')).toMatchObject([{ outcome: 'error' }])
+      expect(store.getJob('long')?.consecutiveErrors).toBe(1)
     })
 
     it('clears a stuck running marker while a handler is hung (self-heal not starved)', async () => {

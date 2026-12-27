@@ -205,14 +205,19 @@ exported so transports can return this already-logged refusal without duplicatin
 is idle from the executor's point of view, and a further trigger can produce a second
 question before the first is answered. Each is an independent `activity_entries` row keyed
 by its own run, and each is answerable in any order; answering one resumes only its own run.
-Two consequences follow:
-- **Automatic triggers stand down while any question is open** (`admitAutomaticRun`). The app
-  asking is the app declaring it cannot proceed alone, so starting the next scheduled or
-  event-driven run would route around the person it just asked. Manual triggers are
-  unaffected — that is the user acting, not the app acting around the user.
+- **A question suspends its run only.** Schedules and events can start fresh sessions while
+  another run waits. A person can ask for context in the original session without
+  answering its question. An accepted answer takes precedence over unstarted automatic
+  deliveries, which remain pending. Live turns, including resumed ones, can hear new
+  events until a new question cuts the turn. At a decision cut,
+  the engine can return accepted but unread events to the mailbox.
+- **Webhook credentials belong to the subscription.** The source verifies the raw body
+  before dispatch, including for catch-all listeners. The router delivers only to
+  authorized matching listeners; signed retries are scoped to the verified sender,
+  independent of listener re-registration. Keyless listeners retain the existing active-path policy.
+  Neither signing keys nor request headers enter the event.
 - **Pending questions are resolved by query, never from the app record.** `waiting_user` and
-  `pendingEscalationId` are caches of the same fact and can be stale or absent; the store is
-  the authority (`hasPendingSoloEscalation`). Open questions are
+  `pendingEscalationId` can be stale or absent; the store is the authority. Open questions are
   closed only by their own deadline or explicit task closure, never by a person-level status change.
 
 **A question reaches IM, and the owner answers in ordinary words** (`im-escalation.ts`).
@@ -1539,7 +1544,12 @@ is left to run until it ends or the user stops it. Pause keeps its meaning
   run as `noop`, so the scheduler neither backs off the next time nor counts the
   stop toward disabling the job. The runtime's own consecutive-error count
   already ignores such runs.
-- **Skipped times**: one execution per person (§2.6) means scheduled times that
+- **Skipped times**: While a solo decision is pending or resuming, a due subscription can
+  remain due until the current execution settles, without holding a scheduler slot.
+  Redispatch checks the current working day just like ordinary scheduler catch-up.
+  A run admitted before midnight retains its slot request. Stopping the execution skips
+  that delivery, not future scheduled times. Replacing a schedule invalidates its wait.
+  The scheduler still suppresses overlapping ticks of that subscription. Otherwise, one execution per person (§2.6) means scheduled times that
   come due while it is queued or running are skipped (`admitAutomaticRun`; the
   job that started the run is not even dispatched meanwhile), which leaves no
   trace. When the execution ends, `noteSkippedSchedules` counts them from the

@@ -93,6 +93,12 @@ cap stay queued and start as slots free up; the tick itself never awaits
 handler completion, so one slow/hung job cannot delay the next scheduled run
 of any other job.
 
+A handler can return `{ deferUntil }` before starting work. The original due time stays
+in SQLite; the timer excludes the job until the promise settles, then dispatches it
+through the same capacity limit. Deferral records no outcome, advances no schedule and
+holds no slot. Due candidates run oldest first, so newer ticks cannot keep overtaking
+an older delivery. Removing or replacing the job invalidates the old wait and its result.
+
 **Global concurrency**: The architecture doc mentions `maxConcurrentDaemonRuns`.
 The scheduler's dispatch cap bounds concurrency of the `onJobDue` handler it
 calls; a consumer needing a tighter policy can still throttle with its own

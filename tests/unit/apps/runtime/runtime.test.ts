@@ -1706,12 +1706,11 @@ describe('AppRuntimeService', () => {
         JSON.stringify(app.userConfig ?? {}), JSON.stringify(app.userOverrides ?? {}), JSON.stringify(app.permissions ?? { granted: [], denied: [] }), Date.now())
   }
 
-  // Helper to create the service
-  function createService() {
+  function createService({ scheduler = mockScheduler } = {}) {
     return createAppRuntimeService({
       store,
       appManager: mockAppManager,
-      scheduler: mockScheduler,
+      scheduler,
       eventRouter: mockEventRouter,
       memory: mockMemory,
       background: mockBackground,
@@ -1807,8 +1806,8 @@ describe('AppRuntimeService', () => {
       service = createService()
     })
 
-    function readyRun(): void {
-      registerActiveRun({ runId, appId: app.id, spaceId: app.spaceId, triggerType: 'manual', startedAt: 1,
+    function readyRun(awaitingDecision = false): void {
+      registerActiveRun({ runId, appId: app.id, spaceId: app.spaceId, triggerType: 'manual', startedAt: 1, awaitingDecision,
         session: { send, sendIntoLiveTurn: send }, writer: { writeTrigger, writeEvent: vi.fn(), writePush: vi.fn(), writeInputOutcome: vi.fn() } })
       notifyActiveRunReady(runId)
     }
@@ -1833,6 +1832,34 @@ describe('AppRuntimeService', () => {
       expect(await onJobDue({ id: 'scheduled', schedule: { kind: 'every', every: '1m' }, metadata: { appId: app.id } })).toBe('skipped')
       finish()
       await running
+    })
+
+    it('delivers new events to the live turn after the person answers', async () => {
+      await service.activate(app.id)
+      const running = service.triggerManually(app.id)
+      readyRun()
+      store.insertEntry({ id: 'answer-now', appId: app.id, runId, type: 'escalation', ts: Date.now(), content: { summary: 'Proceed?' } })
+      await service.respondToEscalation(app.id, 'answer-now', { ts: 1, text: 'Approved' })
+      await mockEventRouter.on.mock.calls[0][1]({ type: 'file.changed', payload: { path: 'update.md' } })
+      finish()
+      await running
+      expect(send.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining('Approved'), expect.stringContaining('update.md')])
+      expect(executeRun).toHaveBeenCalledOnce()
+    })
+
+    it('holds an event through a live decision cut and dispatches it to fresh work', async () => {
+      await service.activate(app.id)
+      const running = service.triggerManually(app.id)
+      readyRun(true)
+      store.insertEntry({ id: 'cut', appId: app.id, runId, type: 'escalation', ts: Date.now(), content: { summary: 'Proceed?' } })
+      await mockEventRouter.on.mock.calls[0][1]({ type: 'file.changed', payload: { path: 'separate.md' } })
+      expect(send).not.toHaveBeenCalled()
+      expect(executeRun).toHaveBeenCalledTimes(1)
+      finish()
+      await running
+      await vi.waitFor(() => expect(executeRun).toHaveBeenCalledTimes(2))
+      expect(vi.mocked(executeRun).mock.calls[1][0].trigger.eventPayload).toMatchObject({ path: 'separate.md' })
+      expect(store.getPendingEscalation(app.id, 'cut')?.runId).toBe(runId)
     })
 
     it('merges startup events at the first live-input readiness signal', async () => {
@@ -1945,17 +1972,44 @@ describe('AppRuntimeService', () => {
       expect(store.getEntry('stopped-decision')?.continuation?.status).toBe('failed')
     })
 
-    it('retains an unconsumed accepted answer when a new escalation cuts the original execution', async () => {
+    it.each(['answer', 'event'])('requeues only the unread %s when another question cuts a live turn', async unread => {
+      const receipts: Array<() => void> = []
+      await service.activate(app.id)
+      const running = service.triggerManually(app.id)
+      registerActiveRun({ runId, appId: app.id, spaceId: app.spaceId, triggerType: 'escalation_followup', startedAt: 1,
+        session: { send, sendIntoLiveTurn: (message, options) => { receipts.push(options!.onWithdrawn!); return send(message) } } })
+      notifyActiveRunReady(runId)
+      store.insertEntry({ id: 'first', appId: app.id, runId, type: 'escalation', ts: Date.now(), content: { summary: 'Approve?' } })
+      await service.respondToEscalation(app.id, 'first', { ts: 1, text: 'Approved' })
+      await mockEventRouter.on.mock.calls[0][1]({ type: 'file.changed', payload: { path: 'new.md' } })
+      expect(send.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining('Approved'), expect.stringContaining('new.md')])
+      store.insertEntry({ id: 'second', appId: app.id, runId, type: 'escalation', ts: Date.now(), content: { summary: 'Another question?' } })
+      unregisterActiveRun(runId)
+      receipts[unread === 'answer' ? 0 : 1]()
+      finish()
+      await running
+      expect(store.getEntry('first')?.continuation?.status).toBe(unread === 'answer' ? 'queued' : 'completed')
+      expect(executeRun).toHaveBeenCalledTimes(unread === 'answer' ? 1 : 2)
+      if (unread === 'event') expect(vi.mocked(executeRun).mock.calls[1][0].trigger.eventPayload).toMatchObject({ path: 'new.md' })
+    })
+
+    it.each(['unsupported', 'unconfirmed', 'shutdown'] as const)('retains the saved answer when withdrawal is %s', async reason => {
       const running = service.triggerManually(app.id)
       readyRun()
       store.insertEntry({ id: 'pending-consumption', appId: app.id, runId, type: 'escalation', ts: Date.now(), content: { summary: 'Proceed?' } })
       await service.respondToEscalation(app.id, 'pending-consumption', { ts: 1, text: 'Approved' })
       expect(store.getEntry('pending-consumption')?.continuation?.status).toBe('running')
       store.insertEntry({ id: 'new-blocking-question', appId: app.id, runId, type: 'escalation', ts: Date.now(), content: { summary: 'Another approval?' } })
-      vi.mocked(executeRun).mock.calls[0][0].onPendingInputAbandoned?.()
+      if (reason === 'shutdown') await service.deactivateAll()
+      vi.mocked(executeRun).mock.calls[0][0].onPendingInputAbandoned?.(reason === 'shutdown' ? 'unconfirmed' : reason)
       finish()
       await running
-      expect(store.getEntry('pending-consumption')?.continuation?.status).toBe('queued')
+      if (reason === 'shutdown') {
+        store.recoverContinuations()
+        expect(store.getQueuedContinuations()).toEqual([])
+      }
+      expect(store.getEntry('pending-consumption')?.userResponse?.text).toBe('Approved')
+      expect(store.getEntry('pending-consumption')?.continuation?.status).toBe(reason === 'unsupported' ? 'queued' : 'failed')
       expect(executeRun).toHaveBeenCalledTimes(1)
     })
 
@@ -3077,6 +3131,17 @@ describe('AppRuntimeService', () => {
       workdayCalendar.status = 'workday'
     })
 
+    it('skips ordinary busy work before consulting an unavailable calendar', async () => {
+      workdayCalendar.status = 'not_covered'
+      const service = createService()
+      const running = service.triggerManually(appId)
+      const due = mockScheduler.onJobDue.mock.calls[0][1](job())
+      await running
+      expect(await due).toBe('skipped')
+      expect(workdayStatusOn).not.toHaveBeenCalled()
+      expect(store.getEntriesForApp(appId, { type: 'run_skipped' })).toEqual([])
+    })
+
     it('does not start on a day off, and leaves nothing on the timeline', async () => {
       workdayCalendar.status = 'day_off'
       createService()
@@ -3085,6 +3150,40 @@ describe('AppRuntimeService', () => {
       expect(await onJobDue(job())).toBe('skipped')
       expect(executeRun).not.toHaveBeenCalled()
       expect(store.getEntriesForApp(appId)).toEqual([])
+    })
+
+    it('uses today for ordinary catch-up, even if the missed occurrence was a day off', async () => {
+      const yesterday = Date.now() - 86400000
+      createService()
+      vi.mocked(workdayStatusOn).mockImplementationOnce(async date => date.getTime() === yesterday ? 'day_off' : 'workday')
+      expect(await mockScheduler.onJobDue.mock.calls[0][1]({ ...job(), nextRunAtMs: yesterday })).toBe('useful')
+      expect(executeRun).toHaveBeenCalledOnce()
+    })
+
+    it.each(['same process', 'restart'])('uses the dispatch day when work is picked up after midnight: %s', async mode => {
+      const due = new Date(2026, 11, 27, 23, 59).getTime()
+      vi.useFakeTimers({ now: due, toFake: ['Date'] })
+      try {
+        store.insertRun({ runId: 'holiday', appId, sessionKey: 'holiday', status: 'waiting_user', triggerType: 'manual', startedAt: due })
+        store.insertEntry({ id: 'holiday-q', appId, runId: 'holiday', type: 'escalation', ts: due, content: { summary: 'Continue?' } })
+        const runtime = createService()
+        const work = runtime.triggerManually(appId)
+        const tick = mockScheduler.onJobDue.mock.calls[0][1]
+        const delivery = { ...job(), nextRunAtMs: due }
+        const waiting = await tick(delivery)
+        await work
+        await waiting.deferUntil
+        vi.setSystemTime(due + 120000)
+        if (mode === 'restart') {
+          await runtime.deactivateAll()
+          createService()
+        }
+        const redispatch = mockScheduler.onJobDue.mock.calls.at(-1)![1]
+        vi.mocked(workdayStatusOn).mockImplementationOnce(async date => date.getTime() === due ? 'day_off' : 'workday')
+        expect(await redispatch(delivery)).toBe('useful')
+        expect(workdayStatusOn).toHaveBeenCalledWith(new Date(due + 120000))
+        expect(executeRun).toHaveBeenCalledTimes(2)
+      } finally { vi.useRealTimers() }
     })
 
     it('runs on a day the calendar counts as a working day', async () => {
@@ -3857,27 +3956,259 @@ describe('AppRuntimeService', () => {
       mockAppManager.getApp.mockReturnValue(activeApp)
     })
 
-    it('skips a scheduled run while a question is unanswered', async () => {
-      seedApp('active')
-      seedQuestion('run-a', 'entry-a', 1000)
+    it.each(['active', 'waiting_user'])('starts an independent schedule with an unanswered question (%s)', async status => {
+      seedApp(status)
+      seedQuestion('run-a', 'entry-a', Date.now())
+      mockAppManager.getApp.mockReturnValue({ ...activeApp, status })
 
-      const outcome = await fireScheduledTrigger()
-
-      expect(outcome).toBe('skipped')
-      expect(executeRun).not.toHaveBeenCalled()
+      expect(await fireScheduledTrigger()).not.toBe('skipped')
+      expect(executeRun).toHaveBeenCalledTimes(1)
+      const options = vi.mocked(executeRun).mock.calls[0][0]
+      expect(options.trigger.type).toBe('schedule')
+      expect(options.existingRunId).toBeUndefined()
+      expect(store.getPendingEscalation(testAppId, 'entry-a')?.runId).toBe('run-a')
     })
 
-    // The app record is a cache of the same fact and can be stale or unwritten,
-    // so the stored questions are what the guard must consult.
-    it('skips even when the app record still says active', async () => {
+    it('delivers a new webhook without reopening the waiting session', async () => {
+      seedApp('waiting_user')
+      seedQuestion('run-a', 'entry-a', Date.now())
+      activeApp.status = 'waiting_user'
+      activeApp.spec = createTestSpec({ subscriptions: [{ id: 'orders', source: { type: 'webhook', config: { path: '/orders' } } }] })
+      const service = createService()
+      await service.activate(testAppId)
+      const handler = mockEventRouter.on.mock.calls[0][1]
+      await handler({ type: 'webhook.received', payload: { path: '/orders', body: { order: 'new-order' } } })
+      expect(executeRun).toHaveBeenCalledTimes(1)
+      const options = vi.mocked(executeRun).mock.calls[0][0]
+      expect(options.trigger.type).toBe('event')
+      expect(JSON.stringify(options.trigger.eventPayload)).toContain('new-order')
+      expect(options.existingSessionKey).toBeUndefined()
+      expect(store.getPendingEscalation(testAppId, 'entry-a')?.runId).toBe('run-a')
+    })
+
+    it.each(['release', 'reschedule', 'stop'])('keeps the real scheduler free while a person waits: %s', async action => {
+      vi.useFakeTimers()
+      const scheduler = await initScheduler({ db: dbManager, maxConcurrentRuns: 1 })
+      const daily = `${testAppId}:daily`
+      const spec = (every: string) => createTestSpec({ subscriptions: [{ id: 'daily', source: { type: 'schedule', config: { every } } }] })
+      activeApp.spec = spec('1m')
       seedApp('active')
-      seedQuestion('run-a', 'entry-a', 1000)
-      mockAppManager.getApp.mockReturnValue({ ...activeApp, status: 'active', pendingEscalationId: undefined })
+      seedQuestion('waiting', 'decision', Date.now())
+      let release!: () => void
+      vi.mocked(executeRun).mockImplementationOnce(async options => {
+        const run = { runId: 'busy', appId: testAppId, sessionKey: 'busy', startedAt: Date.now() }
+        store.insertRun({ ...run, status: 'running', triggerType: 'manual' })
+        options.onRunStarted?.({ ...run, isResuming: false })
+        await new Promise<void>(resolve => { release = resolve })
+        store.completeRun(run.runId, { status: 'ok', finishedAt: Date.now(), durationMs: 61000 })
+        return { ...run, outcome: 'useful', finishedAt: Date.now(), durationMs: 61000 }
+      })
+      const runtime = createService({ scheduler })
+      await runtime.activate(testAppId)
+      const other = vi.fn(async () => 'useful' as const)
+      scheduler.onJobDue('other', other)
+      scheduler.addJob({ id: 'unrelated', kind: 'other', enabled: true, name: 'Independent reminder', schedule: { kind: 'every', every: '61s' } })
+      scheduler.start()
+      const work = runtime.triggerManually(testAppId)
+      try {
+        await vi.advanceTimersByTimeAsync(61000)
+        expect(executeRun).toHaveBeenCalledTimes(1)
+        if (action === 'reschedule') {
+          activeApp.spec = spec('30m')
+          runtime.syncAppSubscriptions(testAppId)
+        }
+        if (action === 'stop') await runtime.stopRun(testAppId, 'busy')
+        if (action !== 'reschedule') expect(other).toHaveBeenCalledOnce()
+        release()
+        await work
+        await vi.advanceTimersByTimeAsync(100)
+        if (action === 'reschedule') {
+          expect(scheduler.getJob(daily)?.schedule).toEqual({ kind: 'every', every: '30m' })
+          expect(scheduler.getRunLog(daily)).toHaveLength(0)
+          expect(executeRun).toHaveBeenCalledTimes(1)
+        } else {
+          if (action === 'stop') {
+            expect(executeRun).toHaveBeenCalledTimes(1)
+            await vi.advanceTimersByTimeAsync(59000)
+          }
+          expect(executeRun).toHaveBeenCalledTimes(2)
+          expect(vi.mocked(executeRun).mock.calls[1][0].trigger.jobId).toBe(daily)
+          expect(scheduler.getRunLog(daily).map(row => row.outcome)).toEqual(action === 'stop' ? ['useful', 'skipped'] : ['useful'])
+        }
+        expect(store.getPendingEscalation(testAppId, 'decision')?.runId).toBe('waiting')
+      } finally {
+        release()
+        await work
+        await runtime.deactivateAll()
+        await resetSchedulerForTest()
+        vi.useRealTimers()
+      }
+    })
 
-      const outcome = await fireScheduledTrigger()
+    it('gives each overdue subscription a turn before a newer occurrence can overtake it', async () => {
+      vi.useFakeTimers()
+      const scheduler = await initScheduler({ db: dbManager })
+      const ids = ['a', 'b', 'c']
+      activeApp.spec = createTestSpec({ subscriptions: ids.map(id => ({ id, source: { type: 'schedule' as const, config: { every: '1m', workday_calendar: id === 'c' } } })) })
+      seedApp('active')
+      seedQuestion('waiting', 'decision', Date.now())
+      const runtime = createService({ scheduler })
+      const started: string[] = []
+      const releases: Array<() => void> = []
+      for (let i = 0; i < 3; i++) vi.mocked(executeRun).mockImplementationOnce(async options => {
+        const runId = options.trigger.jobId!
+        started.push(runId)
+        await new Promise<void>(resolve => releases.push(resolve))
+        return { appId: testAppId, runId, sessionKey: runId, outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
+      })
+      await runtime.activate(testAppId)
+      scheduler.start()
+      try {
+        await vi.advanceTimersByTimeAsync(60000)
+        for (let i = 0; i < 2; i++) {
+          expect(started).toHaveLength(i + 1)
+          await vi.advanceTimersByTimeAsync(91000)
+          releases[i]()
+          await vi.advanceTimersByTimeAsync(5)
+        }
+        expect(started.slice().sort()).toEqual(ids.map(id => `${testAppId}:${id}`))
+      } finally {
+        scheduler.stop()
+        releases.forEach(release => release())
+        await vi.advanceTimersByTimeAsync(1)
+        await runtime.deactivateAll()
+        await resetSchedulerForTest()
+        vi.useRealTimers()
+      }
+    })
 
-      expect(outcome).toBe('skipped')
-      expect(executeRun).not.toHaveBeenCalled()
+    it('runs a queued webhook, the accepted answer and a due schedule serially with current permissions', async () => {
+      activeApp.spec = createTestSpec({ subscriptions: [{ id: 'orders', source: { type: 'webhook', config: { path: '/orders' } } }] })
+      const others = Array.from({ length: 10 }, () => randomUUID())
+      mockAppManager.getApp.mockImplementation((id: string) => id === testAppId ? activeApp : { ...activeApp, id })
+      for (const id of [testAppId, ...others]) persistMockApp(id)
+      seedQuestion('run-a', 'entry-a', Date.now())
+      store.updateRunSessionId('run-a', 'engine-a')
+      const service = createService()
+      await service.activate(testAppId)
+      const releases: Array<() => void> = []
+      for (const id of others) vi.mocked(executeRun).mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => releases.push(resolve))
+        return { appId: id, runId: id, sessionKey: id, outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
+      })
+      const blockers = others.map(id => service.triggerManually(id))
+      const handler = mockEventRouter.on.mock.calls[0][1]
+      await handler({ type: 'webhook.received', payload: { path: '/orders', body: { order: 'waiting' } } })
+      expect(service.getAppState(testAppId).status).toBe('queued')
+      const job = { id: `${testAppId}:daily`, enabled: true, schedule: { kind: 'every', every: '1d' }, metadata: { appId: testAppId } }
+      mockScheduler.getJob.mockReturnValue(job)
+      const onDue = mockScheduler.onJobDue.mock.calls[0][1]
+      const waiting = await onDue(job)
+      expect(waiting.deferUntil).toBeInstanceOf(Promise)
+      await service.respondToEscalation(testAppId, 'entry-a', { ts: 1, text: 'only A' })
+      expect(store.getEntry('entry-a')?.continuation?.status).toBe('queued')
+      expect(executeRun).toHaveBeenCalledTimes(10)
+      activeApp = { ...activeApp, permissions: { granted: [], denied: ['ai-browser'] } }
+      releases.forEach(release => release())
+      await Promise.all(blockers)
+      await waiting.deferUntil
+      await vi.waitFor(() => expect(store.getEntry('entry-a')?.continuation?.status).toBe('completed'))
+      expect(await onDue(job)).toBe('useful')
+      const calls = vi.mocked(executeRun).mock.calls.map(([options]) => options).filter(options => options.app.id === testAppId)
+      expect(calls.map(options => options.trigger.type)).toEqual(['escalation_followup', 'event', 'schedule'])
+      expect(calls[1].app.permissions).toEqual(activeApp.permissions)
+      expect(calls[1].trigger.eventPayload).toMatchObject({ body: { order: 'waiting' } })
+      expect(calls[0]).toMatchObject({ existingRunId: 'run-a', existingSessionKey: 'sess-run-a', trigger: { escalation: { sessionId: 'engine-a', userResponse: { text: 'only A' } } } })
+      expect(calls[2].existingRunId).toBeUndefined()
+    })
+
+    it.each(['replaced', 'long wait', 'holiday', 'answered'])('settles the visible queue after a global slot opens: %s', async reason => {
+      if (reason === 'holiday') {
+        activeApp.spec = createTestSpec({ subscriptions: [{ id: 'daily', source: { type: 'schedule', config: { every: '24h', workday_calendar: true } } }] })
+        vi.useFakeTimers({ now: new Date(2026, 11, 25, 23, 59), toFake: ['Date'] })
+        vi.mocked(workdayStatusOn).mockImplementation(async date => date.getDate() === 25 ? 'workday' : 'day_off')
+      }
+      const others = Array.from({ length: 10 }, () => randomUUID())
+      mockAppManager.getApp.mockImplementation((id: string) => ({ ...activeApp, id }))
+      for (const id of [testAppId, ...others]) persistMockApp(id)
+      if (reason === 'answered') {
+        seedQuestion('prior', 'question', Date.now())
+        store.updateRunSessionId('prior', 'prior-engine')
+      }
+      const service = createService()
+      const releases: Array<() => void> = []
+      for (const id of others) vi.mocked(executeRun).mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => releases.push(resolve))
+        return { appId: id, runId: id, sessionKey: id, outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
+      })
+      const blockers = others.map(id => service.triggerManually(id))
+      const job = { id: 'daily', status: 'running', enabled: true, nextRunAtMs: Date.now(), createdAt: 1, runningAtMs: 1000, schedule: { kind: 'every', every: '24h' }, metadata: { appId: testAppId, subscriptionId: 'daily' } }
+      mockScheduler.getJob.mockReturnValue(job)
+      const due = mockScheduler.onJobDue.mock.calls[0][1](job)
+      await vi.waitFor(() => expect(service.getAppState(testAppId).status).toBe('queued'))
+      vi.mocked(sendToRenderer).mockClear()
+      mockScheduler.getJob.mockReturnValue({ ...job, status: 'idle', runningAtMs: undefined, createdAt: reason === 'replaced' ? 5000 : 1 })
+      if (reason === 'holiday') vi.setSystemTime(Date.now() + 120000)
+      if (reason === 'answered') await service.respondToEscalation(testAppId, 'question', { ts: 1, text: 'approved' })
+      releases.forEach(release => release())
+      await Promise.all(blockers)
+      let outcome = await due
+      if (reason === 'answered') {
+        expect(outcome.deferUntil).toBeInstanceOf(Promise)
+        await outcome.deferUntil
+        await vi.waitFor(() => expect(store.getEntry('question')?.continuation?.status).toBe('completed'))
+        expect(store.getEntriesForApp(testAppId, { type: 'run_skipped' })).toEqual([])
+        expect(vi.mocked(executeRun).mock.calls[10][0].existingRunId).toBe('prior')
+        outcome = await mockScheduler.onJobDue.mock.calls[0][1](job)
+        expect(vi.mocked(executeRun).mock.calls[11][0].trigger.jobId).toBe(job.id)
+      }
+      if (reason === 'holiday') {
+        vi.useRealTimers()
+        vi.mocked(workdayStatusOn).mockImplementation(async () => workdayCalendar.status)
+      }
+      expect(outcome).toBe(reason === 'replaced' ? 'noop' : 'useful')
+      expect(executeRun).toHaveBeenCalledTimes(reason === 'replaced' ? 10 : reason === 'answered' ? 12 : 11)
+      expect(sendToRenderer).toHaveBeenCalledWith('app:status_changed', expect.objectContaining({ appId: testAppId, state: expect.objectContaining({ status: 'idle' }) }))
+    })
+
+    it('lets a person ask for context without answering or losing the pending question', async () => {
+      seedApp('active')
+      seedQuestion('review', 'approval', Date.now())
+      store.updateRunSessionId('review', 'review-session')
+      const service = createService()
+      await service.injectIntoRun(testAppId, 'review', 'Explain the risk first')
+      expect(executeRun).toHaveBeenCalledOnce()
+      expect(vi.mocked(executeRun).mock.calls[0][0]).toMatchObject({ existingRunId: 'review', trigger: {
+        type: 'continue_followup', continue: { sessionId: 'review-session', userMessage: 'Explain the risk first', interactive: true },
+      } })
+      expect(store.getPendingEscalation(testAppId, 'approval')?.runId).toBe('review')
+      expect(store.getQueuedContinuations()).toEqual([])
+    })
+
+    it('expires only the overdue task on restart and keeps the other question answerable', async () => {
+      seedApp('active')
+      const now = Date.now()
+      seedQuestion('old', 'expired', now - 1000)
+      seedQuestion('recent', 'open', now)
+      store.updateRunSessionId('old', 'engine-old')
+      store.updateRunSessionId('recent', 'engine-recent')
+      store.confirmDeadline(testAppId, 'expired', now + 10000)
+      store.confirmDeadline(testAppId, 'open', now + 60000)
+      store = new ActivityStore(dbManager.getAppDatabase())
+      const service = createService()
+      vi.useFakeTimers({ now: now + 20000, toFake: ['Date'] })
+      try {
+        await service.activateAll()
+        expect(store.getEntry('expired')?.content.resolution?.reason).toBe('expired')
+        expect(store.getRun('old')?.status).toBe('error')
+        expect(store.getRun('recent')?.status).toBe('waiting_user')
+        await expect(service.respondToEscalation(testAppId, 'expired', { text: 'late', ts: 1 })).rejects.toThrow(/closed|expired/)
+        await expect(service.injectIntoRun(testAppId, 'old', 'go')).rejects.toThrow('The decision deadline has passed')
+        expect(executeRun).not.toHaveBeenCalled()
+        await service.respondToEscalation(testAppId, 'open', { text: 'recent only', ts: 1 })
+        expect(executeRun).toHaveBeenCalledTimes(1)
+        expect(vi.mocked(executeRun).mock.calls[0][0].existingRunId).toBe('recent')
+      } finally { vi.useRealTimers() }
     })
 
     it('runs on schedule once every question is answered', async () => {
@@ -3971,6 +4302,7 @@ describe('AppRuntimeService', () => {
       const manual = service.triggerManually(app.id)
       await service.respondToEscalation(app.id, 'decision', answer)
       expect(store.getEntry('decision')?.continuation?.status).toBe('queued')
+      await expect(service.injectIntoRun(app.id, 'decision-run', 'Continue')).rejects.toThrow('The decision continuation is in progress')
       expect(executeRun).toHaveBeenCalledTimes(1)
       await expect(service.triggerManually(app.id)).rejects.toThrow(ConcurrencyLimitError)
       mockAppManager.onAppStatusChange.mock.calls[0][0](app.id, 'active', 'paused')
@@ -4155,6 +4487,7 @@ describe('AppRuntimeService', () => {
       await new Promise(resolve => setTimeout(resolve, 0))
       expect(store.getRun('decision-run')?.status).toBe('error')
       expect(store.getEntry('decision')?.continuation?.status).toBe('failed')
+      await expect(service.injectIntoRun(app.id, 'decision-run', 'Continue')).rejects.toThrow('The decision continuation failed')
       expect(store.getEntry('decision')?.userResponse?.text).toBe('Approved')
       expect(store.getEntriesForRun('decision-run').some(entry => entry.type === 'run_error' && entry.content.error === 'Original environment missing')).toBe(true)
       expect(service.getAppState(app.id).automaticEnabled).toBe(false)

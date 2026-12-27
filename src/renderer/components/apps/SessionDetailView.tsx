@@ -40,6 +40,7 @@ import type { Message } from '../../types'
 import type { ContentReference } from '../../../shared/types/content-reference'
 import { applyTranscriptUpdate, type TranscriptUpdate } from '../../../shared/transcript-update'
 import { addRunTokenUsage, type RunTokenUsage } from '../../../shared/apps/app-types'
+import { RUN_DECISION_ERRORS } from '../../../shared/apps/run-decision'
 import { runTokenBreakdown, runTokenTotal } from './run-tokens'
 
 interface SessionDetailViewProps {
@@ -53,6 +54,21 @@ type LoadState = 'loading' | 'loaded' | 'error' | 'empty' | 'cleared'
 
 /** Transcript refresh interval while a run is live (ms). */
 const LIVE_POLL_INTERVAL = 2000
+
+function sendErrorMessage(error: string, t: (key: string, options?: Record<string, unknown>) => string): string {
+  switch (error) {
+    case RUN_DECISION_ERRORS.expired:
+      return t('Message not sent. The deadline to answer has passed, so this run cannot continue.')
+    case RUN_DECISION_ERRORS.failed:
+      return t('Message not sent. Your answer was saved, but the run could not resume. Choose “{{retry}}” in “{{section}}”.', {
+        retry: t('Retry continuing'), section: t('Recent activity'),
+      })
+    case RUN_DECISION_ERRORS.running:
+      return t('Message not sent. This run is resuming with your answer. Please try again later.')
+    default:
+      return t('Your message was not sent: this task may be closed, or the digital human is busy with another one.')
+  }
+}
 
 export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
   const { t } = useTranslation()
@@ -76,7 +92,7 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
   const continueApp = useAppsStore(s => s.continueApp)
   const [isContinuing, setIsContinuing] = useState(false)
   const [continueError, setContinueError] = useState(false)
-  const [sendRefused, setSendRefused] = useState(false)
+  const [sendError, setSendError] = useState<string | null>(null)
 
   const errorEntry = activityEntries?.find(
     e => e.runId === runId && e.type === 'run_error' && e.content.resumeAvailable === true
@@ -166,7 +182,7 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
 
   // ── Initial load on run change ──
   useEffect(() => {
-    setSendRefused(false)
+    setSendError(null)
     heldRef.current = { key: `${appId}:${runId}`, messages: [] }
     readingRef.current = null
     loadSession(true)
@@ -193,14 +209,13 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
   // ── Send a message to this run ──
   // Backend routes: live run → inject into the current turn; finished run →
   // resume the run's session and continue. The view doesn't need to distinguish.
-  // Refused (the run is closed, or the app is busy with another one): the echo
-  // is taken back and false tells the composer to put the words and cards back.
+  // On refusal, remove the echo and return false so the composer restores the words and cards.
   const handleSend = useCallback(async (text: string, references?: ContentReference[]): Promise<boolean> => {
     const trimmed = text.trim()
     const attached = references?.length ? references : undefined
     if (!trimmed && !attached) return false
     const echoId = `user-${Date.now()}`
-    setSendRefused(false)
+    setSendError(null)
     // Optimistic echo; the next JSONL poll/reload reconciles to the persisted copy.
     setMessages(prev => [...prev, {
       id: echoId,
@@ -219,11 +234,12 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
         return true
       }
       console.error('[SessionDetailView] Send refused:', res.error)
+      setSendError(res.error || 'unknown')
     } catch (err) {
       console.error('[SessionDetailView] Send error:', err)
+      setSendError('unknown')
     }
     setMessages(prev => prev.filter(m => m.id !== echoId))
-    setSendRefused(true)
     return false
   }, [appId, runId, loadSession])
 
@@ -353,9 +369,9 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
           Live: typing routes to onInject (mid-turn steer). Finished: a normal
           send that resumes the run. onStop is omitted so no Stop button shows. */}
       <div className="shrink-0 p-4">
-        {sendRefused && (
+        {sendError && (
           <p role="alert" className="px-1 pb-2 text-xs text-destructive">
-            {t('Your message was not sent: this task may be closed, or the digital human is busy with another one.')}
+            {sendErrorMessage(sendError, t)}
           </p>
         )}
         <InputArea

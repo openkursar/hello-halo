@@ -14,7 +14,8 @@
  * This module is the domain-specific event routing for automation Apps.
  */
 
-import { randomUUID } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
+import { webhookSecret } from './sources/webhook-secret'
 import type {
   AutomationEvent,
   AutomationEventInput,
@@ -109,14 +110,50 @@ export function createEventRouter(dedupConfig?: Partial<DedupConfig>): EventRout
   const dedup: DedupCache = createDedupCache(dedupConfig)
   let running = false
 
-  // The emit function passed to source adapters.
-  const emitFn = (partial: AutomationEventInput): void => {
-    router.emit(partial)
+  // Check authorization before dedup: one sender cannot consume another's delivery.
+  function emitWebhook(partial: AutomationEventInput, accepts: (secret?: string) => boolean): boolean {
+    if (!running) return false
+    const event = { ...partial, id: randomUUID(), timestamp: Date.now() }
+    const recipients: Subscription[] = []
+    let matched = false
+    let authorized = false
+    let publicDuplicate: boolean | undefined
+    const retries = new Map<string, boolean>()
+    for (const sub of subscriptions.values()) {
+      if (!matchesFilter(event, sub.filter)) continue
+      matched = true
+      const secret = webhookSecret(sub.filter)
+      if (!accepts(secret)) continue
+      authorized = true
+      if (event.dedupKey) {
+        if (secret) {
+          // Registrations are rebuilt on unrelated edits. Retries belong to the verified sender, not a transient listener id.
+          if (!retries.has(secret)) {
+            const key = createHash('sha256').update(JSON.stringify([secret, event.dedupKey])).digest('hex')
+            retries.set(secret, dedup.isDuplicate(`signed:${key}`))
+          }
+          if (retries.get(secret)) continue
+        } else {
+          publicDuplicate ??= dedup.isDuplicate(event.dedupKey)
+          if (publicDuplicate) continue
+        }
+      }
+      recipients.push(sub)
+    }
+    if (recipients.length) void dispatchEvent(event, recipients)
+    return matched ? authorized : accepts()
   }
+
+  const emitFn = Object.assign((partial: AutomationEventInput) => router.emit(partial), { emitWebhook })
 
   const router: EventRouter = {
     emit(partial) {
       if (!running) return
+
+      if (partial.type === 'webhook.received') {
+        emitWebhook(partial, secret => !secret)
+        return
+      }
 
       // Assign id and timestamp
       const event: AutomationEvent = {
@@ -253,9 +290,9 @@ export function createEventRouter(dedupConfig?: Partial<DedupConfig>): EventRout
    * Handlers are invoked sequentially. If a handler throws or rejects,
    * the error is logged and the next handler is still called (error isolation).
    */
-  async function dispatchEvent(event: AutomationEvent): Promise<void> {
-    for (const sub of Array.from(subscriptions.values())) {
-      if (!matchesFilter(event, sub.filter)) continue
+  async function dispatchEvent(event: AutomationEvent, recipients?: Subscription[]): Promise<void> {
+    for (const sub of recipients ?? Array.from(subscriptions.values())) {
+      if (recipients ? !subscriptions.has(sub.id) : !matchesFilter(event, sub.filter)) continue
 
       try {
         const result = sub.handler(event)

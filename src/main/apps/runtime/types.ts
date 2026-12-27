@@ -47,8 +47,8 @@ export interface TriggerContext {
     /** Places the user pointed at with the follow-up, in the order they added them. */
     references?: ContentReference[]
     /**
-     * True when this is a free-text follow-up to a run that already completed
-     * successfully (report_to_user was called). Such a turn is conversational,
+     * True for discussion of a completed run or an outstanding decision.
+     * Such a turn is conversational,
      * not task execution, so executeRun skips the report_to_user auto-continue
      * enforcement and does not treat a missing report as an error. Unset for the
      * premature-error "Continue" recovery, which must still drive the task to a
