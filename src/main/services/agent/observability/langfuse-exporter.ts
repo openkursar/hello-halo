@@ -21,7 +21,7 @@
 
 import type { LangfuseObservabilityConfig } from '../../../../shared/types/observability'
 import type { NormalizedTrace } from './model'
-import { FETCH_TIMEOUT_MS, MAX_BATCH_BYTES, QueuedExporter } from './queued-exporter'
+import { FETCH_TIMEOUT_MS, MAX_BATCH_BYTES, QueuedExporter, transportErrorCategory } from './queued-exporter'
 import { preparePayload } from './otlp-payload'
 
 /** Resolve global fetch at call time (respects runtime overrides / stubs). */
@@ -56,23 +56,29 @@ export class LangfuseV4Exporter extends QueuedExporter {
 
   protected async send(bodyBytes: Buffer | null): Promise<boolean> {
     if (bodyBytes === null) return true // unshippable size: skip is terminal, see preparePayload
-    const response = await this.fetchImpl(`${this.baseUrl}/api/public/otel/v1/traces`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: this.authHeader(),
-        'x-langfuse-ingestion-version': '4',
-      },
-      body: bodyBytes.toString('utf8'),
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    })
-    if (response.status < 200 || response.status >= 300) {
-      // 401 here is almost always an organization-level key used where a project key was required.
-      console.warn(`[Observability] Langfuse v4 ingestion rejected: HTTP ${response.status}`)
+    try {
+      const response = await this.fetchImpl(`${this.baseUrl}/api/public/otel/v1/traces`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: this.authHeader(),
+          'x-langfuse-ingestion-version': '4',
+        },
+        body: bodyBytes.toString('utf8'),
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      })
+      if (response.status < 200 || response.status >= 300) {
+        // 401 here is almost always an organization-level key used where a project key was required.
+        console.warn('[Observability] export rejected', { exporter: this.kind, stage: 'langfuse-otlp-post', category: 'http-status', status: response.status })
+        return false
+      }
+      // No read-back: v4 ingestion is asynchronous, and an immediate GET would
+      // 404 accepted traces and drive spurious drops. 2xx is "synced".
+      return true
+    } catch (error) {
+      // Safe diagnostics only — no raw transport error text (may include URLs/keys).
+      console.warn('[Observability] export transport failure', { exporter: this.kind, stage: 'langfuse-otlp-post', category: transportErrorCategory(error) })
       return false
     }
-    // No read-back: v4 ingestion is asynchronous, and an immediate GET would
-    // 404 accepted traces and drive spurious drops. 2xx is "synced".
-    return true
   }
 }

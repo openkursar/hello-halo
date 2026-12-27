@@ -17,7 +17,7 @@
 
 import type { LangfuseObservabilityConfig } from '../../../../shared/types/observability'
 import type { NormalizedTrace } from './model'
-import { FETCH_TIMEOUT_MS, MAX_BATCH_BYTES, QueuedExporter } from './queued-exporter'
+import { FETCH_TIMEOUT_MS, MAX_BATCH_BYTES, QueuedExporter, transportErrorCategory } from './queued-exporter'
 import { preparePayload } from './otlp-payload'
 
 abstract class OtlpHttpExporter extends QueuedExporter {
@@ -54,11 +54,7 @@ abstract class OtlpHttpExporter extends QueuedExporter {
       return response.status >= 200 && response.status < 300
     } catch (error) {
       // Safe diagnostics only: never log raw transport exception text (may include URLs/headers).
-      const category = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
-        ? 'timeout'
-        : error instanceof TypeError
-          ? 'network'
-          : 'transport'
+      const category = transportErrorCategory(error)
       console.warn('[Observability] export transport failure', { exporter: this.kind, stage: 'otlp-post', category })
       return false
     }

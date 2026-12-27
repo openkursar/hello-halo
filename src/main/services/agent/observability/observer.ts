@@ -38,6 +38,7 @@ import type { SingleCallUsage } from '../types'
 import { getExporter, discardScopeQueue } from './exporter'
 import { acquireScopeEpoch, releaseScopeEpoch, getScopeEpoch } from './scope-epoch'
 import { resolveObservability } from './observability-settings'
+import { transportErrorCategory } from './queued-exporter'
 import { getEngineAvailability } from '../engine-availability'
 
 export interface TurnContext {
@@ -200,6 +201,13 @@ function enrichEngineVersion(trace: NormalizedTrace, engine: EngineId): Promise<
     if (version) trace.metadata.engineVersion = version
   }).catch(() => {
     engineVersionMemo.set(engine, null)
+  })
+}
+
+/** Module-level handler taking ONLY (promise, traceId): its rejection closure captures neither `trace` nor the observer. */
+function settleExportWithoutSourceTrace(promise: Promise<void>, traceId: string): Promise<void> {
+  return promise.catch(error => {
+    console.warn('[Observability] export transport failure', { exporter: 'observer', stage: 'export-promise', traceId, category: transportErrorCategory(error) })
   })
 }
 
@@ -689,9 +697,10 @@ class RecordingObserver implements TurnObserver {
       if (!currentExporter) { this.releaseTurnEpoch(); return Promise.resolve() }
       const enqueued = currentExporter.export(trace, this.scopeKey)
       this.releaseTurnEpoch() // entry now holds its own scope ref if still pending
-      return enqueued.catch(error => {
-        console.warn(`[Observability] Export failed (trace ${trace.id}):`, error instanceof Error ? error.message : error)
-      })
+      // Independent module-level function taking ONLY (promise, traceId):
+      // an inline .catch arrow here would capture this closure's context and
+      // pin the full 16 MiB `trace` for as long as the shared drain promise is pending.
+      return settleExportWithoutSourceTrace(enqueued, trace.id)
     }
     const memoized = engine ? engineVersionMemo.get(engine) : undefined
     if (memoized !== undefined) {
@@ -701,7 +710,7 @@ class RecordingObserver implements TurnObserver {
       void safeExport()
     } else if (engine) {
       void enrichEngineVersion(trace, engine).then(safeExport).catch(error => {
-        console.warn(`[Observability] Engine-version enrichment failed:`, error instanceof Error ? error.message : error)
+        console.warn('[Observability] engine-version enrichment failed', { category: transportErrorCategory(error) })
         this.releaseTurnEpoch()
       })
     } else {

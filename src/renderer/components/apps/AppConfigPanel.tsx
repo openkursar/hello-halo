@@ -472,6 +472,7 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
     setSpecSystemPrompt(specSystemPromptValue)
     setSpecSaveSuccess(false)
     setSpecError(null)
+    setConfigSaveSuccess(false) // clear ordinary config save-success indicator on identity change
   }, [app.id, app.spec.name, app.spec.display_name, app.spec.description, specSystemPromptValue])
   const { formValues, setFormValues } = useAppFormValues(app.id, app.userConfig)
 
@@ -1078,7 +1079,7 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
 
           {/* Observability scope: digital-human level beats the global switch
               (validated and consent-gated inside the component). */}
-          {isAutomation && <AppObservabilityOverride appId={appId} override={app.userOverrides.observabilityEnabled} globalConfig={globalConfig} />}
+          {isAutomation && <AppObservabilityOverride key={appId} appId={appId} override={app.userOverrides.observabilityEnabled} globalConfig={globalConfig} />}
 
           <UpgradeSection app={app} appId={appId} t={t} />
           {DialogComponent}

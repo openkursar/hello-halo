@@ -526,3 +526,73 @@ describe('round-20 truthful saved state and retryable failed/cancelled flows', (
     expect(persisted).toBeUndefined() // final persisted choice is Follow global (undefined), not invalidated by On refresh
   })
 })
+
+describe('round-21 last successful write display and per-digital-human isolation', () => {
+  it('start Off -> confirm On -> click Off before On returns: On succeeds (refresh stale), Off fails -> panel shows saved On + error', async () => {
+    let persisted: boolean | undefined = false
+    let releaseOnWrite!: (v: boolean) => void
+    let onStarted = false
+    env.updateAppOverrides.mockImplementation((_id: string, patch: Record<string, unknown>) => {
+      const v = patch.observabilityEnabled as boolean | undefined
+      if (v === true && !onStarted) {
+        onStarted = true
+        return new Promise<boolean>(r => {
+          releaseOnWrite = (ok: boolean) => { persisted = true; r(ok) } // On persisted on server
+        })
+      }
+      return Promise.resolve(false) // subsequent Off write FAILS
+    })
+    env.confirm.mockResolvedValue(true)
+    env.getConfig = async () => ({ success: true, data: globalConfig({ ...complete, enabled: true }) })
+    const props = { appId: 'dh-1', override: false as boolean | undefined, globalConfig: globalConfig(complete) }
+    renderOverride(props)
+    btn(env.runner.render(props), 'On').props.onClick() // confirm On -> write On starts (held)
+    await new Promise(r => setTimeout(r, 10))
+    expect(onStarted).toBe(true)
+    btn(env.runner.render(props), 'Off').props.onClick() // click Off before On returns
+    await settle()
+    releaseOnWrite(true) // On lands on server (its refresh fails/stays stale — override prop stays false)
+    await settle() // then Off write runs and fails
+    await new Promise(r => setTimeout(r, 10))
+
+    expect(persisted).toBe(true) // server saved On
+    expect(btn(env.runner.render(props), 'On').props['aria-pressed']).toBe(true) // display shows last successful write (On)
+    expect(btn(env.runner.render(props), 'Off').props['aria-pressed']).toBe(false) // does NOT falsely claim Off saved
+    expect(alertsIn(env.runner.render(props)).length).toBeGreaterThan(0) // save error surfaced and NOT wiped
+  })
+
+  it('per-app key remount isolates digital human B from in-flight digital human A completion (and AppConfigPanel wires key={appId})', async () => {
+    const { readFileSync } = await import('node:fs')
+    const src = readFileSync('src/renderer/components/apps/AppConfigPanel.tsx', 'utf8')
+    expect(src).toContain('<AppObservabilityOverride key={appId}')
+
+    // Simulate React keyed reconciliation: different `key` -> separate component instance (fresh ComponentRunner hook state).
+    const instances = new Map<string, ComponentRunner>()
+    const renderKeyed = (key: string, appId: string, override: boolean | undefined) => {
+      let r = instances.get(key)
+      if (!r) { r = new ComponentRunner(); instances.set(key, r) }
+      env.currentOverride = override
+      env.lastGlobal = globalConfig({ ...complete, enabled: true })
+      const tree = r.render({ appId, override, globalConfig: globalConfig({ ...complete, enabled: true }) })
+      return tree
+    }
+    let gateResolve!: (v: boolean) => void
+    const appWrites: string[] = []
+    env.updateAppOverrides.mockImplementation(async (appId: string, patch: Record<string, unknown>) => {
+      appWrites.push(`${appId}:${String(patch.observabilityEnabled)}`)
+      if (appId === 'A') await new Promise<void>(r => { gateResolve = r as (v?: unknown) => void })
+      return true
+    })
+    env.confirm.mockResolvedValue(true)
+    env.getConfig = async () => ({ success: true, data: globalConfig({ ...complete, enabled: true }) })
+    renderKeyed('A', 'A', false) // both Off initially
+    btn(renderKeyed('A', 'A', false), 'On').props.onClick() // start enabling A
+    await new Promise(r => setTimeout(r, 10))
+    // Switch to B before A's write completes:
+    expect(btn(renderKeyed('B', 'B', false), 'Off').props['aria-pressed']).toBe(true) // B shows Off
+    gateResolve(true) // A's write finishes late
+    await settle()
+    expect(btn(renderKeyed('B', 'B', false), 'Off').props['aria-pressed']).toBe(true) // B STILL Off (not flipped by A)
+    expect(appWrites.some(w => w.startsWith('B:'))).toBe(false) // nothing written to B
+  })
+})

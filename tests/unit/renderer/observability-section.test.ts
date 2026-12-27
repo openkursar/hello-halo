@@ -471,3 +471,30 @@ describe('round-20 key hint honesty on draft destination change before save', ()
     expect(allText).toContain('the stored key will be cleared when you save')
   })
 })
+
+
+describe('round-21 removal notice stays visible when generic OTLP hides key input', () => {
+  it('Clear key then switch to no-auth OTLP: password input hidden but removal notice STILL visible; destination-change notice also visible', () => {
+    const runner = new ComponentRunner()
+    const cfg = configWith({ enabled: false, format: 'langfuse', baseUrl: 'https://lf.example', publicKey: 'pk-1', secretKey: 'sk-saved-1' })
+    const mount = () => ObservabilitySection({ config: cfg, setConfig: () => {} } as any)
+    let tree = openPanel(runner.render(mount), () => runner.render(mount))
+    // Click Clear:
+    nodes(tree).find(n => n.type === 'button' && textOf(n) === 'Clear').props.onClick()
+    // Switch target to generic otlp (hides secretShown):
+    selectIn(runner.render(mount)).props.onChange({ target: { value: 'otlp' } })
+    tree = runner.render(mount)
+    expect(nodes(tree).some(n => n.type === 'input' && n.props.type === 'password')).toBe(false) // password field hidden
+    const joined = nodes(tree).map(textOf).join(' | ')
+    expect(joined).toContain('The stored key will be removed when you save.') // removal notice OUTSIDE conditional field!
+
+    // Also destination-change-only removal notice when switching URL/format with saved key:
+    const runner2 = new ComponentRunner()
+    const cfgOff = configWith({ enabled: false, format: 'langfuse', baseUrl: 'https://lf.example', publicKey: 'pk-1', secretKey: 'sk-saved-1' })
+    let tree2 = openPanel(runner2.render(() => ObservabilitySection({ config: cfgOff, setConfig: () => {} } as any)),
+                          () => runner2.render(() => ObservabilitySection({ config: cfgOff, setConfig: () => {} } as any)))
+    selectIn(tree2).props.onChange({ target: { value: 'otlp' } })
+    tree2 = runner2.render(() => ObservabilitySection({ config: cfgOff, setConfig: () => {} } as any))
+    expect(nodes(tree2).map(textOf).join(' | ')).toContain('the stored key will be cleared when you save')
+  })
+})

@@ -376,11 +376,12 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
                     {t('Clear')}
                   </button>
                 )}
-                {clearSecret && <p className="mt-1 text-xs text-halo-warning">{t('The stored key will be removed when you save.')}</p>}
-                {!clearSecret && draftDestinationChanged && secretConfigured && (
-                  <p className="mt-1 text-xs text-halo-warning">{t('Destination changed — the stored key will be cleared when you save unless you enter a new key.')}</p>
-                )}
               </div>
+            )}
+            {/* Removal notices stay visible even when format (e.g. generic OTLP) hides the password field */}
+            {clearSecret && <p className="mt-1 text-xs text-halo-warning">{t('The stored key will be removed when you save.')}</p>}
+            {!clearSecret && draftDestinationChanged && secretConfigured && (
+              <p className="mt-1 text-xs text-halo-warning">{t('Destination changed — the stored key will be cleared when you save unless you enter a new key.')}</p>
             )}
 
             <label className="block">

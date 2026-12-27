@@ -137,14 +137,17 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
           releasePending(seq) // Off not saved -> stays clickable for retry
           return
         }
+        // Every successful serialized write reflects what is now saved on
+        // the server — even if a newer choice superseded it (the newer choice
+        // may still fail). Only reset newer intent/errors when still latest.
         committedRef.current = false
+        setCommittedChoice(false)
         if (seq === choiceSeqRef.current) {
-          setCommittedChoice(false)
           requestedChoiceRef.current = false
           pendingFlowSeqRef.current = null
           setHint(null)
+          setFailed(false)
         }
-        setFailed(false)
       } catch {
         if (seq === choiceSeqRef.current) setFailed(true)
         releasePending(seq)
@@ -227,9 +230,11 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         releasePending(seq) // failed write -> release pending choice for retry
         return
       }
+      // Always update the saved display to this landed write, without
+      // resetting newer in-flight intent or error feedback.
       committedRef.current = nextChoice
-      if (seq !== choiceSeqRef.current) return // newer choice owns UI, but committedRef reflects this landed write
       setCommittedChoice(nextChoice)
+      if (seq !== choiceSeqRef.current) return
       requestedChoiceRef.current = nextChoice
       pendingFlowSeqRef.current = null
       setGlobalNow({ enabled: freshGlobal.enabled === true, langfuse: freshGlobal })

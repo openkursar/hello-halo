@@ -45,6 +45,19 @@ export const MAX_PENDING_TRACES = 50
 /** Strict retained-bytes bound across ALL retained retry entries (including in-flight). */
 export const MAX_PENDING_BYTES = 64 * 1024 * 1024
 
+/** Safe failure category for transport errors — never log raw error.message (may contain URLs/tokens). */
+export function transportErrorCategory(error: unknown): 'timeout' | 'network' | 'transport' {
+  if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) return 'timeout'
+  if (error instanceof TypeError) return 'network'
+  return 'transport'
+}
+
+function logDroppedIncoming(releaseScope: ((scope: string) => void) | null, scope: string, traceId: string, reason: string): Promise<void> {
+  if (releaseScope) releaseScope(scope)
+  console.warn(`[Observability] Pending bound reached — dropping incoming trace ${traceId} (${reason})`)
+  return Promise.resolve()
+}
+
 /** Request-body ceiling for one OTLP POST; oversized payloads are truncated with a marker. */
 export const MAX_BATCH_BYTES = 4 * 1024 * 1024
 
@@ -116,14 +129,9 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     // source strings / slice parents and never need re-encoding on retry.
     const bodyBytes = prepared === null ? null : Buffer.from(String(JSON.stringify(prepared ?? null)), 'utf8')
     const bytes = (bodyBytes ? bodyBytes.byteLength : 0) + 128 // body bytes + fixed retry metadata overhead
-    const drop = (reason: string) => {
-      if (this.releaseEpochScope) this.releaseEpochScope(scope)
-      console.warn(`[Observability] Pending bound reached — dropping incoming trace ${trace.id} (${reason})`)
-      return Promise.resolve()
-    }
     // Strict bytes bound: even a single record larger than the whole budget is
     // never retained beyond MAX_PENDING_BYTES.
-    if (bytes > MAX_PENDING_BYTES) return drop('exceeds byte budget')
+    if (bytes > MAX_PENDING_BYTES) return logDroppedIncoming(this.releaseEpochScope, scope, trace.id, 'exceeds byte budget')
     // Unified bound whether or not a send is in flight: evict oldest WAITING
     // entries first; never evict the in-flight entry; if the bound still cannot
     // be met (e.g. an in-flight entry already fills the budget), drop incoming.
@@ -132,7 +140,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
       this.evictOldestWaiting()
     }
     if (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES) {
-      return drop('in-flight / queue bound full')
+      return logDroppedIncoming(this.releaseEpochScope, scope, trace.id, 'in-flight / queue bound full')
     }
     this.retainedBytes += bytes
     this.pending.push({ id: trace.id, attempts: 0, bodyBytes, bytes, scope, cancelled: false, released: false, epoch: admissionEpoch })
@@ -253,7 +261,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     try {
       synced = await this.send(entry.bodyBytes)
     } catch (error) {
-      console.warn(`[Observability] Export failed (trace ${entry.id}):`, error instanceof Error ? error.message : error)
+      console.warn('[Observability] export transport failure', { exporter: this.kind, stage: 'send', traceId: entry.id, category: transportErrorCategory(error) })
     }
     this.inFlight = null
     return synced
