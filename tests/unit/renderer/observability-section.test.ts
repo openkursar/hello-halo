@@ -339,3 +339,67 @@ describe('destination conflict handling keeps draft and requests refresh', () =>
     expect(alertsIn(tree).join(' ')).not.toContain('Could not save') // not generic error
   })
 })
+
+
+
+describe('round-18 saved-target feedback and pending-save draft preservation', () => {
+  const lfCfg = { enabled: true, format: 'langfuse', baseUrl: 'https://lf.example', publicKey: 'pk-saved-1', secretKey: 'sk-saved-1' }
+
+  it('Clear configured key + switch to generic OTLP + Save while enabled: saved target needs no key -> no paused hint, key cleared', async () => {
+    const runner = new ComponentRunner()
+    let storedLf: any = { ...lfCfg }
+    let setCfgArg: any = null
+    env.setConfig.mockImplementation(async (patch: any) => {
+      storedLf = { ...storedLf, ...patch.observability.langfuse }
+      return { success: true, data: configWith(storedLf) }
+    })
+    const mount = () => {
+      const c = configWith(storedLf)
+      return ObservabilitySection({ config: c, setConfig: () => {} } as any)
+    }
+    let tree = openPanel(runner.render(mount), () => runner.render(mount))
+    // Click Clear button next to Secret Key (clearSecret = true):
+    const clearBtn = nodes(tree).find(n => n.type === 'button' && /Clear/.test(textOf(n)))
+    expect(clearBtn).toBeTruthy()
+    clearBtn.props.onClick()
+    // Switch target to generic otlp:
+    const sel = selectIn(runner.render(mount))
+    sel.props.onChange({ target: { value: 'otlp' } })
+    tree = runner.render(mount)
+    const saveBtn = buttonWith(tree, 'Save')[0]
+    await saveBtn.props.onClick()
+    tree = runner.render(mount)
+    expect(storedLf.format).toBe('otlp')
+    expect(storedLf.secretKey).toBe('')
+    expect(storedLf.enabled).toBe(true) // switch stayed on
+    const allText = nodes(tree).map(textOf).join(' | ')
+    expect(allText).not.toContain('export is paused')
+    expect(allText).not.toContain('Reporting is paused')
+  })
+
+  it('edits typed into baseUrl while Save is pending survive save completion (only submitted version resets)', async () => {
+    const runner = new ComponentRunner()
+    let resolveSave!: (r: any) => void
+    env.setConfig.mockImplementation(() => new Promise(r => { resolveSave = r }))
+    let storedLf: any = { ...lfCfg, enabled: false }
+    const mount = () => {
+      const c = configWith(storedLf)
+      return ObservabilitySection({ config: c, setConfig: () => {} } as any)
+    }
+    let tree = openPanel(runner.render(mount), () => runner.render(mount))
+    const baseInput = () => nodes(tree).find(n => n.type === 'input' && n.props.value && String(n.props.value).startsWith('https://'))
+    baseInput().props.onChange({ target: { value: 'https://submitted.example' } })
+    tree = runner.render(mount)
+    const saveBtn = buttonWith(tree, 'Save')[0]
+    saveBtn.props.onClick() // starts save, suspends on pending promise
+    await settle()
+    // While Save is pending, user types another edit into baseUrl:
+    tree = runner.render(mount)
+    baseInput().props.onChange({ target: { value: 'https://typed-later.example' } })
+    storedLf = { ...storedLf, baseUrl: 'https://submitted.example' }
+    resolveSave({ success: true, data: configWith(storedLf) })
+    await settle()
+    tree = runner.render(mount)
+    expect(baseInput().props.value).toBe('https://typed-later.example')
+  })
+})

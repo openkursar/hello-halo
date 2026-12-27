@@ -15,7 +15,7 @@
  *   sensitive-content warning the global switch uses.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Activity } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { useAppsStore } from '../../stores/apps.store'
@@ -52,11 +52,14 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   // One committed choice and one current global snapshot drive BOTH selection
   // highlight, confirmation baseline, and status text — never separate props.
   const [committedChoice, setCommittedChoice] = useState<boolean | undefined>(override)
+  const choiceSeqRef = useRef(0) // monotonic sequence: superseded async choices never write or prompt late
   const [globalNow, setGlobalNow] = useState<{ enabled: boolean; langfuse?: LangfuseObservabilityConfig }>(() => ({
     enabled: globalConfig?.observability?.langfuse?.enabled === true,
     langfuse: globalConfig?.observability?.langfuse,
   }))
   useEffect(() => {
+    // A real external override change supersedes an in-flight user choice.
+    choiceSeqRef.current += 1
     setCommittedChoice(override)
   }, [override])
   useEffect(() => {
@@ -79,44 +82,59 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   const choose = async (value: 'inherit' | 'on' | 'off') => {
     const active = value === 'inherit' ? committedChoice === undefined : value === 'on' ? committedChoice === true : committedChoice === false
     if (active) return // unchanged: no extra prompt, no redundant write
+    const seq = ++choiceSeqRef.current // supersede any older in-flight choice
     setFailed(false)
     setHint(null)
-    // Turning OFF is independent of global state and never waits on a global read.
+    // Turning OFF is immediate: never waits on a global read.
     if (value === 'off') {
       try {
         const ok = await updateAppOverrides(appId, { observabilityEnabled: false })
+        if (seq !== choiceSeqRef.current) return // a newer choice superseded this write's UI commit
         if (ok === false) { setFailed(true); return }
         setCommittedChoice(false)
         setFailed(false)
       } catch {
-        setFailed(true)
+        if (seq === choiceSeqRef.current) setFailed(true)
       }
       return
     }
 
-    // Read CURRENT global settings at click time. An unreadable fallback
-    // (configEpoch: -1 / CONFIG_UNREADABLE) is NOT a verified Off — refuse
-    // changes that may enable reporting when refresh is unverified.
+    // Read CURRENT saved choice AND CURRENT global state at click time.
     let freshGlobal: LangfuseObservabilityConfig | null = null
+    let savedChoice: boolean | undefined = committedChoice
     try {
       const pending = api.getConfig?.()
       if (pending) {
         const res = await pending
+        if (seq !== choiceSeqRef.current) return // superseded while reading — do not prompt or write
         if (isVerifiedConfigRead(res)) {
           const data = res.data as unknown as HaloConfig
           freshGlobal = data.observability?.langfuse ?? { enabled: false }
         }
       }
+      if (seq !== choiceSeqRef.current) return
+      // Also read the actual saved per-app override when supported (another
+      // client may have changed it on the server).
+      const appRead = api.appGet?.(appId)
+      if (appRead && seq === choiceSeqRef.current) {
+        const appRes = await appRead
+        if (seq !== choiceSeqRef.current) return
+        if (appRes?.success && appRes.data && typeof (appRes.data as { userOverrides?: Record<string, unknown> }).userOverrides === 'object') {
+          const raw = (appRes.data as { userOverrides: { observabilityEnabled?: unknown } }).userOverrides.observabilityEnabled
+          savedChoice = typeof raw === 'boolean' ? raw : undefined
+        }
+      }
     } catch {
       freshGlobal = null
     }
+    if (seq !== choiceSeqRef.current) return
     if (!freshGlobal) {
       setHint(t('Could not verify current global settings. Try again before changing observability export.'))
       return
     }
 
     const freshGlobalEnabled = freshGlobal.enabled === true
-    const currentEffectiveNow = committedChoice ?? freshGlobalEnabled
+    const currentEffectiveNow = savedChoice ?? freshGlobalEnabled
     const nextEffective = value === 'on' ? true : freshGlobalEnabled
     if (nextEffective && value === 'on') {
       const fmt = freshGlobal.format === 'otlp' || freshGlobal.format === 'langsmith' ? freshGlobal.format : 'langfuse'
@@ -130,7 +148,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         return
       }
     }
-    // Confirmation for an actual off→on change, including when settings changed elsewhere.
+    // Effective off→on transition (including when another client changed either setting) -> confirm.
     if (!currentEffectiveNow && nextEffective) {
       const confirmed = await showConfirm({
         title: t('Send conversation data to a third-party service?'),
@@ -139,23 +157,23 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         cancelLabel: t('Cancel'),
         variant: 'warning',
       })
-      if (!confirmed) return
+      if (!confirmed || seq !== choiceSeqRef.current) return // cancelled OR superseded while confirming
     }
+    if (seq !== choiceSeqRef.current) return // superseded — never write an older choice over Off/newer choice
     try {
       const nextChoice = value === 'inherit' ? undefined : true
       const ok = await updateAppOverrides(appId, { observabilityEnabled: nextChoice })
+      if (seq !== choiceSeqRef.current) return // newer choice already owns UI state
       if (ok === false) {
         setFailed(true)
         return
       }
-      // Commit choice AND current global snapshot together so selection,
-      // switch readiness and status all render from the same current state.
       setCommittedChoice(nextChoice)
       setGlobalNow({ enabled: freshGlobal.enabled === true, langfuse: freshGlobal })
       setHint(null)
       setFailed(false)
     } catch {
-      setFailed(true)
+      if (seq === choiceSeqRef.current) setFailed(true)
     }
   }
 

@@ -18,6 +18,7 @@ import { Save, RotateCcw, Unplug, Loader2, FileCode, Settings, Code, AlertTriang
 import { stringify as stringifyYaml, parse as parseYaml } from 'yaml'
 import { useAppsStore } from '../../stores/apps.store'
 import { AppObservabilityOverride } from './AppObservabilityOverride'
+import { useAppFormValues } from './app-form-sync'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
@@ -459,8 +460,7 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
     })
   }, [appId])
 
-  // ── User config form ──
-  const [formValues, setFormValues] = useState<Record<string, unknown>>({})
+  // ── User config form (syncs by value — override-only app refresh keeps unsaved drafts) ──
   const [configSaving, setConfigSaving] = useState(false)
   const [configSaveSuccess, setConfigSaveSuccess] = useState(false)
 
@@ -472,9 +472,8 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
     setSpecSystemPrompt(specSystemPromptValue)
     setSpecSaveSuccess(false)
     setSpecError(null)
-    setFormValues({ ...app.userConfig })
-    setConfigSaveSuccess(false)
-  }, [app.id, app.spec.name, app.spec.display_name, app.spec.description, specSystemPromptValue, app.userConfig])
+  }, [app.id, app.spec.name, app.spec.display_name, app.spec.description, specSystemPromptValue])
+  const { formValues, setFormValues } = useAppFormValues(app.id, app.userConfig)
 
   const handleFieldChange = useCallback((key: string, value: unknown) => {
     setFormValues(prev => ({ ...prev, [key]: value }))

@@ -159,6 +159,9 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
       ])
     }
     if (explicitClear) observabilityPayload.clearSecret = true
+    // Snapshot of what THIS save submits; edits typed while Save is pending are kept.
+    const submitted = { baseUrl, publicKey, format: formatDraft, secretDraft, clearSecret }
+    const touchedAtSubmit = { ...touched }
     try {
       const result = await api.setConfig({ observability: observabilityPayload })
       const code = (result as { code?: string } | undefined)?.code
@@ -178,23 +181,39 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
       }
       setConflictPending(false)
       const savedCfg = result.data as HaloConfig
-      const savedLf = (savedCfg.observability?.langfuse ?? {}) as { baseUrl?: string; publicKey?: string; format?: ObservabilityFormat }
+      const savedLf = (savedCfg.observability?.langfuse ?? {}) as { baseUrl?: string; publicKey?: string; secretKey?: string; format?: ObservabilityFormat }
       const nextSavedFormat: ObservabilityFormat = savedLf.format === 'otlp' || savedLf.format === 'langsmith' ? savedLf.format : 'langfuse'
-      // Move displayed fields AND baseline together to the committed destination.
-      setBaseUrl(savedLf.baseUrl ?? '')
-      setPublicKey(savedLf.publicKey ?? '')
-      setFormatDraft(nextSavedFormat)
-      setDraftSnapshot({ baseUrl: savedLf.baseUrl ?? '', format: nextSavedFormat })
+      // Reset ONLY the submitted version via functional updaters: fields edited
+      // again while Save was pending keep the user's newer draft edits.
+      setBaseUrl(curr => curr === submitted.baseUrl ? (savedLf.baseUrl ?? '') : curr)
+      setPublicKey(curr => curr === submitted.publicKey ? (savedLf.publicKey ?? '') : curr)
+      setFormatDraft(curr => curr === submitted.format ? nextSavedFormat : curr)
+      setDraftSnapshot(prev => prev.baseUrl === submitted.baseUrl && prev.format === submitted.format
+        ? { baseUrl: savedLf.baseUrl ?? '', format: nextSavedFormat }
+        : prev)
       setConfig(savedCfg)
-      setSecretDraft('')
-      setClearSecret(false)
-      setTouched({})
-      // Only show removal/paused or destination-cleared feedback AFTER save succeeded.
-      if (explicitClear) {
-        setEnableHint(t('Secret Key removed — export is paused until a Secret Key is saved. When reporting is on, saving a new Secret Key resumes export.'))
-      } else if (destinationChanged && !newSecret && secretConfigured) {
-        setEnableHint(t('Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.'))
-      } else if (!('enabled' in patch)) {
+      setSecretDraft(curr => curr === submitted.secretDraft ? '' : curr)
+      if (submitted.clearSecret) setClearSecret(curr => (curr === true ? false : curr))
+      setTouched(prev => {
+        const next = { ...prev }
+        if (touchedAtSubmit.baseUrl) delete next.baseUrl
+        if (touchedAtSubmit.publicKey) delete next.publicKey
+        if (touchedAtSubmit.format) delete next.format
+        return next
+      })
+      // Feedback reflects SAVED target + readiness (generic OTLP needs no key,
+      // so an unauthenticated collector is NOT reported as paused):
+      const effectiveSavedSecret = submitted.clearSecret && !newSecret ? '' : (savedLf.secretKey ?? '')
+      const savedProblems = destinationProblems({
+        baseUrl: savedLf.baseUrl ?? '',
+        publicKey: savedLf.publicKey ?? '',
+        secretKey: effectiveSavedSecret,
+      }, nextSavedFormat)
+      if (savedProblems.length > 0) {
+        setEnableHint(explicitClear
+          ? t('Secret Key removed — export is paused until a Secret Key is saved. When reporting is on, saving a new Secret Key resumes export.')
+          : t('Reporting is paused because saved connection settings are incomplete. Enter and save the required fields to resume if reporting is on.'))
+      } else {
         setEnableHint(null)
       }
       return true
