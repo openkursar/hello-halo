@@ -57,6 +57,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   // and is released back to the last saved choice on cancel/validation/read/write
   // failure (only when that flow is still the latest — never resets a newer choice).
   const [committedChoice, setCommittedChoice] = useState<boolean | undefined>(override)
+  const [globalStatusUnverified, setGlobalStatusUnverified] = useState(false)
   const committedRef = useRef<boolean | undefined>(override)
   const choiceSeqRef = useRef(0) // monotonic sequence: superseded flows never write or prompt late
   const requestedChoiceRef = useRef<boolean | undefined>(override)
@@ -91,6 +92,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
       enabled: globalConfig?.observability?.langfuse?.enabled === true,
       langfuse: globalConfig?.observability?.langfuse,
     })
+    setGlobalStatusUnverified(false)
   }, [globalConfig])
 
   const langfuse = globalNow.langfuse
@@ -132,6 +134,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
     requestedChoiceRef.current = targetChoice
     setFailed(false)
     setHint(null)
+    if (value !== 'inherit') setGlobalStatusUnverified(false)
     // Turning OFF never waits on global reads. Its write is serialized AFTER
     // any already-started write so Off lands last on the server; committed
     // highlight/status only flips once the Off write actually SUCCEEDS.
@@ -236,28 +239,41 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         releasePending(seq) // failed write -> release pending choice for retry
         return
       }
-      // For Follow global, refresh global state AT SAVE TIME: another client
-      // may have enabled/disabled global export between our pre-save read and
-      // write commit. Only adopt verified reads (never claim Off unverified).
-      let savedGlobalSnapshot: { enabled: boolean; langfuse: LangfuseObservabilityConfig } = { enabled: freshGlobal.enabled === true, langfuse: freshGlobal }
-      if (value === 'inherit') {
-        try {
-          const postRead = api.getConfig ? await api.getConfig() : null
-          if (postRead && isVerifiedConfigRead(postRead)) {
-            const postData = postRead.data as unknown as HaloConfig
-            const postLf = postData.observability?.langfuse ?? { enabled: false }
-            savedGlobalSnapshot = { enabled: postLf.enabled === true, langfuse: postLf }
-          }
-        } catch { /* keep last verified snapshot */ }
-      }
-      // Always update the saved display to this landed write, without
-      // resetting newer in-flight intent or error feedback.
+      // 1) Record each successful write in WRITE ORDER BEFORE awaiting any read.
+      //    A later Off that already landed is never clobbered by an older read.
       committedRef.current = nextChoice
       setCommittedChoice(nextChoice)
-      if (seq !== choiceSeqRef.current) return
-      requestedChoiceRef.current = nextChoice
+      if (seq === choiceSeqRef.current) {
+        requestedChoiceRef.current = nextChoice
+      }
+      if (value !== 'inherit') {
+        if (seq !== choiceSeqRef.current) return
+        pendingFlowSeqRef.current = null
+        setGlobalStatusUnverified(false)
+        setGlobalNow({ enabled: freshGlobal.enabled === true, langfuse: freshGlobal })
+        setHint(null)
+        setFailed(false)
+        return
+      }
+      // 2) Follow global status refresh AFTER recording saved choice. Only a
+      //    STILL-CURRENT refresh may update global status; saved choice above is final.
+      let verifiedGlobal: LangfuseObservabilityConfig | null = null
+      try {
+        const postRead = api.getConfig ? await api.getConfig() : null
+        if (postRead && isVerifiedConfigRead(postRead)) {
+          const postData = postRead.data as unknown as HaloConfig
+          verifiedGlobal = postData.observability?.langfuse ?? { enabled: false }
+        }
+      } catch { verifiedGlobal = null }
+      if (seq !== choiceSeqRef.current) return // superseded (e.g. user already saved Off) -> never touch global status or choice
       pendingFlowSeqRef.current = null
-      setGlobalNow(savedGlobalSnapshot)
+      if (verifiedGlobal) {
+        setGlobalNow({ enabled: verifiedGlobal.enabled === true, langfuse: verifiedGlobal })
+        setGlobalStatusUnverified(false)
+      } else {
+        // Unverified post-save read: keep saved choice (Follow global) without claiming a definite effective state.
+        setGlobalStatusUnverified(true)
+      }
       setHint(null)
       setFailed(false)
     } catch {
@@ -299,7 +315,9 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
       </div>
       {isPaused
         ? <p className="text-xs text-halo-warning">{t('Paused — observability connection settings are incomplete. Complete them in Settings > Advanced to resume export for this digital human.')}</p>
-        : currentEffective
+        : committedChoice === undefined && globalStatusUnverified
+          ? <p className="text-xs text-muted-foreground">{t('Could not verify current global settings. Try again before changing observability export.')}</p>
+          : currentEffective
           ? <p className="text-xs text-muted-foreground">{t('This digital human’s turns are sent to the observability service configured in Settings > Advanced.')}</p>
           : <p className="text-xs text-muted-foreground">{t('Turns are not exported for this digital human.')}</p>}
       {hint && <p role="alert" className="text-xs text-halo-warning">{hint}</p>}

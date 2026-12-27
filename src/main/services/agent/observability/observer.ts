@@ -681,26 +681,34 @@ class RecordingObserver implements TurnObserver {
     // and send cannot route this turn to a stale exporter.
     const engine = this.ctx.engineId
     const safeExport = (): Promise<void> => {
-      if (!resolveObservability(this.appId).enabled || getScopeEpoch(this.scopeKey) !== this.epochAtStart) {
+      try {
+        if (!resolveObservability(this.appId).enabled || getScopeEpoch(this.scopeKey) !== this.epochAtStart) {
+          this.releaseTurnEpoch()
+          return Promise.resolve()
+        }
+        const currentResolved = resolveObservability(this.appId)
+        // Delivery boundary: a turn bound to destination A at its start is
+        // retired (not exported) if destination changed to B before its
+        // asynchronous export — only new turns may use the new destination.
+        if (destinationFingerprint(currentResolved) !== destinationFingerprint(this.resolved)) {
+          this.releaseTurnEpoch()
+          return Promise.resolve()
+        }
+        const currentExporter = getExporter(currentResolved)
+        if (!currentExporter) { this.releaseTurnEpoch(); return Promise.resolve() }
+        const enqueued = currentExporter.export(trace, this.scopeKey) // may throw synchronously on serialization
+        this.releaseTurnEpoch() // entry now holds its own scope ref if still pending
+        // Independent module-level function taking ONLY (promise, traceId):
+        // never captures `trace` on the shared drain promise.
+        return settleExportWithoutSourceTrace(enqueued, trace.id)
+      } catch (error) {
+        // Synchronous handoff/enqueue throw must NOT escape into the enrichment
+        // chain (which has no catch on its success callback's return) and must
+        // ALWAYS release the turn's acquired scope reference.
         this.releaseTurnEpoch()
+        console.warn('[Observability] export handoff failed', { stage: 'handoff', category: transportErrorCategory(error) })
         return Promise.resolve()
       }
-      const currentResolved = resolveObservability(this.appId)
-      // Delivery boundary: a turn bound to destination A at its start is
-      // retired (not exported) if destination changed to B before its
-      // asynchronous export — only new turns may use the new destination.
-      if (destinationFingerprint(currentResolved) !== destinationFingerprint(this.resolved)) {
-        this.releaseTurnEpoch()
-        return Promise.resolve()
-      }
-      const currentExporter = getExporter(currentResolved)
-      if (!currentExporter) { this.releaseTurnEpoch(); return Promise.resolve() }
-      const enqueued = currentExporter.export(trace, this.scopeKey)
-      this.releaseTurnEpoch() // entry now holds its own scope ref if still pending
-      // Independent module-level function taking ONLY (promise, traceId):
-      // an inline .catch arrow here would capture this closure's context and
-      // pin the full 16 MiB `trace` for as long as the shared drain promise is pending.
-      return settleExportWithoutSourceTrace(enqueued, trace.id)
     }
     const memoized = engine ? engineVersionMemo.get(engine) : undefined
     if (memoized !== undefined) {

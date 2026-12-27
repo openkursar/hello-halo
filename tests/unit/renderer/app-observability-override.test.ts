@@ -659,3 +659,70 @@ describe('round-22 Off after failed read + effective global at Follow global sav
     expect(text).not.toContain('Turns are not exported for this digital human.')
   })
 })
+
+describe('round-23 saved choice independent of post-save global refresh', () => {
+  it('global On: save Follow global, HOLD post-save read, then save Off -> older read returns: stays Off and Follow global can be clicked again', async () => {
+    let persisted: boolean | undefined = true // initial explicit On
+    env.updateAppOverrides.mockImplementation(async (_id: string, patch: Record<string, unknown>) => {
+      persisted = patch.observabilityEnabled as boolean | undefined
+      return true
+    })
+    let getConfigCalls = 0
+    let releasePostSaveRead!: () => void
+    const postSaveHeld = new Promise<void>(r => { releasePostSaveRead = r })
+    env.getConfig = async () => {
+      getConfigCalls++
+      if (getConfigCalls === 2) { await postSaveHeld } // post-save read of Follow global HELD
+      return { success: true, data: globalConfig({ ...complete, enabled: true }) }
+    }
+    env.appGet = async () => ({ success: true, data: { userOverrides: { observabilityEnabled: true } } })
+    env.confirm.mockResolvedValue(true)
+    const props = { appId: 'dh-99', override: true as boolean | undefined, globalConfig: globalConfig({ ...complete, enabled: true }) }
+    renderOverride(props)
+    btn(env.runner.render(props), 'Follow global').props.onClick() // write inherit -> commits undefined BEFORE post-save read await
+    await new Promise(r => setTimeout(r, 15))
+    expect(getConfigCalls).toBe(2) // reached held post-save read
+
+    btn(env.runner.render(props), 'Off').props.onClick() // user clicks Off while older read held
+    await settle()
+    expect(persisted).toBe(false) // Off persisted on server
+    expect(btn(env.runner.render(props), 'Off').props['aria-pressed']).toBe(true)
+
+    releasePostSaveRead() // OLDER post-save read now returns (verified global On)
+    await new Promise(r => setTimeout(r, 15))
+    expect(persisted).toBe(false) // still Off persisted
+    const treeAfter = env.runner.render(props)
+    expect(btn(treeAfter, 'Off').props['aria-pressed']).toBe(true) // selection did NOT flip back to Follow global
+    expect(btn(treeAfter, 'Follow global').props['aria-pressed']).toBe(false)
+    expect(nodes(treeAfter).map(textOf).join(' ')).not.toContain('turns are sent to the observability service') // does NOT say turns are sent for Off
+
+    // Clicking Follow global again produces a NEW write:
+    btn(env.runner.render(props), 'Follow global').props.onClick()
+    await settle()
+    await new Promise(r => setTimeout(r, 15))
+    expect(persisted).toBeUndefined() // inherit persisted by the new click
+    expect(env.updateAppOverrides.mock.calls.at(-1)![1]).toEqual({ observabilityEnabled: undefined })
+  })
+
+  it('unverified post-save read keeps saved Follow global choice without claiming definite "not exported" state', async () => {
+    env.updateAppOverrides.mockImplementation(async () => true)
+    let getConfigCalls = 0
+    env.getConfig = async () => {
+      getConfigCalls++
+      // pre-save read verified global Off; post-save refresh fails -> must NOT claim definite Off status
+      return getConfigCalls === 1 ? { success: true, data: globalConfig({ ...complete, enabled: false }) } : { success: false, code: 'CONFIG_UNREADABLE' }
+    }
+    env.appGet = async () => ({ success: true, data: { userOverrides: { observabilityEnabled: false } } })
+    const props = { appId: 'dh-100', override: false as boolean | undefined, globalConfig: globalConfig({ ...complete, enabled: false }) }
+    renderOverride(props)
+    btn(env.runner.render(props), 'Follow global').props.onClick()
+    await settle()
+    await new Promise(r => setTimeout(r, 15))
+    const tree = env.runner.render(props)
+    expect(btn(tree, 'Follow global').props['aria-pressed']).toBe(true) // saved choice is Follow global
+    const text = nodes(tree).map(textOf).join(' ')
+    expect(text).not.toContain('Turns are not exported for this digital human.') // no definite Off claim on unverified read
+    expect(text).not.toContain('turns are sent to the observability service') // nor definite On claim
+    expect(text).toContain('Could not verify current global settings') // honest unverified status
+  })
+})

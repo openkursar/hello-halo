@@ -120,15 +120,20 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     // turns — late-resolving callbacks from turns started earlier cannot
     // resurrect sends to an old destination after shutdown.
     if (this.disposed) return Promise.resolve()
+    // Prepare + encode BEFORE acquiring any epoch scope reference so a
+    // serialization failure (e.g. deeply nested/circular tool input) acquires
+    // zero refs, leaks nothing, and never throws synchronously into the caller.
+    let bodyBytes: Buffer | null
+    let bytes: number
+    try {
+      const prepared = this.prepare(trace)
+      bodyBytes = prepared === null ? null : Buffer.from(String(JSON.stringify(prepared ?? null)), 'utf8')
+      bytes = (bodyBytes ? bodyBytes.byteLength : 0) + 128 // body bytes + fixed retry metadata overhead
+    } catch (error) {
+      console.warn('[Observability] export preparation failed', { exporter: this.kind, stage: 'prepare', category: transportErrorCategory(error) })
+      return Promise.resolve()
+    }
     const admissionEpoch = this.epochSource ? this.epochSource(scope) : 0
-    // Retain ONLY the already-bounded wire payload (prepared once here) and
-    // minimal retry metadata — never a second copy of the full NormalizedTrace.
-    const prepared = this.prepare(trace)
-    // Encode once into a fresh Buffer: Node allocates independent byte storage
-    // (outside V8's heap string backing stores), so retry entries never pin
-    // source strings / slice parents and never need re-encoding on retry.
-    const bodyBytes = prepared === null ? null : Buffer.from(String(JSON.stringify(prepared ?? null)), 'utf8')
-    const bytes = (bodyBytes ? bodyBytes.byteLength : 0) + 128 // body bytes + fixed retry metadata overhead
     // Strict bytes bound: even a single record larger than the whole budget is
     // never retained beyond MAX_PENDING_BYTES.
     if (bytes > MAX_PENDING_BYTES) return logDroppedIncoming(this.releaseEpochScope, scope, trace.id, 'exceeds byte budget')
