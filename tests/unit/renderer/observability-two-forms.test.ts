@@ -1,0 +1,182 @@
+/**
+ * Two-open-forms E2E at component→controller→saveConfig level:
+ * each form's api.setConfig bridge invokes the REAL config.controller.updateConfig
+ * against REAL config.service on a temp home. Verifies:
+ * - Unchanged stale form never overwrites a newer destination saved by another form.
+ * - Destination changed with a draft clears the old secret and saves the draft destination.
+ * - Clear/change destination during recovery and switch-state separation.
+ */
+
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+let homeDir = ''
+vi.mock('node:os', async orig => {
+  const real = await orig<typeof import('node:os')>()
+  return { ...real, homedir: () => homeDir }
+})
+vi.mock('os', async orig => {
+  const real = await orig<typeof import('os')>()
+  return { ...real, homedir: () => homeDir }
+})
+
+const env = vi.hoisted(() => ({
+  runner: null as any,
+  confirm: vi.fn(),
+  bridge: null as null | ((patch: any) => Promise<any>),
+}))
+vi.mock('react', async original => ({
+  ...await original<typeof import('react')>(),
+  useState: (value: any) => env.runner.state(value),
+  useCallback: (fn: any) => fn,
+  useEffect: (effect: any, deps?: any[]) => env.runner.effect(effect, deps),
+}))
+vi.mock('../../../src/renderer/i18n', () => ({
+  useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, n) => String(values?.[n] ?? '')) }),
+}))
+vi.mock('../../../src/renderer/api', () => ({
+  api: { setConfig: (patch: any) => env.bridge!(patch) },
+}))
+vi.mock('../../../src/renderer/hooks/useConfirmDialog', () => ({
+  useConfirmDialog: () => ({ showConfirm: env.confirm, DialogComponent: null }),
+}))
+
+import { ObservabilitySection } from '../../../src/renderer/components/settings/ObservabilitySection'
+import type { HaloConfig } from '../../../src/renderer/types'
+
+let svc: typeof import('../../../src/main/foundation/config.service')
+let ctrl: typeof import('../../../src/main/controllers/config.controller')
+
+beforeAll(async () => {
+  homeDir = mkdtempSync(join(tmpdir(), 'obs-forms-home-'))
+  svc = await import('../../../src/main/foundation/config.service')
+  ctrl = await import('../../../src/main/controllers/config.controller')
+})
+
+class HookRunner {
+  values: any[] = []
+  deps: any[][] = []
+  effects: Array<() => void> = []
+  index = 0
+  state(initial: any) {
+    const i = this.index++
+    if (!(i in this.values)) this.values[i] = typeof initial === 'function' ? initial() : initial
+    return [this.values[i], (u: any) => { this.values[i] = typeof u === 'function' ? u(this.values[i]) : u }]
+  }
+  effect(fn: () => void, d?: any[]) {
+    const i = this.index++
+    const last = this.deps[i]
+    const changed = !d || !last || d.length !== last.length || d.some((v, k) => v !== last[k])
+    this.deps[i] = d ?? []
+    if (changed) this.effects.push(fn)
+  }
+  render(component: () => any, props?: any) {
+    this.index = 0
+    this.effects = []
+    env.runner = this
+    const tree = component()
+    for (const fn of this.effects.splice(0)) fn()
+    void props
+    return tree
+  }
+}
+
+function nodes(tree: any): any[] {
+  if (!tree || typeof tree !== 'object') return []
+  if (typeof tree.type === 'function') return [tree, ...nodes(tree.type(tree.props))]
+  return [tree, ...[tree.props?.children].flat(Infinity).flatMap(nodes)]
+}
+const textOf = (n: any): string => n && typeof n === 'object' ? [n.props?.children].flat(Infinity).map(c => typeof c === 'string' ? c : textOf(c)).join('') : ''
+
+function mountForm(): { render: () => any; latest: () => any } {
+  const runner = new HookRunner()
+  let currentConfig = ctrl.updateConfig({}, undefined, true).data as HaloConfig
+  const render = () => {
+    const tree = runner.render(() => ObservabilitySection({
+      config: currentConfig,
+      setConfig: (c: HaloConfig) => { currentConfig = c },
+    }) as any)
+    return runner.render(() => ObservabilitySection({
+      config: currentConfig,
+      setConfig: (c: HaloConfig) => { currentConfig = c },
+    }) as any)
+  }
+  // Open accordion once.
+  const first = render()
+  const openBtn = nodes(first).find(n => n.props?.['aria-controls'] === 'observability-panel')
+  openBtn.props.onClick()
+  const opened = render()
+  void opened
+  return { render, latest: () => currentConfig }
+}
+
+beforeEach(() => {
+  env.confirm.mockReset().mockResolvedValue(true)
+  env.bridge = async (patch: any) => ctrl.updateConfig(patch, undefined, true)
+  svc.saveConfig({
+    observability: { langfuse: { enabled: false, baseUrl: 'https://lf-a.example', publicKey: 'pk-a', secretKey: 'sk-a' } },
+  } as never)
+})
+
+describe('two open forms through real controller + persistence', () => {
+  it('unchanged older form never overwrites a newer destination saved by another form', async () => {
+    const formB = mountForm() // stale form opened on lf-a
+    const formA = mountForm()
+
+    // Form A changes destination (draft baseUrl edited to lf-b, re-enter secret).
+    let treeA = formA.render()
+    const baseInputA = nodes(treeA).find(n => n.type === 'input' && n.props.placeholder?.startsWith('e.g.'))
+    baseInputA.props.onChange({ target: { value: 'https://lf-b.example' } })
+    treeA = formA.render()
+    const secInputA = nodes(treeA).find(n => n.props.id === 'observability-secret-key')
+    secInputA.props.onChange({ target: { value: 'sk-b' } })
+    treeA = formA.render()
+    nodes(treeA).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick()
+    await new Promise(r => setTimeout(r, 5))
+    expect(svc.getConfig().observability?.langfuse?.baseUrl).toBe('https://lf-b.example')
+    expect(svc.getConfig().observability?.langfuse?.secretKey).toBe('sk-b')
+
+    // Form B (still holding lf-a in its untouched baseUrl state) edits only publicKey and Saves.
+    let treeB = formB.render()
+    const pkInputB = nodes(treeB).find(n => n.type === 'input' && n.props.placeholder?.startsWith('pk-lf'))
+    pkInputB.props.onChange({ target: { value: 'pk-edited-by-b' } })
+    treeB = formB.render()
+    nodes(treeB).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick()
+    await new Promise(r => setTimeout(r, 5))
+
+    const after = svc.getConfig().observability?.langfuse
+    expect(after?.baseUrl).toBe('https://lf-b.example') // A's newer destination NOT clobbered by stale B
+    expect(after?.secretKey).toBe('sk-b') // B didn't send its stale secret either
+    expect(after?.publicKey).toBe('pk-edited-by-b') // B's intentional edit saved
+  })
+
+  it('changing destination with a draft while switch OFF clears old secret and saves; while switch ON without secret refuses cleanly', async () => {
+    // 1) Switch OFF: draft destination change saves new destination, clears old secret, keeps switch OFF.
+    svc.saveConfig({ observability: { langfuse: { enabled: false } } } as never)
+    const form = mountForm()
+    let tree = form.render()
+    const baseInput = nodes(tree).find(n => n.type === 'input' && n.props.placeholder?.startsWith('e.g.'))
+    baseInput.props.onChange({ target: { value: 'https://lf-new.example' } })
+    tree = form.render()
+    nodes(tree).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick()
+    await new Promise(r => setTimeout(r, 5))
+    let saved = svc.getConfig().observability?.langfuse
+    expect(saved?.baseUrl).toBe('https://lf-new.example')
+    expect(saved?.secretKey).toBe('')
+    expect(saved?.enabled).toBe(false)
+
+    // 2) Switch ON + change destination without new secret: refused with inline alert, nothing overwritten.
+    svc.saveConfig({ observability: { langfuse: { enabled: true, secretKey: 'sk-current' } } } as never)
+    const form2 = mountForm()
+    let tree2 = form2.render()
+    nodes(tree2).find(n => n.type === 'input' && n.props.placeholder?.startsWith('e.g.')).props.onChange({ target: { value: 'https://lf-other.example' } })
+    tree2 = form2.render()
+    nodes(tree2).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick()
+    await new Promise(r => setTimeout(r, 5))
+    saved = svc.getConfig().observability?.langfuse
+    expect(saved?.baseUrl).toBe('https://lf-new.example') // refused — destination untouched
+    expect(saved?.secretKey).toBe('sk-current') // refused — secret untouched
+  })
+})

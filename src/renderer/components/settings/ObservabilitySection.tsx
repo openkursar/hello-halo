@@ -51,6 +51,8 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
   const [publicKey, setPublicKey] = useState(langfuse?.publicKey ?? '')
   const [secretDraft, setSecretDraft] = useState('')
   const [enableHint, setEnableHint] = useState<string | null>(null)
+  /** Fields the user actually edited in this draft — untouched fields are omitted from Save. */
+  const [touched, setTouched] = useState<Record<string, boolean>>({})
   // Target edits are drafts until Save — no half-applied destinations.
   const [formatDraft, setFormatDraft] = useState<ObservabilityFormat>(storedFormat)
 
@@ -63,6 +65,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     setSecretDraft('')
     setClearSecret(false)
     setFormatDraft(storedFormat)
+    setTouched({})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stored])
 
@@ -108,10 +111,12 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     const secretPatch = newSecret ? { secretKey: newSecret } : (explicitClear || destinationChanged ? { secretKey: '' } : {})
     // Ordinary Save preserves the latest switch state on the server: do NOT
     // include `enabled` unless `patch` explicitly supplies it (a toggle action).
+    // Omit untouched connection fields too: another form's more recent
+    // destination edits are never overwritten by this stale form.
     const body: Record<string, unknown> = {
-      baseUrl: baseUrl.trim(),
-      publicKey: publicKey.trim(),
-      format: formatDraft,
+      ...(touched.baseUrl ? { baseUrl: baseUrl.trim() } : {}),
+      ...(touched.publicKey ? { publicKey: publicKey.trim() } : {}),
+      ...(touched.format ? { format: formatDraft } : {}),
       ...secretPatch,
       ...patch, // explicit `enabled` only from handleToggle
     }
@@ -123,7 +128,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
       setClearSecret(false)
       // Only show removal/paused or destination-cleared feedback AFTER save succeeded.
       if (explicitClear) {
-        setEnableHint(t('Secret Key removed — export is paused until a new Secret Key is saved and reporting is re-enabled.'))
+        setEnableHint(t('Secret Key removed — export is paused until a Secret Key is saved. When reporting is on, saving a new Secret Key resumes export.'))
       } else if (destinationChanged && !newSecret && secretConfigured) {
         setEnableHint(t('Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.'))
       } else if (!('enabled' in patch)) {
@@ -218,7 +223,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
               <input
                 type="text"
                 value={baseUrl}
-                onChange={e => setBaseUrl(e.target.value)}
+                onChange={e => { setBaseUrl(e.target.value); setTouched(t => ({ ...t, baseUrl: true })) }}
                 placeholder={t('e.g. https://cloud.langfuse.com or https://api.smith.langchain.com')}
                 className="mt-1 w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
               />
@@ -232,7 +237,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
                 <input
                   type="text"
                   value={publicKey}
-                  onChange={e => setPublicKey(e.target.value)}
+                  onChange={e => { setPublicKey(e.target.value); setTouched(t => ({ ...t, publicKey: true })) }}
                   placeholder={formatDraft === 'langsmith' ? t('Project name (default)') : t('pk-lf-...')}
                   className="mt-1 w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
                 />
@@ -270,7 +275,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
               <span className="text-xs text-muted-foreground">{t('Export target')}</span>
               <select
                 value={formatDraft}
-                onChange={e => setFormatDraft(e.target.value as ObservabilityFormat)}
+                onChange={e => { setFormatDraft(e.target.value as ObservabilityFormat); setTouched(t => ({ ...t, format: true })) }}
                 className="mt-1 w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
               >
                 <option value="langfuse">{t('Langfuse (v4 OTLP, default)')}</option>

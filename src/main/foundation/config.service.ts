@@ -1577,8 +1577,19 @@ export function getConfigReadFailure(): { path: string } | null {
  */
 type HaloConfigPatch = Partial<Omit<HaloConfig, 'api'>> & { api?: Partial<HaloConfig['api']> }
 
-// Save configuration
-export function saveConfig(config: HaloConfigPatch): HaloConfig {
+/** Thrown in strict mode when saveConfig skips writing because config.json is unreadable. */
+export class ConfigWriteSkippedError extends Error {
+  readonly code = 'CONFIG_UNREADABLE'
+  constructor() {
+    super('Config file is unreadable/corrupt — write skipped to protect its contents')
+    this.name = 'ConfigWriteSkippedError'
+  }
+}
+
+// Save configuration. `strict: true` throws ConfigWriteSkippedError on a skipped write so
+// user-initiated saves never report success when nothing was persisted.
+export function saveConfig(config: HaloConfigPatch, options?: { strict?: boolean }): HaloConfig {
+  let skipObservabilitySecretRestore = false
   const currentConfig = getConfig()
   const newConfig: HaloConfig = {
     ...currentConfig,
@@ -1666,7 +1677,9 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
       if (cleanIncoming.secretKey === '***') delete cleanIncoming.secretKey
       const hasExplicitSecret = Object.hasOwn(cleanIncoming, 'secretKey') && String(cleanIncoming.secretKey ?? '').trim() !== ''
       const mergedLangfuse: Record<string, unknown> = { ...prevLangfuse, ...cleanIncoming }
-      if (targetChanged && !hasExplicitSecret) mergedLangfuse.secretKey = ''
+      if (targetChanged && !hasExplicitSecret) { mergedLangfuse.secretKey = ''; skipObservabilitySecretRestore = true }
+      // An explicit secretKey: '' clear is also honoured over decode-failure preservation.
+      if (Object.hasOwn(cleanIncoming, 'secretKey') && cleanIncoming.secretKey === '') skipObservabilitySecretRestore = true
       newConfig.observability = { ...currentConfig.observability, ...incoming, langfuse: mergedLangfuse as HaloConfig['observability'] extends infer O ? (O extends { langfuse?: infer L } ? L : never) : never }
     } else {
       newConfig.observability = { ...currentConfig.observability, ...incoming }
@@ -1715,6 +1728,7 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   // for the caller — throwing instead would crash the many startup callers
   // (env overrides, device identity, migrations) that save unguarded.
   if (configReadFailed) {
+    if (options?.strict) throw new ConfigWriteSkippedError()
     console.error(
       '[Config] Skipping persist: config.json is unreadable/corrupt; ' +
       'a write now would replace it with defaults and destroy user data. ' +
@@ -1738,7 +1752,7 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   if (failedDecode.size > 0) {
     const preserved = new Map<string, string>()
     for (const [path, info] of failedDecode) preserved.set(path, info.ciphertext)
-    applyFailedDecodeGuard(toWrite, preserved)
+    applyFailedDecodeGuard(toWrite, preserved, skipObservabilitySecretRestore ? new Set(['observability.langfuse.secretKey']) : undefined)
   }
   // rename(2) is atomic on POSIX and Windows: a crash mid-write can never
   // leave a truncated/half-encrypted config that would corrupt credentials.

@@ -30,7 +30,7 @@
   "Project name (default)": "專案名稱（預設）",
   "Public Key": "Public Key",
   "Secret Key": "Secret Key",
-  "Secret Key removed — export is paused until a new Secret Key is saved and reporting is re-enabled.": "Secret Key 已移除——在儲存新的 Secret Key 並重新開啟匯出之前，上報處於暫停狀態。",
+  "Secret Key removed — export is paused until a Secret Key is saved. When reporting is on, saving a new Secret Key resumes export.": "Secret Key 已移除——在儲存新的 Secret Key 之前，匯出處於暫停狀態。當上報處於開啟狀態時，儲存新的 Secret Key 即會立即恢復匯出。",
   "Send conversation data to a third-party service?": "要將對話資料傳送到第三方服務嗎？",
   "Send this digital human’s turns (prompts, replies, tool calls) to the observability service configured in Settings > Advanced.": "將此數位人的回合（提問、回答、工具呼叫）傳送到「設定 > 進階」中設定的可觀測性服務。",
   "Set {{fields}} before enabling observability.": "請先填寫 {{fields}}，再啟用可觀測性。",

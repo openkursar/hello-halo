@@ -30,7 +30,7 @@
   "Project name (default)": "Nom du projet (par défaut)",
   "Public Key": "Clé publique",
   "Secret Key": "Clé secrète",
-  "Secret Key removed — export is paused until a new Secret Key is saved and reporting is re-enabled.": "Clé secrète supprimée — l’exportation est en pause jusqu’à l’enregistrement d’une nouvelle clé et la réactivation de l’exportation.",
+  "Secret Key removed — export is paused until a Secret Key is saved. When reporting is on, saving a new Secret Key resumes export.": "Clé secrète supprimée — l’exportation est en pause jusqu’à l’enregistrement d’une clé secrète. Lorsque le rapport est activé, l’enregistrement d’une nouvelle clé reprend l’exportation.",
   "Send conversation data to a third-party service?": "Envoyer les données de conversation à un service tiers ?",
   "Send this digital human’s turns (prompts, replies, tool calls) to the observability service configured in Settings > Advanced.": "Envoie les tours de cet humain numérique (invites, réponses, appels d’outils) au service d’observabilité configuré dans Réglages > Avancé.",
   "Set {{fields}} before enabling observability.": "Renseignez {{fields}} avant d’activer l’observabilité.",

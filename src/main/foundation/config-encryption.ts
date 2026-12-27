@@ -259,9 +259,12 @@ export function decryptConfigFields(config: Record<string, unknown>): Credential
 export function applyFailedDecodeGuard(
   config: Record<string, unknown>,
   failed: Map<string, string>,
+  /** Paths the user explicitly cleared or whose destination changed — never resurrect their ciphertext. */
+  skipPaths?: ReadonlySet<string>,
 ): void {
   if (failed.size === 0) return
   visitSensitiveFields(config, (parent, key, path) => {
+    if (skipPaths?.has(path)) return
     const ciphertext = failed.get(path)
     if (ciphertext === undefined) return
     const val = parent[key]

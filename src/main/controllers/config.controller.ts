@@ -239,12 +239,12 @@ export function updateConfig(updates: Record<string, unknown>, snapshotEpoch?: n
     }
     unmaskSentinels(updates, existing)
     preserveManagedSources(updates, existing)
-    const config = serviceSaveConfig(updates as any)
+    const config = serviceSaveConfig(updates as any, { strict: true })
     if (agent && typeof agent === 'object' && 'sdkEngine' in agent) recordAgentEngineChoice()
     return { success: true, data: config }
   } catch (error: unknown) {
-    const err = error as Error
-    return { success: false, error: err.message }
+    const err = error as Error & { code?: string }
+    return err.code ? { success: false, code: err.code, error: err.message } : { success: false, error: err.message }
   }
 }
 
