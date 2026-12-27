@@ -13,7 +13,7 @@
  * gates the enable on the fields the selected target actually sends.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Activity, ChevronDown, ChevronRight } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { api } from '../../api'
@@ -53,6 +53,8 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
   const [enableHint, setEnableHint] = useState<string | null>(null)
   /** Fields the user actually edited in this draft — untouched fields are omitted from Save. */
   const [touched, setTouched] = useState<Record<string, boolean>>({})
+  /** True after a destination conflict: refresh config prop but KEEP drafts & touched. */
+  const holdDraftRef = useRef(false)
   // Target edits are drafts until Save — no half-applied destinations.
   const [formatDraft, setFormatDraft] = useState<ObservabilityFormat>(storedFormat)
 
@@ -60,6 +62,10 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
   // config object identity change (an unrelated save must not wipe typing).
   const stored = JSON.stringify({ baseUrl: langfuse?.baseUrl ?? '', publicKey: langfuse?.publicKey ?? '', hasSecret: Boolean(langfuse?.secretKey), format: storedFormat })
   useEffect(() => {
+    if (holdDraftRef.current) {
+      holdDraftRef.current = false
+      return
+    }
     setBaseUrl(langfuse?.baseUrl ?? '')
     setPublicKey(langfuse?.publicKey ?? '')
     setSecretDraft('')
@@ -113,6 +119,10 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     // include `enabled` unless `patch` explicitly supplies it (a toggle action).
     // Omit untouched connection fields too: another form's more recent
     // destination edits are never overwritten by this stale form.
+    // Control metadata expectedDestination checks the destination THIS form
+    // saw against commit-time destination on activation / connection or
+    // credential edits — never on turn-off. It lives under observability (not
+    // langfuse) so the controller strips it and never persists it.
     const body: Record<string, unknown> = {
       ...(touched.baseUrl ? { baseUrl: baseUrl.trim() } : {}),
       ...(touched.publicKey ? { publicKey: publicKey.trim() } : {}),
@@ -120,9 +130,36 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
       ...secretPatch,
       ...patch, // explicit `enabled` only from handleToggle
     }
+    const destinationDependent = 'enabled' in patch && patch.enabled === true
+      || touched.baseUrl || touched.publicKey || touched.format || Boolean(secretDraft.trim()) || explicitClear
+    const observabilityPayload: Record<string, unknown> = { langfuse: body }
+    if (destinationDependent) {
+      observabilityPayload.expectedDestination = JSON.stringify([
+        storedFormat,
+        (langfuse?.baseUrl ?? '').trim().replace(/\/+$/, ''),
+      ])
+    }
+    if (explicitClear) observabilityPayload.clearSecret = true
     try {
-      const result = await api.setConfig({ observability: { langfuse: body } })
-      if (!result.success || !result.data) throw new Error(result.error || 'Settings could not be saved')
+      const result = await api.setConfig({ observability: observabilityPayload })
+      const code = (result as { code?: string } | undefined)?.code
+      if (!result.success || !result.data) {
+        if (code === 'CONFIG_DESTINATION_CONFLICT') {
+          // Keep the user's draft and touched flags; request a refresh of the
+          // latest config for reference, skipping the draft-reset effect once.
+          holdDraftRef.current = true
+          setSaveFailed(false)
+          setEnableHint(t('Destination changed elsewhere — your draft is kept. Review the latest destination and save again to apply it.'))
+          const pending = api.getConfig?.()
+          if (pending) {
+            void pending.then(res => {
+              if (res?.success && res.data) setConfig(res.data as HaloConfig)
+            }).catch(() => undefined)
+          }
+          return false
+        }
+        throw new Error(result.error || 'Settings could not be saved')
+      }
       setConfig(result.data as HaloConfig)
       setSecretDraft('')
       setClearSecret(false)

@@ -13,6 +13,7 @@
   "Applies to new turns. Existing work is not interrupted.": "僅作用於新的回合，進行中的工作不會被打斷。",
   "Base URL": "Base URL",
   "Configured — leave empty to keep it": "已設定——留空則保持不變",
+  "Destination changed elsewhere — your draft is kept. Review the latest destination and save again to apply it.": "目的地已在別處更改——已保留你的草稿。請查看最新的目的地，確認後再次儲存以套用修改。",
   "Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.": "目的地已更改——已清除儲存的 Secret Key，請為新目的地重新輸入。",
   "Enable observability": "啟用可觀測性",
   "Export every AI turn (prompts, replies, tool calls, token usage) to Langfuse, an OTLP-compatible collector, or LangSmith for debugging and cost analysis. Digital humans can override the switch in their own settings. A digital human set to On keeps exporting even when this switch is off.": "將每個 AI 回合（提問、回答、工具呼叫、token 用量）匯出到 Langfuse、相容 OTLP 的收集器或 LangSmith，用於排障與成本分析。數位人可在其自身設定中覆寫此開關；設為「開啟」的數位人在此開關關閉時仍會繼續匯出。",

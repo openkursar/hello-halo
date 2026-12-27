@@ -13,6 +13,7 @@
   "Applies to new turns. Existing work is not interrupted.": "Applies to new turns. Existing work is not interrupted.",
   "Base URL": "Base URL",
   "Configured — leave empty to keep it": "Configured — leave empty to keep it",
+  "Destination changed elsewhere — your draft is kept. Review the latest destination and save again to apply it.": "Destination changed elsewhere — your draft is kept. Review the latest destination and save again to apply it.",
   "Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.": "Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.",
   "Enable observability": "Enable observability",
   "Export every AI turn (prompts, replies, tool calls, token usage) to Langfuse, an OTLP-compatible collector, or LangSmith for debugging and cost analysis. Digital humans can override the switch in their own settings. A digital human set to On keeps exporting even when this switch is off.": "Export every AI turn (prompts, replies, tool calls, token usage) to Langfuse, an OTLP-compatible collector, or LangSmith for debugging and cost analysis. Digital humans can override the switch in their own settings. A digital human set to On keeps exporting even when this switch is off.",

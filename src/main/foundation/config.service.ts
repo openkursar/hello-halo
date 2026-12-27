@@ -1588,9 +1588,40 @@ export class ConfigWriteSkippedError extends Error {
 
 // Save configuration. `strict: true` throws ConfigWriteSkippedError on a skipped write so
 // user-initiated saves never report success when nothing was persisted.
-export function saveConfig(config: HaloConfigPatch, options?: { strict?: boolean }): HaloConfig {
-  let skipObservabilitySecretRestore = false
+/** Thrown when an editor's expected destination no longer matches the committed destination at commit time. */
+export class ConfigDestinationConflictError extends Error {
+  readonly code = 'CONFIG_DESTINATION_CONFLICT'
+  constructor() {
+    super('Observability destination changed since this form loaded — refresh and review before applying this edit')
+    this.name = 'ConfigDestinationConflictError'
+  }
+}
+
+/** Destination identity used for commit-time conflict checks (format + normalized host). */
+export function observabilityDestinationKey(langfuse: { baseUrl?: string; format?: string } | null | undefined): string {
+  const format = langfuse?.format === 'otlp' || langfuse?.format === 'langsmith' ? langfuse.format : 'langfuse'
+  return JSON.stringify([format, (langfuse?.baseUrl ?? '').trim().replace(/\/+$/, '')])
+}
+
+export function saveConfig(
+  config: HaloConfigPatch,
+  options?: { strict?: boolean; expectedDestination?: string; explicitSecretClear?: boolean },
+): HaloConfig {
+  let skipObservabilitySecretRestore = options?.explicitSecretClear === true
   const currentConfig = getConfig()
+  // Commit-time destination check (CAS) for destination-dependent changes:
+  // activation (enabling) or connection/credential edits. Turning reporting
+  // off ({ enabled: false } only) is NEVER blocked by destination conflict.
+  if (options?.expectedDestination !== undefined && config.observability?.langfuse !== undefined) {
+    const inc = config.observability.langfuse as Record<string, unknown>
+    const destinationDependent =
+      Object.hasOwn(inc, 'baseUrl') || Object.hasOwn(inc, 'format') ||
+      Object.hasOwn(inc, 'publicKey') || Object.hasOwn(inc, 'secretKey') ||
+      inc.enabled === true
+    if (destinationDependent && observabilityDestinationKey(currentConfig.observability?.langfuse) !== options.expectedDestination) {
+      throw new ConfigDestinationConflictError()
+    }
+  }
   const newConfig: HaloConfig = {
     ...currentConfig,
     ...config,
@@ -1678,8 +1709,11 @@ export function saveConfig(config: HaloConfigPatch, options?: { strict?: boolean
       const hasExplicitSecret = Object.hasOwn(cleanIncoming, 'secretKey') && String(cleanIncoming.secretKey ?? '').trim() !== ''
       const mergedLangfuse: Record<string, unknown> = { ...prevLangfuse, ...cleanIncoming }
       if (targetChanged && !hasExplicitSecret) { mergedLangfuse.secretKey = ''; skipObservabilitySecretRestore = true }
-      // An explicit secretKey: '' clear is also honoured over decode-failure preservation.
-      if (Object.hasOwn(cleanIncoming, 'secretKey') && cleanIncoming.secretKey === '') skipObservabilitySecretRestore = true
+      // Explicit removal (dedicated explicitSecretClear flag) is honoured over
+      // decode-failure preservation; a plain '' value without that flag can be
+      // a temporarily undecodable field in a full-config save and keeps its
+      // preserved ciphertext via applyFailedDecodeGuard. The destination-change
+      // safeguard above (targetChanged) still skips restoration regardless.
       newConfig.observability = { ...currentConfig.observability, ...incoming, langfuse: mergedLangfuse as HaloConfig['observability'] extends infer O ? (O extends { langfuse?: infer L } ? L : never) : never }
     } else {
       newConfig.observability = { ...currentConfig.observability, ...incoming }

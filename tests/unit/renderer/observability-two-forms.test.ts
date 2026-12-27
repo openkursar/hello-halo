@@ -30,6 +30,7 @@ const env = vi.hoisted(() => ({
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState: (value: any) => env.runner.state(value),
+  useRef: (init: any) => env.runner.ref(init),
   useCallback: (fn: any) => fn,
   useEffect: (effect: any, deps?: any[]) => env.runner.effect(effect, deps),
 }))
@@ -64,6 +65,11 @@ class HookRunner {
     const i = this.index++
     if (!(i in this.values)) this.values[i] = typeof initial === 'function' ? initial() : initial
     return [this.values[i], (u: any) => { this.values[i] = typeof u === 'function' ? u(this.values[i]) : u }]
+  }
+  ref(initial: any) {
+    const i = this.index++
+    if (!(i in this.values)) this.values[i] = { current: initial }
+    return this.values[i]
   }
   effect(fn: () => void, d?: any[]) {
     const i = this.index++
@@ -146,10 +152,25 @@ describe('two open forms through real controller + persistence', () => {
     nodes(treeB).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick()
     await new Promise(r => setTimeout(r, 5))
 
+    // B's snapshot is still lf-a -> commit-time destination CAS REJECTS B's credential edit:
     const after = svc.getConfig().observability?.langfuse
-    expect(after?.baseUrl).toBe('https://lf-b.example') // A's newer destination NOT clobbered by stale B
-    expect(after?.secretKey).toBe('sk-b') // B didn't send its stale secret either
-    expect(after?.publicKey).toBe('pk-edited-by-b') // B's intentional edit saved
+    expect(after?.baseUrl).toBe('https://lf-b.example') // A's newer destination NOT clobbered
+    expect(after?.secretKey).toBe('sk-b') // B's stale secret never sent
+    expect(after?.publicKey).toBe('pk-a') // B's stale-snapshot publicKey edit refused on conflict
+    // Draft kept in B's form despite conflict + refresh of config prop:
+    expect(nodes(formB.render()).find(n => n.type === 'input' && n.props.placeholder?.startsWith('pk-lf')).props.value).toBe('pk-edited-by-b')
+
+    // Fresh form loaded on destination B CAN edit publicKey and keeps B's destination & secret:
+    const formC = mountForm()
+    let treeC = formC.render()
+    const pkC = nodes(treeC).find(n => n.type === 'input' && n.props.placeholder?.startsWith('pk-lf'))
+    pkC.props.onChange({ target: { value: 'pk-fresh-c' } })
+    treeC = formC.render()
+    nodes(treeC).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick()
+    await new Promise(r => setTimeout(r, 5))
+    const afterC = svc.getConfig().observability?.langfuse
+    expect(afterC?.publicKey).toBe('pk-fresh-c') // fresh snapshot edit succeeds
+    expect(afterC?.baseUrl).toBe('https://lf-b.example') // destination still B
   })
 
   it('changing destination with a draft while switch OFF clears old secret and saves; while switch ON without secret refuses cleanly', async () => {

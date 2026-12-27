@@ -85,11 +85,18 @@ describe('credential recovery and destination rules during recovery', () => {
     expect(afterSwitch.observability.langfuse.secretKey).toBe('')
     expect(afterSwitch.api.apiKey).toBe(String(raw.api.apiKey)) // unrelated recovery preserves the exact failed-decode ciphertext
 
-    // 2) Restore both failures again and explicitly clear secretKey ('') during recovery:
-    svc.getCredentialDecodeFailures() // refresh state cleanly on next good write below
+    // 2) Temporarily unreadable plain '' in an unrelated save WITHOUT explicit flag -> ciphertext kept:
     writeFileSync(configPath, JSON.stringify(raw), 'utf8')
     svc.getCredentialDecodeFailures()
     svc.saveConfig({ observability: { langfuse: { secretKey: '' } } } as never)
+    const afterUnflagged = JSON.parse(readFileSync(configPath, 'utf8'))
+    expect(afterUnflagged.observability.langfuse.secretKey).toBe(String(raw.observability.langfuse.secretKey))
+    expect(afterUnflagged.api.apiKey).toBe(String(raw.api.apiKey))
+
+    // 3) Explicit removal flag (explicitSecretClear: true) -> ciphertext NOT restored; unrelated kept:
+    writeFileSync(configPath, JSON.stringify(raw), 'utf8')
+    svc.getCredentialDecodeFailures()
+    svc.saveConfig({ observability: { langfuse: { secretKey: '' } } } as never, { explicitSecretClear: true })
     const afterClear = JSON.parse(readFileSync(configPath, 'utf8'))
     expect(afterClear.observability.langfuse.secretKey).toBe('') // explicit clear not resurrected
     expect(afterClear.api.apiKey).toBe(String(raw.api.apiKey)) // unrelated failedDecode ciphertext preserved verbatim

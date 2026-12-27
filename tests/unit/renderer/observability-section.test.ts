@@ -12,6 +12,7 @@ const env = vi.hoisted(() => ({
   runner: null as any,
   setConfig: vi.fn(),
   confirm: vi.fn(),
+  getConfig: vi.fn(),
   effects: [] as Array<{ effect: () => void | (() => void); deps?: any[] }>,
   lastDeps: undefined as any[] | undefined,
 }))
@@ -19,6 +20,7 @@ const env = vi.hoisted(() => ({
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useState: (value: any) => env.runner.state(value),
+  useRef: (init: any) => env.runner.ref(init),
   useCallback: (fn: any) => fn,
   useEffect: (effect: () => void | (() => void), deps?: any[]) => { env.effects.push({ effect, deps }) },
 }))
@@ -26,7 +28,7 @@ vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string) => text }),
 }))
 vi.mock('../../../src/renderer/api', () => ({
-  api: { setConfig: env.setConfig },
+  api: { setConfig: env.setConfig, getConfig: env.getConfig },
 }))
 vi.mock('../../../src/renderer/hooks/useConfirmDialog', () => ({
   useConfirmDialog: () => ({ showConfirm: env.confirm, DialogComponent: null }),
@@ -41,6 +43,11 @@ class ComponentRunner {
     const index = this.index++
     if (!(index in this.values)) this.values[index] = typeof initial === 'function' ? initial() : initial
     return [this.values[index], (update: any) => { this.values[index] = typeof update === 'function' ? update(this.values[index]) : update }]
+  }
+  ref(initial: any) {
+    const i = this.index++
+    if (!(i in this.values)) this.values[i] = { current: initial }
+    return this.values[i]
   }
   render(component: () => any) { this.index = 0; env.runner = this; const tree = component(); this.runEffects(); return tree }
   runEffects() {
@@ -85,6 +92,7 @@ beforeEach(() => {
   env.effects.length = 0
   env.lastDeps = undefined
   env.setConfig.mockReset().mockResolvedValue({ success: true, data: configWith(baseConfig) })
+  env.getConfig.mockReset()
   env.confirm.mockReset().mockResolvedValue(true)
 })
 
@@ -287,5 +295,39 @@ describe('round-12 activation/save separation', () => {
     const alerts = alertsIn(tree).join(' ')
     expect(alerts).toContain('Could not save')
     expect(alerts).not.toContain('Secret Key removed')
+  })
+})
+
+describe('destination conflict handling keeps draft and requests refresh', () => {
+  it('on CONFIG_DESTINATION_CONFLICT: draft and touched kept, refresh requested, conflict hint shown', async () => {
+    const runner = new ComponentRunner()
+    const initial = configWith(baseConfig)
+    let currentCfg: any = initial
+    const conflictResult = { success: false, code: 'CONFIG_DESTINATION_CONFLICT', error: 'conflict' }
+    env.setConfig.mockResolvedValue(conflictResult)
+    const freshServer = configWith({ ...baseConfig, baseUrl: 'https://lf-other.example', secretKey: 'sk-elsewhere' })
+    env.getConfig.mockResolvedValue({ success: true, data: freshServer })
+
+    const render = () => runner.render(() => ObservabilitySection({
+      config: currentCfg,
+      setConfig: (c: any) => { currentCfg = c },
+    }) as any)
+    let tree = openPanel(render(), render)
+    const baseInput = nodes(tree).find(n => n.type === 'input' && n.props.placeholder?.startsWith('e.g.'))
+    baseInput.props.onChange({ target: { value: 'https://lf-mydraft.example' } })
+    tree = render()
+    buttonWith(tree, 'Save')[0].props.onClick()
+    await settle()
+    tree = render()
+    await settle()
+    tree = render()
+
+    expect(env.getConfig).toHaveBeenCalledTimes(1) // refresh requested
+    expect(currentCfg).toBe(freshServer) // config prop refreshed with latest server state
+    // Draft preserved despite refresh changing stored prop: find baseUrl input value.
+    const afterInput = nodes(tree).find(n => n.type === 'input' && n.props.placeholder?.startsWith('e.g.'))
+    expect(afterInput.props.value).toBe('https://lf-mydraft.example') // draft kept!
+    expect(alertsIn(tree).join(' ')).toContain('your draft is kept')
+    expect(alertsIn(tree).join(' ')).not.toContain('Could not save') // not generic error
   })
 })

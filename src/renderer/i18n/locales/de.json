@@ -13,6 +13,7 @@
   "Applies to new turns. Existing work is not interrupted.": "Gilt für neue Durchläufe. Laufende Arbeiten werden nicht unterbrochen.",
   "Base URL": "Basis-URL",
   "Configured — leave empty to keep it": "Konfiguriert — leer lassen, um sie zu behalten",
+  "Destination changed elsewhere — your draft is kept. Review the latest destination and save again to apply it.": "Ziel wurde andernorts geändert — Ihr Entwurf bleibt erhalten. Prüfen Sie das aktuelle Ziel und speichern Sie erneut.",
   "Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.": "Ziel geändert — der gespeicherte geheime Schlüssel wurde entfernt. Für das neue Ziel erneut eingeben.",
   "Enable observability": "Observability aktivieren",
   "Export every AI turn (prompts, replies, tool calls, token usage) to Langfuse, an OTLP-compatible collector, or LangSmith for debugging and cost analysis. Digital humans can override the switch in their own settings. A digital human set to On keeps exporting even when this switch is off.": "Exportiert jeden KI-Durchlauf (Prompts, Antworten, Tool-Aufrufe, Token-Nutzung) zu Langfuse, einem OTLP-kompatiblen Collector oder LangSmith zur Fehleranalyse und Kostenkontrolle. Digitale Menschen können den Schalter in ihren eigenen Einstellungen überschreiben; ein auf „Ein“ gesetzter digitaler Mensch exportiert weiter, auch wenn dieser Schalter aus ist.",

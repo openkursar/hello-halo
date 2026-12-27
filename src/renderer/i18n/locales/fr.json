@@ -13,6 +13,7 @@
   "Applies to new turns. Existing work is not interrupted.": "S'applique aux nouveaux tours. Les travaux en cours ne sont pas interrompus.",
   "Base URL": "URL de base",
   "Configured — leave empty to keep it": "Configurée — laissez vide pour la conserver",
+  "Destination changed elsewhere — your draft is kept. Review the latest destination and save again to apply it.": "La cible a été modifiée ailleurs — votre brouillon est conservé. Vérifiez la nouvelle cible et enregistrez à nouveau.",
   "Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.": "Cible modifiée — la clé secrète enregistrée a été effacée. Saisissez-la à nouveau pour la nouvelle cible.",
   "Enable observability": "Activer l'observabilité",
   "Export every AI turn (prompts, replies, tool calls, token usage) to Langfuse, an OTLP-compatible collector, or LangSmith for debugging and cost analysis. Digital humans can override the switch in their own settings. A digital human set to On keeps exporting even when this switch is off.": "Exporte chaque tour IA (invites, réponses, appels d’outils, usage de jetons) vers Langfuse, un collecteur compatible OTLP ou LangSmith pour le débogage et l’analyse des coûts. Les humains numériques peuvent outrepasser ce paramètre dans leurs propres réglages ; un humain numérique réglé sur Activé continue d’exporter même lorsque ce commutateur est désactivé.",

@@ -237,9 +237,23 @@ export function updateConfig(updates: Record<string, unknown>, snapshotEpoch?: n
         updates = { ...updates, observability: { ...(updates.observability as Record<string, unknown>), langfuse: restLf } }
       }
     }
+    // Extract non-persisted control fields from the observability patch:
+    // expectedDestination (commit-time destination conflict check) and
+    // clearSecret (explicit credential removal, distinguished from a
+    // temporarily undecodable '' value in an unrelated full-config save).
+    let expectedDestination: string | undefined
+    let explicitSecretClear = false
+    if (updates.observability && typeof updates.observability === 'object' && !Array.isArray(updates.observability)) {
+      const obs = { ...(updates.observability as Record<string, unknown>) }
+      if (typeof obs.expectedDestination === 'string') expectedDestination = obs.expectedDestination
+      if (obs.clearSecret === true) explicitSecretClear = true
+      delete obs.expectedDestination
+      delete obs.clearSecret
+      updates = { ...updates, observability: obs }
+    }
     unmaskSentinels(updates, existing)
     preserveManagedSources(updates, existing)
-    const config = serviceSaveConfig(updates as any, { strict: true })
+    const config = serviceSaveConfig(updates as any, { strict: true, expectedDestination, explicitSecretClear })
     if (agent && typeof agent === 'object' && 'sdkEngine' in agent) recordAgentEngineChoice()
     return { success: true, data: config }
   } catch (error: unknown) {

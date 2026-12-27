@@ -13,6 +13,7 @@
   "Applies to new turns. Existing work is not interrupted.": "新しいターンに適用されます。実行中の作業は中断されません。",
   "Base URL": "Base URL",
   "Configured — leave empty to keep it": "設定済み — 空欄のままにすると保持されます",
+  "Destination changed elsewhere — your draft is kept. Review the latest destination and save again to apply it.": "送信先が別の場所で変更されました — ドラフトは保持されています。最新の送信先を確認してから、もう一度保存してください。",
   "Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.": "送信先が変更されたため、保存済みのシークレットキーは削除されました。新しい送信先用に再入力してください。",
   "Enable observability": "オブザーバビリティを有効化",
   "Export every AI turn (prompts, replies, tool calls, token usage) to Langfuse, an OTLP-compatible collector, or LangSmith for debugging and cost analysis. Digital humans can override the switch in their own settings. A digital human set to On keeps exporting even when this switch is off.": "すべての AI ターン（プロンプト、返答、ツール呼び出し、トークン使用量）を Langfuse、OTLP 互換コレクター、LangSmith にエクスポートし、デバッグとコスト分析に使います。デジタルヒューマンは自身の設定でこのスイッチを上書きできます。オンに設定されたデジタルヒューマンは、このスイッチがオフでもエクスポートを続けます。",
