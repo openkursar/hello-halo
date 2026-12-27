@@ -4171,6 +4171,99 @@ describe('AppRuntimeService', () => {
       expect(sendToRenderer).toHaveBeenCalledWith('app:status_changed', expect.objectContaining({ appId: testAppId, state: expect.objectContaining({ status: 'idle' }) }))
     })
 
+    it('keeps a partial answer saved without reserving the person or blocking discussion', async () => {
+      seedApp('active')
+      seedQuestion('review', 'first', Date.now())
+      store.updateRunSessionId('review', 'original')
+      store.insertEntry({ id: 'second', appId: testAppId, runId: 'review', type: 'escalation', ts: Date.now() + 1, content: { summary: 'Another decision?' } })
+      seedQuestion('other', 'other-question', Date.now())
+      store.updateRunSessionId('other', 'other-session')
+      const service = createService()
+      await service.respondToEscalation(testAppId, 'second', { ts: 1, text: 'second only' })
+      expect(store.getEntry('second')?.continuation?.status).toBe('queued')
+      expect(executeRun).not.toHaveBeenCalled()
+      await service.injectIntoRun(testAppId, 'other', 'Explain the other task')
+      await vi.waitFor(() => expect(service.getAppState(testAppId).runningCount).toBe(0))
+      expect(service.getAppState(testAppId).status).toBe('waiting_user')
+      expect(store.getDirectoryDecisionCounts()[testAppId].continuations).toBe(0)
+      await service.injectIntoRun(testAppId, 'review', 'What about the first question?')
+      await vi.waitFor(() => expect(service.getAppState(testAppId).runningCount).toBe(0))
+      expect(vi.mocked(executeRun).mock.calls.map(([o]) => [o.existingRunId, o.trigger.type])).toEqual([
+        ['other', 'continue_followup'], ['review', 'continue_followup'],
+      ])
+      expect(store.getPendingEscalation(testAppId, 'first')).not.toBeNull()
+      expect(store.getEntry('second')?.userResponse?.text).toBe('second only')
+      await service.respondToEscalation(testAppId, 'first', { ts: 2, text: 'first only' })
+      await vi.waitFor(() => expect(store.getEntry('second')?.continuation?.status).toBe('completed'))
+      expect(vi.mocked(executeRun).mock.calls.slice(2).map(([o]) => o.trigger.escalation?.userResponse.text).sort()).toEqual(['first only', 'second only'])
+    })
+
+    it('refuses an expired queued discussion before reopening so the caller can restore the draft', async () => {
+      const others = Array.from({ length: 10 }, () => randomUUID())
+      mockAppManager.getApp.mockImplementation((id: string) => ({ ...activeApp, id }))
+      for (const id of [testAppId, ...others]) persistMockApp(id)
+      const now = Date.now()
+      seedQuestion('review', 'approval', now)
+      store.updateRunSessionId('review', 'original')
+      store.confirmDeadline(testAppId, 'approval', now + 10000)
+      const service = createService()
+      const releases: Array<() => void> = []
+      for (const id of others) vi.mocked(executeRun).mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => releases.push(resolve))
+        return { appId: id, runId: id, sessionKey: id, outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
+      })
+      const blockers = others.map(id => service.triggerManually(id))
+      vi.useFakeTimers({ now, toFake: ['Date'] })
+      try {
+        const result = service.injectIntoRun(testAppId, 'review', 'What are the risks?')
+        expect(service.getAppState(testAppId).status).toBe('queued')
+        vi.setSystemTime(now + 11000)
+        releases.forEach(release => release())
+        await expect(result).rejects.toThrow('The decision deadline has passed')
+        expect(executeRun).toHaveBeenCalledTimes(10)
+        expect(store.getRun('review')?.status).not.toBe('running')
+        expect(store.getEntry('approval')?.userResponse).toBeUndefined()
+        expect(service.getAppState(testAppId).status).not.toBe('queued')
+      } finally {
+        releases.forEach(release => release())
+        await Promise.all(blockers)
+        vi.useRealTimers()
+      }
+    })
+
+    it('keeps an active discussion visible and stoppable when the decision expires', async () => {
+      seedApp('active')
+      const now = Date.now()
+      seedQuestion('review', 'approval', now)
+      store.updateRunSessionId('review', 'original')
+      store.confirmDeadline(testAppId, 'approval', now + 10000)
+      const service = createService()
+      let release!: () => void
+      let signal: AbortSignal | undefined
+      vi.mocked(executeRun).mockImplementationOnce(async options => {
+        signal = options.abortSignal
+        options.onRunStarted?.({ runId: 'review', sessionKey: 'sess-review', startedAt: now, isResuming: true })
+        await new Promise<void>(resolve => { release = resolve })
+        return { appId: testAppId, runId: 'review', sessionKey: 'sess-review', outcome: 'error', startedAt: now, finishedAt: Date.now(), durationMs: 300000 }
+      })
+      vi.useFakeTimers({ now })
+      try {
+        await service.activateAll()
+        await service.injectIntoRun(testAppId, 'review', 'Why?')
+        await vi.advanceTimersByTimeAsync(300000)
+        expect(store.getEntry('approval')?.content.resolution?.reason).toBe('expired')
+        expect(service.getAppState(testAppId)).toMatchObject({ status: 'running', runningRunId: 'review', runningSessionKey: 'sess-review' })
+        await service.stopRun(testAppId, 'review')
+        expect(signal?.aborted).toBe(true)
+        expect(store.getEntry('approval')?.userResponse).toBeUndefined()
+      } finally {
+        release?.()
+        await vi.advanceTimersByTimeAsync(1)
+        await service.deactivateAll()
+        vi.useRealTimers()
+      }
+    })
+
     it('lets a person ask for context without answering or losing the pending question', async () => {
       seedApp('active')
       seedQuestion('review', 'approval', Date.now())

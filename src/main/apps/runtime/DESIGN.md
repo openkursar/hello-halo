@@ -207,8 +207,11 @@ question before the first is answered. Each is an independent `activity_entries`
 by its own run, and each is answerable in any order; answering one resumes only its own run.
 - **A question suspends its run only.** Schedules and events can start fresh sessions while
   another run waits. A person can ask for context in the original session without
-  answering its question. An accepted answer takes precedence over unstarted automatic
-  deliveries, which remain pending. Live turns, including resumed ones, can hear new
+  answering its question. A partial answer stays saved but does not reserve the person
+  while another question on that run is open. A ready answer takes precedence over
+  unstarted automatic deliveries, which remain pending. A queued follow-up is accepted
+  only at execution start so expiry can return the draft. Once started, the execution
+  remains stoppable until it settles, even if the question expires meanwhile. Live turns, including resumed ones, can hear new
   events until a new question cuts the turn. At a decision cut,
   the engine can return accepted but unread events to the mailbox.
 - **Webhook credentials belong to the subscription.** The source verifies the raw body

@@ -616,6 +616,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         await semaphore.acquire(queuedController.signal)
         acquired = true
         if (queuedController.signal.aborted) throw queuedController.signal.reason
+        if (trigger.type === 'continue_followup' && options?.existingRunId && store.runDecisionBlock(options.existingRunId) === 'expired') {
+          console.warn('[Runtime] Follow-up expired before execution', { appId: app.id, runId: options.existingRunId })
+          throw new Error(RUN_DECISION_ERRORS.expired)
+        }
       } catch (error) {
         cancelled = true
         if (acquired) semaphore.release()
@@ -1133,7 +1137,8 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         publishDecision(entry)
         getActiveTeamRuntime()?.reconcileAwaitingDecision(entry.appId)
         const run = store.getRun(entry.runId)
-        if (run && !store.getEntriesForRun(run.runId).some(item => item.type === 'escalation' && !item.userResponse && !item.content.resolution)) {
+        // An active follow-up owns its final status and must remain stoppable until it settles.
+        if (run && !activeExecutions.has(run.runId) && !store.getEntriesForRun(run.runId).some(item => item.type === 'escalation' && !item.userResponse && !item.content.resolution)) {
           store.updateRunStatus(run.runId, 'error', 'Decision deadline expired without an answer')
         }
       }
@@ -1777,13 +1782,18 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       // Asking for context is not a decision. Only the answer transaction resolves the question.
       const interactive = run.status === 'ok' || blockedBy === 'pending'
       const trigger = buildContinueTriggerContext(app, run.sessionId, trimmed, interactive, references)
-      executeWithConcurrency(app, trigger, {
-        existingRunId: run.runId,
-        existingSessionKey: run.sessionKey,
-      }).catch((err) => {
-        console.error(`[Runtime] Resume run failed: app=${appId}, run=${runId}:`, err)
+      // The composer restores the draft on refusal. A slot reservation is not yet acceptance.
+      await new Promise<void>((resolve, reject) => {
+        let started = false
+        executeWithConcurrency(app, trigger, {
+          existingRunId: run.runId,
+          existingSessionKey: run.sessionKey,
+          onStarted: () => { started = true; resolve() },
+        }).then(() => resolve(), error => {
+          if (!started) reject(error)
+          else console.error('[Runtime] Resume run failed after admission', { appId, runId, error })
+        })
       })
-      console.log(`[Runtime] Resumed finished run with follow-up: app=${appId}, run=${runId.slice(0, 8)}`)
     },
 
     // ── Activity Queries ────────────────────────────
