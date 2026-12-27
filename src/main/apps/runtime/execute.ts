@@ -131,7 +131,6 @@ export interface ExecuteRunOptions {
   recordedInputs?: RunSupplement[]
   /** Accepted additions still pending when a safety cut closes the engine remain unprocessed. */
   onPendingInputAbandoned?: (reason: 'unsupported' | 'unconfirmed') => void
-  hasLiveDecision?: () => boolean
   /** Retain failed writer cleanup so workspace maintenance can retry it before moving files. */
   onCleanupFailure?: (cleanup: () => Promise<void>) => void
   /**
@@ -802,9 +801,12 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       turnContext
     )
 
-    // A formal answer can turn a discussion into task execution while the model is working.
-    const isInteractiveFollowup = trigger.type === 'continue_followup' &&
-      trigger.continue?.interactive === true && !options.hasLiveDecision?.()
+    // A free-text follow-up to an already-completed run (continue.interactive) is
+    // a conversational turn: reply once and stop. The report_to_user auto-continue
+    // enforcement below applies only to autonomous execution and the premature-error
+    // "Continue" recovery — never to a chat follow-up, which must not be nagged.
+    const isInteractiveFollowup =
+      trigger.type === 'continue_followup' && trigger.continue?.interactive === true
 
     // A report reminder is a new instruction, not a safe retry of a damaged tool response.
     let autoContinueCount = 0
@@ -856,21 +858,14 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     let finalStatus: RunStatus
     let outcome: AppRunResult['outcome']
     let finalErrorMessage: string | undefined
-    // Closing resolves the question before unread inputs are withdrawn and the abort arrives.
-    const closed = isInteractiveFollowup && store.isRunClosed(runId)
-    const stopped = closed || abortSignal?.aborted === true
-    const decision = isInteractiveFollowup && !closed ? store.runDecisionBlock(runId, trigger.continue?.completedAt) : undefined
-    if (closed) {
-      finalStatus = 'error'
-      outcome = 'error'
-      finalErrorMessage = 'Task closed during discussion'
-    } else if (hasUnansweredEscalation() || (decision === 'pending' && !streamResult.engineError)) {
+    // Stopped from outside: the stop, not the model, is why nothing was reported.
+    const stopped = abortSignal?.aborted === true
+
+    // Escalation is detected via the onEscalation callback closure,
+    // which sets escalationEntryId when report_to_user(type="escalation") is called.
+    if (hasUnansweredEscalation()) {
       finalStatus = 'waiting_user'
-      outcome = stopped ? 'noop' : 'useful'
-    } else if (decision === 'expired') {
-      finalStatus = 'error'
-      outcome = 'error'
-      finalErrorMessage = 'Decision deadline expired without an answer'
+      outcome = 'useful'
     } else if (streamResult.engineError) {
       finalStatus = 'error'
       outcome = 'error'
@@ -926,7 +921,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
         type: 'run_error',
         ts: finishedAt,
         sessionKey,
-        content: streamResult.engineError || decision === 'expired'
+        content: streamResult.engineError
           ? {
             summary: streamResult.reportToolCalled
               ? `This run finally ended with an error: ${reason}`

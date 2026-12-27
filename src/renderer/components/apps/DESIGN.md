@@ -105,17 +105,9 @@ after an upgrade with no earlier author's version, that is not known.
 
 A run in progress shows when it started and how long it has been going
 (`RunningSince`, from `AutomationAppState.runningAtMs`, ticking only while the
-card is shown). Scheduled times that come due while busy are normally skipped.
-While independent work awaits a decision or resumes after one, each schedule
-can hold one run for later. The card explains this condition without treating
-team continuations as independent work. The latest entry counts only skipped
-times (`content.skippedSchedules`), not the deferred run.
-
-An open question does not prevent discussion in `SessionDetailView`. If the deadline
-has passed or an answer is already being processed or needs a retry, the view explains
-the refusal beside the restored draft. If a new draft already occupies the composer,
-the refused message stays with its references under the same run's unsent drafts.
-Editing one preserves the other without merging files or resending anything.
+card is shown) and, for a person with schedules, that scheduled times coming due
+meanwhile are skipped. When the run ends, its latest entry says how many were
+(`content.skippedSchedules`) — one line, not an entry per skipped time.
 
 Only a person's newest 200 runs keep their process. `SessionDetailView` shows an
 older run's as cleared under the retention rule (`RUN_PROCESS_CLEARED`), with no

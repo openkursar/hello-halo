@@ -14,8 +14,7 @@
  * This module is the domain-specific event routing for automation Apps.
  */
 
-import { createHash, randomUUID } from 'crypto'
-import { webhookSecret } from './sources/webhook-secret'
+import { randomUUID } from 'crypto'
 import type {
   AutomationEvent,
   AutomationEventInput,
@@ -26,6 +25,7 @@ import type {
   DedupConfig,
 } from './event-types'
 import { matchesFilter } from './event-filter'
+import { webhookSecret } from './sources/webhook-secret'
 import { createDedupCache, type DedupCache } from './event-dedup'
 
 // ---------------------------------------------------------------------------
@@ -110,67 +110,26 @@ export function createEventRouter(dedupConfig?: Partial<DedupConfig>): EventRout
   const dedup: DedupCache = createDedupCache(dedupConfig)
   let running = false
 
-  // Check authorization before dedup: one sender cannot consume another's delivery.
-  function emitWebhook(partial: AutomationEventInput, accepts: (secret?: string) => boolean): boolean {
+  function emitFn(partial: AutomationEventInput, verify?: (secret: string) => boolean): boolean {
     if (!running) return false
-    const event = { ...partial, id: randomUUID(), timestamp: Date.now() }
-    const recipients: Subscription[] = []
-    let matched = false
-    let authorized = false
-    let publicDuplicate: boolean | undefined
-    const retries = new Map<string, boolean>()
-    for (const sub of subscriptions.values()) {
-      if (!matchesFilter(event, sub.filter)) continue
-      matched = true
-      const secret = webhookSecret(sub.filter)
-      if (!accepts(secret)) continue
-      authorized = true
-      if (event.dedupKey) {
-        if (secret) {
-          // Registrations are rebuilt on unrelated edits. Retries belong to the verified sender, not a transient listener id.
-          if (!retries.has(secret)) {
-            const key = createHash('sha256').update(JSON.stringify([secret, event.dedupKey])).digest('hex')
-            retries.set(secret, dedup.isDuplicate(`signed:${key}`))
-          }
-          if (retries.get(secret)) continue
-        } else {
-          publicDuplicate ??= dedup.isDuplicate(event.dedupKey)
-          if (publicDuplicate) continue
-        }
-      }
-      recipients.push(sub)
+    const event: AutomationEvent = { id: randomUUID(), timestamp: Date.now(), ...partial }
+    let recipients: Subscription[] | undefined
+    if (event.type === 'webhook.received') {
+      // The path gate alone cannot protect a waiting or pathless subscription.
+      const matching = Array.from(subscriptions.values()).filter(sub => matchesFilter(event, sub.filter))
+      recipients = matching.filter(sub => {
+        const secret = webhookSecret(sub.filter)
+        return !secret || verify?.(secret)
+      })
+      if (matching.length && !recipients.length) return false
     }
-    if (recipients.length) void dispatchEvent(event, recipients)
-    return matched ? authorized : accepts()
+    if (!event.dedupKey || !dedup.isDuplicate(event.dedupKey)) void dispatchEvent(event, recipients)
+    return true
   }
-
-  const emitFn = Object.assign((partial: AutomationEventInput) => router.emit(partial), { emitWebhook })
 
   const router: EventRouter = {
     emit(partial) {
-      if (!running) return
-
-      if (partial.type === 'webhook.received') {
-        emitWebhook(partial, secret => !secret)
-        return
-      }
-
-      // Assign id and timestamp
-      const event: AutomationEvent = {
-        id: randomUUID(),
-        timestamp: Date.now(),
-        ...partial
-      }
-
-      // Deduplication check
-      if (event.dedupKey && dedup.isDuplicate(event.dedupKey)) {
-        return
-      }
-
-      // Dispatch to matching subscribers (sequential, error-isolated)
-      // We use void Promise to avoid unhandled rejections while keeping
-      // the emit() signature synchronous (fire-and-forget for sources).
-      void dispatchEvent(event)
+      if (running && !emitFn(partial)) console.warn('[EventRouter] Rejected unverified webhook')
     },
 
     on(filter, handler) {

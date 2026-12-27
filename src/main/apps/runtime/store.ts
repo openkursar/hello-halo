@@ -95,7 +95,7 @@ function rowToRun(row: RunRow): AutomationRun {
     triggerType: row.trigger_type as TriggerType,
     triggerData: row.trigger_data_json ? JSON.parse(row.trigger_data_json) : undefined,
     startedAt: row.started_at,
-    finishedAt: row.status === 'running' ? undefined : row.finished_at ?? undefined,
+    finishedAt: row.finished_at ?? undefined,
     durationMs: row.duration_ms ?? undefined,
     tokensUsed: row.tokens_used ?? undefined,
     errorMessage: row.error_message ?? undefined,
@@ -330,11 +330,13 @@ export class ActivityStore {
       UPDATE automation_runs SET session_id = ? WHERE run_id = ?
     `)
 
-    // During discussion only, keep the prior result's finish time atomically with reopening.
-    // It belongs to crash recovery, not to the live attempt returned by rowToRun.
+    // Reopen any terminal run (error/waiting_user/ok) back to 'running', clearing
+    // finished_at, duration_ms, and error_message so it appears live again. 'ok' is
+    // included so a user can resume a normally-completed run with a follow-up
+    // ("this part is wrong, fix it"). A run already 'running' is never reopened.
     this.stmtReopenRun = db.prepare(`
       UPDATE automation_runs
-      SET status = 'running', finished_at = ?, duration_ms = NULL, error_message = NULL, stopped_at = NULL
+      SET status = 'running', finished_at = NULL, duration_ms = NULL, error_message = NULL, stopped_at = NULL
       WHERE run_id = ? AND status IN ('error', 'waiting_user', 'ok')
     `)
   }
@@ -449,14 +451,23 @@ export class ActivityStore {
     this.stmtUpdateRunSessionId.run(sessionId, runId)
   }
 
-  reopenRun(runId: string, discussedResultAt?: number): void {
-    this.stmtReopenRun.run(discussedResultAt ?? null, runId)
+  /**
+   * Reopen a failed or waiting run back to running state.
+   *
+   * Used by user-initiated continue (error → running) and
+   * escalation follow-up (waiting_user → running). Only transitions
+   * from 'error' or 'waiting_user'; other statuses are no-ops.
+   */
+  reopenRun(runId: string): void {
+    this.stmtReopenRun.run(runId)
   }
 
-  listRunningRuns(): Array<{ runId: string; discussedResultAt: number | null }> {
-    return this.db.prepare(`SELECT run_id AS runId, finished_at AS discussedResultAt
-      FROM automation_runs WHERE status = 'running' ORDER BY started_at ASC`)
-      .all() as Array<{ runId: string; discussedResultAt: number | null }>
+  /** Every run the database still believes is executing. */
+  listRunningRuns(): AutomationRun[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM automation_runs WHERE status = 'running' ORDER BY started_at ASC`)
+      .all() as RunRow[]
+    return rows.map(rowToRun)
   }
 
   /**
@@ -913,32 +924,11 @@ export class ActivityStore {
   }
 
   hasUnfinishedRunDecision(runId: string): boolean {
-    return !!this.runDecisionBlock(runId)
-  }
-
-  discussionResultTime(run: AutomationRun): number | undefined {
-    if (run.status === 'ok') return run.finishedAt
-    if (run.status !== 'error' || run.finishedAt == null) return undefined
-    const row = this.db.prepare(`SELECT json_extract(content_json, '$.discussedResultAt') AS completedAt
-      FROM activity_entries WHERE run_id = ? AND type = 'run_error' AND ts = ?
-      ORDER BY rowid DESC LIMIT 1`).get(run.runId, run.finishedAt) as { completedAt: unknown } | undefined
-    return typeof row?.completedAt === 'number' && row.completedAt <= run.finishedAt ? row.completedAt : undefined
-  }
-
-  runDecisionBlock(runId: string, completedAt?: number) {
-    const row = this.db.prepare(`SELECT CASE
-        WHEN json_extract(e.content_json, '$.resolution.reason') = 'expired' THEN
-          CASE WHEN json_extract(e.content_json, '$.resolution.ts') <= ? THEN NULL ELSE 'expired' END
-        WHEN e.user_response_json IS NULL AND json_extract(e.content_json, '$.resolution') IS NULL THEN
-          CASE WHEN json_extract(e.content_json, '$.deadlineAt') <= ? AND COALESCE(json_extract(e.content_json, '$.deadlineReviewRequired'), 0) = 0
-            THEN 'expired' ELSE 'pending' END
-        WHEN c.status = 'failed' THEN 'failed'
-        WHEN c.status IN ('queued', 'running') AND ${runnableContinuation} THEN 'running'
-      END AS reason FROM activity_entries e LEFT JOIN decision_continuations c ON c.entry_id = e.id
-      WHERE e.run_id = ? AND e.type = 'escalation' AND reason IS NOT NULL
-      ORDER BY (reason = 'expired'), e.ts DESC
-      LIMIT 1`).get(completedAt ?? null, Date.now(), runId) as { reason: 'expired' | 'pending' | 'failed' | 'running' } | undefined
-    return row?.reason
+    return !!this.db.prepare(`SELECT 1 FROM activity_entries e LEFT JOIN decision_continuations c ON c.entry_id = e.id
+      WHERE e.run_id = ? AND e.type = 'escalation' AND (
+        (e.user_response_json IS NULL AND json_extract(e.content_json, '$.resolution') IS NULL)
+        OR json_extract(e.content_json, '$.resolution.reason') = 'expired'
+        OR c.status IN ('queued', 'running', 'failed')) LIMIT 1`).get(runId)
   }
 
   markRunStopped(runId: string): void {

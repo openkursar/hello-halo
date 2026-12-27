@@ -13,7 +13,6 @@ import { ActivityStore } from '../../../../src/main/apps/runtime/store'
 import { createAppRuntimeService } from '../../../../src/main/apps/runtime/service'
 import type { AppRuntimeDeps } from '../../../../src/main/apps/runtime/types'
 import { createEventRouter } from '../../../../src/main/apps/runtime/event-router'
-import { sourceConfigToEventFilter } from '../../../../src/main/apps/runtime/event-filter-mapping'
 import { WebhookSource } from '../../../../src/main/apps/runtime/sources/webhook.source'
 
 const { send, getApp } = vi.hoisted(() => ({ send: vi.fn(), getApp: vi.fn() }))
@@ -94,90 +93,6 @@ function ordersApp(secret: string, status: InstalledApp['status'] = 'active'): I
   }
 }
 
-it('keeps the first active secret ahead of legacy subscriptions on a shared path', () => {
-  const activeSecret = randomUUID()
-  const legacySecret = randomUUID()
-  const apps = [ordersApp(randomUUID(), 'paused'), ordersApp(legacySecret, 'waiting_user'),
-    ordersApp(activeSecret), ordersApp(randomUUID())]
-  const resolve = createWebhookSecretResolver({
-    listApps: filter => apps.filter(app => !filter?.status || app.status === filter.status),
-  })
-  expect(resolve('ORDERS')).toBe(activeSecret)
-  expect(resolve('other')).toBeNull()
-})
-
-it('delivers a shared webhook only to matching recipients and deduplicates retries within their authority', async () => {
-  const keys = { primary: randomUUID(), other: randomUUID(), legacy: randomUUID(), all: randomUUID() }
-  const apps = [ordersApp(keys.legacy, 'waiting_user'), ordersApp(keys.primary), ordersApp(keys.other)]
-  const resolveSecret = createWebhookSecretResolver({
-    listApps: filter => apps.filter(app => !filter?.status || app.status === filter.status),
-  })
-  const router = createEventRouter()
-  const ingress = express.Router()
-  const server = express().use('/hooks', express.json({
-    verify(req, _res, rawBody) { Object.assign(req, { rawBody }) },
-  }), ingress).listen(0, '127.0.0.1')
-  const received: string[] = []
-  const events: unknown[] = []
-  const subscribe = (name: string, path?: string, secret?: string) => {
-    const filter = sourceConfigToEventFilter('webhook', { path, secret })!
-    if (secret) expect(JSON.stringify(filter)).not.toContain(secret)
-    return router.on(filter, event => { received.push(name); events.push(event) })
-  }
-  try {
-    await once(server, 'listening')
-    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/hooks/`
-    router.registerSource(new WebhookSource(ingress, resolveSecret))
-    subscribe('legacy', 'orders', keys.legacy)
-    const removeActive = [
-      subscribe('primary', '/orders/', keys.primary),
-      subscribe('other', 'orders', keys.other),
-      subscribe('shared', 'orders', keys.other),
-    ]
-    subscribe('public', 'orders')
-    const removeAll = subscribe('all', undefined, keys.all)
-    router.start()
-    async function check(path: string, key: string | undefined, status: number, recipients: string[], id = 'same-id') {
-      const body = `{ "dedupKey": "${id}" }`
-      const headers = new Headers({ 'content-type': 'application/json' })
-      const signature = key && createHmac('sha256', key).update(body).digest('hex')
-      if (signature) headers.set('x-webhook-signature', signature)
-      const response = await fetch(url + path, { method: 'POST', headers, body })
-      await response.json()
-      expect(response.status).toBe(status)
-      expect(received.splice(0)).toEqual(recipients)
-      if (signature) expect(JSON.stringify(events)).not.toContain(signature)
-      if (key) expect(JSON.stringify(events)).not.toContain(key)
-    }
-    await check('orders', undefined, 401, [])
-    await check('orders', keys.other, 200, ['other', 'shared'])
-    await check('orders', keys.primary, 200, ['primary', 'public'])
-    await check('orders', keys.legacy, 200, ['legacy'])
-    await check('orders', keys.other, 200, [])
-    removeActive[1]()
-    removeActive[1] = subscribe('other', 'orders', keys.other)
-    await check('orders', keys.other, 200, [])
-    await check('elsewhere', undefined, 401, [])
-    await check('elsewhere', keys.all, 200, ['all'])
-
-    await check('orders', keys.all, 200, ['all'], 'wildcard-only')
-    subscribe('open', 'elsewhere')
-    await check('elsewhere', undefined, 200, []) // explicit dedup keys span public paths
-    await check('elsewhere', undefined, 200, ['open'], 'public-with-wildcard')
-    await check('elsewhere', keys.all, 200, ['all'], 'public-with-wildcard')
-
-    for (const unsubscribe of removeActive) unsubscribe()
-    apps.splice(1, 2, ordersApp(''))
-    removeAll()
-    await check('orders', undefined, 200, ['public'], 'legacy-overlap')
-    await check('orders', keys.legacy, 200, ['legacy'], 'legacy-overlap')
-    await check('elsewhere', undefined, 200, ['open'], 'public-only')
-  } finally {
-    router.stop()
-    await new Promise<void>(resolve => server.close(() => resolve()))
-  }
-})
-
 it.each(['active', 'waiting_user'] as const)('authenticates a second webhook while the first decision stays open (stored status: %s)', async status => {
   send.mockClear()
   const secret = randomUUID()
@@ -218,7 +133,7 @@ it.each(['active', 'waiting_user'] as const)('authenticates a second webhook whi
 
     async function post(order: string, signingKey?: string) {
       const body = JSON.stringify({ order })
-      const headers = new Headers({ 'content-type': 'application/json' })
+      const headers = new Headers({ 'content-type': 'application/json', 'x-test-delivery': 'retained-metadata' })
       if (signingKey) headers.set('x-signature-256', createHmac('sha256', signingKey).update(body).digest('hex'))
       const response = await fetch(url, { method: 'POST', headers, body })
       return { status: response.status, body: await response.json() }
@@ -237,8 +152,9 @@ it.each(['active', 'waiting_user'] as const)('authenticates a second webhook whi
     if (status === 'waiting_user') installed.updateStatus(app.id, status, pending[0].id, null)
     expect(installed.getById(app.id)?.status).toBe(status)
     expect((await post('unsigned')).status).toBe(401)
-    expect((await post('wrong-key', randomUUID())).status).toBe(401)
+    expect((await post('order-202', randomUUID())).status).toBe(401)
     expect(store.getRunsForApp(app.id)).toEqual([first])
+    expect(await post('order-202', secret)).toEqual(accepted)
     expect(await post('order-202', secret)).toEqual(accepted)
     await vi.waitFor(() => expect(store.getRunsForApp(app.id)).toHaveLength(2))
     const second = store.getRunsForApp(app.id).find(run => run.runId !== first.runId)!
@@ -246,6 +162,8 @@ it.each(['active', 'waiting_user'] as const)('authenticates a second webhook whi
       status: 'ok', triggerType: 'event', triggerData: { body: { order: 'order-202' } },
     }))
     expect(second.sessionKey).not.toBe(first.sessionKey)
+    expect(second.triggerData).toMatchObject({ headers: { 'x-test-delivery': 'retained-metadata' } })
+    expect(JSON.stringify(send.mock.calls)).not.toContain('retained-metadata')
     expect(send).toHaveBeenCalledTimes(2)
     expect(JSON.stringify(send.mock.calls[1])).toContain('order-202')
     expect(store.getRun(first.runId)).toEqual(first)

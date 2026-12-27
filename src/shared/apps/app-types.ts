@@ -245,8 +245,6 @@ export interface ActivityEntryContent {
   resolution?: { reason: 'task_closed' | 'dismissed' | 'expired' | 'legacy_system_closed'; ts: number; legacyText?: string; attribution?: 'unverified' }
   source?: ActivitySource
   resumeAvailable?: boolean
-  /** The result a failed discussion was about, not permission to resume the task. */
-  discussedResultAt?: number
   stopped?: boolean
   deadlineAt?: number
   deadlineReviewRequired?: boolean

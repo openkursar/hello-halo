@@ -119,28 +119,6 @@ export class SchedulerTimer {
   private nowFn: () => number
   private maxConcurrentRuns: number
   private activeRuns = 0
-  private readonly deferred = new Map<string, Promise<void>>()
-  private readonly attempts = new Map<string, SchedulerJob>()
-  private stopped = false
-  private rearmPending = false
-
-  private requestRearm(): void {
-    if (this.rearmPending || this.stopped) return
-    this.rearmPending = true
-    void Promise.resolve().then(() => {
-      this.rearmPending = false
-      this.armTimer()
-    }).catch(error => console.error('[Scheduler] Failed to reschedule after dispatch', error))
-  }
-
-  clearDeferral(id: string): void {
-    this.deferred.delete(id)
-  }
-
-  forgetJob(id: string): void {
-    this.clearDeferral(id)
-    this.attempts.delete(id)
-  }
 
   /**
    * @param store - The persistence layer for jobs and run logs.
@@ -175,7 +153,6 @@ export class SchedulerTimer {
    * 3. Arm the timer for the next due job.
    */
   start(): void {
-    this.stopped = false
     const now = this.nowFn()
 
     // Step 1: Clear stale running markers
@@ -212,8 +189,6 @@ export class SchedulerTimer {
    * Does not cancel in-flight job executions.
    */
   stop(): void {
-    this.stopped = true
-    this.deferred.clear()
     if (this.timerId !== null) {
       clearTimeout(this.timerId)
       this.timerId = null
@@ -238,7 +213,6 @@ export class SchedulerTimer {
   // -----------------------------------------------------------------------
 
   private armTimer(): void {
-    if (this.stopped) return
     if (this.timerId !== null) {
       clearTimeout(this.timerId)
       this.timerId = null
@@ -276,7 +250,7 @@ export class SchedulerTimer {
     let earliest: number | undefined
 
     for (const job of jobs) {
-      if (job.runningAtMs != null || this.deferred.has(job.id)) continue
+      if (job.runningAtMs != null) continue // Skip running jobs
       if (job.status === 'paused' || job.status === 'disabled') continue
 
       const next = job.nextRunAtMs
@@ -346,25 +320,21 @@ export class SchedulerTimer {
    * or a later tick re-dispatches them.
    */
   private dispatchDueJobs(queue: SchedulerJob[]): void {
-    const startNext = (refill = false): void => {
-      while (!this.stopped && this.activeRuns < this.maxConcurrentRuns) {
-        const candidate = queue.shift()
-        if (!candidate) return
-        // A later tick or an edit may have claimed/replaced this candidate while the queue waited.
-        const job = refill ? this.store.getJob(candidate.id) : candidate
-        if (!job?.enabled || job.status !== 'idle' || job.runningAtMs != null || this.deferred.has(job.id)
-          || job.nextRunAtMs > this.nowFn()) continue
+    const startNext = (): void => {
+      while (this.activeRuns < this.maxConcurrentRuns) {
+        const job = queue.shift()
+        if (!job) return
         this.activeRuns++
-        this.attempts.set(job.id, job)
         void this.executeJob(job, this.nowFn())
           .catch(err => {
             console.error(`[Scheduler] Job "${job.name}" (${job.id}) dispatch failed:`, err)
           })
           .finally(() => {
             this.activeRuns--
-            if (this.attempts.get(job.id) === job) this.attempts.delete(job.id)
-            startNext(true)
-            this.requestRearm()
+            // A finished job computed a new nextRunAtMs; re-arm so the timer
+            // wakes for it even when no other future job was pending.
+            this.armTimer()
+            startNext()
           })
       }
     }
@@ -387,12 +357,12 @@ export class SchedulerTimer {
   private findDueJobs(nowMs: number): SchedulerJob[] {
     const enabledJobs = this.store.getEnabledJobs()
     return enabledJobs.filter(job =>
-      job.enabled && !this.deferred.has(job.id) &&
+      job.enabled &&
       job.status === 'idle' &&
       job.runningAtMs == null &&
       job.nextRunAtMs != null &&
       nowMs >= job.nextRunAtMs
-    ).sort((a, b) => a.nextRunAtMs - b.nextRunAtMs)
+    )
   }
 
   /**
@@ -421,12 +391,7 @@ export class SchedulerTimer {
       console.error(`[Scheduler] Job "${job.name}" (${job.id}): ${errorMessage}`)
     } else {
       try {
-        const result = await handler(job)
-        if (typeof result === 'object') {
-          if (this.ownsAttempt(job)) this.defer(job, result.deferUntil)
-          return
-        }
-        outcome = result
+        outcome = await handler(job)
       } catch (err) {
         outcome = 'error'
         errorMessage = err instanceof Error ? err.message : String(err)
@@ -437,7 +402,6 @@ export class SchedulerTimer {
       }
     }
 
-    if (!this.ownsAttempt(job)) return
     const finishedAt = this.nowFn()
     const durationMs = Math.max(0, finishedAt - startedAt)
     console.debug(`[Scheduler] Job "${job.name}" (${job.id}) finished: outcome=${outcome}, duration=${durationMs}ms${errorMessage ? `, error=${errorMessage}` : ''}`)
@@ -455,37 +419,6 @@ export class SchedulerTimer {
 
     // Apply result to job state
     this.applyJobResult(job, outcome, errorMessage, startedAt, finishedAt)
-  }
-
-  private ownsAttempt(job: SchedulerJob): boolean {
-    const current = this.attempts.get(job.id) === job && this.store.getJob(job.id)
-    // The watchdog clears a marker, not the handler. A later attempt replaces the map entry.
-    const recovered = current && current.status === 'idle' && current.runningAtMs == null && job.runningAtMs != null
-      && current.updatedAt - job.runningAtMs > STUCK_JOB_THRESHOLD_MS
-    if (current && current.createdAt === job.createdAt && (current.runningAtMs === job.runningAtMs || recovered)) {
-      // A configuration-only edit must survive the write of the execution result.
-      Object.assign(job, current)
-      return true
-    }
-    console.warn('[Scheduler] Ignored obsolete execution after job removal or replacement', { jobId: job.id })
-    return false
-  }
-
-  private defer(job: SchedulerJob, ready: Promise<void>): void {
-    job.status = 'idle'
-    job.runningAtMs = undefined
-    this.store.updateJob(job)
-    if (this.stopped) return
-    this.deferred.set(job.id, ready)
-    const wake = () => {
-      if (this.deferred.get(job.id) !== ready) return
-      this.deferred.delete(job.id)
-      this.requestRearm()
-    }
-    void ready.then(wake, error => {
-      console.warn('[Scheduler] Readiness check failed; retrying due job', { jobId: job.id, error })
-      wake()
-    })
   }
 
   /**

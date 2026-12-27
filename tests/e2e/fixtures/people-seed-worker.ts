@@ -60,10 +60,4 @@ for (let index = 0; index < 34; index++) {
       : { kind: 'automation', appId, runId },
   } })
 }
-const uncertain = 'unconfirmed-delivery'
-activity.insertRun({ runId: uncertain, appId: 'person-001', sessionKey: uncertain, status: 'error', triggerType: 'manual', startedAt: now })
-activity.insertEntry({ id: uncertain, appId: 'person-001', runId: uncertain, type: 'escalation', ts: now,
-  content: { summary: 'Publish the results?' } })
-activity.acceptDecision('person-001', uncertain, { text: 'Yes', ts: now })
-activity.updateContinuation(uncertain, 'failed', 'Could not confirm whether the answer was processed. Check the task before retrying.')
 manager.closeAll()

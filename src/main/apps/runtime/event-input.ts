@@ -1,8 +1,12 @@
 /**
  * How an automation event is shown to the model.
  *
- * Keep caller addresses and any headers from older event records out of
- * model requests and transcripts. The body, path and query are task input.
+ * The run record keeps the event as it arrived; the model gets it without the
+ * caller's request metadata. A webhook payload carries every request header
+ * (Authorization, Cookie, signatures) and the caller's address — none of it is
+ * the event's content, and all of it would otherwise reach the model provider
+ * and the run's visible transcript. The body, path and query stay: a
+ * webhook-driven automation acts on them.
  */
 
 import type { TriggerContext } from './types'

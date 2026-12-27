@@ -204,15 +204,14 @@ export interface RunStats {
 /**
  * The callback signature for job execution. Registered via `onJobDue()`.
  *
- * A handler that has not started work can defer until a readiness signal.
- * The job remains due and must recheck admission on redispatch.
+ * The handler receives the full job object and must return a `RunOutcome`.
  * If the handler throws, the outcome is treated as `'error'`.
  *
  * The scheduler guarantees:
  * - A job's handler is never called concurrently with itself.
  * - The handler receives a snapshot of the job at execution time.
  */
-export type JobDueHandler = (job: SchedulerJob) => Promise<RunOutcome | { deferUntil: Promise<void> }>
+export type JobDueHandler = (job: SchedulerJob) => Promise<RunOutcome>
 
 // ---------------------------------------------------------------------------
 // Filter for listing jobs

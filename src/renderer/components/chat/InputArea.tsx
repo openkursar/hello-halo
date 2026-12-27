@@ -34,7 +34,7 @@ import { MAX_IMAGES, MAX_IMAGE_SIZE } from '../../../shared/constants/chat-attac
 import type { ContentReference } from '../../../shared/types/content-reference'
 import { useComposerReferences, useComposerReferencesStore } from '../../stores/composer-references.store'
 import { useSpaceStore } from '../../stores/space.store'
-import { commitCommentEdits, ComposerReferenceChips, MessageReferenceChips, notifyReferenceLimit, useHasNewCommentText } from '../references'
+import { commitCommentEdits, ComposerReferenceChips, notifyReferenceLimit, useHasNewCommentText } from '../references'
 import { api } from '../../api'
 import { isElectron } from '../../api/transport'
 import { ImageAttachmentPreview } from './ImageAttachmentPreview'
@@ -225,8 +225,6 @@ interface InputAreaProps {
    * when the key changes — drafts are read once, at mount, via lazy useState.
    */
   draftKey?: string
-  /** A follow-up can be refused long after the user started a different draft. */
-  separateRefusedDrafts?: boolean
   /**
    * Conversation goal: the "+" menu row, goal mode, and the shelf above the
    * card. Only the space conversation board sets this, and only for engines
@@ -245,16 +243,8 @@ interface InputAreaProps {
 // The cards live in the composer-references store under the same key.
 interface InputDraft { content: string; images: ImageAttachment[] }
 const inputDrafts = new Map<string, InputDraft>()
-interface PreservedDraft extends InputDraft { references: ContentReference[] }
-const preservedDrafts = new Map<string, PreservedDraft[]>()
 // A failed send can settle after its original input has been replaced.
-const draftRecoverySubscribers = new Map<string, Set<(draft?: InputDraft) => void>>()
-
-function updatePreservedDrafts(key: string, drafts: PreservedDraft[]) {
-  if (drafts.length) preservedDrafts.set(key, drafts)
-  else preservedDrafts.delete(key)
-  draftRecoverySubscribers.get(key)?.forEach(listener => listener())
-}
+const draftRecoverySubscribers = new Map<string, Set<(draft: InputDraft) => void>>()
 // Cards of a composer with no draft key live under a key of its own, gone with it.
 let composerInstanceSeq = 0
 
@@ -281,7 +271,7 @@ interface ImageError {
 }
 
 // Memoized: the composer is large and its parent re-renders on every turn-state change.
-export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isGenerating, placeholder, isCompact = false, toolbarSlot, sendSlot, draftKey, separateRefusedDrafts, slashCommands = [], mentionSpaceId, mentionConversations = [], hideToolsetControls = false, hideKnowledgeControls = false, standalone = false, digitalHumanSelector, goal, imagesViaOcr = false }: InputAreaProps) {
+export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isGenerating, placeholder, isCompact = false, toolbarSlot, sendSlot, draftKey, slashCommands = [], mentionSpaceId, mentionConversations = [], hideToolsetControls = false, hideKnowledgeControls = false, standalone = false, digitalHumanSelector, goal, imagesViaOcr = false }: InputAreaProps) {
   const { t } = useTranslation()
   const sendKeyMode = useAppStore(state => state.config?.chat?.sendKeyMode ?? 'enter')
   const currentDraftKey = useRef(draftKey)
@@ -293,29 +283,26 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
   const referenceKey = draftKey ?? instanceKey
   const references = useComposerReferences(referenceKey)
   const writingComment = useHasNewCommentText(referenceKey)
-  const [preserved, setPreserved] = useState(() => separateRefusedDrafts ? preservedDrafts.get(referenceKey) : undefined)
   useEffect(() => {
     if (draftKey) return
     return () => { useComposerReferencesStore.getState().take(instanceKey) }
   }, [draftKey, instanceKey])
   useEffect(() => {
     if (!draftKey) return
-    const restore = (draft?: InputDraft) => {
-      if (!draft) return setPreserved(preservedDrafts.get(draftKey))
+    const restore = (draft: InputDraft) => {
       setContent(current => current || draft.content)
       setImages(current => current.length ? current : draft.images)
     }
-    const listeners = draftRecoverySubscribers.get(draftKey) ?? new Set<(draft?: InputDraft) => void>()
+    const listeners = draftRecoverySubscribers.get(draftKey) ?? new Set<(draft: InputDraft) => void>()
     listeners.add(restore)
     draftRecoverySubscribers.set(draftKey, listeners)
-    if (separateRefusedDrafts) setPreserved(preservedDrafts.get(draftKey))
     const saved = inputDrafts.get(draftKey)
     if (saved) restore(saved)
     return () => {
       listeners.delete(restore)
       if (!listeners.size) draftRecoverySubscribers.delete(draftKey)
     }
-  }, [draftKey, separateRefusedDrafts])
+  }, [draftKey])
   useEffect(() => {
     if (draftKey) {
       if (content || images.length) inputDrafts.set(draftKey, { content, images })
@@ -1042,21 +1029,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
     })
   }
 
-  const editPreserved = (draft: PreservedDraft) => {
-    const remaining = preservedDrafts.get(referenceKey)?.filter(item => item !== draft) ?? []
-    commitCommentEdits(referenceKey)
-    const store = useComposerReferencesStore.getState()
-    const current = store.take(referenceKey)
-    if (content || images.length || current.length) remaining.push({ content, images, references: current })
-    updatePreservedDrafts(referenceKey, remaining)
-    setContent(draft.content)
-    setImages(draft.images)
-    store.restore(referenceKey, draft.references)
-    handleMentionClose()
-    handleSlashClose()
-    textareaRef.current?.focus()
-  }
-
+  // Handle send — routes to inject path when generation is in progress
   const handleSend = () => {
     if (uploading) return
     const textToSend = isOnboardingSendStep ? onboardingPrompt : content.trim()
@@ -1068,13 +1041,8 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
       if (!draftKey || !(result instanceof Promise)) return
       const key = draftKey
       const restoreDraft = () => {
-        const recoveryKey = separateRefusedDrafts ? key : currentDraftKey.current ?? key
+        const recoveryKey = currentDraftKey.current ?? key
         const saved = inputDrafts.get(recoveryKey)
-        if (separateRefusedDrafts && (saved || useComposerReferencesStore.getState().drafts.get(key)?.length)) {
-          const refused = { content: textToSend, images: sentImages, references: sentReferences }
-          updatePreservedDrafts(key, [...(preservedDrafts.get(key) ?? []), refused])
-          return
-        }
         const restored = {
           content: saved?.content || textToSend,
           images: saved?.images.length ? saved.images : sentImages,
@@ -1096,7 +1064,6 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
       if ((textToSend || referenceCount > 0) && onInject) {
         trackSend(textToSend, [], true)
         const injected = useComposerReferencesStore.getState().take(referenceKey)
-        if (separateRefusedDrafts && draftKey && !images.length) inputDrafts.delete(draftKey)
         handBackIfRefused(onInject(textToSend, injected.length > 0 ? injected : undefined), [], injected, true)
         setContent('')
         if (draftKey) useChatStore.getState().clearComposerDraft(draftKey)
@@ -1357,15 +1324,6 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
             <span className="text-sm text-destructive flex-1">{imageError.message}</span>
           </div>
         )}
-
-        {preserved && <div className="mb-2 max-h-36 overflow-y-auto text-xs text-muted-foreground">
-          {preserved.map((draft, index) => <details key={index} className="py-1">
-            <summary className="cursor-pointer">{t('Your unsent draft was preserved')}</summary>
-            <p className="whitespace-pre-wrap break-words pt-1 text-foreground">{draft.content}</p>
-            <MessageReferenceChips references={draft.references} baseDir={spaceRoot} className="mt-1" />
-            <button type="button" className="min-h-8 text-primary disabled:opacity-50" disabled={uploading || isProcessingImages} onClick={() => editPreserved(draft)}>{t('Edit')}</button>
-          </details>)}
-        </div>}
 
         {/* Hidden file input */}
         <input

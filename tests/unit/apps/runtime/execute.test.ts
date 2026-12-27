@@ -290,7 +290,6 @@ vi.mock('../../../../src/main/apps/runtime/prompt', () => ({
 }))
 
 import { executeRun } from '../../../../src/main/apps/runtime/execute'
-import { autoSyncRunResult } from '../../../../src/main/apps/runtime/im-auto-sync'
 import { registerAppBridge } from '../../../../src/main/services/app-bridge'
 import type { ExecutionWorkHost } from '../../../../src/main/services/agent'
 import { ENGINE_STOP_GRACE_MS } from '../../../../src/main/services/agent/execution'
@@ -394,8 +393,6 @@ function makeStore() {
   return {
     getRun: vi.fn(),
     getEntry: vi.fn(),
-    runDecisionBlock: vi.fn(),
-    isRunClosed: vi.fn().mockReturnValue(false),
     pinRunEnvironment: vi.fn(),
     replaceRunEnvironment: vi.fn(),
     insertRun: vi.fn(),
@@ -1086,45 +1083,6 @@ describe('executeRun — a run that asks the user', () => {
     const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory() })
     expect(store.completeRun).toHaveBeenCalledWith(result.runId, expect.objectContaining({ status: 'waiting_user' }))
     expect(nextSession.yielded).not.toContain(unsafe)
-  })
-
-  it.each([true, false])('requires a result only for an answer that joined a discussion: %s', async joined => {
-    const store = makeStore()
-    let received = false
-    nextSession = new FakeSession({ script: [assistantCall('ack', 'OK')], onYield: () => { received = joined } })
-    vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
-    vi.mocked(autoSyncRunResult).mockClear()
-    const result = await executeRun({ app: makeApp(), store, memory: makeMemory(), existingRunId: 'asking', existingSessionKey: 'original',
-      trigger: { type: 'continue_followup', description: 'Discussion', continue: { sessionId: 'native', userMessage: 'Why?', interactive: true } },
-      hasLiveDecision: () => received })
-    if (joined) {
-      expect(result.outcome).toBe('error')
-      expect(result.errorMessage).toContain('without reporting results')
-      expect(autoSyncRunResult).not.toHaveBeenCalled()
-    } else {
-      expect(nextSession.send).toHaveBeenCalledOnce()
-      expect(result.outcome).toBe('useful')
-    }
-    expect(store.completeRun).toHaveBeenCalledWith('asking', expect.objectContaining({ status: joined ? 'error' : 'ok' }))
-  })
-
-  it.each(['stopped', 'expired', 'closed', 'closing'])('does not publish a partial explanation as a completed decision: %s', async reason => {
-    const controller = new AbortController()
-    const store = makeStore()
-    const last = assistantCall('last')
-    nextSession = new FakeSession({ script: [assistantCall('partial', 'Preliminary explanation'), last], onYield: message => {
-      if (message !== last) return
-      if (reason === 'closed' || reason === 'closing') store.isRunClosed.mockReturnValue(true)
-      if (reason === 'stopped' || reason === 'closed') controller.abort()
-    } })
-    store.runDecisionBlock.mockReturnValue(reason === 'expired' ? 'expired' : reason === 'stopped' ? 'pending' : undefined)
-    vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
-    vi.mocked(autoSyncRunResult).mockClear()
-    await executeRun({ app: makeApp(), store, memory: makeMemory(), existingRunId: 'asking', existingSessionKey: 'original', abortSignal: controller.signal,
-      trigger: { type: 'continue_followup', description: 'Discussion', continue: { sessionId: 'native', userMessage: 'Why?', interactive: true } } })
-    expect(nextSession.send).toHaveBeenCalledWith('Why?')
-    expect(store.completeRun).toHaveBeenCalledWith('asking', expect.objectContaining({ status: reason === 'stopped' ? 'waiting_user' : 'error' }))
-    expect(autoSyncRunResult).not.toHaveBeenCalled()
   })
 
   it.each(['success', 'failure'])('uses individual withdrawal receipts at a decision cut: %s', async outcome => {

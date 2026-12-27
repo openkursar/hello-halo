@@ -156,7 +156,6 @@ export async function initScheduler(deps: SchedulerDeps): Promise<SchedulerServi
       if (!job) return
 
       store.deleteJob(jobId)
-      timer.forgetJob(jobId)
       timer.rearm()
 
       console.log(`[Scheduler] Job removed: "${job.name}" (${jobId})`)
@@ -207,7 +206,6 @@ export async function initScheduler(deps: SchedulerDeps): Promise<SchedulerServi
 
       job.updatedAt = now
       store.updateJob(job)
-      if (scheduleChanged || !job.enabled) timer.clearDeferral(jobId)
       timer.rearm()
 
       console.log(`[Scheduler] Job updated: "${job.name}" (${jobId})`)
