@@ -21,6 +21,12 @@ and never create an approval record on the user's behalf.
 
 ## Working on a feature
 
+Check both the intended improvement and what users could lose. For affected
+workflows, compare the same task before and after under equivalent conditions.
+Look beyond a passing result: extra steps, delayed input, lost work or a broken
+integration can matter even when the written scenario passes. Report observed
+differences separately from judgments about what should change.
+
 Find the module and the stories whose promises the change affects. Reuse shared
 contracts for cross-cutting permissions, cancellation, recovery and persistence.
 Describe roles, entry points, state transitions, error feedback and platform
