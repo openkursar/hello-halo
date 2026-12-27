@@ -1079,7 +1079,7 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
 
           {/* Observability scope: digital-human level beats the global switch
               (validated and consent-gated inside the component). */}
-          {isAutomation && <AppObservabilityOverride key={appId} appId={appId} override={app.userOverrides.observabilityEnabled} globalConfig={globalConfig} />}
+          {isAutomation && <AppObservabilityOverride key={'observability:' + appId} appId={appId} override={app.userOverrides.observabilityEnabled} globalConfig={globalConfig} />}
 
           <UpgradeSection app={app} appId={appId} t={t} />
           {DialogComponent}

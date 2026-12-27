@@ -572,7 +572,7 @@ describe('round-21 last successful write display and per-digital-human isolation
   it('per-app key remount isolates digital human B from in-flight digital human A completion (and AppConfigPanel wires key={appId})', async () => {
     const { readFileSync } = await import('node:fs')
     const src = readFileSync('src/renderer/components/apps/AppConfigPanel.tsx', 'utf8')
-    expect(src).toContain('<AppObservabilityOverride key={appId}')
+    expect(src).toContain("<AppObservabilityOverride key={'observability:' + appId}")
 
     // Simulate React keyed reconciliation: different `key` -> separate component instance (fresh ComponentRunner hook state).
     const instances = new Map<string, ComponentRunner>()
