@@ -132,6 +132,34 @@ describe('Runcrate built-in provider', () => {
   })
 })
 
+describe('MartLLM built-in provider', () => {
+  it('registers an OpenAI-compatible provider with dynamic model discovery', () => {
+    const provider = getBuiltinProvider('martllm')
+
+    expect(provider).toMatchObject({
+      id: 'martllm',
+      authType: 'api-key',
+      apiUrl: 'https://api.martllm.com/v1',
+      modelsUrl: 'https://api.martllm.com/v1/models',
+      region: 'global'
+    })
+    expect(provider?.recommended).toBeUndefined()
+    expect(getAllProviderIds()).toContain('martllm')
+  })
+
+  it('defaults to DeepSeek V4.1 Flash, with vendor-prefixed model ids', () => {
+    expect(getDefaultModel('martllm')).toBe('deepseek/deepseek-v4.1-flash')
+    expect(getBuiltinProvider('martllm')?.models?.map(model => model.id)).toEqual([
+      'deepseek/deepseek-v4.1-flash',
+      'openai/gpt-6.1-sol',
+      'google/gemini-3.1-pro-preview',
+      'moonshotai/kimi-k3',
+      'openai/gpt-6-luna',
+      'z-ai/glm-5'
+    ])
+  })
+})
+
 describe('Standard Compute built-in provider', () => {
   it('registers an OpenAI-compatible gateway provider with dynamic model discovery', () => {
     const provider = getBuiltinProvider('standardcompute')
