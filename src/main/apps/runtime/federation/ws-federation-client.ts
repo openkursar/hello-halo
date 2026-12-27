@@ -33,6 +33,8 @@ function envelope(frame: FederationMessage, to: NodeId | null): string {
   return JSON.stringify({ type: 'federation', ...(to ? { to } : {}), ...(plane === 'feed' ? { plane } : {}), payload: frame })
 }
 
+// Allow the full initial join budget before terminating an unauthenticated socket.
+const CONNECT_TIMEOUT_MS = 15_000
 const BACKOFF_BASE_MS = 1000
 const BACKOFF_MAX_MS = 30_000
 
@@ -166,6 +168,7 @@ export class WsFederationClient {
     return this.refusal !== null || this.parkedUntil !== 0
   }
   private stopped = false
+  private deadline: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempt = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   // Outbound frames held until the link is authed, segmented by plane so they
@@ -320,6 +323,7 @@ export class WsFederationClient {
   /** Stop reconnecting and close the socket. Idempotent. */
   close(): void {
     this.stopped = true
+    this.clearDeadline()
     this.authed = false
     this.stopRefusedPing()
     if (this.reconnectTimer) {
@@ -350,6 +354,11 @@ export class WsFederationClient {
     this.deps.onStateChange?.(state)
   }
 
+  private clearDeadline(): void {
+    if (this.deadline) clearTimeout(this.deadline)
+    this.deadline = null
+  }
+
   private connect(): void {
     if (this.stopped) return
     this.authed = false
@@ -361,6 +370,13 @@ export class WsFederationClient {
 
     const socket = new WebSocket(this.wsUrl)
     this.socket = socket
+    this.deadline = setTimeout(() => {
+      this.deadline = null
+      const phase = socket.readyState === WebSocket.CONNECTING ? 'handshake' : 'auth'
+      console.warn(`${LOG_TAG} ${phase} timed out after ${CONNECT_TIMEOUT_MS}ms office=${this.deps.officeId ?? 'unknown'} attempt=${this.reconnectAttempt}`)
+      socket.terminate()
+    }, CONNECT_TIMEOUT_MS)
+    this.deadline.unref?.()
 
     socket.on('open', () => {
       console.log(`${LOG_TAG} socket open url=${this.wsUrl}`)
@@ -387,6 +403,7 @@ export class WsFederationClient {
     })
 
     socket.on('close', (code: number, reason: Buffer) => {
+      this.clearDeadline()
       this.authed = false
       this.stopRefusedPing()
       this.setState('closed')
@@ -446,6 +463,7 @@ export class WsFederationClient {
         break
       }
       case 'auth:success': {
+        this.clearDeadline()
         const isReauth = this.hasAuthedEver
         if (!isReauth) this.gatewaySession = typeof (message.payload as { wirePv?: unknown } | undefined)?.wirePv === 'number'
         this.authed = true
