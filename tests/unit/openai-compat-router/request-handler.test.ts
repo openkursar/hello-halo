@@ -260,6 +260,21 @@ describe('handleMessagesRequest dispatch', () => {
     expect(convert.mock.calls[0][1]).toMatchObject({ visionOverride: false })
   })
 
+  it.each([
+    ['https://api.openai.com/v1/responses', true],
+    ['https://gateway.example.com/v1/responses', false],
+  ])('omits Responses stream_options only for the native OpenAI host (%s)', async (url, omit) => {
+    convertAnthropicToOpenAIResponses.mockReturnValue({ request: { model: 'x', input: [] } })
+    convertOpenAIResponsesToAnthropic.mockReturnValue({ type: 'message', content: [] })
+    proxyFetch.mockResolvedValue(fakeResponse({ ok: true, json: {} }))
+    await handleMessagesRequest(
+      anthReq(),
+      baseConfig({ apiType: 'responses', url }),
+      makeRes() as unknown as ExpressResponse,
+    )
+    expect(convertAnthropicToOpenAIResponses.mock.calls[0][1]).toMatchObject({ omitStreamOptions: omit })
+  })
+
   it('leaves Kiro requests outside the passthrough image policy', async () => {
     runInterceptors.mockResolvedValue({ intercepted: true, responded: true })
     await handleMessagesRequest(anthReq(), baseConfig({ apiType: 'kiro', visionOverride: false }), makeRes() as unknown as ExpressResponse)

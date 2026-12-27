@@ -820,6 +820,10 @@
     "group": "digital-human"
   },
   {
+    "method": "POST",
+    "path": "/api/apps/reminder-counts"
+  },
+  {
     "method": "GET",
     "path": "/api/apps/:appId/reminders",
     "group": "digital-human"
@@ -938,7 +942,15 @@
   },
   {
     "method": "POST",
+    "path": "/api/apps/chat/receipts"
+  },
+  {
+    "method": "POST",
     "path": "/api/apps/:appId/chat/inject"
+  },
+  {
+    "method": "POST",
+    "path": "/api/apps/:appId/chat/withdraw"
   },
   {
     "method": "POST",
@@ -1023,6 +1035,10 @@
     "group": "team"
   },
   {
+    "method": "GET",
+    "path": "/api/teams/native-tasks"
+  },
+  {
     "method": "POST",
     "path": "/api/teams",
     "group": "team"
@@ -1066,9 +1082,22 @@
     "group": "team"
   },
   {
+    "method": "POST",
+    "path": "/api/teams/:teamId/artifacts/download-ticket"
+  },
+  {
     "method": "GET",
     "path": "/api/teams/:teamId/artifacts",
     "group": "team"
+  },
+  {
+    "method": "GET",
+    "path": "/api/teams/:teamId/outputs",
+    "group": "team"
+  },
+  {
+    "method": "POST",
+    "path": "/api/teams/:teamId/outputs/search"
   },
   {
     "method": "GET",
@@ -1086,6 +1115,10 @@
     "group": "team"
   },
   {
+    "method": "POST",
+    "path": "/api/teams/:teamId/conversations/:epochId/archive-check"
+  },
+  {
     "method": "DELETE",
     "path": "/api/teams/:teamId/conversations/:epochId",
     "group": "team"
@@ -1094,6 +1127,10 @@
     "method": "GET",
     "path": "/api/teams/:teamId/epochs",
     "group": "team"
+  },
+  {
+    "method": "POST",
+    "path": "/api/teams/:teamId/epochs/:epochId/check-models"
   },
   {
     "method": "GET",

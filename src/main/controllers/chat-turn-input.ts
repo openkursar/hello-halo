@@ -11,9 +11,17 @@ import { parseReferences } from '../../shared/content-reference'
 import { isReasoningEffortLevel } from '../../shared/constants/reasoning-effort'
 import type { CanvasContext } from '../../shared/types/canvas-context'
 import type { ContentReference } from '../../shared/types/content-reference'
-import type { ImageAttachment } from '../../shared/types/image-attachment'
+import { isImageAttachmentInput, type ImageAttachment } from '../../shared/types/image-attachment'
+import { MAX_IMAGES, MAX_IMAGE_SIZE } from '../../shared/constants/chat-attachments'
 import type { AppChatRequest } from '../apps/runtime'
 import { resolveAppChatSendTarget } from './app-chat-target.controller'
+import { getLocalIdentity } from '../http/identity'
+
+/** Use the host's identity, never a display name supplied in a message body. */
+export function localTeamInputAuthor() {
+  const { id, displayName } = getLocalIdentity()
+  return { nodeId: id, displayName }
+}
 
 const MAX_CANVAS_TABS = 50
 const MAX_CANVAS_FIELD_CHARS = 500
@@ -71,6 +79,22 @@ export function parseCanvasContext(value: unknown): CanvasContext | undefined {
   }
 }
 
+/** Live input prepares files synchronously. Bound the whole batch by encoded data, not client size hints. */
+export function parseLiveImages(value: unknown): { ok: true; images?: ImageAttachment[] } | { ok: false; error: string } {
+  if (value === undefined) return { ok: true }
+  if (!Array.isArray(value)) return { ok: false, error: 'Invalid images' }
+  const limit = `Add up to ${MAX_IMAGES} images totaling ${MAX_IMAGE_SIZE / 1024 / 1024} MB or less at a time.`
+  if (value.length > MAX_IMAGES) return { ok: false, error: limit }
+  let remaining = MAX_IMAGE_SIZE
+  for (const image of value) {
+    if (typeof image?.data === 'string' && image.data.length > Math.ceil(remaining / 3) * 4) return { ok: false, error: limit }
+    if (!isImageAttachmentInput(image)) return { ok: false, error: 'Invalid images' }
+    remaining -= Buffer.byteLength(image.data, 'base64')
+    if (remaining < 0) return { ok: false, error: limit }
+  }
+  return { ok: true, images: value.length ? value : undefined }
+}
+
 export type TurnReferencesResult =
   | { ok: true; references: ContentReference[] | undefined }
   | { ok: false; error: string }
@@ -86,6 +110,12 @@ export function parseTurnReferences(value: unknown): TurnReferencesResult {
 }
 
 type AppChatInput = Partial<Record<keyof AppChatRequest, unknown>>
+
+/** A malformed receipt must never fall back to another message with the same text. */
+export function withdrawalTarget(input: { correlationId?: unknown; message?: unknown }): string | { correlationId: string } | null {
+  if (input.correlationId === undefined) return typeof input.message === 'string' ? input.message.trim() || null : null
+  return typeof input.correlationId === 'string' && input.correlationId.trim() ? { correlationId: input.correlationId } : null
+}
 
 export type AppChatRequestResult =
   | { ok: true; request: AppChatRequest }
@@ -132,7 +162,11 @@ export function toAppChatRequest(
       ...(isReasoningEffortLevel(fields.reasoningEffort) ? { reasoningEffort: fields.reasoningEffort } : {}),
       ...(canvasContext ? { canvasContext } : {}),
       ...(references.references ? { references: references.references } : {}),
-      ...(target.teamContext ? { teamContext: target.teamContext } : {}),
+      ...(target.teamContext ? {
+        teamContext: target.teamContext,
+        teamInputAuthor: localTeamInputAuthor(),
+        ...(fields.trackInput === true ? { trackInput: true } : {}),
+      } : {}),
     },
   }
 }

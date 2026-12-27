@@ -28,13 +28,13 @@ polished.
   request.
   *Ask: must the user learn something we invented? Are we asking what the
   system can answer?*
-- **Reliable (靠得住).** Work is never lost, the user never stuck; a failure is
-  the product's fault, not the user's. Input survives failure, an error says
-  in plain words what happened and offers the next step (retry, fix, or a link
-  to the fix), irreversible steps name what they affect first, behavior matches
-  reasonable expectation.
-  *Ask: after a failure, is the input still there and the next step offered?
-  Does an irreversible action name its consequences?*
+- **Reliable (靠得住).** People can count on Halo to finish the job as expected,
+  hear corrections along the way and never lose their work or leave them stuck.
+  Own failures: keep the input, explain what happened in plain words and offer
+  a next step (retry, fix, or a link to the fix). Name what an irreversible
+  action affects before taking it.
+  *Ask: can the user still make progress, change direction and recover? Or did
+  we just prevent an internal error by blocking legitimate work?*
 
 Conflicts: **Reliable > Quiet > Carry the complexity > Simple** (a delete still
 asks; a layer that hides complexity but slows startup is rejected).
@@ -43,6 +43,22 @@ Example — editing an AI provider account in settings. Wrong: an editor that
 replaces the list or pops up; the list is covered, the title does not say which
 account, a rename interrupts like a decision. Right: the account's own card
 opens in place, header visible, nothing above it moves.
+
+**Protect existing users.** What would someone who has used Halo for six months
+lose after upgrading? People rely on timing, defaults, recovery and compatibility
+with real models, tools and protocols, even where the docs and tests are silent.
+Surface trade-offs before changing those behaviors; don't decide them in a refactor.
+
+Protect privacy, permissions and data integrity at the action that needs protection.
+For example, while waiting for approval, hold the action, not the conversation:
+the user can still ask questions without granting permission. Weigh likelihood,
+severity and recovery cost. Don't impose a certain cost on everyone to guard
+against a speculative, easily reversible failure.
+
+**Compare real workflows.** For a major capability, check how people accomplish
+the same task in mature alternatives. Compare steps, wait time, learning effort,
+freedom and results using verifiable evidence. Use that to understand expectations,
+not to copy a feature list. Routine fixes need no competitive study.
 
 Below: §1–§4 Quiet · §5, §7 the partner · §6 Simple, Carry the complexity.
 

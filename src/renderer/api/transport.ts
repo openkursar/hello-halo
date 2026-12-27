@@ -56,15 +56,16 @@ export function isRelayAppShell(): boolean {
 //
 // _activeServerUrl is set by server.store via setActiveServerUrl() whenever
 // the active server changes (hydrate / setActive / addServer / clearActive).
-// _pendingServerUrl is a temporary override during the ServerConnect flow,
-// before the server entry is persisted to the store.
+// A temporary URL override is distinct from the saved device. Login itself
+// checks a candidate address without changing either.
 // ---------------------------------------------------------------------------
 
 /** Active server URL pushed from server.store (one-way: store → transport) */
 let _activeServerUrl: string | null = null
 
-/** Temporary server URL set during the ServerConnect flow (before store persistence) */
 let _pendingServerUrl: string | null = null
+// A reply from A is stale even after a quick A → B → A switch.
+let connectionRevision = 0
 const serverUrlListeners = new Set<() => void>()
 
 export function onServerUrlChange(listener: () => void): () => void {
@@ -74,6 +75,7 @@ export function onServerUrlChange(listener: () => void): () => void {
 
 function notifyServerUrlChange(previous: string | null): void {
   if (previous === getServerUrl()) return
+  connectionRevision++
   serverUrlListeners.forEach(listener => listener())
 }
 
@@ -93,7 +95,7 @@ export function setActiveServerUrl(url: string | null): void {
 }
 
 /**
- * Set a temporary server URL during the ServerConnect flow.
+ * Set a temporary server URL.
  * Overrides _activeServerUrl until clearPendingServerUrl() is called.
  */
 export function setServerUrl(url: string): void {
@@ -181,16 +183,23 @@ export function getAuthToken(): string | null {
 /** Set auth token */
 export function setAuthToken(token: string): void {
   try {
-    if (!isRelayAppShell()) localStorage.setItem('halo_remote_token', token)
-  } catch { /* ignore */ }
+    if (isRelayAppShell()) return
+    if (token !== getAuthToken()) connectionRevision++
+    localStorage.setItem('halo_remote_token', token)
+  } catch {
+    console.warn('[Transport] Could not save the remote access credential')
+  }
 }
 
 /** Clear auth token */
 export function clearAuthToken(): void {
+  connectionRevision++
   try {
     if (isRelayAppShell()) document.querySelector('meta[name="halo-session"]')?.remove()
     localStorage.removeItem('halo_remote_token')
-  } catch { /* ignore */ }
+  } catch {
+    console.warn('[Transport] Could not clear the remote access credential')
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -204,10 +213,13 @@ export function clearAuthToken(): void {
 export async function httpRequest<T>(
   method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH',
   path: string,
-  body?: Record<string, unknown>
+  body?: Record<string, unknown>,
+  confirmsSuccess?: (data: T | undefined) => boolean
 ): Promise<{ success: boolean; data?: T; error?: string; code?: string }> {
+  const revision = connectionRevision
   const token = getAuthToken()
   const baseUrl = getRemoteServerUrl()
+  const isCurrent = () => revision === connectionRevision && baseUrl === getRemoteServerUrl() && token === getAuthToken()
 
   if (!baseUrl) {
     return { success: false, error: 'Server URL not configured' }
@@ -240,7 +252,7 @@ export async function httpRequest<T>(
         return { success: false, error: 'Unauthorized' }
       }
       // A request from the last connection cannot sign out the current one.
-      if (baseUrl !== getRemoteServerUrl() || token !== getAuthToken()) return { success: false, error: 'Unauthorized' }
+      if (!isCurrent()) return confirmsSuccess ? { success: false, code: 'RESPONSE_UNCONFIRMED' } : { success: false, error: 'Unauthorized' }
       clearAuthToken()
 
       if (isCapacitor()) {
@@ -265,6 +277,9 @@ export async function httpRequest<T>(
       const data = response.headers.get('content-type')?.includes('application/json')
         ? await response.json().catch(() => null)
         : null
+      if (confirmsSuccess && (!isCurrent() || data?.code === 'NO_ACTIVE_TURN')) {
+        return { success: false, code: 'RESPONSE_UNCONFIRMED' }
+      }
       if (data?.success === false && data.code !== 'PAYLOAD_TOO_LARGE') return data
       return {
         success: false,
@@ -280,11 +295,27 @@ export async function httpRequest<T>(
       console.warn(`[HTTP] ${method} ${path.split('?')[0]} - expected JSON, received ${contentType || 'no content type'} (HTTP ${response.status})`)
       return {
         success: false,
+        ...(method === 'POST' ? { code: 'RESPONSE_UNCONFIRMED' } : {}),
         error: i18n.t('The server returned a non-JSON response (HTTP {{status}}). Check the server deployment and reverse proxy configuration.', { status: response.status }),
       }
     }
 
     const data = await response.json()
+
+    // A gateway can answer with JSON even when the host's reply was lost.
+    if (confirmsSuccess) {
+      const ordinaryReply = response.status === 200 && !response.redirected
+      const rejected = data?.success === false && typeof data.error === 'string' && data.error.trim()
+      // Only the host's ordinary refusal can authorize a second send.
+      const confirmed = data?.code === 'NO_ACTIVE_TURN'
+        ? ordinaryReply && rejected && data.data === undefined
+        : rejected ? response.status !== 502 && response.status !== 504
+          : ordinaryReply && data?.success === true && confirmsSuccess(data.data)
+      if (!isCurrent() || !confirmed) {
+        console.warn(`[HTTP] ${method} ${path.split('?')[0]} - no confirmed result (HTTP ${response.status})`)
+        return { success: false, code: 'RESPONSE_UNCONFIRMED' }
+      }
+    }
 
     if (!response.ok) {
       console.warn(`[HTTP] ${method} ${path} - error:`, data.error)
@@ -295,6 +326,7 @@ export async function httpRequest<T>(
     console.error(`[HTTP] ${method} ${path} - exception:`, error)
     return {
       success: false,
+      ...(method === 'POST' ? { code: 'RESPONSE_UNCONFIRMED' } : {}),
       error: error instanceof Error ? error.message : 'Network error'
     }
   }
@@ -321,8 +353,30 @@ export type WsConnectionState = 'connected' | 'disconnected' | 'connecting'
 const wsStateListeners = new Set<(state: WsConnectionState) => void>()
 let wsBrowserLive = false
 let wsBrowserCredentials = false
+let wsIdentity: { baseUrl: string; token: string } | undefined
+let wsLiveImages = false
 let authenticatedSocket: WebSocket | null = null
 const wsAuthenticatedListeners = new Set<(isCurrent: () => boolean) => void>()
+
+/** A session snapshot predating a connection change must not overwrite a new live turn. */
+export function captureConnection(): () => boolean {
+  const revision = connectionRevision
+  const socket = wsConnection
+  return () => revision === connectionRevision && socket === wsConnection
+}
+
+/** A separately installed mobile client can outlive its host's chat protocol. */
+export function liveImageRefusal(): { success: false; error: string } | undefined {
+  if (!isCapacitor()) return
+  const connected = wsConnection && wsConnection === authenticatedSocket && wsConnection.readyState === WebSocket.OPEN
+    && wsIdentity && wsIdentity.baseUrl === getServerUrl() && wsIdentity.token === getAuthToken()
+  if (connected && wsLiveImages) return
+  console.warn('[Transport] Live image addition withheld: host support not confirmed')
+  const error = connected
+    ? i18n.t('Not in this version: {{criterion}}', { criterion: `${i18n.t('Add to queue')} (${i18n.t('Image input')})` })
+    : i18n.t('Cannot connect to server. Check the address and make sure Halo is running.')
+  return { success: false, error }
+}
 
 export function supportsBrowserLive(): boolean {
   return wsBrowserLive
@@ -363,8 +417,6 @@ let ticketRequest: AbortController | null = null
 
 export function connectWebSocket(): void {
   if (isElectron() || ticketRequest) return
-  if (wsConnection && wsConnection.readyState <= WebSocket.OPEN) return
-
   const token = getAuthToken()
   if (!token) {
     console.warn('[WS] No auth token, cannot connect')
@@ -376,6 +428,10 @@ export function connectWebSocket(): void {
     console.warn('[WS] No server URL configured, cannot connect')
     return
   }
+
+  if (wsIdentity && (wsIdentity.baseUrl !== baseUrl || wsIdentity.token !== token)) {
+    disconnectWebSocket()
+  } else if (wsConnection && wsConnection.readyState <= WebSocket.OPEN) return
 
   if (!isRelayAppShell()) return openSocket(baseUrl, token)
   const pending = ticketRequest = new AbortController()
@@ -407,6 +463,7 @@ function openSocket(baseUrl: string, token: string, ticket?: string): void {
   wsBrowserLive = false
   wsBrowserCredentials = false
   const connection = new WebSocket(ticket ? `${wsUrl}?ticket=${ticket}` : wsUrl)
+  wsIdentity = { baseUrl, token }
   wsConnection = connection
   emitWsState('connecting')
 
@@ -424,6 +481,7 @@ function openSocket(baseUrl: string, token: string, ticket?: string): void {
         wsReconnectAttempt = 0
         sessionProbe?.abort()
         sessionProbe = null
+        wsLiveImages = message.payload?.liveImages === true
         wsBrowserLive = message.payload?.browserLive === true
         // Older servers advertised both capabilities through browserLive.
         wsBrowserCredentials = wsBrowserLive && (message.payload?.browserCredentials ?? true) === true
@@ -517,6 +575,9 @@ export function disconnectWebSocket(): void {
 
   const connection = wsConnection
   wsConnection = null
+  wsIdentity = undefined
+  authenticatedSocket = null
+  wsLiveImages = false
   wsBrowserLive = false
   wsBrowserCredentials = false
   connection?.close()
@@ -576,8 +637,6 @@ export function sendWsMessage(type: string, payload: unknown): boolean {
  */
 export function forceReconnectWebSocket(): void {
   if (isElectron()) return
-  if (wsConnection?.readyState === WebSocket.OPEN) return // already connected
-
   // Clear any pending backoff timer
   if (wsReconnectTimer) {
     clearTimeout(wsReconnectTimer)
@@ -647,6 +706,7 @@ export function onEvent<T = unknown>(channel: string, callback: (data: T) => voi
       'artifact:changed-batch': 'onArtifactChangedBatch',
       'perf:snapshot': 'onPerfSnapshot',
       'perf:warning': 'onPerfWarning',
+      'app:chat-receipt': 'onAppChatReceipt',
       'app:status_changed': 'onAppStatusChanged',
       'app:list_changed': 'onAppListChanged',
       'app:activity_entry:new': 'onAppActivityEntry',

@@ -41,9 +41,12 @@ export type {
 } from './types'
 
 export type { TeamService, TeamServiceDeps } from './service'
+export type { ModelCheck } from './model-check'
 export type { TeamParticipants, ParticipantExecution } from './participants'
 export type { ParticipantService, ParticipantSource, CollaborationCaller, ParticipantMaintenance, ParticipantMaintenanceScope } from './participant-service'
 export { participantName } from './participant-names'
+// One persisted member policy for local delivery, HTTP and the office authority.
+export { createScopeGate, parseOfficeScope, type ScopeGate } from './scope-gate'
 export type { CollaborationSourceBinding, CollaborationSourceBindings } from './source-bindings'
 export type { TeamParticipant } from '../../../shared/apps/team-types'
 export { getWorkMember, findWorkMember, listWorkMembers, isWorkEdgeAllowed, workMemberPrincipalId } from './work-members'
@@ -158,6 +161,8 @@ interface InitTeamServiceDeps {
   getPendingEscalations?: TeamServiceDeps['getPendingEscalations']
   describeChatKey?: TeamServiceDeps['describeChatKey']
   getViewerIdentity?: TeamServiceDeps['getViewerIdentity']
+  checkLocalModel?: TeamServiceDeps['checkLocalModel']
+  checkRemoteModel?: TeamServiceDeps['checkRemoteModel']
   getConversationMember?: TeamServiceDeps['getConversationMember']
   isConversationBusy?: TeamServiceDeps['isConversationBusy']
 }
@@ -189,6 +194,8 @@ export function initTeamService(deps: InitTeamServiceDeps): TeamService {
     getPendingEscalations: deps.getPendingEscalations,
     describeChatKey: deps.describeChatKey,
     getViewerIdentity: deps.getViewerIdentity,
+    checkLocalModel: deps.checkLocalModel,
+    checkRemoteModel: deps.checkRemoteModel,
     getConversationMember: deps.getConversationMember,
     isConversationBusy: deps.isConversationBusy,
   })

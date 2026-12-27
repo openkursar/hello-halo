@@ -4,9 +4,9 @@
  * Converts OpenAI streaming responses to Anthropic SSE format
  */
 
-// SSE Writer
-export { SSEWriter, type SSEWriterOptions } from './sse-writer'
+// SSE framing for native relays and converted responses
 export { NativeSSEDecoder } from './native-sse'
+export { SSEWriter, type SSEWriterOptions } from './sse-writer'
 
 // Base handler
 export {

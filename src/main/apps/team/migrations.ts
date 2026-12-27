@@ -591,5 +591,52 @@ export const migrations: Migration[] = [
     up(db) {
       db.exec('ALTER TABLE teams ADD COLUMN roster_revision INTEGER NOT NULL DEFAULT 0')
     }
+  },
+  {
+    version: 30,
+    description: 'Index task attention candidates independently of homepage recency',
+    up(db) {
+      db.exec(`
+        CREATE INDEX idx_activity_failed_tasks ON team_activity(team_id, epoch_id)
+          WHERE status IN ('undelivered', 'error', 'timeout');
+        CREATE INDEX idx_epochs_finished ON team_epochs(team_id, ended_at)
+          WHERE end_reason IN ('completed', 'ended');
+      `)
+    }
+  },
+  {
+    version: 31,
+    description: 'Index the latest local arrival of each replicated task',
+    up(db) {
+      db.exec(`
+        CREATE TABLE team_epoch_arrivals (
+          epoch_id TEXT PRIMARY KEY REFERENCES team_epochs(id) ON DELETE CASCADE,
+          team_id TEXT NOT NULL,
+          arrived_at INTEGER NOT NULL
+        );
+        CREATE INDEX idx_epoch_arrivals_since ON team_epoch_arrivals(team_id, arrived_at, epoch_id);
+      `)
+    }
+  },
+  {
+    version: 32,
+    description: 'Reserve the version used by preview builds for member receipts',
+    up() {}
+  },
+  {
+    version: 33,
+    description: 'Retire preview receipt triggers and index unfinished task candidates',
+    up(db) {
+      // Leave existing records intact. Fresh databases never create the preview tables.
+      db.exec(`
+        DROP TRIGGER IF EXISTS team_late_failure;
+        DROP TRIGGER IF EXISTS team_confirm_recovery;
+        DROP VIEW IF EXISTS team_turn_failures;
+        DROP INDEX IF EXISTS idx_team_pending_recovery;
+        CREATE INDEX idx_epochs_unfinished ON team_epochs(team_id, id)
+          WHERE task_status IS NOT 'completed' AND end_reason IS NOT 'completed'
+            AND end_reason IS NOT 'ended' AND end_reason IS NOT 'cleared';
+      `)
+    }
   }
 ]

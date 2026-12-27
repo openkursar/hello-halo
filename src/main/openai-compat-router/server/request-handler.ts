@@ -26,7 +26,7 @@ import {
   pipeAnthropicPassthrough,
   collectAnthropicMessage
 } from '../stream'
-import { isNativeAnthropicHost, normalizeAnthropicReasoning, normalizeClaudeCodeAttribution, normalizeSystemPrompt, resolveClaudeCodeUserAgent, safeJsonParse, pickSessionAffinityHeaders, pickSessionId, inlineToolSchemaRefs } from '../utils'
+import { isNativeAnthropicHost, isNativeOpenAIHost, normalizeAnthropicReasoning, normalizeClaudeCodeAttribution, normalizeSystemPrompt, resolveClaudeCodeUserAgent, safeJsonParse, pickSessionAffinityHeaders, pickSessionId, inlineToolSchemaRefs } from '../utils'
 import { proxyFetch, type ProxyFetchOptions, type StreamDiagnostics } from '../../services/proxy-fetch'
 import { hasMediaInput } from '../converters/audio'
 import { ToolInputError } from '../converters/tool-input'
@@ -535,7 +535,9 @@ async function handleOpenAIConversion(
       visionOverride: config.visionOverride,
       audioInput: config.audioInput,
       reasoningEffort: config.reasoningEffort,
-      pickedReasoningEffort: config.pickedReasoningEffort
+      pickedReasoningEffort: config.pickedReasoningEffort,
+      autoResponses: config.autoResponses,
+      omitStreamOptions: isNativeOpenAIHost(backendUrl)
     }
     const openaiRequest = apiType === 'responses'
       ? convertAnthropicToOpenAIResponses(requestToSend, convertOptions).request

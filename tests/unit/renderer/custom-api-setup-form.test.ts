@@ -141,6 +141,37 @@ describe('first-run Custom API: failed requests', () => {
   })
 })
 
+describe('first-run Custom API: a preset with its own default model', () => {
+  const PRESET_DEFAULT = 'deepseek/deepseek-v4.1-flash'
+  const SORTS_FIRST = { id: 'aaa/sorts-first', name: 'Sorts First' }
+
+  it('tests and saves the preset default when the endpoint lists it, even if another ID sorts first', async () => {
+    env.fetchModels = vi.fn(async () => ({ success: true, data: { models: [SORTS_FIRST, { id: PRESET_DEFAULT, name: 'DeepSeek V4.1 Flash' }] } }))
+    const form = open()
+    form.chooseProvider('martllm')
+    await form.press('Test connection')
+    expect(env.validateApi).toHaveBeenCalledWith(KEY, 'https://api.martllm.com/v1', 'openai', PRESET_DEFAULT)
+    await form.press('Save and enter')
+    expect(form.saved().model).toBe(PRESET_DEFAULT)
+  })
+
+  it('leaves a preset without defaultModel on the first listed ID', async () => {
+    env.fetchModels = vi.fn(async () => ({ success: true, data: { models: [SORTS_FIRST, { id: 'deepseek-flash', name: 'DeepSeek Flash' }] } }))
+    const form = open()
+    form.chooseProvider('deepseek')
+    await form.press('Save and enter')
+    expect(form.saved().model).toBe(SORTS_FIRST.id)
+  })
+
+  it('falls back to the first listed ID when the endpoint does not list the preset default', async () => {
+    env.fetchModels = vi.fn(async () => ({ success: true, data: { models: [SORTS_FIRST] } }))
+    const form = open()
+    form.chooseProvider('martllm')
+    await form.press('Save and enter')
+    expect(form.saved().model).toBe(SORTS_FIRST.id)
+  })
+})
+
 describe('first-run Custom API: a key pasted with invisible padding', () => {
   it('is read, tested and saved as the same clean key', async () => {
     const form = open()

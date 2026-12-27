@@ -8,9 +8,12 @@ import express from 'express'
 import type { AddressInfo } from 'net'
 
 const injectIntoAppChat = vi.fn()
+const withdrawWaiting = vi.fn()
 const sendAppChatMessage = vi.fn()
 const team = vi.hoisted(() => ({ ready: false, remote: false }))
+vi.mock('../../../../src/main/http/identity/device-key', () => ({ getLocalIdentity: () => ({ id: 'local', displayName: 'Owner' }) }))
 
+vi.mock('../../../../src/main/apps/runtime', () => ({}))
 vi.mock('../../../../src/main/http/routes/_shared', () => ({
   AppAlreadyInstalledError: class extends Error {},
   McpCommandBlockedError: class extends Error {},
@@ -20,6 +23,14 @@ vi.mock('../../../../src/main/http/routes/_shared', () => ({
   getAppRuntime: () => ({}),
   getAppChatConversationId: (appId: string) => `app-chat:${appId}`,
   injectIntoAppChatWhenLive: async (...args: unknown[]) => injectIntoAppChat(...args),
+  appChatAdditionResult: (outcome: string) => outcome === 'stopped' ? { delivered: false, stopped: true }
+    : outcome === 'after_turn' ? { delivered: false, afterTurn: true, servesOther: 'colleague' } : { delivered: outcome === 'delivered' },
+  appChatTurnServesOther: () => undefined,
+  withdrawWaitingAppChatMessage: (...args: unknown[]) => withdrawWaiting(...args),
+  remoteChatInputStatus: (key: { conversationId: string; correlationId: string }) => {
+    expect(key.conversationId).toBe('app-chat:app-1:team:t1:e1')
+    return key.correlationId === 'expired' ? 'unconfirmed' : 'pending'
+  },
   sendAppChatMessage: (...args: unknown[]) => sendAppChatMessage(...args),
 }))
 vi.mock('../../../../src/main/apps/team', () => ({ getTeamService: () => team.ready ? { participants: {} } : null, getTeamStore: () => team.ready ? {
@@ -61,11 +72,31 @@ beforeEach(() => {
 })
 
 describe('POST chat/inject', () => {
+  const images = [{ id: 'image-1', type: 'image', mediaType: 'image/png', data: 'aGVsbG8=' }]
+
+  it.each(['delivered', 'no_turn', 'stopped'])('accepts an image-only addition with outcome %s', async outcome => {
+    injectIntoAppChat.mockReturnValue(outcome)
+    await withServer(async post => {
+      const res = await post('/api/apps/app-1/chat/inject', { conversationId: 'app-chat:app-1', message: '', images })
+      expect(res.status).toBe(200)
+      expect(res.body).toEqual({ success: true, data: { delivered: outcome === 'delivered', ...(outcome === 'stopped' ? { stopped: true } : {}) } })
+      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1', '', { source: 'injection' }, undefined, images, 'http_api')
+    })
+  })
+
+  it.each([null, 'image', [{}], [{ ...images[0], data: '' }], [{ ...images[0], mediaType: 'text/plain' }], [{ ...images[0], url: 'halo-file:///private.png' }]])('rejects malformed image input %j without delivery', async images => {
+    await withServer(async post => {
+      const res = await post('/api/apps/app-1/chat/inject', { conversationId: 'app-chat:app-1', message: 'look', images })
+      expect(res.status).toBe(400)
+      expect(injectIntoAppChat).not.toHaveBeenCalled()
+    })
+  })
+
   it('adds the message to the running turn of the user\'s own chats, marked as an injection', async () => {
     await withServer(async (post) => {
       const res = await post('/api/apps/app-1/chat/inject', { conversationId: 'app-chat:app-1', message: '  also this  ' })
       expect(res.body).toEqual({ success: true, data: { delivered: true } })
-      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1', 'also this', { source: 'injection' }, undefined, 'http_api')
+      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1', 'also this', { source: 'injection' }, undefined, undefined, 'http_api')
 
       await post('/api/apps/app-1/chat/inject', { conversationId: 'app-chat:app-1:local:direct:abc', message: 'x' })
       expect(injectIntoAppChat.mock.calls[1][0]).toBe('app-chat:app-1:local:direct:abc')
@@ -78,7 +109,7 @@ describe('POST chat/inject', () => {
         conversationId: 'app-chat:app-1', message: 'x', clientSource: 'mobile_app',
       })
       expect(injectIntoAppChat).toHaveBeenLastCalledWith(
-        'app-chat:app-1', 'x', { source: 'injection' }, undefined, 'mobile_app'
+        'app-chat:app-1', 'x', { source: 'injection' }, undefined, undefined, 'mobile_app'
       )
     })
   })
@@ -88,6 +119,46 @@ describe('POST chat/inject', () => {
     await withServer(async (post) => {
       const res = await post('/api/apps/app-1/chat/inject', { conversationId: 'app-chat:app-1', message: 'late' })
       expect(res.body).toEqual({ success: true, data: { delivered: false } })
+    })
+  })
+
+  it.each(['app-chat:app-1', 'app-chat:app-1:team:t1:e1'])('returns failure, not normal-send fallback, for a refused addition to %s', async conversationId => {
+    team.ready = true
+    injectIntoAppChat.mockReturnValue('refused')
+    await withServer(async post => {
+      const res = await post('/api/apps/app-1/chat/inject', { conversationId, message: '', images })
+      expect(res.body).toEqual({ success: false, error: expect.stringContaining('not been sent') })
+      expect(res.body).not.toHaveProperty('data')
+      expect(sendAppChatMessage).not.toHaveBeenCalled()
+    })
+  })
+
+  it('asks the caller to send it after a turn that serves a colleague, and lets it be taken back', async () => {
+    team.ready = true
+    injectIntoAppChat.mockReturnValue('after_turn')
+    withdrawWaiting.mockReturnValue(true)
+    await withServer(async post => {
+      const res = await post('/api/apps/app-1/chat/inject', { conversationId: 'app-chat:app-1:team:t1:e1', message: 'use ai-terminal' })
+      expect(res.body).toEqual({ success: true, data: { delivered: false, afterTurn: true, servesOther: 'colleague' } })
+      expect(sendAppChatMessage).not.toHaveBeenCalled()
+
+      const back = await post('/api/apps/app-1/chat/withdraw', { conversationId: 'app-chat:app-1:team:t1:e1', message: ' use ai-terminal ' })
+      expect(back.body).toEqual({ success: true, data: { withdrawn: true } })
+      expect(withdrawWaiting).toHaveBeenCalledWith('app-chat:app-1:team:t1:e1', 'use ai-terminal')
+
+      const foreign = await post('/api/apps/app-1/chat/withdraw', { conversationId: 'app-chat:app-2', message: 'x' })
+      expect(foreign.status).toBe(400)
+      expect(withdrawWaiting).toHaveBeenCalledTimes(1)
+      const receipt = { conversationId: 'app-chat:app-1:team:t1:e1', message: '', correlationId: 'queued-image' }
+      expect((await post('/api/apps/app-1/chat/withdraw', receipt)).body.data.withdrawn).toBe(true)
+      expect(withdrawWaiting).toHaveBeenLastCalledWith(receipt.conversationId, { correlationId: receipt.correlationId })
+      expect((await post('/api/apps/app-1/chat/withdraw', { ...receipt, message: 'duplicate', correlationId: 7 })).status).toBe(400)
+      expect(withdrawWaiting).toHaveBeenCalledTimes(2)
+      withdrawWaiting.mockReturnValue(false)
+      for (const [correlationId, status] of [['expired', 'unconfirmed'], ['dispatched', 'pending']]) {
+        const response = await post('/api/apps/app-1/chat/withdraw', { ...receipt, correlationId })
+        expect(response.body.data).toEqual({ withdrawn: false, status })
+      }
     })
   })
 
@@ -117,7 +188,7 @@ describe('POST chat/inject', () => {
     await withServer(async post => {
       const res = await post('/api/apps/app-1/chat/inject', { conversationId: 'app-chat:app-1:team:t1:e1', message: 'also check this' })
       expect(res.body).toEqual({ success: true, data: { delivered: true } })
-      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1:team:t1:e1', 'also check this', { source: 'injection' }, undefined, 'http_api')
+      expect(injectIntoAppChat).toHaveBeenCalledWith('app-chat:app-1:team:t1:e1', 'also check this', { source: 'injection', metadata: { teamInputAuthor: { nodeId: 'local', displayName: 'Owner' } } }, undefined, undefined, 'http_api')
     })
   })
 

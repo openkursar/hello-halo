@@ -122,9 +122,9 @@ describe.runIf(process.platform === 'darwin')('live tool media clones', () => {
       cloneInode = statSync(destination).ino
       return true
     })
-    await driveSession({ send() {}, tryCloneMedia, async *stream() { yield message } }, {
+    await driveSession({ send() {}, tryCloneMedia, async *stream() { yield message; yield { type: 'result', subtype: 'success' } } }, {
       isLive: () => true, awaitContinuation: async () => false, addUsage() {}, closeAdmission() {},
-    }, { toolImagesDir: folder, onMessage(frame) { withToolResultImageFiles(frame, folder) } })
+    }, { toolImagesDir: folder, onMessage(frame) { if (frame === message) withToolResultImageFiles(frame, folder) } })
     expect(tryCloneMedia).toHaveBeenCalledWith(createHash('sha256').update(audio).digest('hex'), audio.length, expect.stringContaining(folder))
     const names = readdirSync(folder)
     expect(names).toHaveLength(1)
@@ -150,9 +150,13 @@ describe('asynchronous display storage', () => {
       expect(readFileSync(path)).toEqual(audio)
       expect(readdirSync(folder)).toHaveLength(1)
     })
-    await driveSession({ send() {}, async *stream() { setImmediate(() => { yielded = true }); yield message } }, {
+    await driveSession({ send() {}, async *stream() {
+      setImmediate(() => { yielded = true })
+      yield message
+      yield { type: 'result', subtype: 'success' }
+    } }, {
       isLive: () => true, awaitContinuation: async () => false, addUsage() {}, closeAdmission() {},
-    }, { toolImagesDir: folder, onMessage })
+    }, { toolImagesDir: folder, onMessage(frame) { if (frame === message) onMessage() } })
     expect(onMessage).toHaveBeenCalledTimes(1)
   })
 
@@ -175,9 +179,10 @@ describe('asynchronous display storage', () => {
     const folder = join(dir, 'blocked.images')
     writeFileSync(folder, 'not a folder')
     const message = toolResultMessage([anthropicImage()])
-    await driveSession({ send() {}, async *stream() { yield message } }, {
+    await driveSession({ send() {}, async *stream() { yield message; yield { type: 'result', subtype: 'success' } } }, {
       isLive: () => true, awaitContinuation: async () => false, addUsage() {}, closeAdmission() {},
     }, { toolImagesDir: folder, onMessage(frame) {
+      if (frame !== message) return
       rmSync(folder)
       expect(withToolResultImageFiles(frame, folder)).toBe(frame)
     } })

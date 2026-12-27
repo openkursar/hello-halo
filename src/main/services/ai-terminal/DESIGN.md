@@ -61,8 +61,14 @@ next create() forks a fresh host. We deliberately do NOT implement session
 revival: that pattern exists for window reloads, which our process-scoped ptys
 already survive.
 
-`terminal_wait_for` runs **worker-side as one RPC** (baseline snapshot +
-since-diff poll loop next to the buffer) — never a poll loop chatting over IPC.
+Non-interactive work, including waiting for a background command, belongs to the
+command tool. Use a terminal for interaction or when the user requests one.
+`terminal_wait_for` observes new interpreted output in the worker. Quiet sessions
+have only a deadline; bursts share one coalesced check. An explicit command end
+(OSC 133;D) or PTY exit wakes the wait even without a match. The exact prompt
+from before a submitted command can also return control for inspection, never
+as evidence of success. Silence does not end a text wait. Live input and
+call cancellation release only that request's wait, never the PTY or its command.
 
 ## 3) ConPTY / slow-tty hardening mechanics (do not "simplify" away)
 
@@ -366,11 +372,11 @@ it silently.
 **A person typed.** User keyboard input (`service.terminalInput`, IPC and WS
 alike) calls `ctx.noteUserInput`: on an `aiTouched` session, input a person made
 (`person-input.ts` strips what the terminal writes by itself: cursor/device/
-focus/colour reports, mouse motion and releases) sets a per-session flag. The
-next `terminal_write`/`read`/`search`/`wait_for` on that session takes the flag
-and puts one line in front of its result — the user typed here, read the screen
-first. A `read` in `screen` mode takes it silently (it is the resync). What was
-typed is never stored; no new message or turn is created.
+focus/colour reports, mouse motion and releases) sets a per-session flag.
+A pending observation yields to the person without forwarding keyboard echo;
+a prompt that arrives in the same burst can still match. Otherwise the next
+tool result carries the note, except a screen read which is itself the resync.
+The note stores no keystrokes and starts no new message or turn.
 
 Contrast with the AI browser (`services/ai-browser`): its pages are canvas tabs
 the same way (owned pages of a context with a UI), and closing one ends the page

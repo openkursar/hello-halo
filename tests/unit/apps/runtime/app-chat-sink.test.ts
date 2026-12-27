@@ -128,6 +128,15 @@ describe('disposed chat writers', () => {
 describe('how a turn ended, as its record keeps it', () => {
   afterEach(() => disposeAppChatSink(IM_KEY))
 
+  it('keeps unsigned incoming words distinct from local words in live records', () => {
+    const sink = makeSink()
+    const remote = sink.writeUserMessage('check', undefined, { kind: 'human_message', correlationId: 'incoming', remote: true })
+    const local = sink.writeUserMessage('check', undefined, { kind: 'human_message', correlationId: 'local' })
+    expect(remote).toMatchObject({ role: 'user', metadata: { remoteTeamInput: true } })
+    expect(remote.metadata?.teamInputAuthor).toBeUndefined()
+    expect(local.metadata?.remoteTeamInput).toBeUndefined()
+  })
+
   it.each(['retirement', 'interrupt', 'empty interrupt'] as const)('reads a confirmed team deadline on its own round only (%s)', async mode => {
     writeEvent.mockClear()
     const sink = makeSink()

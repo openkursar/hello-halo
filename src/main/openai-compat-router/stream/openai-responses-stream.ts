@@ -30,6 +30,7 @@ interface ResponseEvent extends ResponseSnapshot {
   response?: ResponseSnapshot
   output_index?: number
   content_index?: number
+  summary_index?: number
   text?: string
   item_id?: string
   item?: OutputItem
@@ -46,6 +47,7 @@ interface OutputSlot {
   inProgress: boolean
   messageOpen?: boolean
   textParts?: Map<number, string>
+  summaryParts?: Map<number, string>
   streamedSummary?: string
   bufferedText?: string
   paragraphs?: string[]
@@ -124,10 +126,23 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
           this.outputText(slot, done ? undefined : event.delta)
         } else if (type === 'response.reasoning_summary_text.delta') {
           if (typeof event.delta !== 'string') return this.rejectTool('invalid_text_delta')
-          if (slot) slot.streamedSummary = (slot.streamedSummary ?? '') + event.delta
+          if (slot && event.delta) {
+            const part = event.summary_index ?? 0
+            const prefix = slot.streamedSummary ?? ''
+            if (part !== 0 && !slot.summaryParts) slot.summaryParts = new Map([[0, prefix]])
+            const parts = slot.summaryParts
+            if (parts) parts.set(part, (parts.get(part) ?? '') + event.delta)
+            slot.streamedSummary = prefix + event.delta
+          }
           this.writeThinkingDelta(event.delta)
         } else if (slot && type !== 'response.reasoning_summary_text.done') {
-          slot.inProgress = type === 'response.content_part.added'
+          const part = event.content_index
+          const added = type === 'response.content_part.added'
+          if (part != null) {
+            if (!added) slot.textParts?.delete(part)
+            else if (!slot.textParts?.has(part)) (slot.textParts ??= new Map()).set(part, '')
+          }
+          slot.inProgress = added || !!slot.textParts?.size
         }
         if (slot?.index === this.nextOutput && !slot.inProgress && !slot.messageOpen) this.openContiguousItems()
         break
@@ -147,12 +162,7 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
               slot.textParts = undefined
             }
           }
-          if (done && item.type === 'reasoning' && Array.isArray(item.summary)) {
-            const summary = item.summary.filter(part => part.type === 'summary_text' && typeof part.text === 'string').map(part => part.text).join('')
-            const streamed = slot?.streamedSummary ?? ''
-            this.writeThinkingDelta(summary.startsWith(streamed) ? summary.slice(streamed.length) : summary)
-            if (slot) slot.streamedSummary = undefined
-          }
+          if (done && item.type === 'reasoning' && Array.isArray(item.summary)) this.completeSummary(slot, item.summary)
           if (slot?.index === this.nextOutput) this.openContiguousItems()
         } else {
           const index = event.output_index ?? (item.id ? this.itemIndices.get(item.id) : undefined) ?? 0
@@ -183,6 +193,25 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
         break
       default:
         if (response.status === 'completed' || response.status === 'incomplete') this.handleCompletion(response)
+    }
+  }
+
+  private completeSummary(slot: OutputSlot | undefined, summary: NonNullable<OutputItem['summary']>): void {
+    const text = summary.map(part => part?.type === 'summary_text' && typeof part.text === 'string' ? part.text : '')
+    const full = text.join('')
+    if (!full) return
+    const streamed = slot?.streamedSummary ?? ''
+    // A gateway can pack several parts into one snapshot or finish them in a different order.
+    if (full.startsWith(streamed)) this.writeThinkingDelta(full.slice(streamed.length))
+    else if (slot?.summaryParts && text.length > 1) {
+      for (const [index, value] of text.entries()) {
+        const prefix = slot.summaryParts.get(index) ?? ''
+        this.writeThinkingDelta(value.startsWith(prefix) ? value.slice(prefix.length) : value)
+      }
+    } else this.writeThinkingDelta(full)
+    if (slot) {
+      slot.summaryParts = undefined
+      slot.streamedSummary = full
     }
   }
 

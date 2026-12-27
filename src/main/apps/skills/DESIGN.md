@@ -111,8 +111,8 @@ replace or remove only its own unchanged copy when the CLI is its sole owner;
 shared, customized and colliding personal files are preserved.
 
 A tool skill belongs to its tool, which the user manages under Command-line
-tools: the library list (and so the Skills wall, its switcher and the
-`skill_manage` list) leaves out every copy with a CLI owner, and the library
+tools: the library list (including the Skills wall, its switcher and the
+HTTP API) leaves out every copy with a CLI owner, and the library
 refuses to enable, disable, move or delete one. The effective catalog checks
 CLI ownership against the current installation in memory before resolving names,
 without waiting for asynchronous withdrawal. An installation being published or

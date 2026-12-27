@@ -156,6 +156,43 @@ describe('getBackendConfig — API key path', () => {
     expect(bc!.model).toBe('gpt-4o')
   })
 
+  it('routes GPT-6 models on the native OpenAI host to /v1/responses', () => {
+    seed({ currentId: 's1', sources: [apiKeySource({ apiUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-astra' })] })
+    const bc = new AISourceManager().getBackendConfig()
+    expect(bc).not.toBeNull()
+    expect(bc!.url).toBe('https://api.openai.com/v1/responses')
+    expect(bc!.apiType).toBe('responses')
+  })
+
+  it('rewrites the common /v1/chat/completions URL for GPT-5.x', () => {
+    seed({
+      currentId: 's1',
+      sources: [apiKeySource({ apiUrl: 'https://api.openai.com/v1/chat/completions', model: 'gpt-5.4' })]
+    })
+    const bc = new AISourceManager().getBackendConfig()
+    expect(bc!.url).toBe('https://api.openai.com/v1/responses')
+    expect(bc!.apiType).toBe('responses')
+    expect(bc!.autoResponses).toBe(true)
+  })
+
+  it('distinguishes a pinned model upgrade from explicit Responses on the same endpoint', async () => {
+    const auto = apiKeySource({ id: 'auto', apiUrl: 'https://api.openai.com/v1', model: 'gpt-4o' })
+    const explicit = apiKeySource({ id: 'explicit', apiUrl: 'https://api.openai.com/v1/responses' })
+    seed({ currentId: auto.id, sources: [auto, explicit] })
+    const manager = new AISourceManager()
+    expect(manager.getBackendConfig()?.autoResponses).toBeUndefined()
+    expect(manager.getBackendConfigForSource(auto.id, 'gpt-5.4')?.autoResponses).toBe(true)
+    expect((await manager.resolveMemberBackend(auto.id, 'gpt-5.4')).autoResponses).toBe(true)
+    expect((await manager.resolveMemberBackend(explicit.id, 'gpt-5.4')).autoResponses).toBeUndefined()
+  })
+
+  it('keeps third-party gateway endpoints for GPT-6 ids', () => {
+    seed({ currentId: 's1', sources: [apiKeySource({ apiUrl: 'https://gateway.example.com/v1', model: 'gpt-6' })] })
+    const bc = new AISourceManager().getBackendConfig()
+    expect(bc!.url).toBe('https://gateway.example.com/v1/chat/completions')
+    expect(bc!.apiType).toBeUndefined()
+  })
+
   it.each([
     { provider: 'openai', apiType: undefined, url: 'https://api.example.com/v4/chat/completions' },
     { provider: 'anthropic', apiType: undefined, url: 'https://api.example.com/v4/' },

@@ -106,13 +106,19 @@ function privateRecoveryMessage(status: number, fields: unknown[], reason?: stri
   if (ceiling && Number.isSafeInteger(Number(ceiling))) return `max_tokens must be between 1 and ${Number(ceiling)}`
 }
 
-export function getUpstreamError(status: number, errorText: string, apiKey = '', options?: { passthrough?: boolean; privateInput?: boolean }): UpstreamError {
+export function getImageRequestError(status: number, errorText: string, exceptionName?: string): UpstreamError {
+  const error = getUpstreamError(status, errorText, '', { privateInput: true, exceptionName })
+  if (error.type !== 'upstream_error') return error
+  return { ...error, type: status === 422 ? 'invalid_request_error' : 'api_error' }
+}
+
+export function getUpstreamError(status: number, errorText: string, apiKey = '', options?: { passthrough?: boolean; privateInput?: boolean; exceptionName?: string }): UpstreamError {
   const raw = parseGatewayError(errorText)
-  const quotaExhausted = isQuotaExhausted(status, raw.type, raw.code, raw.envelopeType, raw.envelopeCode, raw.reason)
+  const quotaExhausted = isQuotaExhausted(status, raw.type, raw.code, raw.envelopeType, raw.envelopeCode, options?.exceptionName, raw.reason)
   // A gateway may quote any fragment of the input, even in the error type.
   // Keep the local retry decision, but only relay fixed protocol values.
   if (options?.privateInput) {
-    const fields = [raw.type, raw.code, raw.envelopeType, raw.envelopeCode]
+    const fields = [raw.type, raw.code, raw.envelopeType, raw.envelopeCode, options.exceptionName]
     const context = fields.some(field => field === 'context_length_exceeded' || field === 'context_window_exceeded' || field === 'prompt_too_long')
     const payloadLimit = fields.some(field => field === 'payload_too_large' || field === 'request_too_large' || field === 'request_entity_too_large')
     const messageOnly = !payloadLimit && (status === 400 || status === 413 || status === 422) && typeof raw.reason === 'string' &&

@@ -191,6 +191,7 @@ export interface OfficeAuthority {
   ownerTenure: OwnerTenure | null
   isAuthoritySelf: () => boolean
   isPaused: () => boolean
+  canWriteForNode: (nodeId: NodeId) => boolean
   getTerm: () => number
   getCommittedSeq: () => number
   stop: () => void
@@ -601,6 +602,7 @@ export function createOfficeAuthority(deps: OfficeAuthorityDeps): OfficeAuthorit
     ownerTenure,
     isAuthoritySelf: () => handover.isAuthoritySelf(),
     isPaused: () => handover.isPaused(),
+    canWriteForNode: nodeId => resolveWritingMemberOfNode(officeId, nodeId) !== null,
     getTerm: () => termState.getTerm(),
     getCommittedSeq: () => termState.getCommittedSeq(),
     stop: () => {

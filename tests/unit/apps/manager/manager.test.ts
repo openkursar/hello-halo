@@ -957,6 +957,15 @@ describe('AppManager', () => {
   })
 
   describe('listApps', () => {
+    it('projects only space-bound app locations, retaining removal status and canonical names', async () => {
+      const id = await service.install(TEST_SPACE_ID, createTestSpec({ name: 'writer' }))
+      await service.install(TEST_SPACE_ID_2, createTestSpec({ name: 'editor' }))
+      await service.install(null, createTestSpec({ name: 'global', type: 'skill' }))
+      await service.uninstall(id)
+      expect(service.listAppLocations(TEST_SPACE_ID)).toEqual([{ id, spaceId: TEST_SPACE_ID, name: 'writer', status: 'uninstalled' }])
+      expect(service.listAppLocations().map(row => row.name).sort()).toEqual(['editor', 'writer'])
+    })
+
     it('should return empty array when no Apps are installed', () => {
       expect(service.listApps()).toEqual([])
     })

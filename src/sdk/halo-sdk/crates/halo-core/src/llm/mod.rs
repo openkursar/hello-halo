@@ -26,6 +26,7 @@ pub(crate) fn context_rejection_message(message: &str) -> bool {
         "prompt_too_long",
         "maximum context length",
         "context window exceeded",
+        "context window exhausted",
         "context window limit exceeded",
         "exceeds the context window",
         "exceeds the model's context window",

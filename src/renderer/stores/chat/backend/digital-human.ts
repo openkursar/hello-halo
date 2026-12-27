@@ -8,17 +8,19 @@
  * is instant and a finished turn settles where it streamed.
  */
 import { api, createEmptySessionState } from '../internal'
+import { categoryStorageKey, forgetCategoryRow } from '../../conversation-categories.store'
+import { forgetReturnedInputs } from '../../returned-inputs.store'
 import type { Conversation, Message, Thought } from '../internal'
 import type { AppChatTranscriptPage } from '../../../../shared/apps/app-types'
 import type { ContentReference } from '../../../../shared/types/content-reference'
-import { messageSummaryText } from '../../../../shared/content-reference'
+import type { QueuedMessage } from '../../../types'
 import i18n from '../../../i18n'
 import { cacheConversation, cacheLoadedThoughts } from './cache'
 import { digitalHumanAppId } from './kind'
 import { createPendingUserMessage, prependOlder, reconcileTranscript } from './reconcile'
 import { recoverSessionState } from './recover'
 import { buildCanvasContext } from './canvas-context'
-import { endTurnWithError, finishedTurnState, startedTurnState } from './turn'
+import { captureAdditionTarget, endTurnWithError, finishedTurnState, reportAdditionFailure, startedTurnState } from './turn'
 import type { ConversationRef, ChatBackend, SendRequest, BackendContext } from './types'
 import { noteTurnEnded } from '../../../services/home-telemetry'
 
@@ -250,27 +252,33 @@ async function send(ctx: BackendContext, conversationId: string, request: SendRe
 async function stop(ctx: BackendContext, conversationId: string): Promise<void> {
   const appId = digitalHumanAppId(conversationId)
   if (!appId) return
+  const turnId = ctx.get().sessions.get(conversationId)?.turnId
   try {
     await api.appChatStop(appId, conversationId)
-    ctx.get().markSessionStopped(conversationId)
+    if (ctx.get().sessions.get(conversationId)?.turnId === turnId) ctx.get().markSessionStopped(conversationId)
   } catch (error) {
     console.error(`${LOG_TAG} Failed to stop ${conversationId}:`, error)
   }
 }
 
-async function inject(ctx: BackendContext, conversationId: string, message: string, references?: ContentReference[]): Promise<boolean> {
+async function inject(ctx: BackendContext, conversationId: string, message: string, queued: QueuedMessage, references?: ContentReference[]): Promise<boolean> {
+  const { images } = queued
   const target = resolve(ctx, conversationId)
   if (!target) throw new Error(`No digital human for ${conversationId}`)
-  const response = await api.appChatInject({ appId: target.appId, conversationId, message, ...(references?.length ? { references } : {}) })
-  if (!response.success) throw new Error(response.error || i18n.t('Failed to add message'))
-  if (response.data?.delivered !== false) return true
-  ctx.get().dequeueMessage(conversationId, messageSummaryText(message, references))
+  const canStart = captureAdditionTarget(ctx.get, conversationId)
+  const response = await api.appChatInject({ appId: target.appId, conversationId, message, ...(references?.length ? { references } : {}), ...(images?.length ? { images } : {}) })
+  if (response?.success && response.data?.delivered !== false) return true
+  ctx.get().dequeueMessage(conversationId, queued)
+  if (!response?.success) {
+    reportAdditionFailure(response)
+    return false
+  }
   // The user stopped the turn this was meant for: false hands the text back to
   // the composer instead of starting the work they just halted.
-  if (response.data?.stopped) return false
+  if (response.data?.stopped || !canStart()) return false
   // The turn ended between the click and delivery: the text still has to go
   // somewhere, and a fresh turn is where it belongs.
-  return send(ctx, conversationId, { content: message, ...(references?.length ? { options: { references } } : {}) })
+  return send(ctx, conversationId, { content: message, images, ...(references?.length ? { options: { references } } : {}) })
 }
 
 async function settleTurn(ctx: BackendContext, ref: ConversationRef, turnId: number): Promise<void> {
@@ -387,6 +395,7 @@ async function clear(ctx: BackendContext, ref: ConversationRef): Promise<boolean
     return false
   }
 
+  forgetReturnedInputs(ref.conversationId)
   ctx.set((state) => {
     const sessions = new Map(state.sessions)
     sessions.set(ref.conversationId, { ...createEmptySessionState(), turnId: (sessions.get(ref.conversationId)?.turnId ?? 0) + 1 })
@@ -410,6 +419,7 @@ async function clear(ctx: BackendContext, ref: ConversationRef): Promise<boolean
  * The default session cannot be deleted — clearing it is the equivalent.
  */
 export async function deleteAppChatSession(ctx: BackendContext, ref: ConversationRef & { appId: string }): Promise<boolean> {
+  const categoryKey = categoryStorageKey(ref.spaceId)
   try {
     const response = await api.appSessionDelete(ref.appId, ref.spaceId, ref.conversationId)
     if (!response.success) return false
@@ -418,6 +428,7 @@ export async function deleteAppChatSession(ctx: BackendContext, ref: Conversatio
     return false
   }
   ctx.get().forgetConversation(ref.conversationId)
+  if (categoryKey === categoryStorageKey(ref.spaceId)) forgetCategoryRow(ref.spaceId, ref.conversationId)
   return true
 }
 

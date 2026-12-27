@@ -405,5 +405,5 @@ export function createLocationAwareBlackboard(deps: LocationAwareBlackboardDeps)
     return base.findPublishedRefConflict(input)
   }
 
-  return { postTask, updateTask, postFinding, postActivity, readBoard, findPublishedRefConflict }
+  return { postTask, resolveTaskId: base.resolveTaskId, updateTask, postFinding, postActivity, readBoard, findPublishedRefConflict }
 }

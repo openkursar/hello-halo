@@ -1,22 +1,11 @@
-/**
- * ServerListPage - Multi-server management for Capacitor mobile app.
- *
- * Shows all saved Halo desktop servers. The user can:
- * - Tap a server card to connect
- * - Add a new server (navigates to ServerConnect)
- * - Swipe/delete a server
- *
- * This page is only shown in Capacitor mode.
- */
+/** Native clients use saved devices; web clients use their provider's directory. */
 
 import { useState, useEffect, useCallback } from 'react'
 import { Plus, Trash2, Monitor, Wifi, WifiOff, Loader2, ArrowLeft, KeyRound } from 'lucide-react'
 import { useServerStore } from '../stores/server.store'
 import type { ServerEntry } from '../stores/server.store'
-import { useAppStore } from '../stores/app.store'
 import { api } from '../api'
 import { hasDeviceDirectory, isRelayAppShell } from '../api/transport'
-import { setAuthToken } from '../api/transport'
 import { getDeviceDirectory, relayManageUrl } from '../api/device-directory.api'
 import { DeviceManagerPage } from './DeviceManagerPage'
 import type { DirectoryDevice } from '../../shared/remote-device-directory'
@@ -189,16 +178,7 @@ export function ServerListPage({ onServerSelected, onAddServer }: ServerListPage
     console.log(`[ServerList] Connecting to: ${server.name} (${server.url})`)
 
     try {
-      // Set as active in store
       setActive(server.id)
-
-      // Set auth token for HTTP requests
-      setAuthToken(server.token)
-
-      // Disconnect existing WebSocket if any
-      api.disconnectWebSocket()
-
-      // Connect WebSocket to the selected server
       api.connectWebSocket()
 
       // Notify parent to proceed with initialization

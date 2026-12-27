@@ -67,7 +67,7 @@ import { getEnabledAuthProviderConfigs, loadAuthProvidersAsync } from './auth-lo
 import { loadProductConfig, getOrganizationModelProviderTypes } from '../../foundation/product-config'
 import { decryptString } from '../../foundation/secure-storage.service'
 import { MASK_SENTINEL } from '../../foundation/config-encryption'
-import { normalizeApiUrl, resetGroupSource, type RequestCredentials } from '../../openai-compat-router'
+import { normalizeApiUrl, resolveOpenAIWireEndpoint, resetGroupSource, type RequestCredentials } from '../../openai-compat-router'
 import { analytics } from '../analytics/analytics.service'
 import { AnalyticsEvents } from '../analytics/types'
 import { CatalogReadSlots, CatalogSchedule } from './catalog-schedule'
@@ -604,14 +604,12 @@ class AISourceManager {
       url = `http://${url}`
     }
     // The native Anthropic SDK appends /v1/messages; routed APIs need the full endpoint.
+    const config: BackendRequestConfig = { url, key: normalizeApiKey(source.apiKey), model }
     if (!isAnthropic) {
       const wire = source.apiType === 'anthropic_passthrough' || source.apiType === 'responses' ? source.apiType : 'openai'
-      url = normalizeApiUrl(url, wire)
-    }
-
-    const config: BackendRequestConfig = { url, key: normalizeApiKey(source.apiKey), model }
-    if (!isAnthropic && source.apiType) {
-      config.apiType = source.apiType
+      const normalized = normalizeApiUrl(url, wire)
+      if (source.apiType) config.apiType = source.apiType
+      Object.assign(config, resolveOpenAIWireEndpoint(normalized, model, source.apiType))
     }
     this.stampInputCapabilities(source, config)
     return config

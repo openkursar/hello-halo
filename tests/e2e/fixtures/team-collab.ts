@@ -60,10 +60,19 @@ function seedCollaboration(directory: string, legacySaved: boolean): SeededColla
     memberName: COLLAB_MEMBER_NAME,
     conversationTitle: COLLAB_CONVERSATION_TITLE,
   })
-  const printed = execFileSync(electronPath, [output, payload], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HALO_DATA_DIR: join(directory, '.halo') },
-    encoding: 'utf-8',
-  })
+  let printed: string
+  try {
+    printed = execFileSync(electronPath, [output, payload], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HALO_DATA_DIR: join(directory, '.halo') },
+      encoding: 'utf-8', stdio: ['ignore', 'pipe', 'inherit'],
+    })
+  } catch (error) {
+    // Electron run as Node can crash while exiting, after the seed is written and printed.
+    const { signal, stdout } = error as { signal?: string; stdout?: string }
+    if (signal !== 'SIGSEGV' || !stdout?.trim().endsWith('}')) throw error
+    console.warn('[E2E] Seed worker crashed on exit after printing its result; using it')
+    printed = stdout
+  }
   // Last line only: conversation.service.ts logs around the payload.
   return JSON.parse(printed.trim().split('\n').pop() ?? '') as SeededCollaboration
 }

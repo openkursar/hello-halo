@@ -611,6 +611,8 @@ export interface AppManagerService {
    */
   listPersonIdsByStatus(statuses: readonly AppStatus[]): string[]
 
+  /** Space membership and canonical names only, including uninstalled records, without loading packages. */
+  listAppLocations(spaceId?: string): Array<{ id: string; spaceId: string; name: string; status: AppStatus }>
   listApps(filter?: AppListFilter): InstalledApp[]
 
   /**

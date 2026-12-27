@@ -11,6 +11,7 @@
 import { Component, ReactNode } from 'react'
 import { HaloLogo } from './brand/HaloLogo'
 import { dismissBootSplash } from '../lib/boot-splash'
+import { feedbackUrl } from '../lib/help-links'
 
 interface Props {
   children: ReactNode
@@ -99,7 +100,7 @@ export class ErrorBoundary extends Component<Props, State> {
             {/* Help text */}
             <p className="text-muted-foreground/60 text-xs text-center mt-6">
               If the problem persists, please report at{' '}
-              <span className="text-primary">github.com/openkursar/hello-halo/issues</span>
+              <span className="text-primary select-text">{feedbackUrl().replace(/^https?:\/\//, '')}</span>
             </p>
           </div>
         </div>

@@ -8,10 +8,12 @@ import { readTransition } from './task-read'
 import { useGoalStore } from '../goal.store'
 import { useThinkingLevelStore } from '../thinking-level.store'
 import { useGoalUiStore } from '../goal-ui.store'
+import { forgetReturnedInputs } from '../returned-inputs.store'
+import { categoryStorageKey, forgetCategoryRow } from '../conversation-categories.store'
 import { cacheConversation } from './backend/cache'
 import { deleteAppChatSession, digitalHumanSpaceId, backendFor, openOnce } from './backend'
 import i18n from '../../i18n'
-import { readEngineSessionState, recoverSessionState } from './backend/recover'
+import { recoverSessionState } from './backend/recover'
 
 /**
  * Optimistically write a conversation's knowledgeBaseIds into the cache, then
@@ -237,7 +239,8 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
         ...latestSpaceState,
         currentConversationId: conversationId,
         // Explicitly picking a regular conversation exits digital-human mode.
-        selectedAppChat: null
+        selectedAppChat: null,
+        selectedTeamChat: null
       })
 
       let meta: ConversationMeta | undefined
@@ -281,21 +284,12 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
     const ref = refFor(get(), conversationId)
     if (!ref) return warnNoSpace('refreshConversation', conversationId)
     await backendFor(conversationId).refresh({ set, get }, ref)
-
-    if (!get().sessions.get(conversationId)?.isGenerating) return
-    const engine = await readEngineSessionState(conversationId)
-    if (!engine) return
-    if (engine.isActive) {
-      get().handleAgentApiRetry({ spaceId: ref.spaceId, conversationId, retry: engine.apiRetry ?? null })
-    } else {
-      console.log(`[ChatStore] Backend session inactive — settling stale turn for ${conversationId}`)
-      await get().handleAgentComplete({ spaceId: ref.spaceId, conversationId })
-    }
+    await get().recoverRunningTurn(conversationId, { spaceId: ref.spaceId })
   },
 
-  recoverRunningTurn: async (conversationId) => {
+  recoverRunningTurn: async (conversationId, resume) => {
     if (!get().sessions.get(conversationId)?.isGenerating) return
-    await recoverSessionState({ set, get }, conversationId)
+    await recoverSessionState({ set, get }, conversationId, resume)
   },
 
   clearConversation: async (conversationId) => {
@@ -329,11 +323,12 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
   // Delete conversation
   deleteConversation: async (spaceId, conversationId, onFailure) => {
     try {
+      const categoryKey = categoryStorageKey(spaceId)
       const response = await api.deleteConversation(spaceId, conversationId)
 
       if (response.success && response.data !== false) {
-        const wasCurrent =
-          get().spaceStates.get(spaceId)?.currentConversationId === conversationId
+        const space = get().spaceStates.get(spaceId)
+        const wasCurrent = space?.currentConversationId === conversationId && !space.selectedTeamChat && !space.selectedAppChat
 
         set((state) => {
           // Clean up session state
@@ -358,6 +353,7 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
           const newConversations = existingState.conversations.filter((c) => c.id !== conversationId)
 
           newSpaceStates.set(spaceId, {
+            ...existingState,
             conversations: newConversations,
             currentConversationId:
               existingState.currentConversationId === conversationId
@@ -375,6 +371,8 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
         })
         useGoalStore.getState().forget(conversationId)
         useGoalUiStore.getState().forget(conversationId)
+        forgetReturnedInputs(conversationId)
+        if (categoryKey === categoryStorageKey(spaceId)) forgetCategoryRow(spaceId, conversationId)
 
         // Deleting the last conversation would leave the space with no current
         // conversation — every consumer (sendMessage, toolsets, KB) degrades to

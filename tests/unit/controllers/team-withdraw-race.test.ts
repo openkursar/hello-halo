@@ -15,7 +15,10 @@ const ref = vi.hoisted(() => ({ store: null as unknown, sendToRenderer: vi.fn() 
 
 vi.mock('../../../src/main/http/websocket', () => ({ broadcastToAll: vi.fn() }))
 vi.mock('../../../src/main/foundation/window.service', () => ({ sendToRenderer: ref.sendToRenderer }))
-vi.mock('../../../src/main/apps/team', () => ({ getTeamStore: () => ref.store }))
+vi.mock('../../../src/main/apps/team', async original => ({
+  ...await original<typeof import('../../../src/main/apps/team')>(),
+  getTeamStore: () => ref.store,
+}))
 vi.mock('../../../src/main/apps/manager', () => ({ getAppManager: () => null }))
 vi.mock('../../../src/main/http/identity/index', () => ({ getLocalIdentity: () => ({ id: 'node-self' }) }))
 vi.mock('../../../src/main/http/auth/office-credential', () => ({

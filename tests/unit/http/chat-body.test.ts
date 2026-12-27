@@ -34,7 +34,7 @@ vi.mock('../../../src/main/http/routes', () => ({
     }
     for (const path of [
       '/api/agent/message', '/api/apps/:appId/chat/send', '/api/teams/:teamId/members/:appId/send',
-      '/api/config', '/api/skills/import', '/api/agent/inject-message', '/api/apps/:appId/config',
+      '/api/config', '/api/skills/import', '/api/agent/inject-message', '/api/apps/:appId/chat/inject', '/api/apps/:appId/config',
     ]) app.post(path, receive)
   },
 }))
@@ -85,6 +85,7 @@ describe('remote chat body parsing', () => {
   it.each([
     '/api/agent/message', '/api/apps/assistant/chat/send', '/api/teams/office/members/assistant/send',
     '/API/AGENT/MESSAGE/', '/API/APPS/assistant/CHAT/SEND/?source=test',
+    '/api/agent/inject-message', '/api/apps/assistant/chat/inject',
   ])('preserves a >100 KiB image request through %s', async path => {
     const body = message(1)
     const response = await post(path, body)
@@ -107,7 +108,7 @@ describe('remote chat body parsing', () => {
     expect(Number.isFinite(CHAT_BODY_LIMIT)).toBe(true)
   })
 
-  it.each(['/api/agent/message', '/api/apps/assistant/chat/send', '/api/teams/office/members/assistant/send'])(
+  it.each(['/api/agent/message', '/api/apps/assistant/chat/send', '/api/teams/office/members/assistant/send', '/api/agent/inject-message', '/api/apps/assistant/chat/inject'])(
     'authenticates %s before parsing even malformed or large JSON', async path => {
       const response = await fetch(`${baseUrl}${path}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{' + 'x'.repeat(128 * 1024),
@@ -173,7 +174,7 @@ describe('remote chat body parsing', () => {
     expect(env.received).toHaveBeenLastCalledWith(body)
   })
 
-  it.each(['/api/config', '/api/agent/inject-message', '/api/apps/assistant/config', '/api/remote/login'])(
+  it.each(['/api/config', '/api/agent/inject-message/extra', '/api/apps/assistant/config', '/api/remote/login'])(
     'keeps the existing small request limit for %s', async path => {
       expect((await post(path, { text: 'x'.repeat(101 * 1024) })).status).toBe(413)
       expect(env.received).not.toHaveBeenCalled()

@@ -11,7 +11,8 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
-vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
+vi.mock('../../../../src/main/services/agent/resolved-sdk', async () => ({
+  ...await import('../../../../src/main/services/agent/mcp/tool-waits'),
   tool: (name: string, _desc: string, _schema: unknown, handler: unknown) => ({ name, handler }),
   createSdkMcpServer: (opts: { tools: Array<{ name: string; handler: Function }> }) => opts
 }))
@@ -120,7 +121,7 @@ describe('scope guard — foreign-space session is invisible', () => {
     const { tools, session } = build(fakeSession('space-A'))
     const res = await tools.terminal_write.handler({ session: 'sess-1', input: 'ls' })
     expect(res.isError).toBeUndefined()
-    expect(session!.write).toHaveBeenCalledWith('ls', 10_000, true)
+    expect(session!.write).toHaveBeenCalledWith('ls', 10_000, true, undefined)
     expect(res.content[0].text).toContain('[done]\nok')
   })
 })
@@ -129,19 +130,19 @@ describe('timeout clamp', () => {
   it('clamps a huge timeout to the 600s ceiling (ms passed to write)', async () => {
     const { tools, session } = build(fakeSession('space-A'))
     await tools.terminal_write.handler({ session: 'sess-1', input: 'x', timeout: 999999 })
-    expect(session!.write).toHaveBeenCalledWith('x', 600 * 1000, true)
+    expect(session!.write).toHaveBeenCalledWith('x', 600 * 1000, true, undefined)
   })
 
   it.each([0, -1])('clamps a timeout of %i seconds up to the 1s floor', async timeout => {
     const { tools, session } = build(fakeSession('space-A'))
     await tools.terminal_write.handler({ session: 'sess-1', input: 'x', timeout })
-    expect(session!.write).toHaveBeenCalledWith('x', 1 * 1000, true)
+    expect(session!.write).toHaveBeenCalledWith('x', 1 * 1000, true, undefined)
   })
 
   it('falls back to the 10s default when no timeout is given', async () => {
     const { tools, session } = build(fakeSession('space-A'))
     await tools.terminal_write.handler({ session: 'sess-1', input: 'x' })
-    expect(session!.write).toHaveBeenCalledWith('x', 10 * 1000, true)
+    expect(session!.write).toHaveBeenCalledWith('x', 10 * 1000, true, undefined)
   })
 })
 
@@ -176,6 +177,24 @@ describe('terminal_write status mapping', () => {
     const text = await statusFor({ exitCode: null })
     expect(text).toContain('[done]')
     expect(text).not.toContain('exit')
+  })
+})
+
+describe('interactive wait feedback', () => {
+  it('distinguishes a deadline from shell failure and does not instruct the model to replay a command', async () => {
+    const waitFor = vi.fn()
+      .mockResolvedValueOnce({ outcome: 'timeout', content: '14 of 115' })
+      .mockResolvedValueOnce({ outcome: 'command-complete', content: 'failed to connect', exitCode: 5 })
+    const { tools } = build({ ...fakeSession('space-A'), waitFor } as ReturnType<typeof fakeSession>)
+    const wait = () => tools.terminal_wait_for.handler({ session: 'sess-1', text: 'done', timeout: 50400 })
+    const timeout = (await wait()).content[0].text
+    expect(timeout).toContain('600s')
+    expect(timeout).toContain('status unknown')
+    expect(timeout).toContain('14 of 115')
+    const failure = (await wait()).content[0].text
+    expect(failure).toContain('exit 5')
+    expect(failure).toContain('failed to connect')
+    expect(failure).not.toContain('Timed out')
   })
 })
 

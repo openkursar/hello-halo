@@ -11,7 +11,7 @@
 
 import { useState } from 'react'
 import { CheckCircle2, SkipForward, XCircle, Bell, FileOutput, Clock, ChevronRight, Play } from 'lucide-react'
-import type { ActivityEntry } from '../../../shared/apps/app-types'
+import type { ActivityEntry, AutomationRun } from '../../../shared/apps/app-types'
 import { ActivitySource } from './ActivitySource'
 import { EscalationCard } from './EscalationCard'
 import { UpgradeNote } from './UpgradeNote'
@@ -53,6 +53,29 @@ function formatDuration(ms: number): string {
 // ──────────────────────────────────────────────
 // Timeline node color per entry type
 // ──────────────────────────────────────────────
+
+export function QuietRunRow({ run }: { run: AutomationRun }) {
+  const { t } = useTranslation()
+  const openSessionDetail = useAppsPageStore(state => state.openSessionDetail)
+  return (
+    <div data-run-id={run.runId} className="relative flex items-start gap-3 pb-3">
+      <span aria-hidden className="z-10 mt-2 flex h-[19px] w-[19px] shrink-0 items-center justify-center rounded-full bg-background">
+        <span className="h-2 w-2 rounded-full border border-halo-success" />
+      </span>
+      <div className="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+        <span className="font-mono text-[11px] tabular-nums">{formatTs(run.startedAt)}</span>
+        <span>{t('Completed')}</span>
+        {run.durationMs != null && <span className="font-mono text-[11px] tabular-nums">{formatDuration(run.durationMs)}</span>}
+        {run.sessionKey && !run.transcriptClearedAt && (
+          <button className="ml-auto flex min-h-9 items-center gap-0.5 text-primary hover:underline"
+            onClick={() => openSessionDetail(run.appId, run.runId, run.sessionKey)}>
+            {t('View process')}<ChevronRight className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
 
 function nodeColorClass(type: ActivityEntry['type']): string {
   switch (type) {

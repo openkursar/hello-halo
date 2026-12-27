@@ -98,6 +98,20 @@ describe('scoped pending collaboration work', () => {
     return { runtime, active, addScope }
   }
 
+  it('reports a member’s turn to the lead without filing unsent text as a reply', async () => {
+    const { runtime, addScope } = buildRuntime()
+    const { epochId } = addScope('draft')
+    const wake = vi.spyOn(runtime.bus, 'deliverRuntimeWake').mockResolvedValue('dispatched')
+    const turn = { appId: 'first', teamId: 'team', epochId }
+    runtime.blackboard.postActivity({ teamId: 'team', epochId, kind: 'message', actorAppId: 'lead', targetAppId: 'first', subject: 'Draft', correlationId: 'ask' })
+    runtime.noteMemberTurnStarted(turn)
+    runtime.noteMemberTurnEnded({ ...turn, triggerKind: 'message', requestFromAppId: 'lead', correlationId: 'ask', fate: { kind: 'ended' }, finalReply: 'Private draft' })
+    await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1))
+    expect(wake.mock.calls[0][0].envelope).toMatchObject({ toAppId: 'lead', body: expect.stringContaining('Private draft') })
+    expect(store.listActivityByEpoch('team', epochId).map(row => row.kind)).toEqual(['message'])
+    runtime.dispose?.()
+  })
+
   it('keeps the parent alive while a private descendant is working', () => {
     const { runtime, active, addScope } = buildRuntime()
     const parent = addScope('parent')

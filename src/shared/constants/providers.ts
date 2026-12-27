@@ -57,6 +57,11 @@ export interface BuiltinProvider {
   icon?: string
   /** Special notes for this provider */
   notes?: string
+  /**
+   * First-run model when the endpoint's own list includes it. Without it, the
+   * first ID the endpoint lists is used.
+   */
+  defaultModel?: string
 }
 
 // ============================================================================
@@ -444,6 +449,26 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     region: 'global',
     icon: 'server',
     notes: 'The /v1/models catalog also lists image, audio and video models. Model list fetched dynamically'
+  },
+  {
+    id: 'martllm',
+    name: 'MartLLM',
+    authType: 'api-key',
+    apiUrl: 'https://api.martllm.com/v1',
+    modelsUrl: 'https://api.martllm.com/v1/models',
+    defaultModel: 'deepseek/deepseek-v4.1-flash',
+    models: [
+      { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+      { id: 'openai/gpt-6.1-sol', name: 'GPT-6.1 Sol' },
+      { id: 'google/gemini-3.1-pro-preview', name: 'Gemini 3.1 Pro' },
+      { id: 'moonshotai/kimi-k3', name: 'Kimi K3' },
+      { id: 'openai/gpt-6-luna', name: 'GPT-6 Luna' },
+      { id: 'z-ai/glm-5', name: 'GLM-5' }
+    ],
+    description: 'MartLLM OpenAI-compatible model API',
+    website: 'https://martllm.com/',
+    region: 'global',
+    icon: 'route'
   },
   {
     id: 'standardcompute',

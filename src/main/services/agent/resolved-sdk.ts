@@ -7,6 +7,7 @@ import { resolveHistoricalEngine } from './engine-migration'
 import { getEngineAvailability } from './engine-availability'
 import { defaultCapabilitiesFor, type EngineCapabilities } from './capabilities'
 import { tool as defineTool, createSdkMcpServer as defineMcpServer } from './mcp/sdk-server'
+import { bindToolWaits } from './mcp/tool-waits'
 import { withClaudeCodeSkills } from './skill-availability'
 import type { ReadSessionToolContextModeOptions, SessionToolContextMode } from '@hello-halo/agent-sdk/native'
 
@@ -218,6 +219,7 @@ export function getEngineCapabilities(engineId?: EngineId): EngineCapabilities |
 
 export const tool = defineTool
 export const createSdkMcpServer = defineMcpServer
+export { toolWaitSignal } from './mcp/tool-waits'
 
 interface EngineBorrow {
   module: SdkModule
@@ -250,12 +252,14 @@ async function borrowEngine(engineId: EngineId, parent?: AbortSignal): Promise<E
   } catch (error) { release(); throw error }
 }
 
-function ownSession(session: any, engineId: EngineId, borrow: EngineBorrow): any {
+function ownSession(session: any, engineId: EngineId, borrow: EngineBorrow, terminal: unknown): any {
+  const waits = bindToolWaits(terminal, session)
   let closing: Promise<void> | undefined
   let closed = false
   let retryFlush = false
   const close = (...args: unknown[]) => {
     if (closing) return
+    waits?.wake('cancelled')
     let result
     try { result = session.close?.(...args) } catch (error) { borrow.release(); throw error }
     const cleanup = Promise.resolve(result).then(() => {
@@ -289,7 +293,15 @@ function ownSession(session: any, engineId: EngineId, borrow: EngineBorrow): any
       if (property === Symbol.asyncDispose) return async () => { close(); await flush() }
       const value = Reflect.get(target, property, target)
       if (typeof value !== 'function') return value
-      if (!methods.has(property)) methods.set(property, value.bind(target))
+      if (!methods.has(property)) {
+        if (waits && property === 'sendIntoLiveTurn') {
+          methods.set(property, (...args: unknown[]) => {
+            const accepted = value.apply(target, args)
+            if (accepted === true) waits.wake('live-input')
+            return accepted
+          })
+        } else methods.set(property, value.bind(target))
+      }
       return methods.get(property)
     },
   })
@@ -325,7 +337,7 @@ export async function createSession(
     const { engineId: _engineId, engineHandoffContent: _engineHandoffContent, engineHandoffRecovered: _engineHandoffRecovered, ...sessionOptions } = preparedOptions
     const prepared = { ...sessionOptions, abortController: borrow.controller }
     const session = await create(engineId === 'anthropic' ? withClaudeCodeSkills(prepared) : prepared)
-    return ownSession(session, engineId, borrow)
+    return ownSession(session, engineId, borrow, sessionOptions.mcpServers?.['ai-terminal'])
   } catch (error) { borrow.release(); throw error }
 }
 

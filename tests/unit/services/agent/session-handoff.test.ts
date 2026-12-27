@@ -149,6 +149,10 @@ vi.mock('../../../../src/main/services/notification.service', () => ({ notifyTas
 vi.mock('../../../../src/main/foundation/logging', () => ({ isDeveloperMode: () => false }))
 vi.mock('../../../../src/main/foundation/window.service', () => ({ sendToRenderer: vi.fn() }))
 vi.mock('../../../../src/main/http/websocket', () => ({ broadcastToAll: vi.fn() }))
+// The first chat would otherwise load every HTTP route and open a loopback listener.
+vi.mock('../../../../src/main/http/self-api', () => ({
+  ensureSelfApiServer: async () => ({ url: 'http://127.0.0.1:1', token: 'fixture-self-api' }),
+}))
 
 // Digital-human persistence, channel services and tool servers share the same harness as space chat.
 vi.mock('../../../../src/main/apps/manager', () => ({ getAppManager: () => ({ getApp: () => m.app }) }))

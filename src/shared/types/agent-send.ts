@@ -16,6 +16,8 @@ export interface AgentSendRequest {
   conversationId: string
   /** May be empty when images or references carry the message. */
   message: string
+  /** Only a fallback from an addition carries the host's original turn identity. */
+  expectedTurnId?: string
   resumeSessionId?: string
   images?: ImageAttachment[]
   thinkingEnabled?: boolean
@@ -33,7 +35,14 @@ export interface AgentSendRequest {
 
 export interface AgentInjectRequest {
   conversationId: string
-  /** May be empty when references carry the message. */
+  expectedTurnId?: string
+  /** May be empty when images or references carry the message. */
   message: string
   references?: ContentReference[]
+  images?: ImageAttachment[]
+}
+
+export interface AgentInjectResult {
+  /** A live-image limitation must return the draft, not start a second turn. */
+  retryable?: boolean
 }

@@ -15,6 +15,14 @@ import type {
 } from './types/transcript'
 import type { WorkspaceNoticeKind } from './apps/app-types'
 
+/** Display-only attribution, never a permission or execution identity. */
+export function readTeamInputAuthor(raw: unknown): import('./types/transcript').TeamInputAuthor | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const { nodeId, displayName } = raw as Record<string, unknown>
+  return typeof nodeId === 'string' && nodeId.trim() && typeof displayName === 'string' && displayName.trim()
+    ? { nodeId, displayName: displayName.trim() } : undefined
+}
+
 export const DEFAULT_TRANSCRIPT_PAGE_SIZE = 50
 export const MAX_TRANSCRIPT_PAGE_SIZE = 200
 /** Most messages a `through` page may span. */
@@ -43,6 +51,20 @@ export function roleForTranscriptSource(source: TranscriptSource | undefined): T
 /** Team records without provenance stay visible as ordinary system messages. */
 export function isTeamTranscriptMessage(message: TranscriptMessage): boolean {
   return message.role === 'system' && message.source === 'team-message' && !!message.metadata?.teamId
+}
+
+/** Another conversation's delivery; without its source it stays an ordinary system message. */
+export function isCrossConversationTranscriptMessage(message: TranscriptMessage): boolean {
+  return message.role === 'system' && message.source === 'cross-conversation' && !!message.metadata?.fromConversationId
+}
+
+/**
+ * A wake the runtime writes to a lead (a turn-end report, a periodic check):
+ * read by the model only. People follow the same state on the team bar.
+ */
+export function isTeamSystemNotice(message: TranscriptMessage): boolean {
+  const kind = message.metadata?.teamTriggerKind
+  return isTeamTranscriptMessage(message) && (kind === 'member_stopped' || kind === 'periodic_check')
 }
 
 export function clampTranscriptLimit(limit: number | undefined): number {
