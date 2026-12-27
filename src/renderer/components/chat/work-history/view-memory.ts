@@ -22,6 +22,12 @@ export interface WorkViewState {
 /** The running reply's key until it is saved. */
 export const LIVE_WORK = 'live'
 
+function rebuiltStepKey(step: Thought): string {
+  return step.type === 'tool_use'
+    ? `tool_use:${step.toolName}:${JSON.stringify(step.toolInput)}`
+    : `${step.type}:${step.content}`
+}
+
 export class WorkViewMemory {
   private readonly replies = new Map<string, WorkViewState>()
   /** The saved reply whose view was carried over from the running one, until the next turn. */
@@ -64,26 +70,31 @@ export class WorkViewMemory {
   /** Carry live step choices onto the reconstructed steps of the just-finished reply. */
   reconcileSteps(replyId: string, streamed: readonly Thought[], saved: readonly Thought[]): void {
     if (this.carried !== replyId || this.reconciled === replyId || streamed === saved) return
-    if (streamed.length === saved.length && streamed.every((step, index) => step.id === saved[index].id)) return
     const view = this.replies.get(replyId)
-    if (!view) return
-    const key = (step: Thought) => JSON.stringify([step.type, step.type === 'tool_use' ? step.toolName : step.content, step.type === 'tool_use' ? step.toolInput : undefined])
-    const matches = new Map<string, Thought[]>()
-    for (const step of streamed) {
-      const identity = key(step)
+    if (!view?.steps.size) return
+    this.reconciled = replyId
+    if (streamed.length === saved.length && streamed.every((step, index) => step.id === saved[index].id)) return
+
+    // Stable IDs already address the right choices, even when identical steps reorder.
+    const rebuilt = new Set(saved.map(step => step.id))
+    const matches = new Map<string, string[]>()
+    for (let i = streamed.length - 1; i >= 0; i--) {
+      const step = streamed[i]
+      if (rebuilt.delete(step.id)) continue
+      const identity = rebuiltStepKey(step)
       const group = matches.get(identity) ?? []
-      group.push(step)
+      group.push(step.id)
       matches.set(identity, group)
     }
     for (const step of saved) {
-      const original = matches.get(key(step))?.shift()
-      if (!original) continue
+      if (!rebuilt.has(step.id)) continue
+      const originalId = matches.get(rebuiltStepKey(step))?.pop()
+      if (!originalId) continue
       for (const prefix of ['', 'group:']) {
-        const choice = view.steps.get(prefix + original.id)
+        const choice = view.steps.get(prefix + originalId)
         if (choice !== undefined && !view.steps.has(prefix + step.id)) view.steps.set(prefix + step.id, choice)
       }
     }
-    this.reconciled = replyId
   }
 
   /** A new turn starts with its work as first drawn. */

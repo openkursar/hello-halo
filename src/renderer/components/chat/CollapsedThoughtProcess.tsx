@@ -129,7 +129,7 @@ export function LazyCollapsedThoughtProcess({ thoughtsSummary, onLoadThoughts, a
 
   // Loaded, or standing in while that read runs: render expanded — the person asked for it
   if (mergedThoughts && mergedThoughts.length > 0) {
-    return <CollapsedThoughtProcess thoughts={mergedThoughts} answer={answer} showOperations={showOperations} messageId={messageId} streamedThoughts={streamedThoughts} defaultExpanded />
+    return <CollapsedThoughtProcess thoughts={mergedThoughts} answer={answer} showOperations={showOperations} messageId={messageId} streamedThoughts={standIn ? undefined : streamedThoughts} defaultExpanded />
   }
 
   // Empty array is truthy: without the length check above, a message with

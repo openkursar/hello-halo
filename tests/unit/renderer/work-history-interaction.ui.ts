@@ -54,12 +54,13 @@ beforeAll(async () => {
         return <ThoughtProcess thoughts={steps} isThinking={true} />;
       }
       function LongLive() {
+        const [memory] = useState(() => new WorkViewMemory());
         const read = index => ({ ...tool('t' + index, '', index), toolName: 'Read', toolInput: { file_path: 'record-' + index + '.md' } });
         const [steps, setSteps] = useState(() => Array.from({ length: 50 }, (_, index) => read(index + 1)));
         window.addStep = () => setSteps(current => [...current, read(current.length + 1)]);
-        window.addReasoning = () => setSteps(current => [...current, { id: 'r1', type: 'thinking', content: 'Live reasoning in the viewport', isStreaming: true, timestamp: at(51) }]);
+        window.addReasoning = (id = 'r1', content = 'Live reasoning in the viewport') => setSteps(current => [...current, { id, type: 'thinking', content, isStreaming: true, timestamp: at(current.length + 1) }]);
         window.finishReasoning = () => setSteps(current => [...current.map(step => step.id === 'r1' ? { ...step, isStreaming: false } : step), read(52)]);
-        return <ThoughtProcess thoughts={steps} isThinking={true} />;
+        return <WorkViewMemoryProvider memory={memory}><ThoughtProcess workKey="live" thoughts={steps} isThinking={true} /></WorkViewMemoryProvider>;
       }
       function LiveReasoning() {
         const [steps, setSteps] = useState([tool('t1', 'first', 1), tool('t2', 'second', 2), { id: 'r1', type: 'thinking', content: 'First reasoning', isStreaming: true, timestamp: at(3) }]);
@@ -178,6 +179,25 @@ describe('what the person opened stays open', () => {
     await list.evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
     await page.evaluate(() => (window as any).addStep())
     expect(await list.evaluate(el => el.scrollTop)).toBe(0)
+  })
+
+  it('opens the next off-page reasoning independently of the folded previous step', async () => {
+    await open('long-live')
+    await page.getByRole('button', { name: /^Reading / }).click()
+    await page.getByRole('button', { name: 'Read 50 files' }).click()
+    const list = page.getByRole('group')
+    await page.evaluate(() => (window as any).addReasoning('r1', 'First step'))
+    const first = list.getByRole('button', { name: /^Reasoning.*First step/ })
+    await first.click()
+    expect(await first.getAttribute('aria-expanded')).toBe('false')
+    await page.evaluate(() => (window as any).finishReasoning())
+    await page.getByRole('button', { name: 'Read 51 files' }).waitFor()
+    await page.evaluate(() => (window as any).addReasoning('r2', 'Second step'))
+    const second = list.getByRole('button', { name: /^Reasoning.*Second step/ })
+    expect(await second.getAttribute('aria-expanded')).toBe('true')
+    await list.getByRole('button', { name: 'Back to latest' }).click()
+    expect(await first.getAttribute('aria-expanded')).toBe('false')
+    expect(await second.getAttribute('aria-expanded')).toBe('true')
   })
 
   it('does not read work for an answer-only reply even when its view was open', async () => {

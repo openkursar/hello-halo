@@ -193,7 +193,7 @@ function GroupSteps({ steps, live, childGroups, baseDir, panelId, headingId, ear
         </button>
       )}
       {currentReasoning && (
-        <OperationRow thought={currentReasoning} live={live} childThoughts={childGroups.get(currentReasoning.id)} baseDir={baseDir} />
+        <OperationRow key={currentReasoning.id} thought={currentReasoning} live={live} childThoughts={childGroups.get(currentReasoning.id)} baseDir={baseDir} />
       )}
     </div>
   )
