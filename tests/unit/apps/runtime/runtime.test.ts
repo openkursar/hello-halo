@@ -1838,13 +1838,18 @@ describe('AppRuntimeService', () => {
     it('delivers new events to the live turn after the person answers', async () => {
       await service.activate(app.id)
       const running = service.triggerManually(app.id)
-      readyRun()
+      const pending = new Set(['answer-now'])
+      registerActiveRun({ runId, appId: app.id, spaceId: app.spaceId, triggerType: 'manual', startedAt: 1,
+        get awaitingDecision() { return pending.size > 0 },
+        onDecisionDelivered: id => { pending.delete(id) }, session: { send, sendIntoLiveTurn: send } })
+      notifyActiveRunReady(runId)
       store.insertEntry({ id: 'answer-now', appId: app.id, runId, type: 'escalation', ts: Date.now(), content: { summary: 'Proceed?' } })
       await service.respondToEscalation(app.id, 'answer-now', { ts: 1, text: 'Approved' })
       await mockEventRouter.on.mock.calls[0][1]({ type: 'file.changed', payload: { path: 'update.md' } })
+      const deliveredWhileWorking = send.mock.calls.map(([text]) => text)
       finish()
       await running
-      expect(send.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining('Approved'), expect.stringContaining('update.md')])
+      expect(deliveredWhileWorking).toEqual([expect.stringContaining('Approved'), expect.stringContaining('update.md')])
       expect(executeRun).toHaveBeenCalledOnce()
     })
 

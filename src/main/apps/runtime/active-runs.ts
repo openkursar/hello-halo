@@ -34,6 +34,7 @@ export interface ActiveRunHandle {
   /** What started the run. */
   triggerType: TriggerType
   readonly awaitingDecision?: boolean
+  onDecisionDelivered?: (entryId: string) => void
   /** Epoch ms the run began. */
   startedAt: number
   /** The run's V2 SDK session. Only `send` is required for injection. */

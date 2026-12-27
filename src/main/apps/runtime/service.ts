@@ -1018,6 +1018,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         // A stop settles the decision with the run it joined (see executeWithConcurrency).
         const delivery = { entry, withdrawn: false }
         if (tryInjectIntoActiveRun(entry.appId, entry.runId, [{ text, modelText }], () => { delivery.withdrawn = true })) {
+          getActiveRun(entry.runId)?.onDecisionDelivered?.(entry.id)
           continuationDispatches.add(entry.id)
           store.updateContinuation(entry.id, 'running')
           const entries = liveDecisionEntries.get(entry.runId) ?? []

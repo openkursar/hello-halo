@@ -752,6 +752,10 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       startedAt,
       session: agentExecution.session,
       get awaitingDecision() { return escalationEntryIds.size > 0 },
+      onDecisionDelivered(entryId: string) {
+        // A tool batch may still be running, but an already cut turn cannot reopen.
+        if (!abortController.signal.aborted) escalationEntryIds.delete(entryId)
+      },
       writer: sessionWriter,
     }
     registerActiveRun(activeRunHandle)
