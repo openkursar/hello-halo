@@ -112,14 +112,17 @@ test('a late refusal does not replace another draft or combine their files', {
   expect((await readDecision(window, automation.appId, entry.id)).userResponse).toBeUndefined()
 })
 
-test('a completed result stays discussable after another question expired', acceptance('automation.runs.completed-discussion'), async ({ model, automation, window }) => {
+test('a completed result stays discussable after another question expired', acceptance('automation.runs.completed-discussion'), async ({ model, automation, automationFault, window }) => {
   const question = 'Which source should we use?'
   const answer = 'Use the weekly totals.'
   const followup = 'How did you calculate that?'
   const explanation = 'I added the seven daily figures.'
+  const clarification = 'Which days did you include?'
+  const detail = 'Monday through Sunday.'
   const appId = automation.appId
   const expired = randomUUID()
   model.respond(request => {
+    if (request.lastUserText.includes(clarification)) return { text: detail }
     if (request.lastUserText.includes(followup)) return { text: explanation }
     const done = request.lastUserText.includes(answer)
     const id = done ? 'total' : 'source'
@@ -145,6 +148,17 @@ test('a completed result stays discussable after another question expired', acce
   await card.getByRole('button', { name: 'Submit and continue this work' }).click()
   await waitForDecisionCompletion(window, appId, open)
   await openAutomationProcess(window, appId, run.runId)
+  automationFault.rejectInference = true
+  try {
+    const first = window.getByPlaceholder('Reply to continue this run...')
+    await first.fill('Explain the calculation.')
+    await first.press('Enter')
+    await waitForAutomationResult(window, appId, run.runId, 'error')
+    expect(automationFault.rejected).toBeGreaterThan(0)
+  } finally { automationFault.rejectInference = false }
+  window = await automation.session.restart()
+  await openAutomation(window, automation)
+  await openAutomationProcess(window, appId, run.runId)
   const composer = window.getByPlaceholder('Reply to continue this run...')
   await composer.fill(followup)
   await composer.press('Enter')
@@ -153,7 +167,14 @@ test('a completed result stays discussable after another question expired', acce
   await expect(window.getByRole('alert').filter({ hasText: 'deadline' })).toHaveCount(0)
   await waitForAutomationResult(window, appId, run.runId, 'ok')
   await expect(reply).toBeVisible()
-  expect((await readAutomationTranscript(window, appId, run.runId)).filter(m => m.role === 'user' && m.content.includes(followup))).toHaveLength(1)
+  await composer.fill(clarification)
+  await composer.press('Enter')
+  await expect(window.locator('.message-assistant [data-message-content]').filter({ hasText: detail })).toBeVisible({ timeout: 30000 })
+  await waitForAutomationResult(window, appId, run.runId, 'ok')
+  const saved = await readAutomationTranscript(window, appId, run.runId)
+  for (const question of [followup, clarification]) {
+    expect(saved.filter(m => m.role === 'user' && m.content.includes(question))).toHaveLength(1)
+  }
   expect((await readDecision(window, appId, expired)).userResponse).toBeUndefined()
   expect((await readDecision(window, appId, open.id)).continuation?.attempts).toBe(1)
   expect(await readAutomationRuns(window, appId)).toHaveLength(1)

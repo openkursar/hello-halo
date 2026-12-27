@@ -927,6 +927,15 @@ export class ActivityStore {
     return !!this.runDecisionBlock(runId)
   }
 
+  discussionResultTime(run: AutomationRun): number | undefined {
+    if (run.status === 'ok') return run.finishedAt
+    if (run.status !== 'error' || run.finishedAt == null) return undefined
+    const row = this.db.prepare(`SELECT json_extract(content_json, '$.discussedResultAt') AS completedAt
+      FROM activity_entries WHERE run_id = ? AND type = 'run_error' AND ts = ?
+      ORDER BY rowid DESC LIMIT 1`).get(run.runId, run.finishedAt) as { completedAt: unknown } | undefined
+    return typeof row?.completedAt === 'number' && row.completedAt <= run.finishedAt ? row.completedAt : undefined
+  }
+
   runDecisionBlock(runId: string, completedAt?: number) {
     const row = this.db.prepare(`SELECT CASE
         WHEN json_extract(e.content_json, '$.resolution.reason') = 'expired' THEN

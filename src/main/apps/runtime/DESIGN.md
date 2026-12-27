@@ -208,14 +208,17 @@ by its own run, and each is answerable in any order; answering one resumes only 
 - **A question suspends its run only.** Schedules and events can start fresh sessions while
   another run waits. A person can ask for context in the original session without
   answering its question. A partial answer stays saved but does not reserve the person
-  while another question on that run is open. A ready answer takes precedence over
-  unstarted automatic deliveries, which remain pending. A queued follow-up is accepted
+  while another question on that run is open. Dismissal and expiration also wake
+  saved answers as soon as the last open request closes. A ready answer takes
+  precedence over unstarted automatic deliveries, which remain pending. A queued follow-up is accepted
   only at execution start so expiry can return the draft. Once started, the execution
   remains stoppable until it settles, even if the question expires meanwhile. An expired
   question cannot block discussion of a still-open one, regardless of their order.
   Discussion of a successful result carries its finish time through queuing and
   execution. Decisions already marked expired by then stay closed but do not
-  block that discussion. This exception never applies to failed-run recovery.
+  block that discussion. A failed discussion records the result time on its error
+  entry so a new message can retry the discussion after restart. This exception
+  never applies to failed-run recovery or decisions expiring after the result.
   Live answers carry the corresponding question to the model without adding it to the
   user's transcript. Live turns, including resumed ones, can hear new events until a
   new question cuts the turn. At a decision cut,

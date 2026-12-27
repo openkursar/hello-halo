@@ -161,8 +161,8 @@ scenarios:
       - en: A run asks a question. A second overdue request is seeded in the closed test profile before restart.
         zh: 执行提出一个问题，重启前在已关闭的测试环境中准备同一任务的另一条逾期请求。
     steps:
-      - en: Answer the open question. After completion ask how the result was calculated.
-        zh: 回答有效问题，执行完成后追问计算方法。
+      - en: Answer the open question. After completion ask how the result was calculated. Reject that model request, restart, ask again and then request a clarification.
+        zh: 回答有效问题，执行完成后追问计算方法。让模型请求失败，重启后再次追问，成功后再问一个细节。
     expected:
       - en: The same run replies and remains successful. The expired request is unanswered and the accepted answer is not replayed.
         zh: 同一任务回答追问并保持成功，过期问题没有得到回答，有效答复不重复执行。

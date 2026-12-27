@@ -688,6 +688,11 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     // Broadcast run-start status (app transitions from 'queued'/'idle' to 'running')
     broadcastAppStatus(app.id)
 
+    const discussedResultAt = trigger.continue?.completedAt
+    const emitEntry = discussedResultAt == null ? emitActivityEntry : (entry: ActivityEntry) => {
+      if (entry.type === 'run_error') entry.content.discussedResultAt = discussedResultAt
+      emitActivityEntry(entry)
+    }
     try {
       if (options?.existingRunId) store.reopenRun(options.existingRunId)
       const result = await executeRun({
@@ -696,7 +701,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         store,
         memory,
         abortSignal: abortController.signal,
-        emitEntry: emitActivityEntry,
+        emitEntry,
         existingRunId: options?.existingRunId,
         existingSessionKey: options?.existingSessionKey,
         recordedInputs: options?.recordedInputs,
@@ -893,7 +898,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         const message = error instanceof Error ? error.message : String(error)
         for (const failed of store.failRuns([options.existingRunId], message)) {
           console.error('[Runtime] Continuation failed before execution could settle', { appId: app.id, runId: failed.runId, error })
-          emitActivityEntry({ id: randomUUID(), appId: app.id, runId: failed.runId,
+          emitEntry({ id: randomUUID(), appId: app.id, runId: failed.runId,
             sessionKey: failed.sessionKey, type: 'run_error', ts: failed.finishedAt ?? Date.now(),
             content: { summary: message, error: message, status: 'error' } })
         }
@@ -1128,7 +1133,8 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
 
   function checkEscalationTimeouts(): void {
     try {
-      for (const entry of store.expireDecisions(Date.now())) {
+      const expired = store.expireDecisions(Date.now())
+      for (const entry of expired) {
         console.log('[Runtime] Decision expired', { appId: entry.appId, entryId: entry.id, runId: entry.runId })
         publishDecision(entry)
         getActiveTeamRuntime()?.reconcileAwaitingDecision(entry.appId)
@@ -1138,6 +1144,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
           store.updateRunStatus(run.runId, 'error', 'Decision deadline expired without an answer')
         }
       }
+      if (expired.length) drainContinuations()
       console.log('[Runtime] Durable continuation state', store.getContinuationSummary())
       pruneOldDataIfNeeded()
     } catch (error) {
@@ -1589,7 +1596,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       console.log('[Runtime] Decision dismissed by user', { appId, entryId })
       publishDecision(entry)
       getActiveTeamRuntime()?.reconcileAwaitingDecision(appId)
-      // Nothing will answer it now, so release the wait it was holding.
+      drainContinuations()
       if (appManager.getApp(appId)?.status === 'waiting_user' &&
         !store.getAllPendingEscalations().some(item => item.appId === appId)) {
         appManager.updateStatus(appId, 'active')
@@ -1768,7 +1775,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       }
       if (store.isRunClosed(runId)) throw new Error('This task is closed')
       if (run.transcriptClearedAt) throw new Error(RUN_PROCESS_CLEARED_MESSAGE)
-      const completedAt = run.status === 'ok' ? run.finishedAt : undefined
+      const completedAt = store.discussionResultTime(run)
       const blockedBy = store.runDecisionBlock(runId, completedAt)
       if (blockedBy && blockedBy !== 'pending') throw new Error(RUN_DECISION_ERRORS[blockedBy])
       const appIsRunning = isAppBusy(appId) || store.hasQueuedSoloContinuation(appId)
@@ -1777,7 +1784,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       }
 
       // Asking for context is not a decision. Only the answer transaction resolves the question.
-      const interactive = run.status === 'ok' || blockedBy === 'pending'
+      const interactive = run.status === 'ok' || completedAt != null || blockedBy === 'pending'
       const trigger = buildContinueTriggerContext(app, run.sessionId, {
         userMessage: trimmed, interactive, completedAt,
         ...(references?.length ? { references } : {}),
