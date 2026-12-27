@@ -9,15 +9,50 @@
  * the Apps layer at startup).
  */
 
-import { statSync } from 'node:fs'
-import { getConfig, getConfigPath } from '../../../foundation/config.service'
+import { getConfig, onObservabilityConfigChange } from '../../../foundation/config.service'
 import { getAppManager } from '../../app-bridge'
+import { destinationProblems } from '../../../../shared/observability'
 import type { LangfuseObservabilityConfig, ObservabilityFormat } from '../../../../shared/types/observability'
 
 export interface ResolvedObservability {
   enabled: boolean
   config: LangfuseObservabilityConfig | null
   format: ObservabilityFormat
+}
+
+/**
+ * In-memory snapshot of the global observability config. Refreshed
+ * synchronously by saveConfig notifications — resolving settings per turn
+ * performs NO filesystem stat/read/decrypt at all.
+ */
+let snapshot: { loaded: boolean; value: LangfuseObservabilityConfig | null } = { loaded: false, value: null }
+let subscriptionInstalled = false
+
+function ensureSubscription(): void {
+  if (subscriptionInstalled) return
+  try {
+    onObservabilityConfigChange(() => {
+      snapshot = { loaded: true, value: getConfig().observability?.langfuse ?? null }
+    })
+    subscriptionInstalled = true
+  } catch {
+    // Unit tests that mock config.service without onObservabilityConfigChange.
+  }
+}
+
+/** Current global observability config (in-memory snapshot). */
+function readGlobalConfig(): LangfuseObservabilityConfig | null {
+  ensureSubscription()
+  if (!snapshot.loaded) {
+    snapshot = { loaded: true, value: getConfig().observability?.langfuse ?? null }
+  }
+  return snapshot.value
+}
+
+/** Test hook: reset the cached snapshot (and mark subscription re-checkable). */
+export function __resetConfigSnapshotForTests(): void {
+  snapshot = { loaded: false, value: null }
+  subscriptionInstalled = false
 }
 
 /** Read a digital human's observability override: true/false, undefined = inherit global. */
@@ -32,37 +67,16 @@ function readOverride(appId: string): boolean | undefined {
 /**
  * Resolve the effective observability settings for one turn.
  *
- * Scope priority: digital-human override > global switch > off.
- * Connection fields are global only. A missing baseUrl/secret degrades to
- * disabled rather than erroring the turn — observability must never break
- * agent work. The settings UI guards the enable toggle against missing
- * credentials; this path is the backstop for every other writer (HTTP API,
- * hand-edited config files).
+ * Scope priority: digital-human override > global switch > off. When the
+ * digital-human override is On and global is Off, destination validation
+ * still runs on the effective fields.
+ *
+ * Destination validation is the shared `destinationProblems` contract —
+ * identical to what the settings UI enforces, so HTTP patches and hand-edited
+ * configs cannot enable a destination the UI would refuse.
  */
-/** Config snapshot cached by file mtime+size: no repeated read/parse/decrypt per turn. */
-let configSnapshot: { mtimeMs: number; size: number; value: ReturnType<typeof getConfig> } | null = null
-
-function getConfigCached(): ReturnType<typeof getConfig> {
-  try {
-    const stats = statSync(getConfigPath())
-    if (configSnapshot && configSnapshot.mtimeMs === stats.mtimeMs && configSnapshot.size === stats.size) {
-      return configSnapshot.value
-    }
-    const value = getConfig()
-    configSnapshot = { mtimeMs: stats.mtimeMs, size: stats.size, value }
-    return value
-  } catch {
-    return getConfig()
-  }
-}
-
-/** Test hook: clear the config snapshot cache. */
-export function __resetConfigSnapshotForTests(): void {
-  configSnapshot = null
-}
-
 export function resolveObservability(appId?: string): ResolvedObservability {
-  const config = getConfigCached().observability?.langfuse ?? null
+  const config = readGlobalConfig()
   let enabled = config?.enabled === true
   // The app lookup hits the app store (SQLite): skip it entirely when no
   // observability config exists — nothing can be enabled anyway.
@@ -74,17 +88,14 @@ export function resolveObservability(appId?: string): ResolvedObservability {
   // 'ingestion' was the pre-v4 wire format; it now means the Langfuse target.
   const format: ObservabilityFormat = rawFormat === 'otlp' || rawFormat === 'langsmith' ? rawFormat : 'langfuse'
   if (!enabled) return { enabled: false, config, format }
-  const baseUrl = config?.baseUrl?.trim().replace(/\/+$/, '')
-  const secretKey = config?.secretKey
-  // A generic OTLP collector may not use authentication at all — only the
-  // vendor targets require keys. Base URL is required for every target, and
-  // the Langfuse target requires its public key (same contract the UI gates
-  // on — one contract, not two).
-  const missing = !baseUrl
-    || (format !== 'otlp' && !secretKey)
-    || (format === 'langfuse' && !config?.publicKey)
-  if (missing) {
-    console.warn('[Observability] Enabled but required connection fields missing — turn reporting skipped')
+  const baseUrl = config?.baseUrl?.trim().replace(/\/+$/, '') ?? ''
+  const problems = destinationProblems({
+    baseUrl,
+    publicKey: config?.publicKey ?? '',
+    secretKey: config?.secretKey ?? '',
+  }, format)
+  if (problems.length > 0) {
+    console.warn(`[Observability] Enabled but destination invalid (${problems.join(', ')}) — turn reporting skipped`)
     return { enabled: false, config, format }
   }
   return { enabled: true, config, format }

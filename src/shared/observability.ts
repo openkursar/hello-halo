@@ -1,0 +1,52 @@
+/**
+ * Shared observability destination validation — used by BOTH the renderer
+ * settings surfaces and the main-process settings resolver, so every
+ * configuration path (UI toggle, per-digital-human override, HTTP patch,
+ * hand-edited config) enforces one contract.
+ */
+
+export type ObservabilityTargetFormat = 'langfuse' | 'otlp' | 'langsmith'
+
+export type DestinationProblem = 'invalid-url' | 'http-not-loopback' | 'secret' | 'public-key'
+
+export interface DestinationFields {
+  baseUrl: string
+  publicKey: string
+  secretKey: string
+}
+
+/** Literal loopback hostnames, including bracketed IPv6 as URL.hostname reports it. */
+function isLoopbackHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase()
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]'
+}
+
+export function destinationProblems(fields: DestinationFields, format: ObservabilityTargetFormat): DestinationProblem[] {
+  const problems: DestinationProblem[] = []
+  const url = fields.baseUrl.trim()
+  if (!url) {
+    problems.push('invalid-url')
+  } else {
+    try {
+      const parsed = new URL(url)
+      if (!parsed.host) problems.push('invalid-url')
+      else if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') problems.push('invalid-url')
+      else if (parsed.protocol === 'http:' && !isLoopbackHostname(parsed.hostname)) problems.push('http-not-loopback')
+    } catch {
+      problems.push('invalid-url')
+    }
+  }
+  if (format === 'otlp') return problems // an unauthenticated collector is valid
+  if (!fields.secretKey.trim()) problems.push('secret')
+  if (format === 'langfuse' && !fields.publicKey.trim()) problems.push('public-key')
+  return problems
+}
+
+/** True when the stored credential must NOT be forwarded (host or vendor changed). */
+export function isDestinationChange(
+  stored: { baseUrl?: string; format?: string },
+  next: { baseUrl: string; format: string },
+): boolean {
+  const storedFormat = stored.format === 'otlp' || stored.format === 'langsmith' ? stored.format : 'langfuse'
+  return storedFormat !== next.format || (stored.baseUrl ?? '').trim() !== next.baseUrl.trim()
+}

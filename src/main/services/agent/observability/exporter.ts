@@ -20,6 +20,7 @@
  */
 
 import type { ResolvedObservability } from './observability-settings'
+import { getConfig as foundationGetConfig, onObservabilityConfigChange as foundationOnChange } from '../../../foundation/config.service'
 import { LangfuseV4Exporter } from './langfuse-exporter'
 import { GenericOtlpExporter, LangsmithExporter } from './otlp-exporter'
 import type { ObservabilityExporter } from './queued-exporter'
@@ -39,22 +40,64 @@ export {
  * exporter every turn and destroy the retry contract).
  */
 let cached: { key: string; exporter: ObservabilityExporter } | null = null
+let shuttingDown = false
+let lifecycleSubscribed = false
 
-function cacheKey(resolved: ResolvedObservability): string {
-  const config = resolved.config
+function ensureLifecycleSubscription(): void {
+  if (lifecycleSubscribed) return
+  try {
+    foundationOnChange(() => {
+      const config = foundationGetConfig().observability?.langfuse ?? null
+      if (!cached) return
+      if (connectionKey('langfuse', config) !== cached.key && connectionKeyForAnyTarget(config) !== cached.key) {
+        // Destination changed: discard everything queued for the old destination.
+        cached.exporter.discard()
+      } else if (config?.enabled !== true) {
+        // Global switch turned off: drop the global scope only — a digital
+        // human with an explicit On override stays enabled independently.
+        cached.exporter.discardScope('global')
+      }
+    })
+    lifecycleSubscribed = true
+  } catch {
+    // Tests that mock config.service without the notifier.
+  }
+}
+
+function connectionKeyForAnyTarget(config: { baseUrl?: string; publicKey?: string; secretKey?: string; format?: string } | null): string {
+  const raw = config?.format
+  const format = raw === 'otlp' || raw === 'langsmith' ? raw : 'langfuse'
+  return connectionKey(format, config as never)
+}
+
+function connectionKey(format: string, config: { baseUrl?: string; publicKey?: string; secretKey?: string } | null): string {
   return JSON.stringify([
-    resolved.format,
+    format,
     (config?.baseUrl ?? '').trim().replace(/\/+$/, ''),
     config?.publicKey ?? '',
     config?.secretKey ?? '',
   ])
 }
 
+function cacheKey(resolved: ResolvedObservability): string {
+  return connectionKey(resolved.format, resolved.config)
+}
+
+/** Drop only one scope's pending retries — called when that scope turns off. */
+export function discardScopeQueue(scope: string): void {
+  cached?.exporter.discardScope(scope)
+}
+
 export function getExporter(resolved: ResolvedObservability): ObservabilityExporter | null {
+  // Once shutdown begins no exporter may be created — late async turn
+  // callbacks (e.g. engine-version enrichment) must not spin up a fresh
+  // exporter and send after disposeExporter() started draining.
+  if (shuttingDown) return null
+  ensureLifecycleSubscription()
   if (!resolved.enabled || !resolved.config) {
-    // Disabled: full-content traces must not keep draining to the old
-    // destination after the switch flips — drop the queue.
-    cached?.exporter.discard()
+    // Never discard other scopes' queues on a disabled turn: a digital-human
+    // override On must survive global-off turns. Per-scope cleanup is driven
+    // by scope-keyed discardScope().
     return null
   }
   const key = cacheKey(resolved)
@@ -75,8 +118,20 @@ export function getExporter(resolved: ResolvedObservability): ObservabilityExpor
   return cached.exporter
 }
 
-/** Drain pending retries at shutdown. */
+/** Drain pending retries WITHOUT ending the lifecycle (tests / explicit flush). */
+export async function flushExporter(): Promise<void> {
+  const current = cached
+  if (current) await current.exporter.dispose()
+  // flush is best-effort non-latching: a disposed current exporter won't
+  // accept new work, so drop it from cache after flushing.
+  if (cached === current) cached = null
+}
+
+/** Drain pending retries at shutdown (latches shutdown so late turns cannot export). */
 export async function disposeExporter(): Promise<void> {
+  shuttingDown = true
+  // Drain whatever was already exported; late callbacks after this point
+  // hit `shuttingDown` in getExporter and are dropped.
   const current = cached
   cached = null
   if (current) await current.exporter.dispose()
@@ -85,4 +140,5 @@ export async function disposeExporter(): Promise<void> {
 /** Test hook: drop the cached exporter without draining. */
 export function __resetExporterForTests(): void {
   cached = null
+  shuttingDown = false
 }

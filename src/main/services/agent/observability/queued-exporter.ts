@@ -19,11 +19,13 @@ export interface ObservabilityExporter {
    * queued for a later retry — never throws into the caller; the stream must
    * never break because reporting did.
    */
-  export(trace: NormalizedTrace): Promise<void>
+  export(trace: NormalizedTrace, scope?: string): Promise<void>
   /** Flush pending retries (best effort — each attempt is bounded by the request timeout). */
   dispose(): Promise<void>
-  /** Drop every queued trace without sending (disable / destination change). */
+  /** Drop every queued trace without sending (destination change). */
   discard(): void
+  /** Drop only one scope's queued traces, preserving independently enabled scopes. */
+  discardScope(scope: string): void
 }
 
 /** Attempts (initial send + retries) before a trace is dropped with a warning. */
@@ -48,12 +50,18 @@ interface PendingTrace {
   prepared: unknown
   /** Retained size (original record + prepared payload) for the bytes bound. */
   bytes: number
+  /** Owning scope key (digital human appId, or 'global'). */
+  scope: string
+  /** Marked cancelled when its scope is discarded mid-flight. */
+  cancelled: boolean
 }
 
 export abstract class QueuedExporter implements ObservabilityExporter {
   abstract readonly kind: ExportTarget
-  private readonly pending: PendingTrace[] = []
+  private pending: PendingTrace[] = []
+  private inFlight: PendingTrace | null = null
   private drainPromise: Promise<boolean> | null = null
+  private disposed = false
 
   protected abstract send(trace: NormalizedTrace, prepared: unknown): Promise<boolean>
 
@@ -68,7 +76,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
    * head is selected only when no drain is running (then pending[0] is
    * waiting, not in flight). */
   private evictOldestWaiting(): void {
-    const evictIndex = this.drainPromise && this.pending.length > 1 ? 1 : 0
+    const evictIndex = this.inFlight ? 1 : 0
     const evicted = this.pending.splice(evictIndex, 1)[0]
     if (evicted) {
       this.retainedBytes -= evicted.bytes
@@ -76,7 +84,11 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     }
   }
 
-  export(trace: NormalizedTrace): Promise<void> {
+  export(trace: NormalizedTrace, scope = 'global'): Promise<void> {
+    // A retired exporter (disposed / replaced / shut down) never accepts new
+    // turns — late-resolving callbacks from turns started earlier cannot
+    // resurrect sends to an old destination after shutdown.
+    if (this.disposed) return Promise.resolve()
     const prepared = this.prepare(trace)
     const bytes = byteSize(trace) + byteSize(prepared)
     // Bound BOTH record count and retained bytes; a stalled receiver with
@@ -107,14 +119,32 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     // head stays and later arrivals are dropped), it is attempted up to
     // MAX_ATTEMPTS, and its own bytes are accounted from admission.
     this.retainedBytes += bytes
-    this.pending.push({ trace, attempts: 0, prepared, bytes })
+    this.pending.push({ trace, attempts: 0, prepared, bytes, scope, cancelled: false })
     return this.ensureDrain()
   }
 
-  /** Discard every queued trace without sending (disable/destination change). */
+  /** Discard every queued trace without sending (destination change). */
   discard(): void {
+    for (const entry of this.pending) entry.cancelled = true
     this.pending.length = 0
     this.retainedBytes = 0
+  }
+
+  /** Discard only one scope's entries; other scopes' retries stay untouched. */
+  discardScope(scope: string): void {
+    // Mark cancelled so an in-flight entry that later settles is not retried.
+    for (const entry of this.pending) {
+      if (entry.scope === scope) entry.cancelled = true
+    }
+    const kept: PendingTrace[] = []
+    for (const entry of this.pending) {
+      if (entry.scope === scope && entry !== this.inFlight) {
+        this.retainedBytes -= entry.bytes
+      } else {
+        kept.push(entry)
+      }
+    }
+    this.pending = kept
   }
 
   /** Currently retained bytes (original records + prepared payloads). Test-visible. */
@@ -141,15 +171,31 @@ export abstract class QueuedExporter implements ObservabilityExporter {
   private async drainLoop(): Promise<boolean> {
     while (this.pending.length > 0) {
       const entry = this.pending[0]
+      if (entry.cancelled) {
+        // Already discarded while queued (e.g. discardScope before drain ran).
+        this.pending.splice(this.pending.indexOf(entry), 1)
+        this.retainedBytes -= entry.bytes
+        continue
+      }
       entry.attempts += 1
       let synced = false
+      this.inFlight = entry
       try {
         synced = await this.send(entry.trace, entry.prepared)
       } catch (error) {
         console.warn(`[Observability] Export failed (trace ${entry.trace.id}):`, error instanceof Error ? error.message : error)
       }
+      this.inFlight = null
       // Removal is by reference: the queue may have been reordered while the
       // attempt was in flight; a blind shift could discard an unattempted trace.
+      if (entry.cancelled) {
+        // Its scope was discarded while this attempt was in flight: release
+        // bytes now (it stayed in `pending` for accounting) and never retry.
+        const idx = this.pending.indexOf(entry)
+        if (idx !== -1) this.pending.splice(idx, 1)
+        this.retainedBytes -= entry.bytes
+        continue
+      }
       const idx = this.pending.indexOf(entry)
       if (idx === -1) continue // evicted while in flight — bytes already accounted
       // Bytes count until the entry is ACTUALLY released: only a removal
@@ -173,6 +219,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
   }
 
   dispose(): Promise<void> {
+    this.disposed = true
     return this.ensureDrain()
   }
 }

@@ -24,12 +24,15 @@ import type { NormalizedTrace } from './model'
 import { FETCH_TIMEOUT_MS, MAX_BATCH_BYTES, QueuedExporter } from './queued-exporter'
 import { preparePayload } from './otlp-payload'
 
+/** Resolve global fetch at call time (respects runtime overrides / stubs). */
+const defaultFetch: typeof fetch = (input, init) => fetch(input, init)
+
 export class LangfuseV4Exporter extends QueuedExporter {
   readonly kind = 'langfuse' as const
 
   constructor(
     private readonly config: LangfuseObservabilityConfig,
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl: typeof fetch = defaultFetch,
   ) {
     super()
   }

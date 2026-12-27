@@ -23,7 +23,7 @@ import { preparePayload } from './otlp-payload'
 abstract class OtlpHttpExporter extends QueuedExporter {
   constructor(
     protected readonly config: LangfuseObservabilityConfig,
-    protected readonly fetchImpl: typeof fetch = fetch,
+    protected readonly fetchImpl: typeof fetch = defaultFetch,
   ) {
     super()
   }
@@ -60,6 +60,9 @@ abstract class OtlpHttpExporter extends QueuedExporter {
 }
 
 /** Standard OTLP/HTTP: POST {baseUrl}/v1/traces, no vendor headers. */
+/** Resolve global fetch at call time (respects runtime overrides / stubs). */
+const defaultFetch: typeof fetch = (input, init) => fetch(input, init)
+
 export class GenericOtlpExporter extends OtlpHttpExporter {
   readonly kind = 'otlp' as const
   protected endpoint(): string {

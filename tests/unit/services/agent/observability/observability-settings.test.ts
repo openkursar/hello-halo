@@ -22,22 +22,29 @@ const getAppManagerMock = vi.hoisted(() => vi.fn((): { getApp: (appId: string) =
 vi.mock('../../../../../src/main/foundation/config.service', () => ({ getConfig: getConfigMock }))
 vi.mock('../../../../../src/main/services/app-bridge', () => ({ getAppManager: getAppManagerMock }))
 
-import { resolveObservability, redactedPublicKey } from '../../../../../src/main/services/agent/observability/observability-settings'
+import { resolveObservability, redactedPublicKey, __resetConfigSnapshotForTests } from '../../../../../src/main/services/agent/observability/observability-settings'
 
 beforeEach(() => {
   vi.clearAllMocks()
   overridesByApp.current.clear()
-  getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk' } } })
+  setMockConfig({ observability: { langfuse: { enabled: true, baseUrl: 'https://lf', publicKey: 'pk', secretKey: 'sk' } } })
+  __resetConfigSnapshotForTests()
 })
+
+/** Simulate a settings write reaching the resolver (refresh the snapshot). */
+function setMockConfig(value: unknown): void {
+  getConfigMock.mockReturnValue(value)
+  __resetConfigSnapshotForTests()
+}
 
 describe('resolveObservability', () => {
   it('is disabled when the global switch is off', () => {
-    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: false } } })
+    setMockConfig({ observability: { langfuse: { enabled: false } } })
     expect(resolveObservability().enabled).toBe(false)
   })
 
   it('is disabled when observability config is absent entirely', () => {
-    getConfigMock.mockReturnValue({})
+    setMockConfig({})
     expect(resolveObservability().enabled).toBe(false)
   })
 
@@ -45,37 +52,37 @@ describe('resolveObservability', () => {
     const resolved = resolveObservability()
     expect(resolved.enabled).toBe(true)
     expect(resolved.format).toBe('langfuse')
-    expect(resolved.config?.baseUrl).toBe('http://lf')
+    expect(resolved.config?.baseUrl).toBe('https://lf')
   })
 
   it('maps the retired ingestion wire format to the langfuse target', () => {
-    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://lf', publicKey: 'p', secretKey: 's', format: 'langfuse' } } })
+    setMockConfig({ observability: { langfuse: { enabled: true, baseUrl: 'https://lf', publicKey: 'p', secretKey: 's', format: 'langfuse' } } })
     expect(resolveObservability().format).toBe('langfuse')
   })
 
   it('degrades to disabled when baseUrl or secret is missing', () => {
-    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, secretKey: 'sk' } } })
+    setMockConfig({ observability: { langfuse: { enabled: true, secretKey: 'sk' } } })
     expect(resolveObservability().enabled).toBe(false)
-    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://lf' } } })
+    setMockConfig({ observability: { langfuse: { enabled: true, baseUrl: 'https://lf' } } })
     expect(resolveObservability().enabled).toBe(false)
   })
 
   it('honors the otlp and langsmith target selections', () => {
-    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://ls', publicKey: 'p', secretKey: 's', format: 'otlp' } } })
+    setMockConfig({ observability: { langfuse: { enabled: true, baseUrl: 'https://ls', publicKey: 'p', secretKey: 's', format: 'otlp' } } })
     expect(resolveObservability().format).toBe('otlp')
-    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://ls', publicKey: 'p', secretKey: 's', format: 'langsmith' } } })
+    setMockConfig({ observability: { langfuse: { enabled: true, baseUrl: 'https://ls', publicKey: 'p', secretKey: 's', format: 'langsmith' } } })
     expect(resolveObservability().format).toBe('langsmith')
   })
 
   it('skips the app lookup entirely when no observability config exists', () => {
-    getConfigMock.mockReturnValue({})
+    setMockConfig({})
     overridesByApp.current.set('dh-1', true)
     expect(resolveObservability('dh-1').enabled).toBe(false)
     expect(getAppManagerMock).not.toHaveBeenCalled()
   })
 
   it('digital-human override ON beats a global OFF', () => {
-    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: false, baseUrl: 'http://lf', publicKey: 'p', secretKey: 's' } } })
+    setMockConfig({ observability: { langfuse: { enabled: false, baseUrl: 'https://lf', publicKey: 'p', secretKey: 's' } } })
     overridesByApp.current.set('dh-1', true)
     expect(resolveObservability('dh-1').enabled).toBe(true)
   })
@@ -87,7 +94,7 @@ describe('resolveObservability', () => {
 
   it('unset override inherits the global switch', () => {
     expect(resolveObservability('dh-1').enabled).toBe(true)
-    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: false } } })
+    setMockConfig({ observability: { langfuse: { enabled: false } } })
     expect(resolveObservability('dh-1').enabled).toBe(false)
   })
 
@@ -97,7 +104,7 @@ describe('resolveObservability', () => {
   })
 
   it('an app-level ON still needs global connection fields', () => {
-    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: false, baseUrl: '', publicKey: '', secretKey: '' } } })
+    setMockConfig({ observability: { langfuse: { enabled: false, baseUrl: '', publicKey: '', secretKey: '' } } })
     overridesByApp.current.set('dh-1', true)
     expect(resolveObservability('dh-1').enabled).toBe(false)
   })
@@ -113,14 +120,14 @@ describe('redactedPublicKey', () => {
 
 describe('per-target credential requirements', () => {
   it('generic OTLP works without a secret (unauthenticated collector)', () => {
-    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://localhost:4318', format: 'otlp' } } })
+    setMockConfig({ observability: { langfuse: { enabled: true, baseUrl: 'http://localhost:4318', format: 'otlp' } } })
     const resolved = resolveObservability()
     expect(resolved.enabled).toBe(true)
     expect(resolved.format).toBe('otlp')
   })
 
   it('vendor targets still require a secret', () => {
-    getConfigMock.mockReturnValue({ observability: { langfuse: { enabled: true, baseUrl: 'http://lf', publicKey: 'p', format: 'langfuse' } } })
+    setMockConfig({ observability: { langfuse: { enabled: true, baseUrl: 'https://lf', publicKey: 'p', format: 'langfuse' } } })
     expect(resolveObservability().enabled).toBe(false)
   })
 })

@@ -24,7 +24,7 @@ const availabilityMock = vi.hoisted(() => vi.fn().mockResolvedValue([
   { engineId: 'halo', available: true, version: '9.9.9', fingerprint: '' },
 ]))
 
-vi.mock('../../../../../src/main/services/agent/observability/exporter', () => ({ getExporter: getExporterMock }))
+vi.mock('../../../../../src/main/services/agent/observability/exporter', () => ({ getExporter: getExporterMock, discardScopeQueue: vi.fn() }))
 vi.mock('../../../../../src/main/services/agent/observability/observability-settings', () => ({
   resolveObservability: resolveMock,
   redactedPublicKey: vi.fn(() => '(pk…)'),

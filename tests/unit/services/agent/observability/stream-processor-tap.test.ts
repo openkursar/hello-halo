@@ -24,7 +24,7 @@ const availabilityMock = vi.hoisted(() => vi.fn().mockResolvedValue([
 
 const { emitAgentEvent } = vi.hoisted(() => ({ emitAgentEvent: vi.fn() }))
 
-vi.mock('../../../../../src/main/services/agent/observability/exporter', () => ({ getExporter: getExporterMock }))
+vi.mock('../../../../../src/main/services/agent/observability/exporter', () => ({ getExporter: getExporterMock, discardScopeQueue: vi.fn() }))
 vi.mock('../../../../../src/main/services/agent/observability/observability-settings', () => ({
   resolveObservability: resolveMock,
   redactedPublicKey: vi.fn(() => '(pk…)'),

@@ -742,7 +742,9 @@ export function onAgentConfigChange(handler: AgentConfigChangeHandler): () => vo
 // ============================================================================
 
 type BrowserConfigChangeHandler = (browser: HaloConfig['browser']) => void
+type ObservabilityConfigChangeHandler = (observability: HaloConfig['observability']) => void
 const browserConfigChangeHandlers: BrowserConfigChangeHandler[] = []
+const observabilityConfigChangeHandlers: ObservabilityConfigChangeHandler[] = []
 
 /**
  * Register a callback to be notified when browser config changes.
@@ -755,6 +757,15 @@ export function onBrowserConfigChange(handler: BrowserConfigChangeHandler): () =
   return () => {
     const idx = browserConfigChangeHandlers.indexOf(handler)
     if (idx >= 0) browserConfigChangeHandlers.splice(idx, 1)
+  }
+}
+
+/** Fired synchronously inside saveConfig when `observability` changes. */
+export function onObservabilityConfigChange(handler: ObservabilityConfigChangeHandler): () => void {
+  observabilityConfigChangeHandlers.push(handler)
+  return () => {
+    const idx = observabilityConfigChangeHandlers.indexOf(handler)
+    if (idx >= 0) observabilityConfigChangeHandlers.splice(idx, 1)
   }
 }
 
@@ -1636,6 +1647,9 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
       ...incoming,
       langfuse: { ...currentConfig.observability?.langfuse, ...incoming.langfuse },
     }
+    observabilityConfigChangeHandlers.forEach(handler => {
+      try { handler(newConfig.observability) } catch (e) { console.error('[Config] Error in observability config change handler:', e) }
+    })
   }
   // browser: shallow merge
   if (config.browser !== undefined) {

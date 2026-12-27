@@ -35,7 +35,7 @@ import {
   mergeCallUsage,
 } from '../context-usage'
 import type { SingleCallUsage } from '../types'
-import { getExporter } from './exporter'
+import { getExporter, discardScopeQueue } from './exporter'
 import { resolveObservability } from './observability-settings'
 import { getEngineAvailability } from '../engine-availability'
 
@@ -110,11 +110,15 @@ const NOOP_OBSERVER: TurnObserver = Object.freeze({
 export function createTurnObserver(ctx: TurnContext): TurnObserver {
   const derived = deriveAnalyticsSource(ctx.conversationId)
   const appId = ctx.appId ?? derived.appId
-  // Resolved once per turn (each resolve reads and decrypts the config file):
-  // a mid-turn toggle takes effect from the next turn, not mid-export.
+  const scopeKey = appId ?? 'global'
   const resolved = resolveObservability(appId)
-  if (!resolved.enabled) return NOOP_OBSERVER
-  return new RecordingObserver(ctx, appId, resolved)
+  if (!resolved.enabled) {
+    // A scope turning off invalidates its own queued retries even though
+    // disabled turns never call getExporter (independent scopes keep theirs).
+    discardScopeQueue(scopeKey)
+    return NOOP_OBSERVER
+  }
+  return new RecordingObserver(ctx, appId, scopeKey, resolved)
 }
 
 // ---------------------------------------------------------------------------
@@ -220,6 +224,7 @@ class RecordingObserver implements TurnObserver {
   constructor(
     private readonly ctx: TurnContext,
     private readonly appId: string | undefined,
+    private readonly scopeKey: string,
     private readonly resolved: import('./observability-settings').ResolvedObservability,
   ) {
     if (typeof ctx.messageContent === 'string' && ctx.messageContent.trim()) {
@@ -622,18 +627,35 @@ class RecordingObserver implements TurnObserver {
       toolCalls: this.toolCalls,
     }
 
-    // Resolved once at turn start (createTurnObserver) — see the note there.
-    const exporter = getExporter(this.resolved)
-    if (!exporter) return
+    // Re-check scope enablement at turn end: a turn that started before a
+    // disable (finishing out of order) must not send after its scope went off,
+    // and must not touch an independently enabled scope's queued retries.
+    if (!resolveObservability(this.appId).enabled) {
+      discardScopeQueue(this.scopeKey)
+      return
+    }
     // engineVersion: known version or omitted — a fresh external probe per
     // turn just to enrich a trace is not worth it. Memoized per engine.
     // Every branch ends in .catch: reporting must never surface as an
-    // unhandled rejection.
+    // unhandled rejection. The exporter is looked up AT send time (not held
+    // across the async enrichment), so a destination switch between turn end
+    // and send cannot route this turn to a stale exporter.
     const engine = this.ctx.engineId
-    const safeExport = (): Promise<void> => exporter.export(trace).catch(error => {
-      console.warn(`[Observability] Export failed (trace ${trace.id}):`, error instanceof Error ? error.message : error)
-    })
-    if (engine) {
+    const safeExport = (): Promise<void> => {
+      if (!resolveObservability(this.appId).enabled) return Promise.resolve()
+      const currentExporter = getExporter(resolveObservability(this.appId))
+      if (!currentExporter) return Promise.resolve()
+      return currentExporter.export(trace, this.scopeKey).catch(error => {
+        console.warn(`[Observability] Export failed (trace ${trace.id}):`, error instanceof Error ? error.message : error)
+      })
+    }
+    const memoized = engine ? engineVersionMemo.get(engine) : undefined
+    if (memoized !== undefined) {
+      // Common case after the first turn: version already memoized (or known
+      // absent) — export synchronously so turn end owns the enqueue.
+      if (memoized) trace.metadata.engineVersion = memoized
+      void safeExport()
+    } else if (engine) {
       void enrichEngineVersion(trace, engine).then(safeExport).catch(error => {
         console.warn(`[Observability] Engine-version enrichment failed:`, error instanceof Error ? error.message : error)
       })
