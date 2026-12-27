@@ -115,8 +115,11 @@ observer，并带上所属应用 id 与 `automation` 渠道。**按设计不存�
 | generation ×2 | 模型、起止、该次调用的回答文本、thinking（引擎暴露时）、用量 | 第 1 次：`claude-x`，`{input: 6400, output: 210, cache_creation: 5100}`；第 2 次：`{input: 9100, output: 480, cache_read: 5100, cache_creation: 1050}` |
 | tool span | 名称、起止、**工具入参 JSON**、**结果文本**、错误标记 | `Bash`，input `{command: "npm test -- login"}`，output `3 passed` |
 
-因此**开关开启时，提问、回答与工具内容今天必然离开 Halo**——目前没有
-「只发用量」模式。该模式容易补（一个脱敏设置：丢弃 input/output 字段，保留
+因此**开关开启时，回答与工具内容必然离开 Halo；提问在事件流暴露它时一并离开**
+（`trace.input` 仅在帧中带有 user 文本块或调用方提供 `messageContent` 时填写：
+常驻 consumer 会话不传 `messageContent`，而 Codex 适配器刻意丢弃 `userMessage`
+回显，因此 Codex consumer 路径的 trace 不带 `input`——绝不回填历史聊天来伪造
+提问回显，也不会把上一回合的提问重复塞进下一回合）。目前没有「只发用量」模式。该模式容易补（一个脱敏设置：丢弃 input/output 字段，保留
 用量 + 时间 + 模型 + 工具名/状态），但尚未实现。
 
 ### 与 Halo 自身用量遥测的关系

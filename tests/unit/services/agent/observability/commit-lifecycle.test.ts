@@ -127,7 +127,7 @@ describe('committed settings are applied (real saveConfig)', () => {
 
   it('destination changes take effect immediately on committed save without snapshot reset', async () => {
     expect(settings.resolveObservability().config?.baseUrl).toBe('https://lf-a.example')
-    svc.saveConfig({ observability: { langfuse: { baseUrl: 'https://lf-b.example' } } } as never)
+    svc.saveConfig({ observability: { langfuse: { baseUrl: 'https://lf-b.example', secretKey: 'sk-b' } } } as never)
     expect(settings.resolveObservability().config?.baseUrl).toBe('https://lf-b.example')
     runTurn('conv-1', 'goes to b')
     await settle()
@@ -142,7 +142,7 @@ describe('committed settings are applied (real saveConfig)', () => {
       posts.push(String(init?.body ?? ''))
       return new Response('', { status: 200 })
     }))
-    svc.saveConfig({ observability: { langfuse: { baseUrl: 'https://lf-b.example' } } } as never)
+    svc.saveConfig({ observability: { langfuse: { baseUrl: 'https://lf-b.example', secretKey: 'sk-b' } } } as never)
     runTurn('conv-1', 'destination switched')
     await settle()
     expect(urls).toEqual(['https://lf-b.example/api/public/otel/v1/traces'])

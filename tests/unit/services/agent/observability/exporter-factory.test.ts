@@ -104,8 +104,10 @@ describe('getExporter', () => {
       metadata: { engine: 'halo', spaceId: 's' }, generations: [], toolCalls: [],
     })
     expect(fetchMock.mock.calls.length).toBe(1) // single POST; 2xx is synced, no read-back
-    await disposeExporter() // drains: one retry attempt
-    expect(fetchMock.mock.calls.length).toBe(2)
-    expect(getExporter(resolved('langfuse'))).not.toBe(exporter)
+    await disposeExporter() // final flush: retries failed item up to MAX_ATTEMPTS within budget
+    expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(3)
+    // Shutdown latches: no new exporter may be created after disposeExporter.
+    expect(getExporter(resolved('langfuse'))).toBeNull()
   })
 })

@@ -175,3 +175,24 @@ describe('settings round trips', () => {
     expect(env.setConfig.mock.calls[0]?.[0].observability.langfuse.format).toBe('otlp')
   })
 })
+
+describe('switch-off is a switch-only change', () => {
+  it('turning off with dirty drafts sends only { enabled: false } and never commits drafts', async () => {
+    const runner = new ComponentRunner()
+    const cfg = configWith({ ...baseConfig, enabled: true })
+    const render = () => runner.render(() => ObservabilitySection({ config: cfg, setConfig: vi.fn() }) as any)
+    let tree = openPanel(render(), render)
+    // Dirty draft: change target to otlp and clear baseUrl (incomplete).
+    selectIn(tree).props.onChange({ target: { value: 'otlp' } })
+    tree = render()
+    const baseInput = nodes(tree).find(n => n.type === 'input' && n.props.value !== undefined && n.props.type === 'text' && n.props.placeholder?.startsWith('e.g.'))
+    baseInput.props.onChange({ target: { value: '' } })
+    tree = render()
+
+    switchIn(tree).props.onCheckedChange(false)
+    await settle()
+    expect(env.setConfig).toHaveBeenCalledTimes(1)
+    const patch = env.setConfig.mock.calls[0][0]
+    expect(patch).toEqual({ observability: { langfuse: { enabled: false } } }) // switch only, no draft fields
+  })
+})

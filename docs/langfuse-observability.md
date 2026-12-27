@@ -143,18 +143,25 @@ no adapter change is needed for reporting.
 
 ## What leaves Halo (worked example)
 
-For one user turn — "fix the flaky login test" on Claude Code — the Ingestion
-API receives one trace with two generations and one tool span (synthetic
-numbers):
+For one user turn — "fix the flaky login test" on Claude Code — the target
+receives one OTLP trace with two generations and one tool span (synthetic
+numbers). `trace.input` (prompt text) is populated **when the stream exposes
+it**: either as `user` message text blocks or via the caller's `messageContent`.
+Resident consumer sessions do not pass `messageContent`, and adapters that
+drop prompt echoes (Codex drops `userMessage` items by design) leave
+`trace.input` **absent** — prompt echoes from chat history are never
+backfilled, so repeated turns never duplicate a previous prompt:
 
 | Object | Fields sent | Example |
 |---|---|---|
-| trace | name, times, **full prompt text**, **full reply text**, session id, metadata | input `fix the flaky login test`, output `Fixed — the session fixture was sharing state…`, metadata `{engine: 'anthropic', status: 'ok', spaceId: '…'}` |
+| trace | name, times, `input` (prompt text **when present in frames**), **full reply text**, session id, metadata | input `fix the flaky login test` (or omitted when prompt echo is dropped), output `Fixed — the session fixture was sharing state…`, metadata `{engine: 'anthropic', status: 'ok', spaceId: '…'}` |
 | generation ×2 | model, times, reply text of that call, thinking (when exposed), usage | call 1: `claude-x`, usage `{input: 6400, output: 210, cache_creation: 5100}`; call 2: usage `{input: 9100, output: 480, cache_read: 5100, cache_creation: 1050}` |
 | tool span | name, times, **tool args JSON**, **result text**, error flag | `Bash`, input `{command: "npm test -- login"}`, output `3 passed` |
 
-So today **prompts, replies and tool contents always leave Halo when the
-switch is on** — there is no usage-only mode. One is easy to add (a redaction
+So today **replies and tool contents always leave Halo when the switch is
+on, and prompts whenever the stream exposes them** (Claude Code and Halo SDK
+emit user frames; Codex's consumer path drops prompt echoes so its traces omit
+`input`). There is no usage-only mode. One is easy to add (a redaction
 setting that drops input/output fields and keeps usage + timing + model +
 tool name/status) but does not exist yet.
 

@@ -52,7 +52,7 @@ import {
   McpCommandBlockedError,
 } from './errors'
 import { isMcpCommandBlocked } from '../../services/security-policy'
-import { reconcileObservabilityQueues } from '../../services/agent/observability/exporter'
+import { reconcileObservabilityQueues } from '../../services/agent'
 import { seedAppKnowledgeBases, unbindAppFromAllKBs } from '../../services/tlon'
 import { getTaskStateService } from '../../platform/task-state'
 import type { McpAppChange } from '../../services/app-bridge'

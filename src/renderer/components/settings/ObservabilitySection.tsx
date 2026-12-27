@@ -125,6 +125,21 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
   }
 
   const handleToggle = async (checked: boolean) => {
+    setSaveFailed(false)
+    if (!checked) {
+      // Turning reporting OFF is a switch-only change: never commit unsaved
+      // drafts or reset connection fields, and leave independently enabled
+      // digital-human scopes' settings intact. Main shallow-merges the patch.
+      try {
+        const result = await api.setConfig({ observability: { langfuse: { enabled: false } } })
+        if (!result.success || !result.data) throw new Error(result.error || 'Settings could not be saved')
+        setConfig(result.data as HaloConfig)
+      } catch (error) {
+        console.error('[ObservabilitySection] Failed to disable observability:', error)
+        setSaveFailed(true)
+      }
+      return
+    }
     if (checked) {
       // Enabling without a place to send would show "on" while every turn is
       // silently skipped — say so here instead.

@@ -191,6 +191,17 @@ function enrichEngineVersion(trace: NormalizedTrace, engine: EngineId): Promise<
   })
 }
 
+/** Destination identity for turn-bound delivery (format + host + public key + secret). */
+function destinationFingerprint(resolved: { format: string; config: { baseUrl?: string; publicKey?: string; secretKey?: string } | null }): string {
+  const config = resolved.config
+  return JSON.stringify([
+    resolved.format,
+    (config?.baseUrl ?? '').trim().replace(/\/+$/, ''),
+    config?.publicKey ?? '',
+    config?.secretKey ?? '',
+  ])
+}
+
 /** Test hook: clear the engine-version memo. */
 export function __resetEngineVersionMemoForTests(): void {
   engineVersionMemo.clear()
@@ -643,7 +654,12 @@ class RecordingObserver implements TurnObserver {
     const engine = this.ctx.engineId
     const safeExport = (): Promise<void> => {
       if (!resolveObservability(this.appId).enabled) return Promise.resolve()
-      const currentExporter = getExporter(resolveObservability(this.appId))
+      const currentResolved = resolveObservability(this.appId)
+      // Delivery boundary: a turn bound to destination A at its start is
+      // retired (not exported) if destination changed to B before its
+      // asynchronous export — only new turns may use the new destination.
+      if (destinationFingerprint(currentResolved) !== destinationFingerprint(this.resolved)) return Promise.resolve()
+      const currentExporter = getExporter(currentResolved)
       if (!currentExporter) return Promise.resolve()
       return currentExporter.export(trace, this.scopeKey).catch(error => {
         console.warn(`[Observability] Export failed (trace ${trace.id}):`, error instanceof Error ? error.message : error)

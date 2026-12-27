@@ -1642,10 +1642,29 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
     if (incoming.langfuse !== undefined && (incoming.langfuse === null || typeof incoming.langfuse !== 'object')) {
       throw new Error('Invalid observability.langfuse config: expected an object')
     }
-    newConfig.observability = {
-      ...currentConfig.observability,
-      ...incoming,
-      langfuse: { ...currentConfig.observability?.langfuse, ...incoming.langfuse },
+    const prevLangfuse = currentConfig.observability?.langfuse
+    const incomingLangfuse = incoming.langfuse
+    if (incomingLangfuse !== undefined) {
+      const format = incomingLangfuse.format ?? prevLangfuse?.format
+      if (format !== undefined && !['langfuse', 'otlp', 'langsmith', 'ingestion'].includes(format as string)) {
+        throw new Error(`Invalid observability.langfuse.format: ${String(format)}`)
+      }
+      // Destination boundary enforced at persistence: a partial patch that
+      // changes target or host (without an explicit new secretKey) must not
+      // carry the old destination's secret forward. Controller/HTTP callers
+      // run unmaskSentinels before saveConfig, so an unchanged credential
+      // sent explicitly is a real value here, not the sentinel.
+      const prevFormat = prevLangfuse?.format ?? 'langfuse'
+      const nextFormat = incomingLangfuse.format ?? prevFormat
+      const nextBase = incomingLangfuse.baseUrl !== undefined ? incomingLangfuse.baseUrl : (prevLangfuse?.baseUrl ?? '')
+      const baseChanged = (prevLangfuse?.baseUrl ?? '').trim() !== nextBase.trim()
+      const targetChanged = prevFormat !== nextFormat || baseChanged
+      const hasExplicitSecret = Object.hasOwn(incomingLangfuse, 'secretKey') && incomingLangfuse.secretKey !== '***'
+      const mergedLangfuse: Record<string, unknown> = { ...prevLangfuse, ...incomingLangfuse }
+      if (targetChanged && !hasExplicitSecret) mergedLangfuse.secretKey = ''
+      newConfig.observability = { ...currentConfig.observability, ...incoming, langfuse: mergedLangfuse as HaloConfig['observability'] extends infer O ? (O extends { langfuse?: infer L } ? L : never) : never }
+    } else {
+      newConfig.observability = { ...currentConfig.observability, ...incoming }
     }
   }
   // browser: shallow merge

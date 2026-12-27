@@ -30,6 +30,8 @@ export interface ObservabilityExporter {
   pendingScopes(): string[]
   /** Set the live retry-eligibility policy checked before each send. */
   setScopePolicy(fn: (scope: string) => boolean): void
+  /** Currently retained bytes (original records + prepared payloads). */
+  retainedSize(): number
 }
 
 /** Attempts (initial send + retries) before a trace is dropped with a warning. */
@@ -56,18 +58,23 @@ interface PendingTrace {
   bytes: number
   /** Owning scope key (digital human appId, or 'global'). */
   scope: string
-  /** Marked cancelled when its scope is discarded mid-flight. */
+  /** Marked cancelled when its scope/destination is discarded mid-flight. */
   cancelled: boolean
+  /** Idempotence guard so an entry's bytes are released at most once. */
+  released: boolean
 }
 
 export abstract class QueuedExporter implements ObservabilityExporter {
   abstract readonly kind: ExportTarget
   private pending: PendingTrace[] = []
   private inFlight: PendingTrace | null = null
+  private retainedBytes = 0
   private drainPromise: Promise<void> | null = null
   private disposed = false
-  /** Live policy: should this scope's queued entries still be sent at retry time? */
   private canRetryScope: ((scope: string) => boolean) | null = null
+  /** Set when dispose() runs — even a pump already in flight upgrades to final-flush mode. */
+  private finalFlushMode = false
+  private flushDeadlineMs = 0
 
   protected abstract send(trace: NormalizedTrace, prepared: unknown): Promise<boolean>
 
@@ -76,18 +83,16 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     return undefined
   }
 
-  private retainedBytes = 0
+  /** Idempotent byte release — an entry's bytes are released at most once. */
+  private release(entry: PendingTrace): void {
+    if (entry.released) return
+    entry.released = true
+    this.retainedBytes -= entry.bytes
+  }
 
-  /** Evict the oldest WAITING entry and account its bytes. The in-flight
-   * head is selected only when no drain is running (then pending[0] is
-   * waiting, not in flight). */
-  private evictOldestWaiting(): void {
-    const evictIndex = this.inFlight ? 1 : 0
-    const evicted = this.pending.splice(evictIndex, 1)[0]
-    if (evicted) {
-      this.retainedBytes -= evicted.bytes
-      console.warn(`[Observability] Pending bound reached — dropping waiting trace ${evicted.trace.id}`)
-    }
+  private removeAt(index: number): void {
+    const [entry] = this.pending.splice(index, 1)
+    if (entry) this.release(entry)
   }
 
   export(trace: NormalizedTrace, scope = 'global'): Promise<void> {
@@ -97,14 +102,10 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     if (this.disposed) return Promise.resolve()
     const prepared = this.prepare(trace)
     const bytes = byteSize(trace) + byteSize(prepared)
-    // Bound BOTH record count and retained bytes; a stalled receiver with
-    // large results must not grow memory without limit. A failed send keeps
-    // counting until the entry is actually released (removal subtracts); the
-    // in-flight head counts from admission until its send settles.
-    if (this.drainPromise && this.pending.length > 0) {
-      // A drain is running: pending[0] is in flight and is NEVER evicted.
-      // Make room from the waiting entries; if the incoming trace still
-      // cannot fit behind the in-flight head, drop the incoming one.
+    // Bound BOTH record count and retained bytes. An in-flight entry is NEVER
+    // evicted; only waiting entries are evicted, and if the incoming trace
+    // still cannot fit behind an in-flight head, the incoming one is dropped.
+    if (this.inFlight && this.pending.length > 0) {
       while (this.pending.length > 1 &&
              (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES)) {
         this.evictOldestWaiting()
@@ -114,18 +115,13 @@ export abstract class QueuedExporter implements ObservabilityExporter {
         return Promise.resolve()
       }
     } else {
-      // No drain running: pending[0] (if any) is waiting and may be evicted.
       while (this.pending.length > 0 &&
              (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES)) {
         this.evictOldestWaiting()
       }
     }
-    // An entry larger than the entire budget is admitted alone: everything
-    // older has been evicted above (or nothing was queued, or the in-flight
-    // head stays and later arrivals are dropped), it is attempted up to
-    // MAX_ATTEMPTS, and its own bytes are accounted from admission.
     this.retainedBytes += bytes
-    this.pending.push({ trace, attempts: 0, prepared, bytes, scope, cancelled: false })
+    this.pending.push({ trace, attempts: 0, prepared, bytes, scope, cancelled: false, released: false })
     return this.ensureDrain()
   }
 
@@ -138,28 +134,43 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     return [...new Set(this.pending.map(entry => entry.scope))]
   }
 
-  /** Discard every queued trace without sending (destination change). */
+  /** Oldest WAITING entry — never the in-flight head. */
+  private evictOldestWaiting(): void {
+    const index = this.inFlight ? this.pending.findIndex(e => e !== this.inFlight) : 0
+    if (index !== -1) {
+      const id = this.pending[index]?.trace.id
+      this.removeAt(index)
+      console.warn(`[Observability] Pending bound reached — dropping waiting trace ${id}`)
+    }
+  }
+
+  /**
+   * Discard every queued trace without sending (destination change).
+   * The in-flight entry stays accounted in retained bytes until its send
+   * settles; it is marked cancelled and never retried.
+   */
   discard(): void {
-    for (const entry of this.pending) entry.cancelled = true
-    this.pending.length = 0
-    this.retainedBytes = 0
+    for (let i = this.pending.length - 1; i >= 0; i--) {
+      const entry = this.pending[i]
+      entry.cancelled = true
+      if (entry !== this.inFlight) {
+        this.pending.splice(i, 1)
+        this.release(entry)
+      }
+    }
   }
 
   /** Discard only one scope's entries; other scopes' retries stay untouched. */
   discardScope(scope: string): void {
-    // Mark cancelled so an in-flight entry that later settles is not retried.
-    for (const entry of this.pending) {
-      if (entry.scope === scope) entry.cancelled = true
-    }
-    const kept: PendingTrace[] = []
-    for (const entry of this.pending) {
-      if (entry.scope === scope && entry !== this.inFlight) {
-        this.retainedBytes -= entry.bytes
-      } else {
-        kept.push(entry)
+    for (let i = this.pending.length - 1; i >= 0; i--) {
+      const entry = this.pending[i]
+      if (entry.scope !== scope) continue
+      entry.cancelled = true
+      if (entry !== this.inFlight) {
+        this.pending.splice(i, 1)
+        this.release(entry)
       }
     }
-    this.pending = kept
   }
 
   /** Currently retained bytes (original records + prepared payloads). Test-visible. */
@@ -174,82 +185,94 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     return this.drainPromise
   }
 
-  /**
-   * Single atomic pump: drainPromise is cleared BEFORE the pump promise
-   * resolves (no .then-chain follow-up), so any caller awaiting export() or
-   * dispose() never receives a stale promise that resolves before remaining
-   * work finishes.
-   */
+  /** Single atomic pump: drainPromise cleared BEFORE promise resolution. */
   private async runDrainPump(): Promise<void> {
     try {
+      const retryLater: PendingTrace[] = []
       for (;;) {
-        const drained = await this.drainLoop()
-        if (this.pending.length === 0 || !drained) {
-          this.drainPromise = null
-          return
-        }
+        const completedPass = await this.drainOnce(retryLater)
+        if (this.pending.length === 0 || !completedPass) break
       }
+      // Final flush also works down deferred failures so one retryable
+      // failure never blocks unrelated waiting entries' first attempt.
+      while (this.finalFlushMode && retryLater.length > 0) {
+        const nextRound: PendingTrace[] = []
+        for (const entry of retryLater) {
+          if (Date.now() > this.flushDeadlineMs || entry.cancelled || entry.attempts >= MAX_ATTEMPTS) {
+            this.release(entry)
+            continue
+          }
+          const synced = await this.attempt(entry)
+          if (synced || entry.attempts >= MAX_ATTEMPTS || entry.cancelled) this.release(entry)
+          else nextRound.push(entry)
+        }
+        retryLater.splice(0, retryLater.length, ...nextRound)
+        if (nextRound.length === 0) break
+      }
+      this.drainPromise = null
     } catch (error) {
       this.drainPromise = null
       throw error
     }
   }
 
-  /** Drains until the queue is empty; returns true when it ended empty. */
-  private async drainLoop(): Promise<boolean> {
+  /** Attempt one entry (accounting attempts and in-flight state). */
+  private async attempt(entry: PendingTrace): Promise<boolean> {
+    entry.attempts += 1
+    this.inFlight = entry
+    let synced = false
+    try {
+      synced = await this.send(entry.trace, entry.prepared)
+    } catch (error) {
+      console.warn(`[Observability] Export failed (trace ${entry.trace.id}):`, error instanceof Error ? error.message : error)
+    }
+    this.inFlight = null
+    return synced
+  }
+
+  /** One pass: returns true when pending is empty, false when stopped on a failed head (normal mode). */
+  private async drainOnce(retryLater: PendingTrace[]): Promise<boolean> {
     while (this.pending.length > 0) {
       const entry = this.pending[0]
-      // Effective destination/scope check BEFORE every attempt (including
-      // retries at shutdown or during another app's export): an entry whose
-      // scope has been disabled is dropped even if it never runs again.
       if (entry.cancelled || (this.canRetryScope && !this.canRetryScope(entry.scope))) {
-        this.pending.splice(this.pending.indexOf(entry), 1)
-        this.retainedBytes -= entry.bytes
+        this.removeAt(0)
         continue
       }
-      entry.attempts += 1
-      let synced = false
-      this.inFlight = entry
-      try {
-        synced = await this.send(entry.trace, entry.prepared)
-      } catch (error) {
-        console.warn(`[Observability] Export failed (trace ${entry.trace.id}):`, error instanceof Error ? error.message : error)
-      }
-      this.inFlight = null
-      // Removal is by reference: the queue may have been reordered while the
-      // attempt was in flight; a blind shift could discard an unattempted trace.
-      if (entry.cancelled) {
-        // Its scope was discarded while this attempt was in flight: release
-        // bytes now (it stayed in `pending` for accounting) and never retry.
-        const idx = this.pending.indexOf(entry)
-        if (idx !== -1) this.pending.splice(idx, 1)
-        this.retainedBytes -= entry.bytes
+      const synced = await this.attempt(entry)
+      if (entry.cancelled || synced || entry.attempts >= MAX_ATTEMPTS) {
+        if (entry.attempts >= MAX_ATTEMPTS && !synced && !entry.cancelled) {
+          console.warn(`[Observability] Dropping trace ${entry.trace.id} after ${entry.attempts} attempts`)
+        }
+        const removeIdx = this.pending.indexOf(entry)
+        if (removeIdx !== -1) this.removeAt(removeIdx)
+        else this.release(entry)
         continue
       }
-      const idx = this.pending.indexOf(entry)
-      if (idx === -1) continue // evicted while in flight — bytes already accounted
-      // Bytes count until the entry is ACTUALLY released: only a removal
-      // (synced, drop after MAX_ATTEMPTS) subtracts; a failed send that
-      // stays queued for retry keeps counting.
-      if (synced) {
-        this.retainedBytes -= entry.bytes
-        this.pending.splice(idx, 1)
+      if (this.finalFlushMode) {
+        // Do NOT stop unrelated waiting entries behind a retryable failure:
+        // move this failed entry to the side and keep draining the queue.
+        const removeIdx = this.pending.indexOf(entry)
+        if (removeIdx !== -1) this.pending.splice(removeIdx, 1) // bytes stay counted until release
+        retryLater.push(entry)
         continue
       }
-      if (entry.attempts >= MAX_ATTEMPTS) {
-        console.warn(`[Observability] Dropping trace ${entry.trace.id} after ${entry.attempts} attempts`)
-        this.retainedBytes -= entry.bytes
-        this.pending.splice(idx, 1)
-        continue
-      }
-      // Not synced: retry with the next export or dispose.
+      // Normal mode: stop on a failed head; next export/dispose retries it.
       return false
     }
     return true
   }
 
+  /**
+   * Final flush at shutdown: attempts every waiting entry's first attempt
+   * before retrying failures, bounded by deadlineMs (default 2.5s inside the
+   * caller's ~3s race).
+   */
   dispose(): Promise<void> {
     this.disposed = true
+    // Upgrade an already-running pump too, rather than leaving it in normal
+    // stop-on-failure mode.
+    this.finalFlushMode = true
+    this.flushDeadlineMs = Date.now() + 2_500
     return this.ensureDrain()
   }
 }
