@@ -9,7 +9,7 @@ interface Props {
   id: string
   selected?: LocalEngineInstallation
   available?: boolean
-  onConnected: () => Promise<boolean>
+  onConnected: () => Promise<void>
 }
 
 export function LocalEnginePanel({ id, selected, available, onConnected }: Props) {
@@ -42,14 +42,13 @@ export function LocalEnginePanel({ id, selected, available, onConnected }: Props
       setPath('')
       setPaths([])
       saved = true
-      if (!await onConnected()) {
-        setMessage(t('Pi connection was saved. Reopen settings to refresh its status.'))
-        return
-      }
+      await onConnected()
     } catch {
-      setMessage(saved
-        ? t('Pi connection was saved. Reopen settings to refresh its status.')
-        : executable ? t('Could not connect Pi. Check the executable path and try again.') : t('Could not scan for installations. Try again.'))
+      if (!saved) {
+        setMessage(executable
+          ? t('Could not connect Pi. Check the executable path and try again.')
+          : t('Could not scan for installations. Try again.'))
+      }
     } finally {
       setBusy(false)
     }

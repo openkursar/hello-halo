@@ -167,10 +167,10 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
   )
   const [capsPanelOpen, setCapsPanelOpen] = useState(false)
   const [engineAvailability, setEngineAvailability] = useState<EngineAvailabilityReport | null>(null)
-  const [piAvailabilityStale, setPiAvailabilityStale] = useState(false)
+  const [piAvailabilityState, setPiAvailabilityState] = useState<'fresh' | 'refreshing' | 'stale'>('fresh')
   const applyEngineAvailability = (report: EngineAvailabilityReport) => {
     setEngineAvailability(report)
-    setPiAvailabilityStale(false)
+    setPiAvailabilityState('fresh')
   }
   const [focusedRuntime] = useState<RuntimeId | null>(() => {
     const focus = useAppStore.getState().settingsFocus
@@ -264,8 +264,28 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     setEngineError(null)
     const external = engine === 'anthropic' || engine === 'codex'
     setRuntimeOpen(requiresLocalInstallation(engine) ? engine : null)
-    if (engine === 'pi' && (!engineAvailability || !isEngineAvailable(engine))) return
     const choice = ++engineChoice.current
+    if (engine === 'pi') {
+      let availability = piAvailabilityState === 'fresh' ? engineAvailability : null
+      if (!availability) {
+        try {
+          const result = await api.getEngineAvailability()
+          if (!result.success || !result.data) throw new Error('Engine availability could not be checked')
+          if (choice !== engineChoice.current) return
+          availability = result.data as EngineAvailabilityReport
+          applyEngineAvailability(availability)
+        } catch (error) {
+          console.warn('[AdvancedSection] Pi availability could not be checked:', error)
+          if (piAvailabilityState !== 'fresh') {
+            setPiAvailabilityState(current => current === 'refreshing' ? 'stale' : current)
+          } else if (choice === engineChoice.current) {
+            setEngineError(t('Engine availability could not be checked. Please try again.'))
+          }
+          return
+        }
+      }
+      if (!availability.engines.find(item => item.engineId === 'pi')?.available) return
+    }
     if (external) {
       try {
         const result = await api.recordExternalRuntimeIntent(engine)
@@ -308,6 +328,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
       const availability = await api.getEngineAvailability()
       if (!availability.success || !availability.data) throw new Error('Engine availability could not be refreshed')
       if (choice === engineChoice.current) applyEngineAvailability(availability.data as EngineAvailabilityReport)
+      else setPiAvailabilityState(current => current === 'refreshing' ? 'stale' : current)
       await useEngineStore.getState().reload()
     } catch (error) {
       console.warn('[AdvancedSection] Saved engine availability could not be refreshed:', error)
@@ -330,21 +351,34 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     return choice === engineChoice.current && updated.agent?.sdkEngine === runtimeId
   }
 
-  const handlePiConnected = async (): Promise<boolean> => {
-    setPiAvailabilityStale(true)
-    const choice = engineChoice.current
-    const availability = await api.getEngineAvailability()
-    const settings = await api.getConfig({ snapshot: true })
-    if (!settings.success || !settings.data) throw new Error(settings.error || 'Settings could not be read')
-    const updated = settings.data as HaloConfig
-    if (choice === engineChoice.current) {
-      setConfig(updated)
-      setSdkEngineState(updated.agent?.sdkEngine ?? 'halo')
+  const handlePiConnected = async (): Promise<void> => {
+    setPiAvailabilityState('refreshing')
+    const choice = ++engineChoice.current
+    try {
+      const [availability, settings] = await Promise.all([
+        api.getEngineAvailability().catch(error => {
+          console.warn('[AdvancedSection] Saved Pi availability could not be refreshed:', error)
+          return null
+        }),
+        api.getConfig({ snapshot: true }),
+      ])
+      if (!settings.success || !settings.data) throw new Error(settings.error || 'Settings could not be read')
+      const updated = settings.data as HaloConfig
+      if (choice === engineChoice.current) {
+        setConfig(updated)
+        setSdkEngineState(updated.agent?.sdkEngine ?? 'halo')
+      }
+      if (!availability?.success || !availability.data) {
+        setPiAvailabilityState(current => current === 'refreshing' ? 'stale' : current)
+        return
+      }
+      if (choice === engineChoice.current) applyEngineAvailability(availability.data as EngineAvailabilityReport)
+      else setPiAvailabilityState(current => current === 'refreshing' ? 'stale' : current)
+      await useEngineStore.getState().reload()
+    } catch (error) {
+      console.warn('[AdvancedSection] Saved Pi availability could not be refreshed:', error)
+      setPiAvailabilityState(current => current === 'refreshing' ? 'stale' : current)
     }
-    if (!availability.success || !availability.data) return false
-    if (choice === engineChoice.current) applyEngineAvailability(availability.data as EngineAvailabilityReport)
-    await useEngineStore.getState().reload()
-    return true
   }
 
   const handleMaxTurnsChange = async (value: number) => {
@@ -543,9 +577,14 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
                       {runtimeOpen === engineId ? <ChevronDown aria-hidden="true" className="h-4 w-4" /> : <ChevronRight aria-hidden="true" className="h-4 w-4" />}
                     </button>}
                   </div>
+                  {engineId === 'pi' && piAvailabilityState === 'stale' && (
+                    <p role="status" className="px-3 pb-3 text-xs text-halo-warning">
+                      {t('Pi connection was saved. Reopen settings to refresh its status.')}
+                    </p>
+                  )}
                   {engineId === 'pi' && runtimeOpen === engineId && <LocalEnginePanel
                     id={`${runtimePanelId}-pi`} selected={config?.agent?.piRuntime}
-                    available={piAvailabilityStale ? undefined : engineAvailability?.engines.find(item => item.engineId === engineId)?.available}
+                    available={piAvailabilityState === 'fresh' ? engineAvailability?.engines.find(item => item.engineId === engineId)?.available : undefined}
                     onConnected={handlePiConnected}
                   />}
                   {external && engineId !== 'pi' && runtimeOpen === engineId && <RuntimeSection key={engineId} runtimeId={engineId} id={`${runtimePanelId}-${engineId}`} onUse={() => handleRuntimeReady(engineId)} onClose={() => { setRuntimeOpen(null); runtimeDisclosure.current[engineId]?.focus() }} configured={isEngineAvailable(engineId)} onReady={() => revealFocusedCard(engineId)} />}
