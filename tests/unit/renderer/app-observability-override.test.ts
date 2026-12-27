@@ -1,3 +1,4 @@
+import { __resetObservabilityVerifiedCacheForTests } from '../../../src/renderer/components/apps/observability-verified-cache'
 /**
  * AppObservabilityOverride — per-digital-human scope control: On is refused
  * with a hint when the global destination is not fully configured, consent
@@ -106,6 +107,7 @@ function globalConfig(langfuse: Record<string, unknown> | null) {
 const complete = { enabled: true, baseUrl: 'https://lf.example', publicKey: 'pk', secretKey: 'sk' }
 
 beforeEach(() => {
+  __resetObservabilityVerifiedCacheForTests()
   env.runner = new ComponentRunner()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   env.getConfig = null

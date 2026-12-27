@@ -4309,5 +4309,6 @@
   "a Latin-1 LangSmith project name": "使用 Latin-1 字符的 LangSmith 项目名称",
   "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "项目名称通过 HTTP 请求头发送，只能使用 Latin-1 字符（中文、日文等非 Latin-1 字符无法发送）。",
   "Paused — observability connection settings are incomplete. Complete them in Settings > Advanced on the connected desktop to resume export for this digital human.": "已暂停——可观测性连接设置不完整。请在已连接桌面的“设置 > 高级”中补全，以恢复该数字人的导出。",
-  "Observability is not fully configured ({{fields}}). Set it in Settings > Advanced on the connected desktop first.": "可观测性配置不完整（{{fields}}）。请先在已连接桌面的“设置 > 高级”中完成设置。"
+  "Observability is not fully configured ({{fields}}). Set it in Settings > Advanced on the connected desktop first.": "可观测性配置不完整（{{fields}}）。请先在已连接桌面的“设置 > 高级”中完成设置。",
+  "Checking current global observability status…": "正在确认当前全局可观测性状态…"
 }

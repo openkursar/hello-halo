@@ -22,6 +22,7 @@ import { useAppsStore } from '../../stores/apps.store'
 import { api } from '../../api'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useServerBackend } from '../../hooks/useServerBackend'
+import { getCachedVerifiedGlobal, recordVerifiedGlobal, getCachedAppChoice, recordAppChoice } from './observability-verified-cache'
 import type { HaloConfig } from '../../types'
 import type { LangfuseObservabilityConfig } from '../../../shared/types/observability'
 import { destinationProblems } from '../settings/observability-targets'
@@ -60,19 +61,24 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   // `requestedChoiceRef` holds the in-flight user intent while a flow is active,
   // and is released back to the last saved choice on cancel/validation/read/write
   // failure (only when that flow is still the latest — never resets a newer choice).
-  const [committedChoice, setCommittedChoice] = useState<boolean | undefined>(override)
-  const [globalStatusUnverified, setGlobalStatusUnverified] = useState(false)
-  const committedRef = useRef<boolean | undefined>(override)
+  const initialChoiceRef = useRef(getCachedAppChoice(appId))
+  const initialChoice = initialChoiceRef.current.found ? initialChoiceRef.current.value : override
+  const [committedChoice, setCommittedChoice] = useState<boolean | undefined>(initialChoice)
+  // Tri-state: verified (have verified/known snapshot), pending (waiting for a read — never failure text), unverified (read failed).
+  const [globalStatusMode, setGlobalStatusMode] = useState<'verified' | 'pending' | 'unverified'>('verified')
+  const committedRef = useRef<boolean | undefined>(initialChoice)
   const choiceSeqRef = useRef(0) // monotonic sequence: superseded flows never write or prompt late
-  const requestedChoiceRef = useRef<boolean | undefined>(override)
+  const requestedChoiceRef = useRef<boolean | undefined>(initialChoice)
   const pendingFlowSeqRef = useRef<number | null>(null)
   const writeTailRef = useRef<Promise<unknown>>(Promise.resolve()) // serialize per-app writes so last choice lands last
   const lastOwnWriteValueRef = useRef<{ has: boolean; value: boolean | undefined }>({ has: false, value: override })
   const lastPropOverrideRef = useRef<boolean | undefined>(override)
+  const initialGlobalLangfuse = getCachedVerifiedGlobal() ?? globalConfig?.observability?.langfuse
   const [globalNow, setGlobalNow] = useState<{ enabled: boolean; langfuse?: LangfuseObservabilityConfig }>(() => ({
-    enabled: globalConfig?.observability?.langfuse?.enabled === true,
-    langfuse: globalConfig?.observability?.langfuse,
+    enabled: initialGlobalLangfuse?.enabled === true,
+    langfuse: initialGlobalLangfuse,
   }))
+  const lastPropLangfuseKeyRef = useRef(JSON.stringify(globalConfig?.observability?.langfuse ?? null))
   useEffect(() => {
     if (Object.is(override, lastPropOverrideRef.current)) return
     lastPropOverrideRef.current = override
@@ -82,6 +88,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
     const isOwnWriteEcho = lastOwnWriteValueRef.current.has && Object.is(override, lastOwnWriteValueRef.current.value)
     committedRef.current = override
     setCommittedChoice(override)
+    recordAppChoice(appId, override)
     if (isOwnWriteEcho && pendingFlowSeqRef.current !== null) {
       return // keep newer in-flight flow (seq, requestedChoiceRef) untouched
     }
@@ -91,13 +98,17 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
       requestedChoiceRef.current = override
     }
   }, [override])
+  const propLangfuseKey = JSON.stringify(globalConfig?.observability?.langfuse ?? null)
   useEffect(() => {
-    setGlobalNow({
-      enabled: globalConfig?.observability?.langfuse?.enabled === true,
-      langfuse: globalConfig?.observability?.langfuse,
-    })
-    setGlobalStatusUnverified(false)
-  }, [globalConfig])
+    // Ignore unrelated store refreshes (e.g. model list refresh copying the old
+    // cached settings into a new object): the langfuse value key is unchanged.
+    if (propLangfuseKey === lastPropLangfuseKeyRef.current) return
+    lastPropLangfuseKeyRef.current = propLangfuseKey
+    const lf = globalConfig?.observability?.langfuse
+    setGlobalNow({ enabled: lf?.enabled === true, langfuse: lf })
+    setGlobalStatusMode('verified')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [propLangfuseKey])
 
   const langfuse = globalNow.langfuse
   const format = langfuse?.format === 'otlp' || langfuse?.format === 'langsmith' ? langfuse.format : 'langfuse'
@@ -138,7 +149,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
     requestedChoiceRef.current = targetChoice
     setFailed(false)
     setHint(null)
-    if (value === 'inherit') setGlobalStatusUnverified(true) // inherited status pending until verified refresh
+    if (value === 'inherit') setGlobalStatusMode('pending') // pending read: neutral status, never failure text before failure
     // Turning OFF never waits on global reads. Its write is serialized AFTER
     // any already-started write so Off lands last on the server; committed
     // highlight/status only flips once the Off write actually SUCCEEDS.
@@ -155,7 +166,8 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         // may still fail). Only reset newer intent/errors when still latest.
         committedRef.current = false
         setCommittedChoice(false)
-        setGlobalStatusUnverified(false) // successful explicit Off clears unknown inherited status
+        recordAppChoice(appId, false)
+        setGlobalStatusMode('verified') // explicit saved Off resolves effective state regardless of global snapshot
         if (seq === choiceSeqRef.current) {
           requestedChoiceRef.current = false
           pendingFlowSeqRef.current = null
@@ -180,6 +192,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         if (isVerifiedConfigRead(res)) {
           const data = res.data as unknown as HaloConfig
           freshGlobal = data.observability?.langfuse ?? { enabled: false }
+          recordVerifiedGlobal(freshGlobal) // only verified reads feed the verified cache
         }
       }
       if (seq !== choiceSeqRef.current) return
@@ -201,6 +214,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
     if (seq !== choiceSeqRef.current) return
     if (!freshGlobal) {
       releasePending(seq) // failed read -> option stays clickable for retry
+      if (value === 'inherit' || committedRef.current === undefined) setGlobalStatusMode('unverified') // read actually failed
       setHint(t('Could not verify current global settings. Try again before changing observability export.'))
       return
     }
@@ -250,13 +264,14 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
       //    A later Off that already landed is never clobbered by an older read.
       committedRef.current = nextChoice
       setCommittedChoice(nextChoice)
+      recordAppChoice(appId, nextChoice)
       if (seq === choiceSeqRef.current) {
         requestedChoiceRef.current = nextChoice
       }
       if (value !== 'inherit') {
         if (seq !== choiceSeqRef.current) return
         pendingFlowSeqRef.current = null
-        setGlobalStatusUnverified(false)
+        setGlobalStatusMode('verified')
         setGlobalNow({ enabled: freshGlobal.enabled === true, langfuse: freshGlobal })
         setHint(null)
         setFailed(false)
@@ -264,22 +279,24 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
       }
       // 2) Follow global status refresh AFTER recording saved choice. Only a
       //    STILL-CURRENT refresh may update global status; saved choice above is final.
+      if (seq === choiceSeqRef.current) setGlobalStatusMode('pending') // waiting on refresh — neutral, no failure before failure
       let verifiedGlobal: LangfuseObservabilityConfig | null = null
       try {
         const postRead = api.getConfig ? await api.getConfig() : null
         if (postRead && isVerifiedConfigRead(postRead)) {
           const postData = postRead.data as unknown as HaloConfig
           verifiedGlobal = postData.observability?.langfuse ?? { enabled: false }
+          recordVerifiedGlobal(verifiedGlobal) // feed session verified cache (survives panel remount)
         }
       } catch { verifiedGlobal = null }
       if (seq !== choiceSeqRef.current) return // superseded (e.g. user already saved Off) -> never touch global status or choice
       pendingFlowSeqRef.current = null
       if (verifiedGlobal) {
         setGlobalNow({ enabled: verifiedGlobal.enabled === true, langfuse: verifiedGlobal })
-        setGlobalStatusUnverified(false)
+        setGlobalStatusMode('verified')
       } else {
         // Unverified post-save read: keep saved choice (Follow global) without claiming a definite effective state.
-        setGlobalStatusUnverified(true)
+        setGlobalStatusMode('unverified')
       }
       setHint(null)
       setFailed(false)
@@ -321,8 +338,10 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         })}
       </div>
       {/* Inherited status pending/unknown has priority over Paused or stale snapshot claims */}
-      {committedChoice === undefined && globalStatusUnverified
-        ? <p className="text-xs text-muted-foreground">{t('Could not verify current global settings. Try again before changing observability export.')}</p>
+      {committedChoice === undefined && globalStatusMode !== 'verified'
+        ? <p className="text-xs text-muted-foreground">{globalStatusMode === 'pending'
+          ? t('Checking current global observability status…')
+          : t('Could not verify current global settings. Try again before changing observability export.')}</p>
         : isPaused
           ? <p className="text-xs text-halo-warning">{pointsToDesktopSettings
             ? t('Paused — observability connection settings are incomplete. Complete them in Settings > Advanced on the connected desktop to resume export for this digital human.')

@@ -4476,5 +4476,6 @@
   "a Latin-1 LangSmith project name": "nombre de proyecto LangSmith en Latin-1",
   "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "El nombre del proyecto se envía en una cabecera HTTP y solo admite caracteres Latin-1.",
   "Paused — observability connection settings are incomplete. Complete them in Settings > Advanced on the connected desktop to resume export for this digital human.": "Pausado: la configuración de observabilidad está incompleta. Complétala en Configuración > Avanzado en el escritorio conectado.",
-  "Observability is not fully configured ({{fields}}). Set it in Settings > Advanced on the connected desktop first.": "La observabilidad está incompleta ({{fields}}). Configúrala primero en Ajustes > Avanzado en el escritorio conectado."
+  "Observability is not fully configured ({{fields}}). Set it in Settings > Advanced on the connected desktop first.": "La observabilidad está incompleta ({{fields}}). Configúrala primero en Ajustes > Avanzado en el escritorio conectado.",
+  "Checking current global observability status…": "Comprobando el estado global actual de observabilidad…"
 }

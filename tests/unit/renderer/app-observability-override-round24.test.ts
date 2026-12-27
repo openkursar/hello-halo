@@ -1,3 +1,4 @@
+import { __resetObservabilityVerifiedCacheForTests } from '../../../src/renderer/components/apps/observability-verified-cache'
 /**
  * Round 24 — inherited unverified status priority and remote-vs-desktop copy
  * in AppObservabilityOverride (self-contained hook runner; asserts the direct
@@ -91,6 +92,7 @@ const complete = { enabled: true, baseUrl: 'https://lf.example', publicKey: 'pk'
 const globalCfg = (lf: Record<string, unknown>) => ({ observability: { langfuse: lf } })
 
 beforeEach(() => {
+  __resetObservabilityVerifiedCacheForTests()
   env.runner = new Runner()
   env.isRemoteMode = false
   env.serverBackend = false
