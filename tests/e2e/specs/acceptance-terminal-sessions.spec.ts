@@ -174,6 +174,50 @@ test('AI terminal tools and user keyboard input reach the same real interactive 
   await info.attach('shared-terminal-input', { body: JSON.stringify({ observed, processBefore, inputs: terminal.program.inputs() }, null, 2), contentType: 'application/json' })
 })
 
+test('chat and user takeover both wake the terminal wait without stopping the program', terminalAcceptance('terminal.sessions.wake'), async ({ terminalApp, model, window }) => {
+  const space = await workspace(terminalApp, 'Terminal wait')
+  await enterWorkspace(window, space)
+  const terminal = await openOwnedTerminal(terminalApp, 'waiting', space.id)
+  const before = assertProcess(terminal, space)
+  const followUp = marker('FOLLOW_UP'), keyboard = marker('KEYBOARD')
+  const issues: string[] = []
+  const responses: ModelRequest[] = []
+  for (const source of ['chat', 'keyboard']) {
+    const id = marker('wait')
+    const prompt = marker('NEVER_PRINTED')
+    model.respond(request => {
+      if (!request.toolResults.some(result => result.id === id)) {
+        return call(request, 'terminal_wait_for', id, { session: terminal.info.id, text: prompt, timeout: 60 }, issues)
+      }
+      responses.push(request)
+      return { text: `Returned from the ${source} wait.` }
+    })
+    const turn = await sendAcceptanceMessage(window, `Wait in the existing terminal until I intervene via ${source}.`)
+    await expect.poll(() => window.evaluate(async input => {
+      const state = await (globalThis as unknown as { halo: HaloAPI }).halo.getSessionState(input.conversationId)
+      return (state.data as { thoughts: Thought[] }).thoughts.some(item => item.toolName?.endsWith('__terminal_wait_for') && item.toolInput?.text === input.prompt && !item.toolResult)
+    }, { conversationId: turn.conversationId, prompt })).toBe(true)
+    if (source === 'chat') {
+      await window.locator('textarea').first().fill(followUp)
+      await window.locator('[data-onboarding="send-button"]').click()
+    } else await typeTerminalInput(window, terminal.program, keyboard)
+    await expect(window.locator('.message-assistant').last()).toContainText(`Returned from the ${source} wait.`, { timeout: 10000 })
+    await waitForAcceptanceIdle(window, turn.conversationId)
+    const next = responses.at(-1)!
+    const result = next.toolResults.find(item => item.id === id)!
+    expect(result.error).toBe(false)
+    expect(result.text).toContain(source === 'chat' ? 'New conversation input' : 'user typed')
+    expect(result.text).not.toContain(keyboard)
+    expect(next.text.split(followUp)).toHaveLength(2)
+    expect(assertProcess(terminal, space)).toEqual(before)
+  }
+  expect(issues).toEqual([])
+  expect(responses).toHaveLength(2)
+  const after = marker('STILL_INTERACTIVE')
+  await typeTerminalInput(window, terminal.program, after)
+  expect(terminal.program.inputs().map(row => row.input)).toEqual([keyboard, after])
+})
+
 test('cancelling the close of an AI-touched terminal keeps the same live process and its tab', terminalAcceptance('terminal.sessions.keep'), async ({ terminalApp, model, window }, info) => {
   const space = await workspace(terminalApp, 'Retained terminal')
   await enterWorkspace(window, space)

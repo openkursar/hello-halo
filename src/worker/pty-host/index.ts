@@ -129,7 +129,7 @@ async function handleRequest(msg: PtyHostRequest): Promise<void> {
 
   switch (msg.type) {
     case 'write': {
-      const result = await session.write(msg.input, msg.timeoutMs, msg.submit)
+      const result = await session.write(msg.requestId, msg.input, msg.timeoutMs, msg.submit)
       send({ type: 'response', requestId: msg.requestId, ok: true, data: result })
       break
     }
@@ -144,14 +144,8 @@ async function handleRequest(msg: PtyHostRequest): Promise<void> {
       break
     }
     case 'wait-for': {
-      const outcome = await session.waitFor(msg.text, msg.timeoutMs)
-      // Bundle the context the tool reply needs, so the wait is a single RPC:
-      // screen on success, final/recent output otherwise.
-      const content =
-        outcome === 'found' ? session.read('screen').content :
-        outcome === 'exited' ? session.read('scrollback', { lines: 40 }).content :
-        session.read('new').content
-      send({ type: 'response', requestId: msg.requestId, ok: true, data: { outcome, content } })
+      const data = await session.waitFor(msg.requestId, msg.text, msg.timeoutMs)
+      send({ type: 'response', requestId: msg.requestId, ok: true, data })
       break
     }
     case 'replay': {
@@ -175,7 +169,10 @@ async function handleMessage(msg: MainToPtyHostMessage): Promise<void> {
       // Fire-and-forget notifications (latency-sensitive; a missing session is
       // benign — it exited or was evicted between the caller's check and now).
       case 'input':
-        sessions.get(msg.sessionId)?.input(msg.data)
+        sessions.get(msg.sessionId)?.input(msg.data, msg.person)
+        break
+      case 'cancel-wait':
+        sessions.get(msg.sessionId)?.cancelWait(msg.waitId, msg.reason)
         break
       case 'resize':
         sessions.get(msg.sessionId)?.resize(msg.cols, msg.rows)

@@ -27,7 +27,27 @@ promises:
   cancellation:
     en: Stopping foreground command work ends its owned process tree and leaves the conversation able to accept another task.
     zh: 停止前台命令任务会结束其进程树，对话仍能接受下一项任务。
+  background:
+    en: Asking about a background command wakes the AI without interrupting the command or requiring a shared terminal.
+    zh: 追问后台命令时，AI 能及时回应，不中断命令、不需要另开共享终端。
 scenarios:
+  - id: terminal.commands.background-wake
+    title:
+      en: Ask about progress and collect the original background result
+      zh: 追问进度后仍能取得原后台任务的结果
+    verifies: [background]
+    platforms: [darwin]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: Start a gated background command. While the AI waits for its result, ask for progress before releasing the command.
+        zh: 启动可控后台命令。在 AI 等结果时追问进度，收到响应后才允许命令结束。
+    expected:
+      - en: The next request includes progress and the follow-up exactly once. The original job then completes once with its exit code and output, without a terminal tab.
+        zh: 下一次请求带有执行进度和一次追问。原任务只运行一次，最终返回退出码和输出，不打开终端标签。
   - id: terminal.commands.workspace-isolation
     title:
       en: Keep command output inside the selected project

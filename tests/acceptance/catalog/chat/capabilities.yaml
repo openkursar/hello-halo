@@ -89,7 +89,7 @@ scenarios:
     steps:
       - Discover tools, create an owned terminal, print a marker, read the screen, kill that session and inspect remaining sessions.
     expected:
-      - Complete definitions and service guidance reach the actual model request before terminal operations.
+      - Complete definitions and service guidance reach the actual model request before terminal operations. The service summary and discovered guidance favor the command tool and its task controls for non-interactive work, regardless of duration.
       - The real terminal write and screen read both contain the marker, and the created terminal is removed after termination.
       - Fixed declarations are reused without duplicate service guidance or an enablement request.
     notes: macOS POSIX native ordinary-chat lifecycle only; Linux terminal support, Windows shell syntax and live-model quality are outside this binding. Isolated profile contains no production terminals, credentials or recipients. Prepared binding is not runtime proof until executed.
