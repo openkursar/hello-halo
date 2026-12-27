@@ -644,14 +644,19 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     try {
       const res = await api.appUpdateOverrides(appId, overrides)
       if (res.success) {
-        // Server confirmed these override fields — reflect them in the existing
-        // app record immediately so a failed detail refresh (which leaves the old
-        // record in place) can never re-display the pre-write choice on reopen.
-        set(state => ({
-          apps: state.apps.map(a => a.id === appId
-            ? { ...a, userOverrides: { ...a.userOverrides, ...overrides } }
-            : a),
-        }))
+        // Limit immediate reflection to the confirmed reporting field ONLY (with
+        // explicit undefined for Follow global). Other nested overrides such as
+        // mcpContext carry field-by-field partial patches that the server merges —
+        // locally replacing them would drop sibling settings on a failed refresh.
+        // Those keep their existing refreshApp path unchanged.
+        if ('observabilityEnabled' in overrides) {
+          const confirmedChoice = overrides.observabilityEnabled as boolean | undefined
+          set(state => ({
+            apps: state.apps.map(a => a.id === appId
+              ? { ...a, userOverrides: { ...a.userOverrides, observabilityEnabled: confirmedChoice } }
+              : a),
+          }))
+        }
         await get().refreshApp(appId)
         return true
       }
