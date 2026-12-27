@@ -1013,10 +1013,12 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       if (!team && isAppBusy(entry.appId)) {
         // Only yield an unstarted automatic delivery. The saved answer takes the next turn.
         for (const controller of queuedAutomatic.get(entry.appId) ?? []) controller.abort(yieldToDecision)
-        const answer = formatEscalationAnswer(getEscalationQuestions(entry.content), entry.userResponse)
+        const questions = getEscalationQuestions(entry.content)
+        const text = formatEscalationAnswer(questions, entry.userResponse)
+        const modelText = questions.length === 1 ? `Your question: ${questions[0].question}\nUser's response: ${text}` : text
         // A stop settles the decision with the run it joined (see executeWithConcurrency).
         const delivery = { entry, withdrawn: false }
-        if (tryInjectIntoActiveRun(entry.appId, entry.runId, [{ text: answer }], () => { delivery.withdrawn = true })) {
+        if (tryInjectIntoActiveRun(entry.appId, entry.runId, [{ text, modelText }], () => { delivery.withdrawn = true })) {
           continuationDispatches.add(entry.id)
           store.updateContinuation(entry.id, 'running')
           const entries = liveDecisionEntries.get(entry.runId) ?? []

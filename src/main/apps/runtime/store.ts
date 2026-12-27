@@ -937,7 +937,8 @@ export class ActivityStore {
         WHEN c.status IN ('queued', 'running') AND ${runnableContinuation} THEN 'running'
       END AS reason FROM activity_entries e LEFT JOIN decision_continuations c ON c.entry_id = e.id
       WHERE e.run_id = ? AND e.type = 'escalation' AND reason IS NOT NULL
-      ORDER BY e.ts DESC LIMIT 1`).get(Date.now(), runId) as { reason: 'expired' | 'pending' | 'failed' | 'running' } | undefined
+      ORDER BY (reason = 'expired'), e.ts DESC
+      LIMIT 1`).get(Date.now(), runId) as { reason: 'expired' | 'pending' | 'failed' | 'running' } | undefined
     return row?.reason
   }
 

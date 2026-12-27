@@ -113,7 +113,9 @@ times (`content.skippedSchedules`), not the deferred run.
 
 An open question does not prevent discussion in `SessionDetailView`. If the deadline
 has passed or an answer is already being processed or needs a retry, the view explains
-the refusal beside the restored draft.
+the refusal beside the restored draft. If a new draft already occupies the composer,
+the refused message stays with its references under the same run's unsent drafts.
+Editing one preserves the other without merging files or resending anything.
 
 Only a person's newest 200 runs keep their process. `SessionDetailView` shows an
 older run's as cleared under the retention rule (`RUN_PROCESS_CLEARED`), with no

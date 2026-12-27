@@ -230,13 +230,17 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
       const res = await api.appInjectRun(appId, runId, trimmed, attached)
       if (res.success) {
         // Pull the AI's response in promptly without waiting for the next poll tick.
-        setTimeout(() => loadSession(false), 600)
+        setTimeout(() => {
+          if (heldRef.current.key === `${appId}:${runId}`) void loadSession(false)
+        }, 600)
         return true
       }
       console.error('[SessionDetailView] Send refused:', res.error)
+      if (heldRef.current.key !== `${appId}:${runId}`) return false
       setSendError(res.error || 'unknown')
     } catch (err) {
       console.error('[SessionDetailView] Send error:', err)
+      if (heldRef.current.key !== `${appId}:${runId}`) return false
       setSendError('unknown')
     }
     setMessages(prev => prev.filter(m => m.id !== echoId))
@@ -370,13 +374,14 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
           send that resumes the run. onStop is omitted so no Stop button shows. */}
       <div className="shrink-0 p-4">
         {sendError && (
-          <p role="alert" className="px-1 pb-2 text-xs text-destructive">
+          <p role="alert" className="mx-auto max-w-chat px-6 text-xs text-destructive">
             {sendErrorMessage(sendError, t)}
           </p>
         )}
         <InputArea
           key={`run:${appId}:${runId}`}
           draftKey={`run:${appId}:${runId}`}
+          separateRefusedDrafts
           onSend={handleComposerSend}
           onInject={handleSend}
           isGenerating={isLive}

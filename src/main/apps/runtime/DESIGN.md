@@ -211,8 +211,11 @@ by its own run, and each is answerable in any order; answering one resumes only 
   while another question on that run is open. A ready answer takes precedence over
   unstarted automatic deliveries, which remain pending. A queued follow-up is accepted
   only at execution start so expiry can return the draft. Once started, the execution
-  remains stoppable until it settles, even if the question expires meanwhile. Live turns, including resumed ones, can hear new
-  events until a new question cuts the turn. At a decision cut,
+  remains stoppable until it settles, even if the question expires meanwhile. An expired
+  question cannot block discussion of a still-open one, regardless of their order.
+  Live answers carry the corresponding question to the model without adding it to the
+  user's transcript. Live turns, including resumed ones, can hear new events until a
+  new question cuts the turn. At a decision cut,
   the engine can return accepted but unread events to the mailbox.
 - **Webhook credentials belong to the subscription.** The source verifies the raw body
   before dispatch, including for catch-all listeners. The router delivers only to

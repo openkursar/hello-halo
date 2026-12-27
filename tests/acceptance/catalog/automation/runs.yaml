@@ -146,6 +146,26 @@ scenarios:
     expected:
       - en: A distinct second answer follows the original content without replacing it.
         zh: 不同的第二轮回答追加在原记录后，不覆盖第一轮。
+  - id: automation.runs.refused-draft
+    title:
+      en: Keep a refused follow-up separate from the next draft
+      zh: 发送失败的追问与下一条草稿各自保留
+    verifies: [followup]
+    platforms: *a1
+    profiles: [regression]
+    evidence: ui
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: Send a follow-up with a file, then type another draft with a different file before the first send is refused.
+        zh: 发送带文件的追问，返回拒绝前再写一条草稿并附上另一份文件。
+    expected:
+      - en: The new draft stays editable with only its own file. The rejected message and its file remain recoverable without sending either draft automatically.
+        zh: 新草稿仍可编辑且只带自己的文件。被拒消息与其文件仍可找回，两条草稿都不会自动发送。
+    notes:
+      en: A delayed refusal replaces the run input handler in the test instance. This checks composer behavior, not runtime queueing.
+      zh: 测试实例用延迟拒绝替代追问处理，验证输入框而非后台排队逻辑。
   - id: automation.runs.failure
     title:
       en: Stop or fail a run and inspect it later

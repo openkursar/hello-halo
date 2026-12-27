@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { setTheme } from '../fixtures/helpers'
 import type { ActivityEntry } from '../../../src/shared/apps/app-types'
 import type { HaloAPI } from '../../../src/preload'
@@ -38,6 +40,74 @@ async function captureDecisionNotice(page: import('@playwright/test').Page, info
     await setTheme(page, original.light ? 'light' : 'dark')
   }
 }
+
+test('a late refusal does not replace another draft or combine their files', {
+  annotation: { type: 'acceptance', description: JSON.stringify({
+    caseId: 'automation.runs.refused-draft', evidence: 'ui', mode: 'scripted', variant: {},
+  }) },
+}, async ({ model, automation, window }, info) => {
+  const question = 'Which release should we use?'
+  model.respond(request => request.toolResults.length ? { text: 'Waiting for a decision.' } : {
+    tools: [{ id: 'ask-release', name: request.tools.find(name => name.endsWith('report_to_user'))!, input: { type: 'escalation', message: question } }],
+  })
+  await openAutomation(window, automation)
+  const run = await startAutomation(window, automation.appId)
+  const entry = await waitForDecisionQuestion(window, automation.appId, run.runId, question)
+  await decisionCard(window, entry.id).getByRole('button', { name: /Independent execution/ }).click()
+  const composer = window.getByPlaceholder('Reply to continue this run...', { exact: true })
+  await expect(composer).toBeVisible()
+  const app = automation.session.app
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('app:inject-run')
+    const inputs: unknown[] = []
+    ipcMain.handle('app:inject-run', (_event, input) => new Promise(resolve => {
+      inputs.push(input)
+      Object.assign(globalThis, { inputs, refuseInput: () => resolve({ success: false, error: 'The decision deadline has passed' }) })
+    }))
+  })
+  async function draft(text: string, file: string) {
+    const target = join(automation.session.profile, file)
+    writeFileSync(target, text)
+    await composer.fill(text)
+    await window.locator('input[type="file"]').setInputFiles(target)
+    await expect(window.getByRole('button', { name: `Remove ${file}`, exact: true })).toBeVisible()
+  }
+  const first = 'Explain the compatibility risk.'
+  const second = 'Check the rollout plan.'
+  await draft(first, 'risks.md')
+  await composer.press('Enter')
+  const inputs = () => app.evaluate(() => Reflect.get(globalThis, 'inputs'))
+  await expect.poll(inputs).toMatchObject([{
+    runId: run.runId, text: first, references: [{ source: { path: join(automation.session.profile, 'risks.md') } }],
+  }])
+  await draft(second, 'rollout.md')
+  await app.evaluate(() => Reflect.get(globalThis, 'refuseInput')())
+  await expect(window.getByRole('alert').filter({ hasText: 'deadline' })).toBeVisible()
+  await expect(composer).toHaveValue(second)
+  await expect(window.getByRole('button', { name: 'Remove risks.md', exact: true })).toHaveCount(0)
+  await expect(window.getByRole('button', { name: 'Remove rollout.md', exact: true })).toBeVisible()
+  const preserved = window.locator('details').filter({ hasText: 'Your unsent draft was preserved' })
+  await preserved.locator('summary').click()
+  await expect(preserved).toContainText(first)
+  await expect(preserved).toContainText('risks.md')
+  await expect(preserved).not.toContainText('rollout.md')
+  await captureDecisionNotice(window, info, 'refused', preserved)
+  await preserved.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(composer).toHaveValue(first)
+  await expect(window.getByRole('button', { name: 'Remove risks.md', exact: true })).toBeVisible()
+  await expect(window.getByRole('button', { name: 'Remove rollout.md', exact: true })).toHaveCount(0)
+  await expect(preserved).toContainText(second)
+  await expect(preserved).toContainText('rollout.md')
+  await expect(preserved).not.toContainText('risks.md')
+  expect(await inputs()).toHaveLength(1)
+  await composer.press('Enter')
+  await expect.poll(inputs).toHaveLength(2)
+  expect((await inputs())[1]).toMatchObject({ text: first, references: [{ source: { path: join(automation.session.profile, 'risks.md') } }] })
+  await app.evaluate(() => Reflect.get(globalThis, 'refuseInput')())
+  await expect(composer).toHaveValue(first)
+  await expect(preserved).toContainText(second)
+  expect((await readDecision(window, automation.appId, entry.id)).userResponse).toBeUndefined()
+})
 
 interface DecisionFixtures {
   model: import('../fixtures/acceptance-model').AcceptanceModel
