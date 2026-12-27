@@ -668,6 +668,10 @@ Every engine implements the synchronous SDK `sendIntoLiveTurn(message, options)`
 primitive and `withdrawUnreadInput()`, which takes back the live input accepted
 before the call that the engine has not read; a promise from ordinary `send` is
 never treated as proof of live acceptance.
+After synchronous acceptance, `resolved-sdk` wakes only the waiting operations
+of that session's built-in terminal server. `mcp/tool-waits` also checks for
+unread input when a wait begins. Neither signal carries a message or owns its
+delivery. Tool cancellation and a wake-up end observation, not the shared PTY.
 Accepted records are announced through detail-only `agent:input-arrived` batches.
 This carries the original transcript record, never the model's framed input;
 source ownership stays with the space store or app sink. The UI positions each

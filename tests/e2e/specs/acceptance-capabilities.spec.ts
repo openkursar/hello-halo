@@ -178,7 +178,11 @@ test('terminal discovers full usage and closes only its own pty', acceptance('ch
   await waitForAcceptanceIdle(window, turn.conversationId)
   expect(script.issues).toEqual([])
   assertStableDiscovery(script.requests, 'ai-terminal')
+  expect(script.requests[0].text).toMatch(/Bash for non-interactive jobs/)
   const final = script.requests.at(-1)!
+  const guidance = final.toolResults.map(result => result.text).join('\n')
+  expect(guidance).toContain('TaskOutput')
+  expect(guidance).not.toContain('start a long-running process')
   expect(capabilityResult(final, 1)).toContain('DEFERRED_PTY_MARKER')
   expect(capabilityResult(final, 2)).toContain('DEFERRED_PTY_MARKER')
   expect(capabilityResult(final, 3)).toContain(`Killed session ${session(final)}`)
