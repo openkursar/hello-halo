@@ -121,6 +121,18 @@ describe('first-run Custom API: a preset with its own default model', () => {
     expect(form.saved().model).toBe(PRESET_DEFAULT)
   })
 
+  it('tests and saves the GMI Cloud preset default against the GMI Cloud endpoint', async () => {
+    const preset = 'deepseek-ai/DeepSeek-V4.1-Flash'
+    env.fetchModels = vi.fn(async () => ({ success: true, data: { models: [SORTS_FIRST, { id: preset, name: preset }] } }))
+    const form = open()
+    form.chooseProvider('gmicloud')
+    await form.press('Test connection')
+    expect(env.fetchModels).toHaveBeenCalledWith(KEY, 'https://api.gmi-serving.com/v1')
+    expect(env.validateApi).toHaveBeenCalledWith(KEY, 'https://api.gmi-serving.com/v1', 'openai', preset)
+    await form.press('Save and enter')
+    expect(form.saved()).toMatchObject({ provider: 'gmicloud', apiKey: KEY, apiUrl: 'https://api.gmi-serving.com/v1', model: preset })
+  })
+
   it('leaves a preset without defaultModel on the first listed ID', async () => {
     env.fetchModels = vi.fn(async () => ({ success: true, data: { models: [SORTS_FIRST, { id: 'deepseek-flash', name: 'DeepSeek Flash' }] } }))
     const form = open()

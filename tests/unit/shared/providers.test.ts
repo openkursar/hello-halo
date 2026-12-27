@@ -132,6 +132,36 @@ describe('Runcrate built-in provider', () => {
   })
 })
 
+describe('GMI Cloud built-in provider', () => {
+  it('registers an OpenAI-compatible provider with dynamic model discovery', () => {
+    const provider = getBuiltinProvider('gmicloud')
+
+    expect(provider).toMatchObject({
+      id: 'gmicloud',
+      name: 'GMI Cloud',
+      authType: 'api-key',
+      apiUrl: 'https://api.gmi-serving.com/v1',
+      modelsUrl: 'https://api.gmi-serving.com/v1/models',
+      region: 'global'
+    })
+    expect(provider?.recommended).toBeUndefined()
+    expect(getAllProviderIds()).toContain('gmicloud')
+  })
+
+  it('defaults to DeepSeek V4.1 Flash, with vendor-prefixed model ids', () => {
+    expect(getDefaultModel('gmicloud')).toBe('deepseek-ai/DeepSeek-V4.1-Flash')
+    expect(getBuiltinProvider('gmicloud')?.defaultModel).toBe('deepseek-ai/DeepSeek-V4.1-Flash')
+    expect(getBuiltinProvider('gmicloud')?.models?.map(model => model.id)).toEqual([
+      'deepseek-ai/DeepSeek-V4.1-Flash',
+      'deepseek-ai/DeepSeek-V4-Pro',
+      'zai-org/GLM-5.3',
+      'moonshotai/kimi-k3',
+      'MiniMaxAI/MiniMax-M3',
+      'Qwen/Qwen3.8-Max'
+    ])
+  })
+})
+
 describe('MartLLM built-in provider', () => {
   it('registers an OpenAI-compatible provider with dynamic model discovery', () => {
     const provider = getBuiltinProvider('martllm')

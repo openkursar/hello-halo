@@ -432,6 +432,26 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     icon: 'cloud'
   },
   {
+    id: 'gmicloud',
+    name: 'GMI Cloud',
+    authType: 'api-key',
+    apiUrl: 'https://api.gmi-serving.com/v1',
+    modelsUrl: 'https://api.gmi-serving.com/v1/models',
+    defaultModel: 'deepseek-ai/DeepSeek-V4.1-Flash',
+    models: [
+      { id: 'deepseek-ai/DeepSeek-V4.1-Flash', name: 'DeepSeek V4.1 Flash' },
+      { id: 'deepseek-ai/DeepSeek-V4-Pro', name: 'DeepSeek V4 Pro' },
+      { id: 'zai-org/GLM-5.3', name: 'GLM 5.3' },
+      { id: 'moonshotai/kimi-k3', name: 'Kimi K3' },
+      { id: 'MiniMaxAI/MiniMax-M3', name: 'MiniMax M3' },
+      { id: 'Qwen/Qwen3.8-Max', name: 'Qwen3.8 Max' }
+    ],
+    description: 'GMI Cloud OpenAI-compatible model API',
+    website: 'https://console.gmicloud.ai/',
+    region: 'global',
+    icon: 'cloud'
+  },
+  {
     id: 'runcrate',
     name: 'Runcrate',
     authType: 'api-key',

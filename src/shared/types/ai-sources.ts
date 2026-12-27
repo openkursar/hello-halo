@@ -89,6 +89,7 @@ export type BuiltinProviderId =
   | 'orcarouter'
   | 'cheaperinference'
   | 'atlascloud'
+  | 'gmicloud'
   | 'runcrate'
   | 'martllm'
   | 'standardcompute'
