@@ -9,7 +9,7 @@ interface Props {
   id: string
   selected?: LocalEngineInstallation
   available?: boolean
-  onConnected: () => Promise<void>
+  onConnected: (installation?: LocalEngineInstallation) => Promise<void>
 }
 
 export function LocalEnginePanel({ id, selected, available, onConnected }: Props) {
@@ -42,7 +42,7 @@ export function LocalEnginePanel({ id, selected, available, onConnected }: Props
       setPath('')
       setPaths([])
       saved = true
-      await onConnected()
+      await onConnected(response.data)
     } catch {
       if (!saved) {
         setMessage(executable

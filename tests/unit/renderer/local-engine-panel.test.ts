@@ -488,4 +488,107 @@ describe('Pi availability refresh and recovery in AdvancedSection', () => {
     expect(screen.setConfig).toHaveBeenCalled()
     expect(env.reloadEngineStore).toHaveBeenCalledTimes(1)
   })
+
+  it.each(['codex', 'anthropic'] as const)(
+    'does not cancel a later %s default choice when pending Pi Connect finishes before intent acknowledgement',
+    async targetEngine => {
+      const deferred = <T,>() => {
+        let resolve!: (value: T) => void
+        const promise = new Promise<T>(r => { resolve = r })
+        return { promise, resolve }
+      }
+      const piConnect = deferred<{ success: boolean; data: NonNullable<NonNullable<HaloConfig['agent']>['piRuntime']> }>()
+      const intentAck = deferred<{ success: boolean }>()
+
+      env.getEngineAvailability
+        .mockResolvedValueOnce({ success: true, data: availabilityReport(['halo', 'codex', 'anthropic']) })
+        .mockResolvedValueOnce({ success: true, data: availabilityReport(['halo', 'codex', 'anthropic', 'pi']) })
+        .mockResolvedValueOnce({ success: true, data: availabilityReport(['halo', 'codex', 'anthropic', 'pi'], targetEngine) })
+      env.connectLocalEngine.mockReturnValue(piConnect.promise)
+      env.recordExternalRuntimeIntent.mockReturnValue(intentAck.promise)
+      env.setConfig.mockResolvedValue({ success: true, data: makeConfig(targetEngine, '/new/pi') })
+
+      const screen = mountAdvancedSection(makeConfig('halo', '/old/pi'))
+      let list = screen.draw()
+      await flush()
+
+      // Start connecting Pi (version probe stays pending).
+      ;(buttonByLabel(list, 'Set up Pi')!.props!.onClick as () => void)()
+      list = screen.draw()
+      ;(pathInput(list)!.props!.onChange as (e: { target: { value: string } }) => void)({ target: { value: '/new/pi' } })
+      list = screen.draw()
+      ;(buttonByLabel(list, 'Connect')!.props!.onClick as () => void)()
+      list = screen.draw()
+
+      // While Pi Connect is still pending, select already-connected Codex or Claude Code.
+      ;(radio(list, targetEngine)!.props!.onChange as () => void)()
+      list = screen.draw()
+      expect(pathInput(list)).toBeUndefined()
+
+      // Let Pi Connect succeed BEFORE the other engine's intent acknowledgement returns.
+      piConnect.resolve({
+        success: true,
+        data: { selectedPath: '/new/pi', version: '1.11.0', fingerprint: 'fp-new', selectedAt: '2026-12-27T11:25:00.000Z' },
+      })
+      await flush()
+
+      // Now let the intent acknowledgement return: selection must proceed and save once.
+      intentAck.resolve({ success: true })
+      await flush()
+      list = screen.draw()
+
+      expect(env.setConfig).toHaveBeenCalledTimes(1)
+      expect(env.setConfig).toHaveBeenCalledWith({ agent: { sdkEngine: targetEngine } })
+      expect(radio(list, targetEngine)!.props!.checked).toBe(true)
+      expect(screen.getConfig().agent?.sdkEngine).toBe(targetEngine)
+      expect(screen.getConfig().agent?.piRuntime?.selectedPath).toBe('/new/pi')
+    }
+  )
+
+  it('does not restore an older default engine when Pi Connect refresh settles after another choice is saved', async () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void
+      const promise = new Promise<T>(r => { resolve = r })
+      return { promise, resolve }
+    }
+    const piConnect = deferred<{ success: boolean }>()
+    const staleConfigRead = deferred<{ success: boolean; data: HaloConfig }>()
+
+    env.getEngineAvailability
+      .mockResolvedValueOnce({ success: true, data: availabilityReport(['halo', 'codex']) })
+      .mockResolvedValueOnce({ success: true, data: availabilityReport(['halo', 'codex'], 'codex') })
+      .mockResolvedValueOnce({ success: true, data: availabilityReport(['halo', 'codex', 'pi'], 'codex') })
+    env.connectLocalEngine.mockReturnValue(piConnect.promise)
+    env.recordExternalRuntimeIntent.mockResolvedValue({ success: true })
+    env.setConfig.mockResolvedValue({ success: true, data: makeConfig('codex', '/old/pi') })
+    env.getConfig.mockReturnValue(staleConfigRead.promise)
+
+    const screen = mountAdvancedSection(makeConfig('halo', '/old/pi'))
+    let list = screen.draw()
+    await flush()
+
+    ;(buttonByLabel(list, 'Set up Pi')!.props!.onClick as () => void)()
+    list = screen.draw()
+    ;(pathInput(list)!.props!.onChange as (e: { target: { value: string } }) => void)({ target: { value: '/new/pi' } })
+    list = screen.draw()
+    ;(buttonByLabel(list, 'Connect')!.props!.onClick as () => void)()
+    list = screen.draw()
+
+    // Select Codex and let it finish saving before Pi's fallback config snapshot arrives.
+    ;(radio(list, 'codex')!.props!.onChange as () => void)()
+    await flush()
+    list = screen.draw()
+    expect(radio(list, 'codex')!.props!.checked).toBe(true)
+    expect(screen.getConfig().agent?.sdkEngine).toBe('codex')
+
+    // Pi Connect finishes without inline data, and its fallback snapshot still carries the older sdkEngine: 'halo'.
+    piConnect.resolve({ success: true })
+    staleConfigRead.resolve({ success: true, data: makeConfig('halo', '/new/pi') })
+    await flush()
+    list = screen.draw()
+
+    expect(radio(list, 'codex')!.props!.checked).toBe(true)
+    expect(screen.getConfig().agent?.sdkEngine).toBe('codex')
+    expect(screen.getConfig().agent?.piRuntime?.selectedPath).toBe('/new/pi')
+  })
 })
