@@ -609,6 +609,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         await semaphore.acquire(queuedController.signal)
         acquired = true
         if (queuedController.signal.aborted) throw queuedController.signal.reason
+        if (options?.existingRunId && store.isRunClosed(options.existingRunId)) {
+          console.warn('[Runtime] Queued continuation cancelled after task closure', { appId: app.id, runId: options.existingRunId })
+          throw new Error('The original task was closed before continuing')
+        }
         if (trigger.type === 'continue_followup' && options?.existingRunId &&
             store.runDecisionBlock(options.existingRunId, trigger.continue?.completedAt) === 'expired') {
           console.warn('[Runtime] Follow-up expired before execution', { appId: app.id, runId: options.existingRunId })
@@ -672,7 +676,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       broadcastAppStatus(app.id)
       return result
     }
-    if (options?.existingRunId && store.isRunClosed(options.existingRunId)) {
+    if (immediateSlot && options?.existingRunId && store.isRunClosed(options.existingRunId)) {
       semaphore.release()
       throw new Error('The original task was closed before continuing')
     }
@@ -706,6 +710,8 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         existingSessionKey: options?.existingSessionKey,
         recordedInputs: options?.recordedInputs,
         onPendingInputAbandoned: reason => { withdrawalIssue = reason },
+        hasLiveDecision: () => !!executingRunId && !withdrawalIssue &&
+          !!liveDecisionEntries.get(executingRunId)?.some(delivery => !delivery.withdrawn),
         onCleanupFailure: cleanup => {
           const pending = failedWorkspaceCleanup.get(app.id) ?? new Set<() => Promise<void>>()
           pending.add(cleanup)

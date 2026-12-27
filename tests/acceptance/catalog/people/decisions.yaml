@@ -78,6 +78,23 @@ scenarios:
     notes:
       en: Local owner UI actions, actual decision records, one continuation attempt per question and the next model inputs establish routing. The scripted model records those inputs without judging the user's decision. This does not claim cross-client duplicate-RPC coverage, other-owner authorization or complete recovery of earlier model history.
       zh: 通过本地主人界面操作、真实决策记录、每题一次续跑计数及下一模型输入验证路由。脚本模型只记录输入，不评判用户决策。不据此宣称跨客户端重复 RPC、其他主人授权或此前完整模型历史恢复已覆盖。
+  - id: people.decisions.live-result
+    title:
+      en: Require a task result when an answer arrives during discussion
+      zh: 讨论中收到正式答复后，仍须交付工作结果
+    verifies: [identity]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: Ask for an explanation, submit a decision on the card during a local tool call, then let the model acknowledge it without reporting a result.
+        zh: 追问解释，在本地工具运行期间通过卡片正式作答，让模型先只回复收到而不报告结果。
+    expected:
+      - en: The live turn receives the answer once and must report a result before completion. The answer is not replayed.
+        zh: 当前执行实时收到答复一次，报告结果后才算完成，不重发答案。
   - id: people.decisions.retry-warning
     title:
       en: Check the task before retrying an unconfirmed answer

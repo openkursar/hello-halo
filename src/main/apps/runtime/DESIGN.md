@@ -222,8 +222,10 @@ by its own run, and each is answerable in any order; answering one resumes only 
   discussion. No input is replayed. This exception never applies to failed-run
   recovery or decisions expiring after the result.
   Live answers carry the corresponding question to the model without adding it to the
-  user's transcript. Live turns, including resumed ones, can hear new events until a
-  new question cuts the turn. At a decision cut,
+  user's transcript. An answer delivered into a discussion requires the ordinary
+  task report; an answer still queued or withdrawn does not. Cancelling a queued
+  follow-up wakes ready answers before automatic deliveries. Live turns, including
+  resumed ones, can hear new events until a new question cuts the turn. At a decision cut,
   the engine can return accepted but unread events to the mailbox.
 - **Webhook credentials belong to the subscription.** The source verifies the raw body
   before dispatch, including for catch-all listeners. The router delivers only to

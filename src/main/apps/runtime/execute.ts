@@ -131,6 +131,7 @@ export interface ExecuteRunOptions {
   recordedInputs?: RunSupplement[]
   /** Accepted additions still pending when a safety cut closes the engine remain unprocessed. */
   onPendingInputAbandoned?: (reason: 'unsupported' | 'unconfirmed') => void
+  hasLiveDecision?: () => boolean
   /** Retain failed writer cleanup so workspace maintenance can retry it before moving files. */
   onCleanupFailure?: (cleanup: () => Promise<void>) => void
   /**
@@ -801,12 +802,9 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       turnContext
     )
 
-    // A free-text follow-up to a completed or waiting run (continue.interactive) is
-    // a conversational turn: reply once and stop. The report_to_user auto-continue
-    // enforcement below applies only to autonomous execution and the premature-error
-    // "Continue" recovery — never to a chat follow-up, which must not be nagged.
-    const isInteractiveFollowup =
-      trigger.type === 'continue_followup' && trigger.continue?.interactive === true
+    // A formal answer can turn a discussion into task execution while the model is working.
+    const isInteractiveFollowup = trigger.type === 'continue_followup' &&
+      trigger.continue?.interactive === true && !options.hasLiveDecision?.()
 
     // A report reminder is a new instruction, not a safe retry of a damaged tool response.
     let autoContinueCount = 0

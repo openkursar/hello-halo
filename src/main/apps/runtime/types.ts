@@ -46,14 +46,7 @@ export interface TriggerContext {
     userMessage?: string
     /** Places the user pointed at with the follow-up, in the order they added them. */
     references?: ContentReference[]
-    /**
-     * True for discussion of a completed run or an outstanding decision.
-     * Such a turn is conversational,
-     * not task execution, so executeRun skips the report_to_user auto-continue
-     * enforcement and does not treat a missing report as an error. Unset for the
-     * premature-error "Continue" recovery, which must still drive the task to a
-     * report_to_user.
-     */
+    /** A discussion needs no task report unless a formal answer joins it live. */
     interactive?: boolean
     /** Earlier expirations belong to the completed result's history, not the current discussion. */
     completedAt?: number

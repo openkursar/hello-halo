@@ -1087,6 +1087,26 @@ describe('executeRun — a run that asks the user', () => {
     expect(nextSession.yielded).not.toContain(unsafe)
   })
 
+  it.each([true, false])('requires a result only for an answer that joined a discussion: %s', async joined => {
+    const store = makeStore()
+    let received = false
+    nextSession = new FakeSession({ script: [assistantCall('ack', 'OK')], onYield: () => { received = joined } })
+    vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
+    vi.mocked(autoSyncRunResult).mockClear()
+    const result = await executeRun({ app: makeApp(), store, memory: makeMemory(), existingRunId: 'asking', existingSessionKey: 'original',
+      trigger: { type: 'continue_followup', description: 'Discussion', continue: { sessionId: 'native', userMessage: 'Why?', interactive: true } },
+      hasLiveDecision: () => received })
+    if (joined) {
+      expect(result.outcome).toBe('error')
+      expect(result.errorMessage).toContain('without reporting results')
+      expect(autoSyncRunResult).not.toHaveBeenCalled()
+    } else {
+      expect(nextSession.send).toHaveBeenCalledOnce()
+      expect(result.outcome).toBe('useful')
+    }
+    expect(store.completeRun).toHaveBeenCalledWith('asking', expect.objectContaining({ status: joined ? 'error' : 'ok' }))
+  })
+
   it.each(['stopped', 'expired'])('does not publish a partial explanation as a completed decision: %s', async reason => {
     const controller = new AbortController()
     const store = makeStore()

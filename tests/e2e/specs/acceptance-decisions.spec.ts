@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { profileDatabase } from '../fixtures/acceptance-migration-data'
-import { openAutomationProcess, waitForAutomationResult } from '../fixtures/acceptance-automation'
+import { createAutomationToolGate, openAutomationProcess, waitForAutomationResult } from '../fixtures/acceptance-automation'
 import { setTheme } from '../fixtures/helpers'
 import type { ActivityEntry } from '../../../src/shared/apps/app-types'
 import type { HaloAPI } from '../../../src/preload'
@@ -13,7 +13,7 @@ import {
   readAutomationRuns, readAutomationTranscript, decisionCard, readDecision, pendingDecisions,
   waitForDecisionQuestion, waitForDecisionCompletion, assertAnsweredCard,
 } from '../fixtures/acceptance-decisions'
-import { createModelGate, type ModelReply, type ModelRequest } from '../fixtures/acceptance-model'
+import { createModelGate, modelTool, type ModelReply, type ModelRequest } from '../fixtures/acceptance-model'
 
 test.setTimeout(180000)
 
@@ -203,6 +203,57 @@ test('a completed result stays discussable after another question expired', acce
   expect((await readDecision(window, appId, expired)).userResponse).toBeUndefined()
   expect((await readDecision(window, appId, open.id)).continuation?.attempts).toBe(1)
   expect(await readAutomationRuns(window, appId)).toHaveLength(1)
+})
+
+test('an answer delivered during discussion requires a result, not just acknowledgement', acceptance('people.decisions.live-result'), async ({ model, automation, window }) => {
+  const { appId } = automation
+  const gate = createAutomationToolGate(automation.session.profile, 'decision-discussion')
+  const question = 'Which route should we use?'
+  const discussion = 'Explain the alternatives.'
+  const answer = 'Route A'
+  const summary = 'The route is now selected.'
+  let delivered = false
+  let reminders = 0
+  model.respond(request => {
+    if (request.toolResults.some(tool => tool.id === 'result')) return { text: summary }
+    if (request.lastUserText.includes('without calling report_to_user')) {
+      reminders++
+      return { tools: [modelTool(request, 'report_to_user', { type: 'run_complete', message: summary }, 'result')] }
+    }
+    const tool = request.toolResults.find(item => item.id === 'discussion')
+    if (tool) {
+      delivered = !tool.error && tool.text.includes('AUTOMATION_TOOL_RELEASED') && request.text.includes(answer)
+      return { text: 'OK' }
+    }
+    if (request.lastUserText.includes(discussion)) return { tools: [modelTool(request, 'Bash', {
+      command: gate.command, timeout: 60000, run_in_background: false,
+    }, 'discussion')] }
+    if (request.toolResults.some(item => item.id === 'question')) return { text: 'Waiting for a decision.' }
+    return { tools: [modelTool(request, 'report_to_user', { type: 'escalation', message: question }, 'question')] }
+  })
+  try {
+    await openAutomation(window, automation)
+    const run = await startAutomation(window, appId)
+    const entry = await waitForDecisionQuestion(window, appId, run.runId, question)
+    const ask = await window.evaluate(input => (globalThis as unknown as { halo: HaloAPI }).halo.appInjectRun(input), {
+      appId, runId: run.runId, text: discussion,
+    })
+    expect(ask.success).toBe(true)
+    await expect.poll(gate.started, { timeout: 30000 }).toBe(true)
+    const card = decisionCard(window, entry.id)
+    await card.getByRole('textbox', { name: question, exact: true }).fill(answer)
+    await card.getByRole('button', { name: 'Submit and continue this work' }).click()
+    await expect.poll(async () => (await readDecision(window, appId, entry.id)).continuation?.status).toBe('running')
+    gate.release()
+    await waitForDecisionCompletion(window, appId, entry)
+    expect(delivered).toBe(true)
+    expect(reminders).toBe(1)
+    const results = (await readAutomationActivity(window, appId)).filter(item => item.runId === run.runId && item.type === 'run_complete')
+    expect(results.map(item => item.content.summary)).toEqual([summary])
+    const transcript = await readAutomationTranscript(window, appId, run.runId)
+    expect(transcript.filter(item => item.role === 'user' && item.content.includes(answer))).toHaveLength(1)
+    expect(await readAutomationRuns(window, appId)).toHaveLength(1)
+  } finally { gate.release() }
 })
 
 interface DecisionFixtures {
