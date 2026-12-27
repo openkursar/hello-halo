@@ -61,15 +61,31 @@ function readGlobalConfig(): LangfuseObservabilityConfig | null {
 export function __resetConfigSnapshotForTests(): void {
   snapshot = { loaded: false, value: null }
   subscriptionInstalled = false
+  lastKnownOverrides.clear()
 }
+
+/** Last-known overrides per app — teardown (null bridge / closed store) is NOT a preference change. */
+const lastKnownOverrides = new Map<string, boolean | undefined>()
 
 /** Read a digital human's observability override: true/false, undefined = inherit global. */
 function readOverride(appId: string): boolean | undefined {
   // getApp is the general accessor — getSkillRecord only returns skill-type
   // records, which would silently ignore every digital-human (automation)
   // override.
-  const app = getAppManager()?.getApp(appId)
-  return app?.userOverrides?.observabilityEnabled
+  try {
+    const manager = getAppManager()
+    if (manager) {
+      const app = manager.getApp(appId)
+      const value = app?.userOverrides?.observabilityEnabled
+      lastKnownOverrides.set(appId, value)
+      return value
+    }
+  } catch {
+    // Store closed mid-teardown — fall through to last-known override.
+  }
+  // App manager shut down mid-flush: preserve last-known override rather than
+  // treating teardown as "override removed" (which would drop explicit-On scopes).
+  return lastKnownOverrides.get(appId)
 }
 
 /**

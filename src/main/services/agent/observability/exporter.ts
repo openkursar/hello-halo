@@ -22,7 +22,7 @@
 import type { ResolvedObservability } from './observability-settings'
 import { onObservabilityConfigChange as foundationOnChange } from '../../../foundation/config.service'
 import { resolveObservability, applyCommittedObservability } from './observability-settings'
-import { getScopeEpoch } from './scope-epoch'
+import { acquireScopeEpoch, releaseScopeEpoch, getScopeEpoch } from './scope-epoch'
 import { onObservabilityScopeChange } from '../../app-bridge'
 import { LangfuseV4Exporter } from './langfuse-exporter'
 import { GenericOtlpExporter, LangsmithExporter } from './otlp-exporter'
@@ -143,7 +143,7 @@ export function getExporter(resolved: ResolvedObservability): ObservabilityExpor
     const r = resolveObservability(scope === 'global' ? undefined : scope)
     return r.enabled && connectionKey(r.format, r.config) === key
   })
-  created.setEpochSource(getScopeEpoch)
+  created.setEpochSource(acquireScopeEpoch, releaseScopeEpoch, getScopeEpoch)
   cached = { key, exporter: created }
   // Destination changed: discard the old queue rather than draining
   // full-content traces to a destination the user just moved away from.

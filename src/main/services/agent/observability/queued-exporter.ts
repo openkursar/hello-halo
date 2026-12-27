@@ -30,8 +30,8 @@ export interface ObservabilityExporter {
   pendingScopes(): string[]
   /** Set the live retry-eligibility policy checked before each send. */
   setScopePolicy(fn: (scope: string) => boolean): void
-  /** Set the source of per-scope reporting epochs; entries from older epochs are retired at retry. */
-  setEpochSource(fn: (scope: string) => number): void
+  /** Set per-scope epoch source + lifetime hooks so only scopes with active work/retries are tracked. */
+  setEpochSource(acquire: (scope: string) => number, releaseScope?: (scope: string) => void, currentEpoch?: (scope: string) => number): void
   /** Currently retained bytes (original records + prepared payloads). */
   retainedSize(): number
 }
@@ -77,6 +77,8 @@ export abstract class QueuedExporter implements ObservabilityExporter {
   private disposed = false
   private canRetryScope: ((scope: string) => boolean) | null = null
   private epochSource: ((scope: string) => number) | null = null
+  private releaseEpochScope: ((scope: string) => void) | null = null
+  private currentEpochForScope: ((scope: string) => number) | null = null
   /** Set when dispose() runs — even a pump already in flight upgrades to final-flush mode. */
   private finalFlushMode = false
   private flushDeadlineMs = 0
@@ -93,6 +95,8 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     if (entry.released) return
     entry.released = true
     this.retainedBytes -= entry.bytes
+    // Release the scope reference held while this retry was pending.
+    this.releaseEpochScope?.(entry.scope)
   }
 
   private removeAt(index: number): void {
@@ -105,6 +109,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     // turns — late-resolving callbacks from turns started earlier cannot
     // resurrect sends to an old destination after shutdown.
     if (this.disposed) return Promise.resolve()
+    const admissionEpoch = this.epochSource ? this.epochSource(scope) : 0
     const prepared = this.prepare(trace)
     const bytes = byteSize(trace) + byteSize(prepared)
     // Bound BOTH record count and retained bytes. An in-flight entry is NEVER
@@ -116,6 +121,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
         this.evictOldestWaiting()
       }
       if (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES) {
+        if (this.releaseEpochScope) this.releaseEpochScope(scope)
         console.warn(`[Observability] Pending bound reached — dropping incoming trace ${trace.id}`)
         return Promise.resolve()
       }
@@ -126,13 +132,15 @@ export abstract class QueuedExporter implements ObservabilityExporter {
       }
     }
     this.retainedBytes += bytes
-    this.pending.push({ trace, attempts: 0, prepared, bytes, scope, cancelled: false, released: false, epoch: this.epochSource ? this.epochSource(scope) : 0 })
+    this.pending.push({ trace, attempts: 0, prepared, bytes, scope, cancelled: false, released: false, epoch: admissionEpoch })
     return this.ensureDrain()
   }
 
   /** Set the per-scope epoch source so stale-period entries are retired before retry. */
-  setEpochSource(fn: (scope: string) => number): void {
-    this.epochSource = fn
+  setEpochSource(acquire: (scope: string) => number, releaseScope?: (scope: string) => void, currentEpoch?: (scope: string) => number): void {
+    this.epochSource = acquire
+    this.releaseEpochScope = releaseScope ?? null
+    this.currentEpochForScope = currentEpoch ?? null
   }
 
   /** Set the live retry-eligibility policy (effective scope enabled + current destination). */
@@ -208,12 +216,12 @@ export abstract class QueuedExporter implements ObservabilityExporter {
       while (this.finalFlushMode && retryLater.length > 0) {
         const nextRound: PendingTrace[] = []
         for (const entry of retryLater) {
-          if (Date.now() > this.flushDeadlineMs || entry.cancelled || entry.attempts >= MAX_ATTEMPTS) {
+          if (Date.now() > this.flushDeadlineMs || this.isRetired(entry) || entry.attempts >= MAX_ATTEMPTS) {
             this.release(entry)
             continue
           }
           const synced = await this.attempt(entry)
-          if (synced || entry.attempts >= MAX_ATTEMPTS || entry.cancelled) this.release(entry)
+          if (synced || entry.attempts >= MAX_ATTEMPTS || this.isRetired(entry)) this.release(entry)
           else nextRound.push(entry)
         }
         retryLater.splice(0, retryLater.length, ...nextRound)
@@ -224,6 +232,14 @@ export abstract class QueuedExporter implements ObservabilityExporter {
       this.drainPromise = null
       throw error
     }
+  }
+
+  /** Single retirement rule applied before EVERY send (initial or deferred retry). */
+  private isRetired(entry: PendingTrace): boolean {
+    if (entry.cancelled) return true
+    if (this.currentEpochForScope && entry.epoch !== this.currentEpochForScope(entry.scope)) return true
+    if (this.canRetryScope && !this.canRetryScope(entry.scope)) return true
+    return false
   }
 
   /** Attempt one entry (accounting attempts and in-flight state). */
@@ -244,13 +260,12 @@ export abstract class QueuedExporter implements ObservabilityExporter {
   private async drainOnce(retryLater: PendingTrace[]): Promise<boolean> {
     while (this.pending.length > 0) {
       const entry = this.pending[0]
-      const epochStale = this.epochSource && entry.epoch !== this.epochSource(entry.scope)
-      if (entry.cancelled || epochStale || (this.canRetryScope && !this.canRetryScope(entry.scope))) {
+      if (this.isRetired(entry)) {
         this.removeAt(0)
         continue
       }
       const synced = await this.attempt(entry)
-      if (entry.cancelled || synced || entry.attempts >= MAX_ATTEMPTS) {
+      if (this.isRetired(entry) || synced || entry.attempts >= MAX_ATTEMPTS) {
         if (entry.attempts >= MAX_ATTEMPTS && !synced && !entry.cancelled) {
           console.warn(`[Observability] Dropping trace ${entry.trace.id} after ${entry.attempts} attempts`)
         }

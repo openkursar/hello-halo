@@ -144,7 +144,7 @@ describe('honor changes throughout a turn and across retries (scope epochs)', ()
       return new Response('', { status: 500 })
     }) as never)
     const epochBox = { epoch: 1 }
-    e.setEpochSource(() => epochBox.epoch)
+    e.setEpochSource(() => epochBox.epoch, undefined, () => epochBox.epoch)
     e.setScopePolicy(() => true) // scope re-enabled — only epoch change marks entries stale
     const mk = (name: string) => ({
       id: `id-${name}`, name, startedAt: new Date().toISOString(),

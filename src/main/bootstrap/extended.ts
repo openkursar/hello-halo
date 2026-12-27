@@ -1825,10 +1825,7 @@ export function initializeExtendedServices(): void {
  */
 export async function cleanupExtendedServices(): Promise<void> {
   let cacheShutdown: Promise<void> | null = null
-  // Observability flush starts FIRST but is only awaited at the very end
-  // (bounded) — it runs concurrently with all unrelated teardown below.
-  const observabilityFlush = disposeExporter()
-    .catch(error => console.error('[Bootstrap] Observability shutdown failed:', error))
+  let observabilityFlush: Promise<void> = Promise.resolve()
   // Withdraw tool credentials first: nothing may use them once quitting starts.
   shutdownEnterpriseIdentity()
   const runtimeManagerShutdown = shutdownExternalRuntimes().catch(error => console.error('[Bootstrap] External runtime shutdown failed:', error))
@@ -1902,6 +1899,12 @@ export async function cleanupExtendedServices(): Promise<void> {
       void cacheShutdown.catch(error => console.error('[Bootstrap] Artifact cache shutdown failed:', error))
     }
     await Promise.all([runtimeShutdown, sdkShutdown, runtimeManagerShutdown])
+    // Observability flush starts AFTER sessions stop producing turns (so
+    // turns finishing during teardown are still exported to their current
+    // destination) and BEFORE AppManager shuts down — then runs concurrently
+    // with unrelated remaining teardown and is only awaited (bounded) below.
+    observabilityFlush = disposeExporter()
+      .catch(error => console.error('[Bootstrap] Observability shutdown failed:', error))
     await shutdownAppManager().catch(err => console.error('[Bootstrap] AppManager shutdown error:', err))
 
     // Analytics: Flush pending events (including anything buffered from the

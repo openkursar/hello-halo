@@ -66,14 +66,14 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stored])
 
-  const validationProblems = (targetFormat: ObservabilityFormat): string[] => {
+  const validationProblems = (targetFormat: ObservabilityFormat, allowClearSecret = true): string[] => {
     const hasSecret = secretDraft.trim().length > 0 || (secretConfigured && !clearSecret && !isDestinationChange(
       { baseUrl: langfuse?.baseUrl, format: storedFormat },
       { baseUrl: baseUrl.trim(), format: targetFormat },
     ))
     const raw = destinationProblems({ baseUrl, publicKey, secretKey: hasSecret ? 'present' : '' }, targetFormat)
     // Clearing the secret is an explicit user action and must never be blocked.
-    const filtered = clearSecret && !secretDraft.trim() ? raw.filter(problem => problem !== 'secret') : raw
+    const filtered = allowClearSecret && clearSecret && !secretDraft.trim() ? raw.filter(problem => problem !== 'secret') : raw
     return filtered.map(problem => t(PROBLEM_TEXT_KEYS[problem]))
   }
 
@@ -106,20 +106,14 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     const explicitClear = clearSecret && !secretDraft.trim()
     const newSecret = secretDraft.trim()
     const secretPatch = newSecret ? { secretKey: newSecret } : (explicitClear || destinationChanged ? { secretKey: '' } : {})
-    const enabledPatch = explicitClear && willBeEnabled ? { enabled: false } : {}
-    setEnableHint(explicitClear
-      ? t('Secret Key removed — export is paused until a new Secret Key is saved and reporting is re-enabled.')
-      : destinationChanged && !newSecret && secretConfigured
-        ? t('Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.')
-        : null)
-    const body = {
-      enabled,
+    // Ordinary Save preserves the latest switch state on the server: do NOT
+    // include `enabled` unless `patch` explicitly supplies it (a toggle action).
+    const body: Record<string, unknown> = {
       baseUrl: baseUrl.trim(),
       publicKey: publicKey.trim(),
       format: formatDraft,
       ...secretPatch,
-      ...enabledPatch,
-      ...patch,
+      ...patch, // explicit `enabled` only from handleToggle
     }
     try {
       const result = await api.setConfig({ observability: { langfuse: body } })
@@ -127,9 +121,18 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
       setConfig(result.data as HaloConfig)
       setSecretDraft('')
       setClearSecret(false)
+      // Only show removal/paused or destination-cleared feedback AFTER save succeeded.
+      if (explicitClear) {
+        setEnableHint(t('Secret Key removed — export is paused until a new Secret Key is saved and reporting is re-enabled.'))
+      } else if (destinationChanged && !newSecret && secretConfigured) {
+        setEnableHint(t('Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.'))
+      } else if (!('enabled' in patch)) {
+        setEnableHint(null)
+      }
       return true
     } catch (error) {
       console.error('[ObservabilitySection] Save failed:', error)
+      setEnableHint(null) // rejected save never shows removal/paused feedback
       setSaveFailed(true)
       return false
     }
@@ -137,6 +140,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
 
   const handleToggle = async (checked: boolean) => {
     setSaveFailed(false)
+    setEnableHint(null)
     if (!checked) {
       // Turning reporting OFF is a switch-only change: never commit unsaved
       // drafts or reset connection fields, and leave independently enabled
@@ -154,7 +158,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     if (checked) {
       // Enabling without a place to send would show "on" while every turn is
       // silently skipped — say so here instead.
-      const problems = validationProblems(formatDraft)
+      const problems = validationProblems(formatDraft, false)
       if (problems.length > 0) {
         setEnableHint(hintFor(problems))
         return

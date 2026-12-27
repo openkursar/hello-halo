@@ -5,24 +5,30 @@
  *
  * Why a monotonic epoch rather than comparing current settings to start
  * settings: a rapid On → Off → On (or destination A → B → A) returns to the
- * SAME settings values. A settings snapshot taken at turn end would match
- * turn start and wrongly keep reporting a period whose middle was off the
- * reporting scope. Epochs are bumped synchronously on every settings-change
- * notification whenever a tracked scope's effective settings change, so any
- * intermediate Off/change between start and end bumps the epoch and retires
- * the turn/trace.
+ * SAME settings values. A settings snapshot at turn end would match turn
+ * start and wrongly keep reporting a period whose middle was off the
+ * reporting scope. Epochs advance on each settings-change event when that
+ * scope's own effective settings changed.
  *
- * Scopes are independent: a scope's epoch only advances when THAT scope's own
- * effective settings (`enabled` + destination) change — so a global switch
- * toggle never bumps an explicit-override digital human's epoch, while the
- * underlying conversation stream is never touched by this module.
+ * Scopes are independent and tracking is bounded to active work (turns in
+ * progress) and pending retries via reference counting — finished scopes are
+ * dropped from memory instead of accumulating forever. Epoch ids come from
+ * one monotonic counter so a scope dropped and later re-acquired never reuses
+ * an older epoch id.
  */
 
 import { resolveObservability } from './observability-settings'
 import { onObservabilityConfigChange } from '../../../foundation/config.service'
 import { onObservabilityScopeChange } from '../../app-bridge'
 
-const scopeStates = new Map<string, { epoch: number; sig: string }>()
+interface ScopeState {
+  epoch: number
+  sig: string
+  refs: number
+}
+
+let nextEpochId = 1
+const scopeStates = new Map<string, ScopeState>()
 let subscribed = false
 
 function sigFor(scope: string): string {
@@ -38,46 +44,75 @@ function sigFor(scope: string): string {
   ])
 }
 
-/** Re-check all tracked scopes after a settings event and bump changed epochs. */
-function refreshEpochs(): void {
-  for (const [scope, cur] of scopeStates) {
-    const sig = sigFor(scope)
-    if (sig !== cur.sig) {
-      cur.sig = sig
-      cur.epoch += 1
-    }
+function refreshScope(scope: string): void {
+  const cur = scopeStates.get(scope)
+  if (!cur) return
+  const sig = sigFor(scope)
+  if (sig !== cur.sig) {
+    cur.sig = sig
+    cur.epoch = nextEpochId++
   }
+}
+
+function refreshAllTracked(): void {
+  for (const scope of scopeStates.keys()) refreshScope(scope)
 }
 
 function ensureSubscribed(): void {
   if (subscribed) return
   try {
-    onObservabilityConfigChange(() => refreshEpochs())
-    onObservabilityScopeChange(() => refreshEpochs())
+    onObservabilityConfigChange(() => refreshAllTracked())
+    // Use the notified app ID — a per-app override change only touches that
+    // app's tracked entry, never re-scans unrelated scopes.
+    onObservabilityScopeChange((appId: string) => {
+      if (appId) refreshScope(appId)
+      else refreshAllTracked()
+    })
     subscribed = true
   } catch {
     // Partial test mocks without change notifiers.
   }
 }
 
-/** Current reporting epoch for a scope key ('global' or a digital human appId). */
+function stateFor(scope: string): ScopeState {
+  let cur = scopeStates.get(scope)
+  if (!cur) {
+    cur = { epoch: nextEpochId++, sig: sigFor(scope), refs: 0 }
+    scopeStates.set(scope, cur)
+  }
+  return cur
+}
+
+/** Register active work (a turn or a pending retry) and return its current epoch. */
+export function acquireScopeEpoch(scope: string): number {
+  ensureSubscribed()
+  const state = stateFor(scope)
+  // Catch up any change observed without a notification (partial mock tests).
+  const sig = sigFor(scope)
+  if (sig !== state.sig) { state.sig = sig; state.epoch = nextEpochId++ }
+  state.refs += 1
+  return state.epoch
+}
+
+/** Release one unit of active work for a scope; drops the entry at zero refs. */
+export function releaseScopeEpoch(scope: string): void {
+  const cur = scopeStates.get(scope)
+  if (!cur) return
+  cur.refs -= 1
+  if (cur.refs <= 0) scopeStates.delete(scope)
+}
+
+/** Read the current epoch for a scope WITHOUT holding a reference (policy checks). */
 export function getScopeEpoch(scope: string): number {
   ensureSubscribed()
+  const cur = stateFor(scope)
   const sig = sigFor(scope)
-  const cur = scopeStates.get(scope)
-  if (!cur) {
-    scopeStates.set(scope, { epoch: 1, sig })
-    return 1
-  }
-  // Catch up any change observed without a notification (partial mock tests).
-  if (sig !== cur.sig) {
-    cur.sig = sig
-    cur.epoch += 1
-  }
+  if (sig !== cur.sig) { cur.sig = sig; cur.epoch = nextEpochId++ }
   return cur.epoch
 }
 
-/** Test hook: clear tracked epochs. */
+/** Test hook: clear tracked epochs and subscriptions state for tests. */
 export function __resetScopeEpochsForTests(): void {
   scopeStates.clear()
+  nextEpochId = 1
 }

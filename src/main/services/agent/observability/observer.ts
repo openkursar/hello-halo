@@ -36,7 +36,7 @@ import {
 } from '../context-usage'
 import type { SingleCallUsage } from '../types'
 import { getExporter, discardScopeQueue } from './exporter'
-import { getScopeEpoch } from './scope-epoch'
+import { acquireScopeEpoch, releaseScopeEpoch, getScopeEpoch } from './scope-epoch'
 import { resolveObservability } from './observability-settings'
 import { getEngineAvailability } from '../engine-availability'
 
@@ -210,6 +210,7 @@ export function __resetEngineVersionMemoForTests(): void {
 
 class RecordingObserver implements TurnObserver {
   private readonly epochAtStart: number
+  private epochReleased = false
 
   private readonly traceId = randomUUID()
   // Bound at the turn's first frame, not when the reader starts waiting:
@@ -241,7 +242,7 @@ class RecordingObserver implements TurnObserver {
     private readonly scopeKey: string,
     private readonly resolved: import('./observability-settings').ResolvedObservability,
   ) {
-    this.epochAtStart = getScopeEpoch(scopeKey)
+    this.epochAtStart = acquireScopeEpoch(scopeKey)
     if (typeof ctx.messageContent === 'string' && ctx.messageContent.trim()) {
       this.inputParts.push(ctx.messageContent)
     }
@@ -614,6 +615,7 @@ class RecordingObserver implements TurnObserver {
     // A turn that wrote nothing and answered nobody has no observability value;
     // exporting empty traces would pollute every dashboard.
     if (!input && !output && this.toolCalls.length === 0 && this.generations.every(g => !g.output && !g.usage)) {
+      this.releaseTurnEpoch()
       return
     }
 
@@ -646,9 +648,9 @@ class RecordingObserver implements TurnObserver {
     // disable (finishing out of order) must not send after its scope went off,
     // and must not touch an independently enabled scope's queued retries.
     if (!resolveObservability(this.appId).enabled || getScopeEpoch(this.scopeKey) !== this.epochAtStart) {
-      // Disabled now, or its reporting period was interrupted mid-turn
-      // (rapid Off→On or destination change): retire this turn's export.
-      discardScopeQueue(this.scopeKey)
+      // Retire ONLY this obsolete turn's export — do NOT wipe scope retries
+      // that other conversations may have queued in the new period.
+      this.releaseTurnEpoch()
       return
     }
     // engineVersion: known version or omitted — a fresh external probe per
@@ -659,15 +661,23 @@ class RecordingObserver implements TurnObserver {
     // and send cannot route this turn to a stale exporter.
     const engine = this.ctx.engineId
     const safeExport = (): Promise<void> => {
-      if (!resolveObservability(this.appId).enabled || getScopeEpoch(this.scopeKey) !== this.epochAtStart) return Promise.resolve()
+      if (!resolveObservability(this.appId).enabled || getScopeEpoch(this.scopeKey) !== this.epochAtStart) {
+        this.releaseTurnEpoch()
+        return Promise.resolve()
+      }
       const currentResolved = resolveObservability(this.appId)
       // Delivery boundary: a turn bound to destination A at its start is
       // retired (not exported) if destination changed to B before its
       // asynchronous export — only new turns may use the new destination.
-      if (destinationFingerprint(currentResolved) !== destinationFingerprint(this.resolved)) return Promise.resolve()
+      if (destinationFingerprint(currentResolved) !== destinationFingerprint(this.resolved)) {
+        this.releaseTurnEpoch()
+        return Promise.resolve()
+      }
       const currentExporter = getExporter(currentResolved)
-      if (!currentExporter) return Promise.resolve()
-      return currentExporter.export(trace, this.scopeKey).catch(error => {
+      if (!currentExporter) { this.releaseTurnEpoch(); return Promise.resolve() }
+      const enqueued = currentExporter.export(trace, this.scopeKey)
+      this.releaseTurnEpoch() // entry now holds its own scope ref if still pending
+      return enqueued.catch(error => {
         console.warn(`[Observability] Export failed (trace ${trace.id}):`, error instanceof Error ? error.message : error)
       })
     }
@@ -680,9 +690,16 @@ class RecordingObserver implements TurnObserver {
     } else if (engine) {
       void enrichEngineVersion(trace, engine).then(safeExport).catch(error => {
         console.warn(`[Observability] Engine-version enrichment failed:`, error instanceof Error ? error.message : error)
+        this.releaseTurnEpoch()
       })
     } else {
       void safeExport()
     }
+  }
+
+  private releaseTurnEpoch(): void {
+    if (this.epochReleased) return
+    this.epochReleased = true
+    releaseScopeEpoch(this.scopeKey)
   }
 }

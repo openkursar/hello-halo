@@ -198,7 +198,7 @@ describe('switch-off is a switch-only change', () => {
 })
 
 describe('credential removal and stale form protection', () => {
-  it('explicit Clear + Save is not blocked when switch is on — clears secret and pauses (enabled false)', async () => {
+  it('explicit Clear + Save is not blocked — sends secretKey only (switch untouched), shows paused hint AFTER success', async () => {
     const runner = new ComponentRunner()
     const cfg = configWith({ ...baseConfig, enabled: true })
     const render = () => runner.render(() => ObservabilitySection({ config: cfg, setConfig: vi.fn() }) as any)
@@ -211,7 +211,8 @@ describe('credential removal and stale form protection', () => {
     expect(env.setConfig).toHaveBeenCalledTimes(1)
     const body = env.setConfig.mock.calls[0][0].observability.langfuse
     expect(body.secretKey).toBe('')
-    expect(body.enabled).toBe(false)
+    expect('enabled' in body).toBe(false) // ordinary Save preserves latest switch state
+    expect(alertsIn(render()).join(' ')).toContain('Secret Key removed')
   })
 
   it('Save without touching the secret omits secretKey from the patch (stale form never overwrites server secret)', async () => {
@@ -224,5 +225,67 @@ describe('credential removal and stale form protection', () => {
     expect(env.setConfig).toHaveBeenCalledTimes(1)
     const body = env.setConfig.mock.calls[0][0].observability.langfuse
     expect('secretKey' in body).toBe(false) // server shallow-merge keeps current stored secret
+  })
+})
+
+describe('round-12 activation/save separation', () => {
+  it('two open forms: stale form Save does NOT resurrect switch state changed by the other form (server merge)', async () => {
+    const runnerA = new ComponentRunner()
+    const runnerB = new ComponentRunner()
+    // Both forms open with enabled: false. Form A enables (server becomes enabled: true).
+    const server = { ...baseConfig, enabled: false }
+    env.setConfig.mockImplementation(async (patch: any) => {
+      const merged = { ...server, ...(patch.observability?.langfuse ?? {}) }
+      Object.assign(server, merged)
+      return { success: true, data: configWith({ ...server }) }
+    })
+    const cfg = configWith({ ...server })
+    let treeA = openPanel(runnerA.render(() => ObservabilitySection({ config: cfg, setConfig: vi.fn() }) as any),
+      () => runnerA.render(() => ObservabilitySection({ config: cfg, setConfig: vi.fn() }) as any))
+    let treeB = openPanel(runnerB.render(() => ObservabilitySection({ config: cfg, setConfig: vi.fn() }) as any),
+      () => runnerB.render(() => ObservabilitySection({ config: cfg, setConfig: vi.fn() }) as any))
+
+    // Form A toggles On.
+    switchIn(treeA).props.onCheckedChange(true)
+    await settle()
+    expect(server.enabled).toBe(true)
+
+    // Stale form B (still thinks enabled=false) edits publicKey and Saves.
+    const pkInput = nodes(treeB).find(n => n.type === 'input' && n.props.placeholder?.startsWith('pk-lf'))
+    pkInput.props.onChange({ target: { value: 'pk-edited' } })
+    treeB = runnerB.render(() => ObservabilitySection({ config: cfg, setConfig: vi.fn() }) as any)
+    buttonWith(treeB, 'Save')[0].props.onClick()
+    await settle()
+    expect(server.enabled).toBe(true) // latest switch state preserved!
+    expect(server.publicKey).toBe('pk-edited') // form B's edit saved
+  })
+
+  it('clearing a required field then enabling is refused even after Clear', async () => {
+    const runner = new ComponentRunner()
+    const render = () => runner.render(() => ObservabilitySection({ config: configWith(baseConfig), setConfig: vi.fn() }) as any)
+    let tree = openPanel(render(), render)
+    // Click Clear on secret, then immediately toggle On (switch currently off).
+    nodes(tree).find(n => n.type === 'button' && textOf(n) === 'Clear').props.onClick()
+    tree = render()
+    switchIn(tree).props.onCheckedChange(true)
+    await settle()
+    expect(env.confirm).not.toHaveBeenCalled() // validation refused before consent
+    expect(env.setConfig).not.toHaveBeenCalled() // nothing saved
+  })
+
+  it('rejected save never shows removal/paused feedback (only shows save-failed alert)', async () => {
+    const runner = new ComponentRunner()
+    env.setConfig.mockResolvedValue({ success: false, error: 'write refused' })
+    const cfg = configWith({ ...baseConfig, enabled: true })
+    const render = () => runner.render(() => ObservabilitySection({ config: cfg, setConfig: vi.fn() }) as any)
+    let tree = openPanel(render(), render)
+    nodes(tree).find(n => n.type === 'button' && textOf(n) === 'Clear').props.onClick()
+    tree = render()
+    buttonWith(tree, 'Save')[0].props.onClick()
+    await settle()
+    tree = render()
+    const alerts = alertsIn(tree).join(' ')
+    expect(alerts).toContain('Could not save')
+    expect(alerts).not.toContain('Secret Key removed')
   })
 })
