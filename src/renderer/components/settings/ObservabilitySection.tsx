@@ -22,6 +22,7 @@ import { Switch, switchRowHover } from '../ui/Switch'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import type { ObservabilityFormat } from '../../../shared/types/observability'
 import { destinationProblems, isDestinationChange } from './observability-targets'
+import { isVerifiedConfigRead } from '../../../shared/observability-read'
 
 interface ObservabilitySectionProps {
   config: HaloConfig | null
@@ -52,6 +53,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
   const [secretDraft, setSecretDraft] = useState('')
   const [enableHint, setEnableHint] = useState<string | null>(null)
   const [conflictPending, setConflictPending] = useState(false)
+  const [loadedConflictDestination, setLoadedConflictDestination] = useState<{ baseUrl: string; format: ObservabilityFormat; publicKey: string } | null>(null)
   /** Fields the user actually edited in this draft — untouched fields are omitted from Save. */
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   /** True after a destination conflict: refresh config prop but KEEP drafts & touched. */
@@ -166,14 +168,10 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
           // latest config for reference, skipping the draft-reset effect once.
           holdDraftRef.current = true
           setConflictPending(true)
+          setLoadedConflictDestination(null) // not adoptable until a verified refresh lands
           setSaveFailed(false)
           setEnableHint(t('Destination changed elsewhere — your draft is kept. Review the latest destination and save again to apply it.'))
-          const pending = api.getConfig?.()
-          if (pending) {
-            void pending.then(res => {
-              if (res?.success && res.data) setConfig(res.data as HaloConfig)
-            }).catch(() => undefined)
-          }
+          refreshForConflict()
           return false
         }
         throw new Error(result.error || 'Settings could not be saved')
@@ -206,6 +204,25 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
       setSaveFailed(true)
       return false
     }
+  }
+
+  /** Load latest config for conflict resolution; ONLY a verified read makes destination adoptable. */
+  const refreshForConflict = () => {
+    const pending = api.getConfig?.()
+    if (!pending) { setLoadedConflictDestination(null); return }
+    void pending.then(res => {
+      if (isVerifiedConfigRead(res)) {
+        const saved = res.data as unknown as HaloConfig
+        const lf = (saved.observability?.langfuse ?? {}) as { baseUrl?: string; format?: ObservabilityFormat; publicKey?: string }
+        const fmt: ObservabilityFormat = lf.format === 'otlp' || lf.format === 'langsmith' ? lf.format : 'langfuse'
+        holdDraftRef.current = true // updating config prop below must not wipe drafts
+        setLoadedConflictDestination({ baseUrl: lf.baseUrl ?? '', format: fmt, publicKey: lf.publicKey ?? '' })
+        setConfig(saved)
+      } else {
+        // Unreadable fallback (configEpoch -1), error envelope or no data: not adoptable.
+        setLoadedConflictDestination(null)
+      }
+    }).catch(() => setLoadedConflictDestination(null))
   }
 
   const handleToggle = async (checked: boolean) => {
@@ -368,24 +385,35 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
             {enableHint && (
             <div className="flex flex-wrap items-center gap-2">
               <p role="alert" className="text-sm text-halo-warning">{enableHint}</p>
-              {conflictPending && (
+              {conflictPending && loadedConflictDestination && (
                 <button
                   type="button"
                   onClick={() => {
-                    // Explicit user action: adopt latest destination as the reviewed baseline.
-                    setDraftSnapshot({ baseUrl: langfuse?.baseUrl ?? '', format: storedFormat })
-                    setBaseUrl(langfuse?.baseUrl ?? '')
-                    setPublicKey(langfuse?.publicKey ?? '')
-                    setFormatDraft(storedFormat)
-                    setSecretDraft('') // drop old destination's pending secret edit
-                    setClearSecret(false) // drop old destination's pending removal
+                    // Explicit user action, only possible after a verified load:
+                    // adopt the loaded destination and drop old credential edits.
+                    setDraftSnapshot({ baseUrl: loadedConflictDestination.baseUrl, format: loadedConflictDestination.format })
+                    setBaseUrl(loadedConflictDestination.baseUrl)
+                    setPublicKey(loadedConflictDestination.publicKey)
+                    setFormatDraft(loadedConflictDestination.format)
+                    setSecretDraft('')
+                    setClearSecret(false)
                     setTouched({})
                     setConflictPending(false)
+                    setLoadedConflictDestination(null)
                     setEnableHint(null)
                   }}
                   className="px-2.5 py-1 text-xs rounded-md bg-secondary text-foreground hover:bg-secondary/80"
                 >
                   {t('Use latest destination')}
+                </button>
+              )}
+              {conflictPending && !loadedConflictDestination && (
+                <button
+                  type="button"
+                  onClick={() => refreshForConflict()}
+                  className="px-2.5 py-1 text-xs rounded-md bg-secondary text-foreground hover:bg-secondary/80"
+                >
+                  {t('Retry loading latest destination')}
                 </button>
               )}
             </div>

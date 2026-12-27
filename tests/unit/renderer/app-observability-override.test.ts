@@ -22,7 +22,7 @@ vi.mock('react', async original => ({
   useState: (value: any) => env.runner.state(value),
   useCallback: (fn: any) => fn,
   useRef: (init: any) => env.runner.ref(init),
-  useEffect: (fn: any) => { fn() },
+  useEffect: (fn: any, deps?: any[]) => env.runner.effect(fn, deps),
 }))
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')) }),
@@ -43,6 +43,8 @@ import { AppObservabilityOverride } from '../../../src/renderer/components/apps/
 
 class ComponentRunner {
   values: any[] = []
+  deps: any[][] = []
+  effects: Array<() => void> = []
   index = 0
   state(initial: any) {
     const index = this.index++
@@ -54,10 +56,20 @@ class ComponentRunner {
     if (!(index in this.values)) this.values[index] = { current: initial }
     return this.values[index]
   }
+  effect(fn: () => void, deps?: any[]) {
+    const index = this.index++
+    const last = this.deps[index]
+    const changed = !deps || !last || deps.length !== last.length || deps.some((v, k) => v !== last[k])
+    this.deps[index] = deps ?? []
+    if (changed) this.effects.push(fn)
+  }
   render(props: any) {
     this.index = 0
+    this.effects = []
     env.runner = this
-    return AppObservabilityOverride(props) as any
+    const tree = AppObservabilityOverride(props) as any
+    for (const fn of this.effects.splice(0)) fn()
+    return tree
   }
 }
 
@@ -188,5 +200,64 @@ describe('round-16 refresh failure and cancellation semantics', () => {
     await settle()
     expect(env.updateAppOverrides).not.toHaveBeenCalled()
     expect(env.confirm).not.toHaveBeenCalled()
+  })
+})
+
+describe('round-17 coherent selection/status from one committed state, prop reconciliation and unreadable fallback', () => {
+  it('Follow global confirmed with delayed parent refresh: selection shows Follow global AND status uses fresh global switch + connection readiness', async () => {
+    // Open panel before connection is configured; global switch already On on server.
+    const initialProps = { appId: 'dh-9', override: undefined, globalConfig: globalConfig({ ...complete, enabled: true, secretKey: '' }) }
+    renderOverride(initialProps)
+    // Complete & enable elsewhere -> choose Follow global (already inherit? make explicit Off first):
+    const offProps = { ...initialProps, override: false as boolean | undefined }
+    env.runner.render(offProps)
+    const serverGlobal = { ...complete, enabled: true } // complete and enabled elsewhere
+    env.getConfig = async () => ({ success: true, data: globalConfig(serverGlobal) })
+
+    btn(env.runner.render(offProps), 'Follow global').props.onClick()
+    await settle()
+    // write succeeded (updateAppOverrides resolved true); parent props NOT refreshed yet (delayed):
+    const tree = env.runner.render(offProps)
+    // Selection highlight matches committed choice (Follow global aria-pressed true, Off false):
+    expect(btn(tree, 'Follow global').props['aria-pressed']).toBe(true)
+    expect(btn(tree, 'Off').props['aria-pressed']).toBe(false)
+    expect(textOf(tree)).toContain('are sent to the observability service')
+
+    // Now test cleared connection on fresh server: fresh global enabled but secret cleared -> Paused, never "are sent".
+    const freshUnconfigured = { ...complete, enabled: true, secretKey: '' }
+    env.getConfig = async () => ({ success: true, data: globalConfig(freshUnconfigured) })
+    btn(env.runner.render(offProps), 'Off').props.onClick()
+    await settle()
+    btn(env.runner.render(offProps), 'Follow global').props.onClick()
+    await settle()
+    const afterClearTree = env.runner.render(offProps)
+    expect(btn(afterClearTree, 'Follow global').props['aria-pressed']).toBe(true)
+    expect(textOf(afterClearTree)).toContain('Paused')
+    expect(textOf(afterClearTree)).not.toContain('are sent to the observability service')
+  })
+
+  it('reconciles subsequent prop updates (later global switch change updates inherited status and selection)', async () => {
+    const props1 = { appId: 'dh-9', override: undefined as boolean | undefined, globalConfig: globalConfig({ ...complete, enabled: false }) }
+    renderOverride(props1)
+    expect(textOf(env.runner.render(props1))).toContain('Turns are not exported')
+    // Later parent delivers global switch turned On by another client:
+    const props2 = { ...props1, globalConfig: globalConfig({ ...complete, enabled: true }) }
+    env.runner.render(props2)
+    const after = env.runner.render(props2)
+    expect(btn(after, 'Follow global').props['aria-pressed']).toBe(true)
+    expect(textOf(after)).toContain('are sent to the observability service')
+  })
+
+  it('unreadable fallback (configEpoch: -1 with default enabled:false data) is NOT treated as verified Off — refuses enabling and refuses silent unconfirmed Follow global', async () => {
+    const unreadableResponse = { success: true, configEpoch: -1, data: globalConfig({ ...complete, enabled: false }) }
+    env.getConfig = async () => unreadableResponse
+    // Follow global from explicit Off: fallback says enabled:false -> without check would skip prompt & write inherit; must refuse.
+    const props = { appId: 'dh-9', override: false, globalConfig: globalConfig({ ...complete, enabled: true }) }
+    renderOverride(props)
+    btn(env.runner.render(props), 'Follow global').props.onClick()
+    await settle()
+    expect(env.confirm).not.toHaveBeenCalled()
+    expect(env.updateAppOverrides).not.toHaveBeenCalled()
+    expect(alertsIn(env.runner.render(props)).join(' ')).toContain('Could not verify current global settings')
   })
 })

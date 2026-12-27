@@ -297,3 +297,57 @@ describe('refresh and retry in the SAME form never retarget draft via background
 function switchIn(tree: any) {
   return nodes(tree).find(n => n.props && typeof n.props.onCheckedChange === 'function')
 }
+
+describe('conflict refresh failure keeps draft and allows retry; adoption only after verified load', () => {
+  it('refresh failure (configEpoch -1 unreadable or success:false) keeps draft, shows Retry instead of Use latest, retry succeeds later then adopts cleanly', async () => {
+    let failRefresh = true
+    let getConfigCalls = 0
+    const ctrlModule = ctrl
+    // Override api.getConfig via a controllable bridge? Mock api.getConfig is static above — use vi.doMock? Instead temporarily re-stub api.getConfig:
+    const apiMod = await import('../../../src/renderer/api')
+    const origGetConfig = (apiMod.api as any).getConfig
+    ;(apiMod.api as any).getConfig = async () => {
+      getConfigCalls += 1
+      if (failRefresh) return { success: true, configEpoch: -1, data: ctrlModule.updateConfig({}, undefined, true).data } // unreadable fallback -> not verified
+      return { success: true, data: ctrlModule.updateConfig({}, undefined, true).data }
+    }
+    try {
+      svc.saveConfig({ observability: { langfuse: { enabled: true } } } as never)
+      const form = mountForm() // loads lf-a baseline
+      ctrl.updateConfig({ observability: { langfuse: { baseUrl: 'https://lf-b.example', secretKey: 'sk-b' } } }, undefined, true) // server moved to lf-b
+      let tree = form.render()
+      nodes(tree).find(n => n.type === 'input' && n.props.placeholder?.startsWith('pk-lf')).props.onChange({ target: { value: 'pk-keep-draft' } })
+      tree = form.render()
+      nodes(tree).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick() // conflicts
+      await new Promise(r => setTimeout(r, 15))
+
+      tree = form.render()
+      // Use latest destination button must NOT appear on failed refresh; Retry button MUST appear; draft kept:
+      expect(nodes(tree).find(n => textOf(n) === 'Use latest destination')).toBeUndefined()
+      const retryBtn = nodes(tree).find(n => textOf(n) === 'Retry loading latest destination')
+      expect(retryBtn).toBeTruthy()
+      expect(nodes(tree).find(n => n.type === 'input' && n.props.placeholder?.startsWith('pk-lf')).props.value).toBe('pk-keep-draft')
+      // Clicking Retry while still failing keeps draft:
+      retryBtn.props.onClick()
+      await new Promise(r => setTimeout(r, 10))
+      tree = form.render()
+      expect(nodes(tree).find(n => textOf(n) === 'Use latest destination')).toBeUndefined()
+      expect(nodes(tree).find(n => n.type === 'input' && n.props.placeholder?.startsWith('pk-lf')).props.value).toBe('pk-keep-draft')
+
+      // Refresh succeeds later -> Use latest destination appears; adopting uses loaded lf-b (not stale lf-a):
+      failRefresh = false
+      retryBtn.props.onClick()
+      await new Promise(r => setTimeout(r, 10))
+      tree = form.render()
+      const adoptBtn = nodes(tree).find(n => textOf(n) === 'Use latest destination')
+      expect(adoptBtn).toBeTruthy()
+      adoptBtn.props.onClick()
+      tree = form.render()
+      expect(nodes(tree).find(n => n.type === 'input' && n.props.placeholder?.startsWith('e.g.')).props.value).toBe('https://lf-b.example') // visible shows loaded lf-b, not old URL
+      expect(getConfigCalls).toBeGreaterThanOrEqual(2) // failure + retry happened
+      expect(origGetConfig).toBeTruthy()
+    } finally {
+      ;(apiMod.api as any).getConfig = origGetConfig
+    }
+  })
+})

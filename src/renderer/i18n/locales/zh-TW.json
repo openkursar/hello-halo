@@ -32,6 +32,7 @@
   "Project name (default)": "專案名稱（預設）",
   "Public Key": "Public Key",
   "Reporting is paused because saved connection settings are incomplete. Enter and save the required fields to resume if reporting is on.": "已儲存的連接設定不完整，上報已暫停。當上報處於開啟狀態時，填寫並儲存必填欄位即可恢復。",
+  "Retry loading latest destination": "重試載入最新目的地",
   "Secret Key": "Secret Key",
   "Secret Key removed — export is paused until a Secret Key is saved. When reporting is on, saving a new Secret Key resumes export.": "Secret Key 已移除——在儲存新的 Secret Key 之前，匯出處於暫停狀態。當上報處於開啟狀態時，儲存新的 Secret Key 即會立即恢復匯出。",
   "Send conversation data to a third-party service?": "要將對話資料傳送到第三方服務嗎？",

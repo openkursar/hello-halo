@@ -32,6 +32,7 @@
   "Project name (default)": "プロジェクト名（デフォルト）",
   "Public Key": "公開キー",
   "Reporting is paused because saved connection settings are incomplete. Enter and save the required fields to resume if reporting is on.": "保存された接続設定が不完全なため、エクスポートは一時停止されています。エクスポートがオンの場合、必須項目を入力して保存すると再開します。",
+  "Retry loading latest destination": "最新の送信先の読み込みを再試行",
   "Secret Key": "シークレットキー",
   "Secret Key removed — export is paused until a Secret Key is saved. When reporting is on, saving a new Secret Key resumes export.": "シークレットキーが削除されました — Secret Key を保存するまでエクスポートは一時停止されます。エクスポートがオンの場合、新しい Secret Key を保存すると直ちに再開します。",
   "Send conversation data to a third-party service?": "会話データをサードパーティのサービスに送信しますか？",

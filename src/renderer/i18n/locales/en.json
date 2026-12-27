@@ -32,6 +32,7 @@
   "Project name (default)": "Project name (default)",
   "Public Key": "Public Key",
   "Reporting is paused because saved connection settings are incomplete. Enter and save the required fields to resume if reporting is on.": "Reporting is paused because saved connection settings are incomplete. Enter and save the required fields to resume if reporting is on.",
+  "Retry loading latest destination": "Retry loading latest destination",
   "Secret Key": "Secret Key",
   "Secret Key removed — export is paused until a Secret Key is saved. When reporting is on, saving a new Secret Key resumes export.": "Secret Key removed — export is paused until a Secret Key is saved. When reporting is on, saving a new Secret Key resumes export.",
   "Send conversation data to a third-party service?": "Send conversation data to a third-party service?",

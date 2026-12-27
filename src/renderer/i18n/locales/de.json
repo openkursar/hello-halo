@@ -32,6 +32,7 @@
   "Project name (default)": "Projektname (Standard)",
   "Public Key": "Öffentlicher Schlüssel",
   "Reporting is paused because saved connection settings are incomplete. Enter and save the required fields to resume if reporting is on.": "Die Berichterstattung ist pausiert, da die gespeicherten Verbindungseinstellungen unvollständig sind. Bei aktivierter Berichterstattung setzen das Ausfüllen und Speichern der erforderlichen Felder den Export fort.",
+  "Retry loading latest destination": "Laden des aktuellen Ziels wiederholen",
   "Secret Key": "Geheimer Schlüssel",
   "Secret Key removed — export is paused until a Secret Key is saved. When reporting is on, saving a new Secret Key resumes export.": "Geheimer Schlüssel entfernt — der Export ist pausiert, bis ein Secret Key gespeichert wird. Ist die Berichterstattung aktiv, setzt das Speichern eines neuen Secret Keys den Export sofort fort.",
   "Send conversation data to a third-party service?": "Gesprächsdaten an einen Drittanbieterdienst senden?",

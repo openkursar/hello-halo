@@ -24,6 +24,7 @@ import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import type { HaloConfig } from '../../types'
 import type { LangfuseObservabilityConfig } from '../../../shared/types/observability'
 import { destinationProblems } from '../settings/observability-targets'
+import { isVerifiedConfigRead } from '../../../shared/observability-read'
 
 function globalEnabledProp(cfg: HaloConfig | null): boolean {
   return cfg?.observability?.langfuse?.enabled === true
@@ -48,29 +49,35 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   const { showConfirm, DialogComponent } = useConfirmDialog()
   const [hint, setHint] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
-  // Reflect committed override immediately after write (props may lag), and
-  // remember latest known global switch for display after Follow global.
-  const [committedOverride, setCommittedOverride] = useState<boolean | undefined>(override)
-  const [lastKnownGlobalEnabled, setLastKnownGlobalEnabled] = useState(globalEnabledProp(globalConfig))
+  // One committed choice and one current global snapshot drive BOTH selection
+  // highlight, confirmation baseline, and status text — never separate props.
+  const [committedChoice, setCommittedChoice] = useState<boolean | undefined>(override)
+  const [globalNow, setGlobalNow] = useState<{ enabled: boolean; langfuse?: LangfuseObservabilityConfig }>(() => ({
+    enabled: globalConfig?.observability?.langfuse?.enabled === true,
+    langfuse: globalConfig?.observability?.langfuse,
+  }))
   useEffect(() => {
-    setCommittedOverride(override)
+    setCommittedChoice(override)
   }, [override])
+  useEffect(() => {
+    setGlobalNow({
+      enabled: globalConfig?.observability?.langfuse?.enabled === true,
+      langfuse: globalConfig?.observability?.langfuse,
+    })
+  }, [globalConfig])
 
-  const langfuse = globalConfig?.observability?.langfuse
-  const globalEnabled = lastKnownGlobalEnabled
+  const langfuse = globalNow.langfuse
   const format = langfuse?.format === 'otlp' || langfuse?.format === 'langsmith' ? langfuse.format : 'langfuse'
-  const currentEffective = committedOverride ?? globalEnabled
+  const currentEffective = committedChoice ?? globalNow.enabled
   const connectionProblems = destinationProblems({
     baseUrl: langfuse?.baseUrl ?? '',
     publicKey: langfuse?.publicKey ?? '',
     secretKey: langfuse?.secretKey ?? '',
   }, format)
-  // A saved On preference whose connection details were cleared is PAUSED,
-  // not sending — the saved preference stays On until the user changes it.
   const isPaused = currentEffective && connectionProblems.length > 0
 
   const choose = async (value: 'inherit' | 'on' | 'off') => {
-    const active = value === 'inherit' ? committedOverride === undefined : value === 'on' ? committedOverride === true : committedOverride === false
+    const active = value === 'inherit' ? committedChoice === undefined : value === 'on' ? committedChoice === true : committedChoice === false
     if (active) return // unchanged: no extra prompt, no redundant write
     setFailed(false)
     setHint(null)
@@ -79,55 +86,51 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
       try {
         const ok = await updateAppOverrides(appId, { observabilityEnabled: false })
         if (ok === false) { setFailed(true); return }
-        setCommittedOverride(false)
+        setCommittedChoice(false)
         setFailed(false)
       } catch {
         setFailed(true)
       }
       return
     }
-    // Read CURRENT effective global settings at click time — another client
-    // may have changed the global switch or connection fields since this
-    // panel last rendered.
-    let freshGlobal: LangfuseObservabilityConfig | null = langfuse ?? { enabled: false }
+
+    // Read CURRENT global settings at click time. An unreadable fallback
+    // (configEpoch: -1 / CONFIG_UNREADABLE) is NOT a verified Off — refuse
+    // changes that may enable reporting when refresh is unverified.
+    let freshGlobal: LangfuseObservabilityConfig | null = null
     try {
       const pending = api.getConfig?.()
-      if (!pending) freshGlobal = null
-      else {
+      if (pending) {
         const res = await pending
-        // Valid response without observability settings is a known OFF state,
-        // NOT a failed refresh — only failed responses/exceptions block.
-        if (res?.success && res.data) freshGlobal = (res.data as HaloConfig).observability?.langfuse ?? { enabled: false }
-        else freshGlobal = null
+        if (isVerifiedConfigRead(res)) {
+          const data = res.data as unknown as HaloConfig
+          freshGlobal = data.observability?.langfuse ?? { enabled: false }
+        }
       }
     } catch {
       freshGlobal = null
     }
     if (!freshGlobal) {
-      // Refresh failed: never silently rely on stale state for a change that
-      // may enable reporting — refuse and ask the user to retry.
       setHint(t('Could not verify current global settings. Try again before changing observability export.'))
       return
     }
-    const freshGlobalEnabled = freshGlobal?.enabled === true
-    const currentEffectiveNow = committedOverride ?? freshGlobalEnabled
+
+    const freshGlobalEnabled = freshGlobal.enabled === true
+    const currentEffectiveNow = committedChoice ?? freshGlobalEnabled
     const nextEffective = value === 'on' ? true : freshGlobalEnabled
     if (nextEffective && value === 'on') {
-      // The same transport validation as the global switch: an On that
-      // cannot send is a silent no-op, so refuse with a pointer.
-      const fmt = freshGlobal?.format === 'otlp' || freshGlobal?.format === 'langsmith' ? freshGlobal.format : 'langfuse'
+      const fmt = freshGlobal.format === 'otlp' || freshGlobal.format === 'langsmith' ? freshGlobal.format : 'langfuse'
       const problems = destinationProblems({
-        baseUrl: freshGlobal?.baseUrl ?? '',
-        publicKey: freshGlobal?.publicKey ?? '',
-        secretKey: freshGlobal?.secretKey ?? '',
+        baseUrl: freshGlobal.baseUrl ?? '',
+        publicKey: freshGlobal.publicKey ?? '',
+        secretKey: freshGlobal.secretKey ?? '',
       }, fmt).map(problem => t(PROBLEM_TEXT_KEYS[problem]))
       if (problems.length > 0) {
         setHint(t('Observability is not fully configured ({{fields}}). Set it in Settings > Advanced first.', { fields: problems.join(', ') }))
         return
       }
     }
-    // Consent follows the EFFECTIVE transition, not just the On button:
-    // Off → Follow global while global is on enables this digital human too.
+    // Confirmation for an actual off→on change, including when settings changed elsewhere.
     if (!currentEffectiveNow && nextEffective) {
       const confirmed = await showConfirm({
         title: t('Send conversation data to a third-party service?'),
@@ -138,15 +141,18 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
       })
       if (!confirmed) return
     }
-    setHint(null)
     try {
-      const ok = await updateAppOverrides(appId, { observabilityEnabled: value === 'inherit' ? undefined : value === 'on' })
+      const nextChoice = value === 'inherit' ? undefined : true
+      const ok = await updateAppOverrides(appId, { observabilityEnabled: nextChoice })
       if (ok === false) {
         setFailed(true)
         return
       }
-      setCommittedOverride(value === 'inherit' ? undefined : true)
-      if (value === 'inherit') setLastKnownGlobalEnabled(freshGlobalEnabled)
+      // Commit choice AND current global snapshot together so selection,
+      // switch readiness and status all render from the same current state.
+      setCommittedChoice(nextChoice)
+      setGlobalNow({ enabled: freshGlobal.enabled === true, langfuse: freshGlobal })
+      setHint(null)
       setFailed(false)
     } catch {
       setFailed(true)
@@ -165,7 +171,8 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
           { value: 'on', label: t('On') },
           { value: 'off', label: t('Off') },
         ] as const).map(opt => {
-          const active = opt.value === 'inherit' ? override === undefined : opt.value === 'on' ? override === true : override === false
+          // Selection uses the SAME committed choice as clicks.
+          const active = opt.value === 'inherit' ? committedChoice === undefined : opt.value === 'on' ? committedChoice === true : committedChoice === false
           return (
             <button
               key={opt.value}
