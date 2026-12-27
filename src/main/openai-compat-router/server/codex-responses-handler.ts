@@ -566,6 +566,10 @@ export function anthropicToCodexResponse(
     }
   }
 
+  const usage = anthropicResponse?.usage
+  // Responses counts the whole prompt. Normalization splits out cache reads, not cache creation.
+  const inputTokens = (usage?.input_tokens || 0) + (usage?.cache_read_input_tokens || 0)
+  const outputTokens = usage?.output_tokens || 0
   return {
     id: anthropicResponse?.id || `resp_${Date.now()}`,
     object: 'response',
@@ -574,9 +578,9 @@ export function anthropicToCodexResponse(
     status: 'completed',
     output,
     usage: {
-      input_tokens: anthropicResponse?.usage?.input_tokens || 0,
-      output_tokens: anthropicResponse?.usage?.output_tokens || 0,
-      total_tokens: (anthropicResponse?.usage?.input_tokens || 0) + (anthropicResponse?.usage?.output_tokens || 0),
+      input_tokens: inputTokens,
+      output_tokens: outputTokens,
+      total_tokens: inputTokens + outputTokens,
     },
   }
 }
