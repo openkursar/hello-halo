@@ -142,6 +142,21 @@ describe('OpenAIChatStreamHandler replies without text', () => {
     expect(textDeltas[0].data.delta.text).toBe('hello')
   })
 
+  it('keeps prompt cache hits from a usage-only frame across a trailing empty delta', async () => {
+    const { res, chunks } = createMockRes()
+    const model = 'deepseek-chat'
+    const stream = chatSSE([
+      { id: 'c1', model, choices: [{ index: 0, delta: { content: 'hi' }, finish_reason: 'stop' }] },
+      { id: 'c1', model, choices: [], usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 60, completion_tokens: 4, total_tokens: 104 } },
+      { id: 'c1', model, choices: [{ index: 0, delta: {}, finish_reason: null }] }
+    ])
+
+    await streamOpenAIChatToAnthropic(stream, res, model)
+
+    const delta = parseSSEEvents(chunks).find(e => e.event === 'message_delta')
+    expect(delta?.data.usage).toMatchObject({ input_tokens: 40, cache_read_input_tokens: 60, output_tokens: 4 })
+  })
+
   it('captures usage frame that arrives after finish_reason (LiteLLM shape)', async () => {
     // LiteLLM/DeepSeek-flavored upstream emits usage in a chunk AFTER the
     // finish_reason chunk. The client must not short-circuit on finish_reason

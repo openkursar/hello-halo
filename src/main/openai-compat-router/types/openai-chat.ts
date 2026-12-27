@@ -260,6 +260,7 @@ export interface OpenAIChatUsage {
   prompt_tokens: number
   completion_tokens: number
   total_tokens: number
+  prompt_cache_hit_tokens?: number
   /** OpenAI standard cache-hit reporting. */
   prompt_tokens_details?: {
     cached_tokens?: number
