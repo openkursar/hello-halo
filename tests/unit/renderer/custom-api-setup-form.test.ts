@@ -121,6 +121,14 @@ describe('first-run Custom API: a preset with its own default model', () => {
     expect(form.saved().model).toBe(PRESET_DEFAULT)
   })
 
+  it('leaves a preset without defaultModel on the first listed ID', async () => {
+    env.fetchModels = vi.fn(async () => ({ success: true, data: { models: [SORTS_FIRST, { id: 'deepseek-flash', name: 'DeepSeek Flash' }] } }))
+    const form = open()
+    form.chooseProvider('deepseek')
+    await form.press('Save and enter')
+    expect(form.saved().model).toBe(SORTS_FIRST.id)
+  })
+
   it('falls back to the first listed ID when the endpoint does not list the preset default', async () => {
     env.fetchModels = vi.fn(async () => ({ success: true, data: { models: [SORTS_FIRST] } }))
     const form = open()

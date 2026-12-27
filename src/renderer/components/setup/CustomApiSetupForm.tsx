@@ -154,10 +154,10 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
     }
 
     if (fetched.length > 0) {
-      // The model field is hidden for a preset with its own catalog, so the
-      // preset's default wins whenever the endpoint lists it; otherwise an
-      // ID-sorted list would pick the first-run model nobody chose.
-      const presetDefault = fetched.find(model => model.id === staticModels[0]?.id)
+      // Only a preset that names its own defaultModel overrides the first listed ID.
+      const presetDefault = builtin?.defaultModel
+        ? fetched.find(model => model.id === builtin.defaultModel)
+        : undefined
       return { model: (presetDefault ?? fetched[0]).id, availableModels: fetched }
     }
 

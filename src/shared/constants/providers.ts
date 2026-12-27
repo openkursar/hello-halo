@@ -57,6 +57,11 @@ export interface BuiltinProvider {
   icon?: string
   /** Special notes for this provider */
   notes?: string
+  /**
+   * First-run model when the endpoint's own list includes it. Without it, the
+   * first ID the endpoint lists is used.
+   */
+  defaultModel?: string
 }
 
 // ============================================================================
@@ -451,6 +456,7 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     authType: 'api-key',
     apiUrl: 'https://api.martllm.com/v1',
     modelsUrl: 'https://api.martllm.com/v1/models',
+    defaultModel: 'deepseek/deepseek-v4.1-flash',
     models: [
       { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
       { id: 'openai/gpt-6.1-sol', name: 'GPT-6.1 Sol' },
