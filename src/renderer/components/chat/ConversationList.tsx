@@ -9,7 +9,9 @@ import { createPortal } from 'react-dom'
 import { Virtuoso, type Components } from 'react-virtuoso'
 import { useShallow } from 'zustand/react/shallow'
 import { Plus } from '../icons/ToolIcons'
-import { EllipsisVertical, Pin, Pencil, Trash2, ChevronRight } from 'lucide-react'
+import { Copy, EllipsisVertical, Pin, Pencil, Trash2, ChevronRight } from 'lucide-react'
+import { useNotificationStore } from '../../stores/notification.store'
+import { copyToClipboard } from '../../utils/clipboard'
 import { useTranslation } from '../../i18n'
 import { useChatStore, useAllConversationStatuses } from '../../stores/chat.store'
 import { useSpaceStore } from '../../stores/space.store'
@@ -1282,9 +1284,6 @@ export const ConversationList = memo(function ConversationList({
         )
       }
 
-      // Digital-human row menu: delete only (rename is meaningless —
-      // the title is always the digital-human's own name), with an inline
-      // confirm step since it either clears history or drops a local session.
       const dhRow = allAppChatRows.find(r => r.id === menuOpenId)
       if (!dhRow) return null
       const confirming = pendingDeleteAppChatId === dhRow.id
@@ -1292,7 +1291,11 @@ export const ConversationList = memo(function ConversationList({
         <div
           ref={menuRef}
           className="fixed z-[9999] min-w-[160px] bg-popover border border-border rounded-lg shadow-lg py-1"
-          style={{ top: menuPosition.top, left: menuPosition.left, transform: 'translateX(-100%)' }}
+          style={{
+            top: menuPosition.top,
+            left: menuPosition.left,
+            transform: `translate(max(-100%, ${4 - menuPosition.left}px), min(0px, 100vh - ${menuPosition.top + 4}px - 100%))`
+          }}
         >
           {confirming ? (
             <div className="px-3 py-2">
@@ -1328,6 +1331,25 @@ export const ConversationList = memo(function ConversationList({
               >
                 <Pencil className="w-3.5 h-3.5" />
                 <span>{t('Rename')}</span>
+              </button>
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation()
+                  setMenuOpenId(null)
+                  setMenuPosition(null)
+                  const showToast = useNotificationStore.getState().show
+                  try {
+                    await copyToClipboard(dhRow.id)
+                    showToast({ id: 'copy-conversation-id', title: t('Copied'), variant: 'success', duration: 1600 })
+                  } catch (error) {
+                    console.warn('[ConversationList] Copying the conversation ID failed:', error)
+                    showToast({ id: 'copy-conversation-id', title: t('Could not copy the conversation ID. Try again.'), variant: 'error', duration: 4000 })
+                  }
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-secondary transition-colors"
+              >
+                <Copy className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('Copy conversation ID')}</span>
               </button>
               <button
                 onClick={(e) => { e.stopPropagation(); setPendingDeleteAppChatId(dhRow.id) }}
