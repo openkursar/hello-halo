@@ -81,7 +81,11 @@ export async function resolveWorktreePath(root: string, repoPath: string): Promi
 }
 
 /** Validate a directory below the space without following any child directory symlinks. */
-export async function requireSpaceDirectory(spaceDir: string, value: unknown): Promise<string> {
+export async function requireSpaceDirectory(
+  spaceDir: string,
+  value: unknown,
+  allowHidden?: (root: string) => Promise<boolean>,
+): Promise<{ root: string; hidden: boolean }> {
   if (typeof value !== 'string' || !value || value.length > MAX_PATH_CHARS || value.includes('\0') || !isAbsolute(value)) {
     throw invalid('An absolute directory path is required')
   }
@@ -92,7 +96,9 @@ export async function requireSpaceDirectory(spaceDir: string, value: unknown): P
   if (!isInside(spaceDir, root)) throw denied
   const rel = relative(spaceDir, root)
   const segments = rel ? rel.split(sep) : []
-  if (segments.some((segment) => segment.startsWith('.') || namesGitDir(segment))) throw denied
+  if (segments.some(namesGitDir)) throw denied
+  const hidden = segments.some((segment) => segment.startsWith('.'))
+  if (hidden && !(await allowHidden?.(root))) throw denied
   let current = spaceDir
   try {
     for (const segment of segments) {
@@ -103,7 +109,7 @@ export async function requireSpaceDirectory(spaceDir: string, value: unknown): P
   } catch {
     throw denied
   }
-  return root
+  return { root, hidden }
 }
 
 /** Split paths into argv-sized batches (Windows caps a command line at 32K characters). */

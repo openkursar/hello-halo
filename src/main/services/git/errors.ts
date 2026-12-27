@@ -56,5 +56,9 @@ export function classifyFailure(subcommand: string, stderr: string, stdout: stri
   const text = `${stderr}\n${stdout}`
   const match = FAILURE_PATTERNS.find(([, pattern]) => pattern.test(text))
   const detail = (stderr.trim() || stdout.trim() || `git ${subcommand} failed`).slice(-MAX_MESSAGE_CHARS)
-  return new GitError(match ? match[0] : 'GIT_FAILED', detail)
+  if (match) return new GitError(match[0], detail)
+  if (subcommand === 'rev-parse' && /^fatal: gitfile does not point to a valid repository:/m.test(stderr)) {
+    return new GitError('GIT_NOT_A_REPOSITORY', detail)
+  }
+  return new GitError('GIT_FAILED', detail)
 }
