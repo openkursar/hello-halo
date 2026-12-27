@@ -14,7 +14,7 @@
  * This module is the domain-specific event routing for automation Apps.
  */
 
-import { randomUUID } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import type {
   AutomationEvent,
   AutomationEventInput,
@@ -116,14 +116,25 @@ export function createEventRouter(dedupConfig?: Partial<DedupConfig>): EventRout
     let recipients: Subscription[] | undefined
     if (event.type === 'webhook.received') {
       // The path gate alone cannot protect a waiting or pathless subscription.
-      const matching = Array.from(subscriptions.values()).filter(sub => matchesFilter(event, sub.filter))
-      recipients = matching.filter(sub => {
+      const deliveries = new Map<string | undefined, 'denied' | 'duplicate' | 'deliver'>()
+      recipients = []
+      for (const sub of subscriptions.values()) {
+        if (!matchesFilter(event, sub.filter)) continue
         const secret = webhookSecret(sub.filter)
-        return !secret || verify?.(secret)
-      })
-      if (matching.length && !recipients.length) return false
-    }
-    if (!event.dedupKey || !dedup.isDuplicate(event.dedupKey)) void dispatchEvent(event, recipients)
+        if (!deliveries.has(secret)) {
+          if (secret && !verify?.(secret)) deliveries.set(secret, 'denied')
+          else {
+            // A retry for one signer cannot consume a different signer's first delivery.
+            const key = secret && event.dedupKey
+              ? `signed:${createHash('sha256').update(secret).digest('hex')}:${event.dedupKey}` : event.dedupKey
+            deliveries.set(secret, dedup.isDuplicate(key) ? 'duplicate' : 'deliver')
+          }
+        }
+        if (deliveries.get(secret) === 'deliver') recipients.push(sub)
+      }
+      if (!recipients.length && deliveries.size) return [...deliveries.values()].includes('duplicate')
+    } else if (event.dedupKey && dedup.isDuplicate(event.dedupKey)) return true
+    void dispatchEvent(event, recipients)
     return true
   }
 

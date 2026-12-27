@@ -188,19 +188,25 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
   const queuedEvents = new Set<AbortController>()
   const liveDecisionEntries = new Map<string, Array<{ entry: ActivityEntry; withdrawn: boolean }>>()
 
+  // A batch that yielded to a decision must not join that decision's session on readiness.
+  const independentEvents = new WeakSet<TriggerContext[]>()
+  function returnIndependentEvents(appId: string, triggers: TriggerContext[]) {
+    independentEvents.add(triggers)
+    eventGate.putBack(appId, [triggers])
+  }
+
   const eventGate = createTurnGate<TriggerContext[]>({
     isBusy: (appId) => !!pendingWorkspaceChange(appId) || isAppBusy(appId),
-    getJobIdentity: () => 'owner',
+    getJobIdentity: triggers => independentEvents.has(triggers) ? 'independent' : 'owner',
     getActiveIdentity: (appId) => listActiveRuns(appId).length === 1 ? 'owner' : undefined,
     mergeJobs: (jobs) => jobs.flat(),
     deliverMidTurn: (appId, triggers) => {
       const runs = listActiveRuns(appId)
-      // Unread when a person stopped the run: they wait for the app's next run.
       if (pendingWorkspaceChange(appId) || runs.length !== 1) return false
       const run = runs[0]
       if (run.awaitingDecision) return false
       return tryInjectIntoActiveRun(appId, run.runId, triggers.map((trigger) => ({ text: renderEventInput(trigger) })),
-        () => eventGate.putBack(appId, [triggers]))
+        () => run.awaitingDecision ? returnIndependentEvents(appId, triggers) : eventGate.putBack(appId, [triggers]))
     },
     dispatch: async (appId, triggers) => {
       const admission = admitAutomaticRun(appId)
@@ -213,7 +219,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         ...(triggers.length > 1 ? { recordedInputs: triggers.map((entry) => ({ text: renderEventInput(entry) })) } : {}),
       }).catch((error) => {
         if (error === yieldToDecision) {
-          if (!shuttingDown && activations.has(appId)) eventGate.putBack(appId, [triggers])
+          if (!shuttingDown && activations.has(appId)) returnIndependentEvents(appId, triggers)
           else console.warn('[Runtime] Pending events cancelled after deactivation', { appId, count: triggers.length })
           return
         }
@@ -262,7 +268,9 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       return
     }
     try {
-      await eventGate.deliver(appId, [buildEventTriggerContext(event.type, event.payload, app, subscription)])
+      const batch = [buildEventTriggerContext(event.type, event.payload, app, subscription)]
+      if (listActiveRuns(appId).some(run => run.awaitingDecision)) independentEvents.add(batch)
+      await eventGate.deliver(appId, batch)
     } catch (error) {
       console.error('[Runtime] Event delivery failed', { appId, eventType: event.type, error })
     }
@@ -1601,6 +1609,11 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       if (!entry || entry.appId !== appId || !entry.userResponse || entry.continuation?.status !== 'failed') throw new Error('No failed continuation to retry')
       if (entry.content.resolution || store.isRunClosed(entry.runId)) throw new Error('This task is closed')
       store.updateContinuation(entryId, 'queued')
+      if (!entry.content.teamContext && store.hasQueuedSoloContinuation(appId)) {
+        for (const controller of queuedAutomatic.get(appId) ?? []) {
+          if (!queuedEvents.has(controller)) controller.abort('A manual retry takes priority over the queued schedule')
+        }
+      }
       console.log('[Runtime] Decision continuation retry queued', { appId, entryId })
       publishDecision(store.getEntry(entryId)!)
       drainContinuations()

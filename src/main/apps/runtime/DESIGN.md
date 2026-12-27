@@ -208,7 +208,8 @@ by its own run, and each is answerable in any order; answering one resumes only 
 Two consequences follow:
 - **Only the asking run waits.** An idle digital human can start independent scheduled
   or event-driven work in a fresh session. A trigger never answers a question or
-  reopens its run. The usual busy and pause rules still apply.
+  reopens its run. Events that yield to an answer keep their own turn; new live
+  input still reaches an executing session. The usual busy and pause rules apply.
 - **Pending questions are resolved by query, never from the app record.** `waiting_user` and
   `pendingEscalationId` are caches of the same fact and can be stale or absent; the store is
   the authority (`hasPendingSoloEscalation`). Open questions are

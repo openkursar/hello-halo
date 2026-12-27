@@ -3931,7 +3931,7 @@ describe('AppRuntimeService', () => {
       expect(store.getPendingEscalation(testAppId, 'entry-a')?.runId).toBe('run-a')
     })
 
-    it.each(['event', 'schedule'])('keeps an admitted %s and a decision serial while capacity is full', async kind => {
+    it.each(['event', 'schedule', 'retry'])('keeps a decision serial while capacity is full: %s', async kind => {
       activeApp.spec = createTestSpec({ subscriptions: [{ id: 'orders', source: { type: 'webhook', config: { path: 'orders' } } }] })
       const others = Array.from({ length: 10 }, () => randomUUID())
       mockAppManager.getApp.mockImplementation((id: string) => ({ ...activeApp, id }))
@@ -3947,22 +3947,50 @@ describe('AppRuntimeService', () => {
         return { appId: id, runId: id, sessionKey: id, outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
       })
       const blockers = others.map(id => service.triggerManually(id))
+      const live = vi.fn(() => true)
+      const event = mockEventRouter.on.mock.calls[0][1]
+      if (kind === 'event') vi.mocked(executeRun).mockImplementationOnce(async () => {
+        registerActiveRun({ runId: 'review', appId: testAppId, spaceId: 'space-001', triggerType: 'escalation_followup', startedAt: 1,
+          session: { send: live, sendIntoLiveTurn: live } })
+        notifyActiveRunReady('review')
+        await event({ type: 'webhook.received', payload: { body: { order: 'live-update' } } })
+        unregisterActiveRun('review')
+        return { appId: testAppId, runId: 'review', sessionKey: 'sess-review', outcome: 'useful', startedAt: 1, finishedAt: 2, durationMs: 1 }
+      })
+      if (kind === 'retry') {
+        store.acceptDecision(testAppId, 'question', { text: 'Only this task', ts: 1 })
+        store.updateContinuation('question', 'failed')
+      }
       try {
         const due = mockScheduler.onJobDue.mock.calls[0][1]
         const job = { id: 'daily', schedule: { kind: 'every', every: '1d' }, metadata: { appId: testAppId } }
-        const admitted = kind === 'schedule' ? due(job) : mockEventRouter.on.mock.calls[0][1]({ type: 'webhook.received', payload: { body: { order: 'new' } } })
+        const admitted = kind === 'event' ? event({ type: 'webhook.received', payload: { body: { order: 'independent-order' } } }) : due(job)
         await vi.waitFor(() => expect(service.getAppState(testAppId).status).toBe('queued'))
         expect(await due({ ...job, id: 'busy' })).toBe('skipped')
-        await service.respondToEscalation(testAppId, 'question', { text: 'Only this task', ts: 1 })
+        if (kind === 'retry') await service.retryEscalationContinuation(testAppId, 'question')
+        else await service.respondToEscalation(testAppId, 'question', { text: 'Only this task', ts: 1 })
         expect(executeRun).toHaveBeenCalledTimes(10)
         activeApp.permissions = { granted: [], denied: ['ai-browser'] }
         release()
-        await admitted
+        const outcome = await admitted
+        if (kind === 'retry') {
+          expect(outcome).toBe('noop')
+          expect(store.getEntriesForApp(testAppId, { type: 'run_skipped' })).toHaveLength(1)
+          await vi.waitFor(() => expect(store.getEntry('question')?.continuation?.status).toBe('completed'))
+          expect(vi.mocked(executeRun).mock.calls.slice(10).map(([o]) => o.trigger.type)).toEqual(['escalation_followup'])
+          return
+        }
+        if (kind === 'event') {
+          await vi.waitFor(() => expect(live).toHaveBeenCalled())
+          expect(JSON.stringify(live.mock.calls)).toContain('live-update')
+          expect(JSON.stringify(live.mock.calls)).not.toContain('independent-order')
+        }
         await vi.waitFor(() => expect(executeRun).toHaveBeenCalledTimes(12))
         const calls = vi.mocked(executeRun).mock.calls.slice(10).map(([options]) => options)
         expect(calls.map(o => o.trigger.type)).toEqual(kind === 'event' ? ['escalation_followup', 'event'] : ['schedule', 'escalation_followup'])
         const automatic = calls.find(o => o.trigger.type === kind)!
         expect(automatic.existingRunId).toBeUndefined()
+        if (kind === 'event') expect(automatic.trigger.eventPayload).toMatchObject({ body: { order: 'independent-order' } })
         expect(automatic.app.permissions).toEqual(activeApp.permissions)
         expect(calls.find(o => o.trigger.type === 'escalation_followup')?.existingRunId).toBe('review')
         await vi.waitFor(() => expect(store.getEntry('question')?.continuation?.status).toBe('completed'))

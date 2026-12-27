@@ -13,6 +13,7 @@ import { ActivityStore } from '../../../../src/main/apps/runtime/store'
 import { createAppRuntimeService } from '../../../../src/main/apps/runtime/service'
 import type { AppRuntimeDeps } from '../../../../src/main/apps/runtime/types'
 import { createEventRouter } from '../../../../src/main/apps/runtime/event-router'
+import { sourceConfigToEventFilter } from '../../../../src/main/apps/runtime/event-filter-mapping'
 import { WebhookSource } from '../../../../src/main/apps/runtime/sources/webhook.source'
 
 const { send, getApp } = vi.hoisted(() => ({ send: vi.fn(), getApp: vi.fn() }))
@@ -168,6 +169,18 @@ it.each(['active', 'waiting_user'] as const)('authenticates a second webhook whi
     expect(JSON.stringify(send.mock.calls[1])).toContain('order-202')
     expect(store.getRun(first.runId)).toEqual(first)
     expect(store.getPendingEntries(app.id)).toEqual(pending)
+    const otherKey = randomUUID()
+    const received = vi.fn()
+    eventRouter.on(sourceConfigToEventFilter('webhook', { path: 'orders', secret: otherKey })!, received)
+    if (status === 'waiting_user') {
+      expect(await post('order-202', otherKey)).toEqual(accepted)
+      expect(await post('order-202', otherKey)).toEqual(accepted)
+      expect(received).toHaveBeenCalledOnce()
+    } else {
+      expect((await post('order-202', otherKey)).status).toBe(401)
+      expect(received).not.toHaveBeenCalled()
+    }
+    expect(send).toHaveBeenCalledTimes(2)
   } finally {
     eventRouter.stop()
     await new Promise<void>(resolve => server.close(() => resolve()))
