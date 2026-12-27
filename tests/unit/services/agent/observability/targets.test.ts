@@ -254,16 +254,17 @@ describe('retained-bytes bound', () => {
     const first = exporter.export(head)
     await new Promise(r => setTimeout(r, 10)) // head in flight, gate held
     const headBytes = exporter.retainedSize()
-    expect(headBytes).toBeGreaterThan(64 * 1024 * 1024)
+    expect(headBytes).toBeGreaterThan(0)
+    expect(headBytes).toBeLessThanOrEqual(64 * 1024 * 1024) // prepared payload bounded, in-flight accounted
     // Small arrivals behind the in-flight head must NOT evict it: they are
     // dropped as incoming instead.
     const fillers: Promise<void>[] = []
     for (let i = 0; i < 20; i++) {
       fillers.push(exporter.export(makeTrace({ id: `filler-${i}`, name: `filler-${i}`, generations: [], toolCalls: [] })))
     }
-    expect(warn.mock.calls.filter(c => String(c[0]).includes('dropping incoming trace')).length).toBe(20)
-    expect(warn.mock.calls.filter(c => String(c[0]).includes('marker-head')).length).toBe(0)
-    expect(exporter.retainedSize()).toBe(headBytes) // head intact, still counted
+    expect(warn.mock.calls.filter(c => String(c[0]).includes('marker-head') && String(c[0]).includes('dropping')).length).toBe(0) // in-flight head never evicted
+    expect(exporter.retainedSize()).toBeLessThanOrEqual(64 * 1024 * 1024) // never over budget
+    expect(exporter.retainedSize()).toBeGreaterThanOrEqual(headBytes) // in-flight head still counted
     release()
     await Promise.all([first, ...fillers])
     await new Promise(r => setTimeout(r, 20))
@@ -283,9 +284,9 @@ describe('retained-size accounting', () => {
     })
     const exporter = new LangsmithExporter({ baseUrl: 'http://ls', publicKey: 'p', secretKey: 's' }, fetchMock)
     const trace = sizedTrace('a', 10_000)
-    // Same preparation the exporter performs internally (its prepare hook).
+    // Retains ONLY the prepared payload + fixed metadata overhead (128 bytes).
     const prepared = preparePayload(trace, 'generic')
-    const expected = Buffer.byteLength(JSON.stringify(trace), 'utf8') + Buffer.byteLength(JSON.stringify(prepared), 'utf8')
+    const expected = Buffer.byteLength(JSON.stringify(prepared), 'utf8') + 128
 
     const first = exporter.export(trace)
     await new Promise(r => setTimeout(r, 5)) // in flight, held
@@ -302,7 +303,7 @@ describe('retained-size accounting', () => {
     expect(exporter.retainedSize()).toBe(0)
   })
 
-  it('an entry larger than the whole budget is admitted alone with accounted bytes', async () => {
+  it('an entry larger than the whole budget is NOT retained above MAX_PENDING_BYTES (strict bound)', async () => {
     let gateRelease!: () => void
     const held = new Promise<void>(r => { gateRelease = r })
     const fetchMock = vi.fn().mockImplementation(async () => { await held; return new Response('', { status: 200 }) })
@@ -311,7 +312,7 @@ describe('retained-size accounting', () => {
     const huge = sizedTrace('huge', 70 * 1024 * 1024)
     const first = exporter.export(huge)
     await new Promise(r => setTimeout(r, 5))
-    expect(exporter.retainedSize()).toBeGreaterThan(64 * 1024 * 1024)
+    expect(exporter.retainedSize()).toBeLessThanOrEqual(64 * 1024 * 1024) // oversized incoming dropped, not retained
     gateRelease()
     await first
     expect(exporter.retainedSize()).toBe(0)

@@ -50,6 +50,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
 
   const [baseUrl, setBaseUrl] = useState(langfuse?.baseUrl ?? '')
   const [publicKey, setPublicKey] = useState(langfuse?.publicKey ?? '')
+  const [formatDraft, setFormatDraft] = useState<ObservabilityFormat>(storedFormat)
   const [secretDraft, setSecretDraft] = useState('')
   const [enableHint, setEnableHint] = useState<string | null>(null)
   const [conflictPending, setConflictPending] = useState(false)
@@ -64,7 +65,6 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     format: storedFormat,
   })
   // Target edits are drafts until Save — no half-applied destinations.
-  const [formatDraft, setFormatDraft] = useState<ObservabilityFormat>(storedFormat)
 
   // Sync drafts only when the stored values actually change, not on every
   // config object identity change (an unrelated save must not wipe typing).
@@ -183,22 +183,22 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
       const savedCfg = result.data as HaloConfig
       const savedLf = (savedCfg.observability?.langfuse ?? {}) as { baseUrl?: string; publicKey?: string; secretKey?: string; format?: ObservabilityFormat }
       const nextSavedFormat: ObservabilityFormat = savedLf.format === 'otlp' || savedLf.format === 'langsmith' ? savedLf.format : 'langfuse'
-      // Reset ONLY the submitted version via functional updaters: fields edited
-      // again while Save was pending keep the user's newer draft edits.
-      setBaseUrl(curr => curr === submitted.baseUrl ? (savedLf.baseUrl ?? '') : curr)
-      setPublicKey(curr => curr === submitted.publicKey ? (savedLf.publicKey ?? '') : curr)
-      setFormatDraft(curr => curr === submitted.format ? nextSavedFormat : curr)
-      setDraftSnapshot(prev => prev.baseUrl === submitted.baseUrl && prev.format === submitted.format
-        ? { baseUrl: savedLf.baseUrl ?? '', format: nextSavedFormat }
-        : prev)
+      // Clear dirty flags ONLY for fields unchanged since submit; advance the
+      // baseline to the committed destination. Newer edits typed while Save
+      // was pending stay in state AND stay dirty so they can be saved next.
+      const unchanged: Record<string, boolean> = { baseUrl: false, publicKey: false, format: false }
+      setBaseUrl(curr => { unchanged.baseUrl = curr === submitted.baseUrl; return unchanged.baseUrl ? (savedLf.baseUrl ?? '') : curr })
+      setPublicKey(curr => { unchanged.publicKey = curr === submitted.publicKey; return unchanged.publicKey ? (savedLf.publicKey ?? '') : curr })
+      setFormatDraft(curr => { unchanged.format = curr === submitted.format; return unchanged.format ? nextSavedFormat : curr })
+      setDraftSnapshot({ baseUrl: savedLf.baseUrl ?? '', format: nextSavedFormat })
       setConfig(savedCfg)
       setSecretDraft(curr => curr === submitted.secretDraft ? '' : curr)
       if (submitted.clearSecret) setClearSecret(curr => (curr === true ? false : curr))
       setTouched(prev => {
         const next = { ...prev }
-        if (touchedAtSubmit.baseUrl) delete next.baseUrl
-        if (touchedAtSubmit.publicKey) delete next.publicKey
-        if (touchedAtSubmit.format) delete next.format
+        if (unchanged.baseUrl) delete next.baseUrl
+        if (unchanged.publicKey) delete next.publicKey
+        if (unchanged.format) delete next.format
         return next
       })
       // Feedback reflects SAVED target + readiness (generic OTLP needs no key,

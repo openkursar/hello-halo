@@ -53,6 +53,8 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   // highlight, confirmation baseline, and status text — never separate props.
   const [committedChoice, setCommittedChoice] = useState<boolean | undefined>(override)
   const choiceSeqRef = useRef(0) // monotonic sequence: superseded async choices never write or prompt late
+  const requestedChoiceRef = useRef<boolean | undefined>(override) // latest requested choice (incl. in-flight), so Off stays clickable while a write is pending
+  const writeTailRef = useRef<Promise<unknown>>(Promise.resolve()) // serialize per-app writes so the last choice is the last persisted write
   const [globalNow, setGlobalNow] = useState<{ enabled: boolean; langfuse?: LangfuseObservabilityConfig }>(() => ({
     enabled: globalConfig?.observability?.langfuse?.enabled === true,
     langfuse: globalConfig?.observability?.langfuse,
@@ -60,6 +62,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   useEffect(() => {
     // A real external override change supersedes an in-flight user choice.
     choiceSeqRef.current += 1
+    requestedChoiceRef.current = override
     setCommittedChoice(override)
   }, [override])
   useEffect(() => {
@@ -77,24 +80,37 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
     publicKey: langfuse?.publicKey ?? '',
     secretKey: langfuse?.secretKey ?? '',
   }, format)
+  const enqueueWrite = (patch: { observabilityEnabled: boolean | undefined }): Promise<boolean> => {
+    const run = writeTailRef.current.then(() => updateAppOverrides(appId, patch))
+    writeTailRef.current = run.catch(() => false)
+    return run
+  }
+
   const isPaused = currentEffective && connectionProblems.length > 0
 
   const choose = async (value: 'inherit' | 'on' | 'off') => {
-    const active = value === 'inherit' ? committedChoice === undefined : value === 'on' ? committedChoice === true : committedChoice === false
+    // Active is judged against the latest REQUESTED choice (not only the last
+    // completed render state), so clicking Off after starting a Follow global
+    // write — even before its UI commit lands — is never ignored.
+    const active = value === 'inherit' ? requestedChoiceRef.current === undefined : value === 'on' ? requestedChoiceRef.current === true : requestedChoiceRef.current === false
     if (active) return // unchanged: no extra prompt, no redundant write
     const seq = ++choiceSeqRef.current // supersede any older in-flight choice
+    const targetChoice: boolean | undefined = value === 'inherit' ? undefined : value === 'on' ? true : false
+    requestedChoiceRef.current = targetChoice
     setFailed(false)
     setHint(null)
-    // Turning OFF is immediate: never waits on a global read.
+    // Turning OFF is immediate and never reads global settings: highlight Off
+    // right away, and enqueue its write AFTER any already-started write so the
+    // final persisted choice on the server is Off.
     if (value === 'off') {
+      setCommittedChoice(false)
       try {
-        const ok = await updateAppOverrides(appId, { observabilityEnabled: false })
-        if (seq !== choiceSeqRef.current) return // a newer choice superseded this write's UI commit
+        const ok = await enqueueWrite({ observabilityEnabled: false })
         if (ok === false) { setFailed(true); return }
-        setCommittedChoice(false)
+        if (seq === choiceSeqRef.current) setCommittedChoice(false)
         setFailed(false)
       } catch {
-        if (seq === choiceSeqRef.current) setFailed(true)
+        setFailed(true)
       }
       return
     }
@@ -113,16 +129,17 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         }
       }
       if (seq !== choiceSeqRef.current) return
-      // Also read the actual saved per-app override when supported (another
-      // client may have changed it on the server).
+      // Read the actual saved per-app override from the server (another client
+      // may have changed it). An unsuccessful app read is UNVERIFIED — never
+      // treated as proof of the current choice.
       const appRead = api.appGet?.(appId)
-      if (appRead && seq === choiceSeqRef.current) {
-        const appRes = await appRead
-        if (seq !== choiceSeqRef.current) return
-        if (appRes?.success && appRes.data && typeof (appRes.data as { userOverrides?: Record<string, unknown> }).userOverrides === 'object') {
-          const raw = (appRes.data as { userOverrides: { observabilityEnabled?: unknown } }).userOverrides.observabilityEnabled
-          savedChoice = typeof raw === 'boolean' ? raw : undefined
-        }
+      if (!appRead) throw new Error('appGet unavailable')
+      const appRes = await appRead
+      if (seq !== choiceSeqRef.current) return
+      if (!appRes?.success || !appRes.data) throw new Error('appGet failed')
+      if (typeof (appRes.data as { userOverrides?: unknown }).userOverrides === 'object' && (appRes.data as { userOverrides?: unknown }).userOverrides !== null) {
+        const raw = (appRes.data as { userOverrides: { observabilityEnabled?: unknown } }).userOverrides.observabilityEnabled
+        savedChoice = typeof raw === 'boolean' ? raw : undefined
       }
     } catch {
       freshGlobal = null
@@ -162,7 +179,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
     if (seq !== choiceSeqRef.current) return // superseded — never write an older choice over Off/newer choice
     try {
       const nextChoice = value === 'inherit' ? undefined : true
-      const ok = await updateAppOverrides(appId, { observabilityEnabled: nextChoice })
+      const ok = await enqueueWrite({ observabilityEnabled: nextChoice })
       if (seq !== choiceSeqRef.current) return // newer choice already owns UI state
       if (ok === false) {
         setFailed(true)

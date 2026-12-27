@@ -15,6 +15,7 @@ const env = vi.hoisted(() => ({
   confirm: vi.fn(),
   getConfig: null as null | (() => Promise<any>),
   appGet: null as null | (() => Promise<any>),
+  currentOverride: undefined as boolean | undefined,
   lastGlobal: undefined as any,
 }))
 
@@ -31,7 +32,7 @@ vi.mock('../../../src/renderer/i18n', () => ({
 vi.mock('../../../src/renderer/api', () => ({
   api: {
     getConfig: () => env.getConfig ? env.getConfig() : Promise.resolve({ success: true, data: env.lastGlobal }),
-    appGet: () => env.appGet ? env.appGet() : Promise.resolve({ success: false }),
+    appGet: () => env.appGet ? env.appGet() : Promise.resolve({ success: true, data: { userOverrides: { observabilityEnabled: env.currentOverride } } }),
   },
 }))
 vi.mock('../../../src/renderer/stores/apps.store', () => ({
@@ -76,6 +77,7 @@ class ComponentRunner {
 }
 
 function renderOverride(props: any) {
+  env.currentOverride = arguments[0]?.override ?? props.override
   env.lastGlobal = props.globalConfig
   env.runner.render(props)
   return env.runner.render(props)
@@ -104,6 +106,7 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   env.getConfig = null
   env.appGet = null
+  env.currentOverride = undefined
   env.lastGlobal = undefined
   env.updateAppOverrides.mockReset().mockResolvedValue(true)
   env.confirm.mockReset().mockResolvedValue(true)
@@ -346,5 +349,62 @@ describe('round-18 choice race guard and actual saved choice from another client
     btn(env.runner.render(props), 'Follow global').props.onClick()
     await settle()
     expect(env.confirm).toHaveBeenCalledTimes(1)
+  })
+})
+
+
+describe('round-19 last choice Off through write completion and unverified app read', () => {
+  it('start Off -> confirm Follow global (write in flight) -> click Off while Off looks selected -> final PERSISTED choice is Off', async () => {
+    let persisted: boolean | undefined = false
+    let releaseFirstWrite!: (v: boolean) => void
+    let firstWriteStarted = false
+    const completedOrder: string[] = []
+    env.updateAppOverrides.mockImplementation((_id: string, patch: Record<string, unknown>) => {
+      if (patch.observabilityEnabled === undefined && !firstWriteStarted) {
+        firstWriteStarted = true
+        return new Promise<boolean>(r => {
+          releaseFirstWrite = (v: boolean) => {
+            persisted = undefined // Follow global persisted on server by write 1
+            completedOrder.push('inherit')
+            r(v)
+          }
+        })
+      }
+      const val = patch.observabilityEnabled as boolean | undefined
+      persisted = val
+      completedOrder.push(String(val))
+      return Promise.resolve(true)
+    })
+    env.confirm.mockResolvedValue(true)
+    env.getConfig = async () => ({ success: true, data: globalConfig({ ...complete, enabled: true }) })
+    const props = { appId: 'dh-9', override: false as boolean | undefined, globalConfig: globalConfig({ ...complete, enabled: false }) }
+    renderOverride(props)
+    // Click Follow global -> reads global (On) -> confirms -> write 1 starts and suspends:
+    btn(env.runner.render(props), 'Follow global').props.onClick()
+    await new Promise(r => setTimeout(r, 10))
+    expect(firstWriteStarted).toBe(true)
+    expect(env.confirm).toHaveBeenCalledTimes(1)
+    // While write 1 still pending (and Off looks selected in state), click Off:
+    btn(env.runner.render(props), 'Off').props.onClick()
+    await settle()
+    // Release write 1 so its inheritance lands on server first; Off queued write runs after:
+    releaseFirstWrite(true)
+    await new Promise(r => setTimeout(r, 20))
+    expect(completedOrder).toEqual(['inherit', 'false']) // Off write executed AFTER older write on server
+    expect(persisted).toBe(false) // final PERSISTED choice is Off, even though previous write had already started
+    expect(btn(env.runner.render(props), 'Off').props['aria-pressed']).toBe(true)
+  })
+
+  it('unsuccessful app read (appGet success:false) is unverified: no write, hint shown, activation confirmation preserved', async () => {
+    let persistedCalls = 0
+    env.updateAppOverrides.mockImplementation(async () => { persistedCalls++; return true })
+    env.appGet = async () => ({ success: false, error: 'unavailable' })
+    const props = { appId: 'dh-9', override: false as boolean | undefined, globalConfig: globalConfig(complete) }
+    renderOverride(props)
+    btn(env.runner.render(props), 'On').props.onClick()
+    await settle()
+    expect(persistedCalls).toBe(0) // unverified saved choice -> no write
+    expect(env.confirm).not.toHaveBeenCalled() // never confirms based on unverified state
+    expect(alertsIn(env.runner.render(props)).join(' ').length).toBeGreaterThan(0) // unverified hint surfaced
   })
 })

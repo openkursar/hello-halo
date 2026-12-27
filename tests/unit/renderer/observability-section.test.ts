@@ -39,6 +39,7 @@ import { ObservabilitySection } from '../../../src/renderer/components/settings/
 class ComponentRunner {
   values: any[] = []
   index = 0
+  effectDeps: Array<any[] | undefined> = []
   state(initial: any) {
     const index = this.index++
     if (!(index in this.values)) this.values[index] = typeof initial === 'function' ? initial() : initial
@@ -49,15 +50,16 @@ class ComponentRunner {
     if (!(i in this.values)) this.values[i] = { current: initial }
     return this.values[i]
   }
-  render(component: () => any) { this.index = 0; env.runner = this; const tree = component(); this.runEffects(); return tree }
+  render(component: () => any) { this.index = 0; env.runner = this; env.effects.length = 0; const tree = component(); this.runEffects(); return tree }
   runEffects() {
-    // Dep-aware, like React: an effect re-runs only when its deps change.
-    for (const { effect, deps } of env.effects.splice(0)) {
-      const last = env.lastDeps
-      const changed = !deps || !last || deps.length !== last.length || deps.some((d, i) => d !== last[i])
+    // Per-effect dep tracking, like React (each hook index keeps its own deps).
+    env.effects.forEach(({ effect, deps }, i) => {
+      const last = this.effectDeps[i]
+      const changed = !deps || !last || deps.length !== last.length || deps.some((d, k) => d !== last[k])
       if (changed) effect()
-      env.lastDeps = deps
-    }
+      this.effectDeps[i] = deps
+    })
+    env.effects.length = 0
   }
 }
 
@@ -401,5 +403,54 @@ describe('round-18 saved-target feedback and pending-save draft preservation', (
     await settle()
     tree = runner.render(mount)
     expect(baseInput().props.value).toBe('https://typed-later.example')
+  })
+})
+
+
+describe('round-19 keep next edit savable with parent feedback (B saved, C typed, then C saved against B)', () => {
+  it('URL B saved while user typed C; parent applies returned config -> field stays C, dirty stays on, next Save sends C against B', async () => {
+    const runner = new ComponentRunner()
+    let parentConfig: any = configWith({ enabled: false, format: 'langfuse', baseUrl: 'https://a.example', publicKey: 'pk-1', secretKey: 'sk-1' })
+    let pendingResolve!: (r: any) => void
+    const requests: any[] = []
+    env.setConfig.mockImplementation((patch: any) => {
+      requests.push(patch)
+      if (requests.length === 1) return new Promise(r => { pendingResolve = r })
+      // second save merges against current stored (now B) and returns C:
+      const merged = { ...parentConfig.observability.langfuse, ...patch.observability.langfuse }
+      return Promise.resolve({ success: true, data: configWith(merged) })
+    })
+    const mount = () => ObservabilitySection({
+      config: parentConfig,
+      setConfig: (next: any) => { parentConfig = next }, // parent applies returned config
+    }) as any
+    let tree = openPanel(runner.render(mount), () => runner.render(mount))
+    const urlInput = () => nodes(tree).find(n => n.type === 'input' && n.props.type === 'text')
+    // type URL B:
+    urlInput().props.onChange({ target: { value: 'https://b.example' } })
+    tree = runner.render(mount)
+    expect(urlInput().props.value).toBe('https://b.example')
+    // Save (pending):
+    buttonWith(tree, 'Save')[0].props.onClick()
+    await settle()
+    expect(requests).toHaveLength(1)
+    // User types C before reply arrives:
+    urlInput().props.onChange({ target: { value: 'https://c.example' } })
+    tree = runner.render(mount)
+    // Reply arrives: stored is now B; parent applies returned config:
+    pendingResolve({ success: true, data: configWith({ enabled: false, format: 'langfuse', baseUrl: 'https://b.example', publicKey: 'pk-1', secretKey: 'sk-1' }) })
+    await settle()
+    tree = runner.render(mount) // runs config-sync effect with returned B config — must NOT clobber C!
+    expect(urlInput().props.value).toBe('https://c.example') // field stayed C, did NOT revert to B
+
+    // Second Save must actually save C against B:
+    const saveBtn = buttonWith(tree, 'Save')[0]
+    await saveBtn.props.onClick()
+    await settle()
+    expect(requests).toHaveLength(2) // second request actually sent (was not disabled/dirty=false)
+    expect(requests[1].observability.langfuse.baseUrl).toBe('https://c.example') // sends C
+    expect(requests[1].observability.expectedDestination).toBe(JSON.stringify(['langfuse', 'https://b.example'])) // against committed baseline B!
+    tree = runner.render(mount)
+    expect(urlInput().props.value).toBe('https://c.example') // stays C after save
   })
 })

@@ -157,8 +157,7 @@ describe('queue byte release and switching destinations away and back', () => {
 
     const t = traceSized('head', 40_000)
     const { buildOtlpPayload } = await import('../../../../../src/main/services/agent/observability/otlp-payload')
-    const headBytes = Buffer.byteLength(JSON.stringify(t), 'utf8') +
-      Buffer.byteLength(JSON.stringify(buildOtlpPayload(t, 'generic')), 'utf8')
+    const headBytes = Buffer.byteLength(JSON.stringify(buildOtlpPayload(t, 'generic')), 'utf8') + 128 // payload-only retention + metadata
     const p = exporter.export(t, 'global')
     await new Promise(r => setTimeout(r, 5))
     expect(exporter.retainedSize()).toBe(headBytes) // in-flight accounted

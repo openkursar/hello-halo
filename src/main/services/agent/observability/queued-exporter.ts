@@ -32,7 +32,7 @@ export interface ObservabilityExporter {
   setScopePolicy(fn: (scope: string) => boolean): void
   /** Set per-scope epoch source + lifetime hooks so only scopes with active work/retries are tracked. */
   setEpochSource(acquire: (scope: string) => number, releaseScope?: (scope: string) => void, currentEpoch?: (scope: string) => number): void
-  /** Currently retained bytes (original records + prepared payloads). */
+  /** Currently retained bytes (bounded prepared payloads + minimal retry metadata). */
   retainedSize(): number
 }
 
@@ -42,7 +42,7 @@ export const MAX_ATTEMPTS = 3
 export const FETCH_TIMEOUT_MS = 10_000
 /** In-memory pending bound: full turn content queues here, so it cannot grow without limit. */
 export const MAX_PENDING_TRACES = 50
-/** Retained-bytes bound: original records plus prepared payloads together. */
+/** Strict retained-bytes bound across ALL retained retry entries (including in-flight). */
 export const MAX_PENDING_BYTES = 64 * 1024 * 1024
 
 function byteSize(value: unknown): number {
@@ -52,11 +52,12 @@ function byteSize(value: unknown): number {
 export const MAX_BATCH_BYTES = 4 * 1024 * 1024
 
 interface PendingTrace {
-  trace: NormalizedTrace
+  /** Lightweight metadata only — the full original NormalizedTrace is NOT retained. */
+  id: string
   attempts: number
-  /** Prepared once before enqueueing — retries must not repeat the work. */
+  /** Already-bounded wire payload prepared once at admission; the only heavy data retained. */
   prepared: unknown
-  /** Retained size (original record + prepared payload) for the bytes bound. */
+  /** Retained size in bytes of the prepared payload (bounds queue memory). */
   bytes: number
   /** Owning scope key (digital human appId, or 'global'). */
   scope: string
@@ -83,7 +84,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
   private finalFlushMode = false
   private flushDeadlineMs = 0
 
-  protected abstract send(trace: NormalizedTrace, prepared: unknown): Promise<boolean>
+  protected abstract send(prepared: unknown): Promise<boolean>
 
   /** Prepare the wire payload once per trace lifecycle (before queueing). */
   protected prepare(_trace: NormalizedTrace): unknown {
@@ -110,29 +111,30 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     // resurrect sends to an old destination after shutdown.
     if (this.disposed) return Promise.resolve()
     const admissionEpoch = this.epochSource ? this.epochSource(scope) : 0
+    // Retain ONLY the already-bounded wire payload (prepared once here) and
+    // minimal retry metadata — never a second copy of the full NormalizedTrace.
     const prepared = this.prepare(trace)
-    const bytes = byteSize(trace) + byteSize(prepared)
-    // Bound BOTH record count and retained bytes. An in-flight entry is NEVER
-    // evicted; only waiting entries are evicted, and if the incoming trace
-    // still cannot fit behind an in-flight head, the incoming one is dropped.
-    if (this.inFlight && this.pending.length > 0) {
-      while (this.pending.length > 1 &&
-             (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES)) {
-        this.evictOldestWaiting()
-      }
-      if (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES) {
-        if (this.releaseEpochScope) this.releaseEpochScope(scope)
-        console.warn(`[Observability] Pending bound reached — dropping incoming trace ${trace.id}`)
-        return Promise.resolve()
-      }
-    } else {
-      while (this.pending.length > 0 &&
-             (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES)) {
-        this.evictOldestWaiting()
-      }
+    const bytes = byteSize(prepared) + 128 // payload + fixed-size retry metadata overhead
+    const drop = (reason: string) => {
+      if (this.releaseEpochScope) this.releaseEpochScope(scope)
+      console.warn(`[Observability] Pending bound reached — dropping incoming trace ${trace.id} (${reason})`)
+      return Promise.resolve()
+    }
+    // Strict bytes bound: even a single record larger than the whole budget is
+    // never retained beyond MAX_PENDING_BYTES.
+    if (bytes > MAX_PENDING_BYTES) return drop('exceeds byte budget')
+    // Unified bound whether or not a send is in flight: evict oldest WAITING
+    // entries first; never evict the in-flight entry; if the bound still cannot
+    // be met (e.g. an in-flight entry already fills the budget), drop incoming.
+    while (this.pending.some(e => e !== this.inFlight) &&
+           (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES)) {
+      this.evictOldestWaiting()
+    }
+    if (this.pending.length >= MAX_PENDING_TRACES || this.retainedBytes + bytes > MAX_PENDING_BYTES) {
+      return drop('in-flight / queue bound full')
     }
     this.retainedBytes += bytes
-    this.pending.push({ trace, attempts: 0, prepared, bytes, scope, cancelled: false, released: false, epoch: admissionEpoch })
+    this.pending.push({ id: trace.id, attempts: 0, prepared, bytes, scope, cancelled: false, released: false, epoch: admissionEpoch })
     return this.ensureDrain()
   }
 
@@ -156,7 +158,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
   private evictOldestWaiting(): void {
     const index = this.inFlight ? this.pending.findIndex(e => e !== this.inFlight) : 0
     if (index !== -1) {
-      const id = this.pending[index]?.trace.id
+      const id = this.pending[index]?.id
       this.removeAt(index)
       console.warn(`[Observability] Pending bound reached — dropping waiting trace ${id}`)
     }
@@ -191,7 +193,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     }
   }
 
-  /** Currently retained bytes (original records + prepared payloads). Test-visible. */
+  /** Currently retained bytes (bounded prepared payloads + metadata). Test-visible. */
   retainedSize(): number {
     return this.retainedBytes
   }
@@ -248,9 +250,9 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     this.inFlight = entry
     let synced = false
     try {
-      synced = await this.send(entry.trace, entry.prepared)
+      synced = await this.send(entry.prepared)
     } catch (error) {
-      console.warn(`[Observability] Export failed (trace ${entry.trace.id}):`, error instanceof Error ? error.message : error)
+      console.warn(`[Observability] Export failed (trace ${entry.id}):`, error instanceof Error ? error.message : error)
     }
     this.inFlight = null
     return synced
@@ -267,7 +269,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
       const synced = await this.attempt(entry)
       if (this.isRetired(entry) || synced || entry.attempts >= MAX_ATTEMPTS) {
         if (entry.attempts >= MAX_ATTEMPTS && !synced && !entry.cancelled) {
-          console.warn(`[Observability] Dropping trace ${entry.trace.id} after ${entry.attempts} attempts`)
+          console.warn(`[Observability] Dropping trace ${entry.id} after ${entry.attempts} attempts`)
         }
         const removeIdx = this.pending.indexOf(entry)
         if (removeIdx !== -1) this.removeAt(removeIdx)

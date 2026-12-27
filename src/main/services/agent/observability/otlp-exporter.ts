@@ -39,7 +39,7 @@ abstract class OtlpHttpExporter extends QueuedExporter {
     return preparePayload(trace, 'generic')
   }
 
-  protected async send(trace: NormalizedTrace, prepared: unknown): Promise<boolean> {
+  protected async send(prepared: unknown): Promise<boolean> {
     if (prepared === null) return true // unshippable size: skip is terminal
     try {
       const response = await this.fetchImpl(this.endpoint(), {
