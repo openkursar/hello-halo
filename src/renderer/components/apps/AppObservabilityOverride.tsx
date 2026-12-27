@@ -15,7 +15,7 @@
  *   sensitive-content warning the global switch uses.
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Activity } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { useAppsStore } from '../../stores/apps.store'
@@ -24,6 +24,10 @@ import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import type { HaloConfig } from '../../types'
 import type { LangfuseObservabilityConfig } from '../../../shared/types/observability'
 import { destinationProblems } from '../settings/observability-targets'
+
+function globalEnabledProp(cfg: HaloConfig | null): boolean {
+  return cfg?.observability?.langfuse?.enabled === true
+}
 
 interface AppObservabilityOverrideProps {
   appId: string
@@ -44,11 +48,18 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   const { showConfirm, DialogComponent } = useConfirmDialog()
   const [hint, setHint] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
+  // Reflect committed override immediately after write (props may lag), and
+  // remember latest known global switch for display after Follow global.
+  const [committedOverride, setCommittedOverride] = useState<boolean | undefined>(override)
+  const [lastKnownGlobalEnabled, setLastKnownGlobalEnabled] = useState(globalEnabledProp(globalConfig))
+  useEffect(() => {
+    setCommittedOverride(override)
+  }, [override])
 
   const langfuse = globalConfig?.observability?.langfuse
-  const globalEnabled = langfuse?.enabled === true
+  const globalEnabled = lastKnownGlobalEnabled
   const format = langfuse?.format === 'otlp' || langfuse?.format === 'langsmith' ? langfuse.format : 'langfuse'
-  const currentEffective = override ?? globalEnabled
+  const currentEffective = committedOverride ?? globalEnabled
   const connectionProblems = destinationProblems({
     baseUrl: langfuse?.baseUrl ?? '',
     publicKey: langfuse?.publicKey ?? '',
@@ -59,25 +70,48 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   const isPaused = currentEffective && connectionProblems.length > 0
 
   const choose = async (value: 'inherit' | 'on' | 'off') => {
-    const active = value === 'inherit' ? override === undefined : value === 'on' ? override === true : override === false
+    const active = value === 'inherit' ? committedOverride === undefined : value === 'on' ? committedOverride === true : committedOverride === false
     if (active) return // unchanged: no extra prompt, no redundant write
     setFailed(false)
+    setHint(null)
+    // Turning OFF is independent of global state and never waits on a global read.
+    if (value === 'off') {
+      try {
+        const ok = await updateAppOverrides(appId, { observabilityEnabled: false })
+        if (ok === false) { setFailed(true); return }
+        setCommittedOverride(false)
+        setFailed(false)
+      } catch {
+        setFailed(true)
+      }
+      return
+    }
     // Read CURRENT effective global settings at click time — another client
     // may have changed the global switch or connection fields since this
     // panel last rendered.
-    let freshGlobal: LangfuseObservabilityConfig | undefined = langfuse
+    let freshGlobal: LangfuseObservabilityConfig | null = langfuse ?? { enabled: false }
     try {
       const pending = api.getConfig?.()
-      if (pending) {
+      if (!pending) freshGlobal = null
+      else {
         const res = await pending
-        if (res?.success && res.data) freshGlobal = (res.data as HaloConfig).observability?.langfuse ?? undefined
+        // Valid response without observability settings is a known OFF state,
+        // NOT a failed refresh — only failed responses/exceptions block.
+        if (res?.success && res.data) freshGlobal = (res.data as HaloConfig).observability?.langfuse ?? { enabled: false }
+        else freshGlobal = null
       }
     } catch {
-      // Fall back to prop-derived settings if refresh unavailable.
+      freshGlobal = null
+    }
+    if (!freshGlobal) {
+      // Refresh failed: never silently rely on stale state for a change that
+      // may enable reporting — refuse and ask the user to retry.
+      setHint(t('Could not verify current global settings. Try again before changing observability export.'))
+      return
     }
     const freshGlobalEnabled = freshGlobal?.enabled === true
-    const currentEffectiveNow = override ?? freshGlobalEnabled
-    const nextEffective = value === 'on' ? true : value === 'off' ? false : freshGlobalEnabled
+    const currentEffectiveNow = committedOverride ?? freshGlobalEnabled
+    const nextEffective = value === 'on' ? true : freshGlobalEnabled
     if (nextEffective && value === 'on') {
       // The same transport validation as the global switch: an On that
       // cannot send is a silent no-op, so refuse with a pointer.
@@ -111,6 +145,8 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         setFailed(true)
         return
       }
+      setCommittedOverride(value === 'inherit' ? undefined : true)
+      if (value === 'inherit') setLastKnownGlobalEnabled(freshGlobalEnabled)
       setFailed(false)
     } catch {
       setFailed(true)

@@ -223,15 +223,23 @@ describe('credential removal and stale form protection', () => {
     expect(alertsIn(render()).join(' ')).toContain('Secret Key removed')
   })
 
-  it('Save without touching the secret omits secretKey from the patch (stale form never overwrites server secret)', async () => {
+  it('empty Save is a no-op; Save touching only another field still omits secretKey (stale secret never overwrites server secret)', async () => {
     const runner = new ComponentRunner()
     const cfg = configWith({ ...baseConfig, enabled: true })
     const render = () => runner.render(() => ObservabilitySection({ config: cfg, setConfig: vi.fn() }) as any)
-    const tree = openPanel(render(), render)
+    let tree = openPanel(render(), render)
+    buttonWith(tree, 'Save')[0].props.onClick()
+    await settle()
+    expect(env.setConfig).not.toHaveBeenCalled() // empty Save sends nothing
+    // Touch publicKey only and save -> secretKey still omitted:
+    const pkInput = nodes(tree).find(n => n.type === 'input' && n.props.placeholder?.startsWith('pk-lf'))
+    pkInput.props.onChange({ target: { value: 'pk-new' } })
+    tree = render()
     buttonWith(tree, 'Save')[0].props.onClick()
     await settle()
     expect(env.setConfig).toHaveBeenCalledTimes(1)
     const body = env.setConfig.mock.calls[0][0].observability.langfuse
+    expect(body.publicKey).toBe('pk-new')
     expect('secretKey' in body).toBe(false) // server shallow-merge keeps current stored secret
   })
 })

@@ -128,6 +128,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     // changed destination: server shallow-merge keeps the CURRENT stored
     // secret — a stale form never overwrites a secret changed elsewhere.
     const explicitClear = clearSecret && !secretDraft.trim()
+    const touchesFields = touched.baseUrl || touched.publicKey || touched.format || Boolean(secretDraft.trim()) || explicitClear
     const newSecret = secretDraft.trim()
     const secretPatch = newSecret ? { secretKey: newSecret } : (explicitClear || destinationChanged ? { secretKey: '' } : {})
     // Ordinary Save preserves the latest switch state on the server: do NOT
@@ -138,6 +139,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     // saw against commit-time destination on activation / connection or
     // credential edits — never on turn-off. It lives under observability (not
     // langfuse) so the controller strips it and never persists it.
+    if (!touchesFields && Object.keys(patch).length === 0) return false // empty Save is a no-op; never resolves a conflict
     const body: Record<string, unknown> = {
       ...(touched.baseUrl ? { baseUrl: baseUrl.trim() } : {}),
       ...(touched.publicKey ? { publicKey: publicKey.trim() } : {}),
@@ -177,12 +179,18 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
         throw new Error(result.error || 'Settings could not be saved')
       }
       setConflictPending(false)
-      setConfig(result.data as HaloConfig)
+      const savedCfg = result.data as HaloConfig
+      const savedLf = (savedCfg.observability?.langfuse ?? {}) as { baseUrl?: string; publicKey?: string; format?: ObservabilityFormat }
+      const nextSavedFormat: ObservabilityFormat = savedLf.format === 'otlp' || savedLf.format === 'langsmith' ? savedLf.format : 'langfuse'
+      // Move displayed fields AND baseline together to the committed destination.
+      setBaseUrl(savedLf.baseUrl ?? '')
+      setPublicKey(savedLf.publicKey ?? '')
+      setFormatDraft(nextSavedFormat)
+      setDraftSnapshot({ baseUrl: savedLf.baseUrl ?? '', format: nextSavedFormat })
+      setConfig(savedCfg)
       setSecretDraft('')
       setClearSecret(false)
       setTouched({})
-      const savedLf = ((result.data as HaloConfig).observability?.langfuse ?? {}) as { baseUrl?: string; format?: ObservabilityFormat }
-      setDraftSnapshot({ baseUrl: savedLf.baseUrl ?? langfuse?.baseUrl ?? '', format: savedLf.format ?? storedFormat })
       // Only show removal/paused or destination-cleared feedback AFTER save succeeded.
       if (explicitClear) {
         setEnableHint(t('Secret Key removed — export is paused until a Secret Key is saved. When reporting is on, saving a new Secret Key resumes export.'))
@@ -354,7 +362,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
             </div>
             {enabled && savedPaused && (
               <p role="status" className="text-xs text-halo-warning">
-                {t('Reporting is paused because saved connection settings are incomplete. Re-enter the required fields and enable again.')}
+                {t('Reporting is paused because saved connection settings are incomplete. Enter and save the required fields to resume if reporting is on.')}
               </p>
             )}
             {enableHint && (
@@ -369,6 +377,8 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
                     setBaseUrl(langfuse?.baseUrl ?? '')
                     setPublicKey(langfuse?.publicKey ?? '')
                     setFormatDraft(storedFormat)
+                    setSecretDraft('') // drop old destination's pending secret edit
+                    setClearSecret(false) // drop old destination's pending removal
                     setTouched({})
                     setConflictPending(false)
                     setEnableHint(null)

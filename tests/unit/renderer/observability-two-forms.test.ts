@@ -38,7 +38,7 @@ vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, n) => String(values?.[n] ?? '')) }),
 }))
 vi.mock('../../../src/renderer/api', () => ({
-  api: { setConfig: (patch: any) => env.bridge!(patch) },
+  api: { setConfig: (patch: any) => env.bridge!(patch), getConfig: async () => ({ success: true, data: ctrl.updateConfig({}, undefined, true).data }) },
 }))
 vi.mock('../../../src/renderer/hooks/useConfirmDialog', () => ({
   useConfirmDialog: () => ({ showConfirm: env.confirm, DialogComponent: null }),
@@ -240,17 +240,45 @@ describe('refresh and retry in the SAME form never retarget draft via background
     expect(after?.baseUrl).toBe('https://lf-b.example')
     expect(after?.publicKey).toBe('pk-a')
 
-    // Explicit user action 'Use latest destination' updates baseline -> subsequent retry succeeds.
-    tree = formB.render()
-    const useLatest = nodes(tree).find(n => n.type === 'button' && textOf(n).trim() === 'Use latest destination')
-    if (useLatest) {
-      useLatest.props.onClick()
-      tree = formB.render()
-      nodes(tree).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick()
-      await new Promise(r => setTimeout(r, 10))
-      // After adopting lf-b, form B's local edits were reset by 'Use latest destination' (touched cleared) -> clean save.
-      expect(svc.getConfig().observability?.langfuse?.baseUrl).toBe('https://lf-b.example')
-    }
+    // Enable-conflict with NO field touched (touched = {}) -> empty Save must NOT resolve conflict:
+    const enablePatches: any[] = []
+    env.bridge = async (patch: any) => { enablePatches.push(patch); return ctrl.updateConfig(patch, undefined, true) }
+    svc.saveConfig({ observability: { langfuse: { enabled: false } } } as never)
+    const formF = mountForm() // loads global Off, enabled=false
+    svc.saveConfig({ observability: { langfuse: { baseUrl: 'https://lf-c.example', secretKey: 'sk-c' } } } as never) // another client changes destination
+    const treeF0 = formF.render()
+    switchIn(treeF0).props.onCheckedChange(true) // enable attempt under reviewed snapshot -> conflict!
+    await new Promise(r => setTimeout(r, 15))
+    expect(enablePatches.length).toBe(1)
+    expect(nodes(formF.render()).find(n => textOf(n) === 'Use latest destination')).toBeTruthy()
+    const treeFNoEdit = formF.render()
+    nodes(treeFNoEdit).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick() // ordinary Save with NO edits
+    await new Promise(r => setTimeout(r, 10))
+    expect(enablePatches.length).toBe(1) // empty Save sent NOTHING — did not move baseline or resolve conflict
+    expect(nodes(formF.render()).find(n => textOf(n) === 'Use latest destination')).toBeTruthy() // conflict state still held
+
+    // Also verify pending secret edit / removal on formF is dropped when adopting latest destination:
+    let treeSecret = formF.render()
+    const secInput = nodes(treeSecret).find(n => n.props?.id === 'observability-secret-key')
+    if (secInput) secInput.props.onChange({ target: { value: 'stale-secret-draft' } })
+
+    // 'Use latest destination' button is REQUIRED (not optional) on formF:
+    const useLatestF = nodes(formF.render()).find(n => textOf(n) === 'Use latest destination')
+    expect(useLatestF).toBeTruthy()
+    useLatestF.props.onClick()
+    let afterAdopt = formF.render()
+    expect(nodes(afterAdopt).find(n => textOf(n) === 'Use latest destination')).toBeUndefined() // button gone after adopting
+    // New secret draft was cleared by adoption (password input value empty):
+    const secAfter = nodes(afterAdopt).find(n => n.props?.id === 'observability-secret-key')
+    expect(secAfter.props.value).toBe('')
+
+    // Fresh edit + Save on formF now succeeds on server lf-c with baseline lf-c (persisted result):
+    nodes(afterAdopt).find(n => n.type === 'input' && n.props.placeholder?.startsWith('pk-lf')).props.onChange({ target: { value: 'pk-after-adopt' } })
+    const beforeFinalSave = formF.render()
+    nodes(beforeFinalSave).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick()
+    await new Promise(r => setTimeout(r, 10))
+    expect(svc.getConfig().observability?.langfuse?.baseUrl).toBe('https://lf-c.example')
+    expect(svc.getConfig().observability?.langfuse?.publicKey).toBe('pk-after-adopt')
   })
 
   it('turn-off is independent of conflict drafts', async () => {
