@@ -11,6 +11,7 @@ const env = vi.hoisted(() => ({
   runner: null as any,
   updateAppOverrides: vi.fn(),
   confirm: vi.fn(),
+  getConfig: null as null | (() => Promise<any>),
 }))
 
 vi.mock('react', async original => ({
@@ -22,6 +23,7 @@ vi.mock('react', async original => ({
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')) }),
 }))
+vi.mock('../../../src/renderer/api', () => ({ api: { getConfig: () => env.getConfig ? env.getConfig() : Promise.resolve({ success: false }) } }))
 vi.mock('../../../src/renderer/stores/apps.store', () => ({
   useAppsStore: () => ({ updateAppOverrides: env.updateAppOverrides }),
 }))
@@ -63,6 +65,7 @@ function globalConfig(langfuse: Record<string, unknown> | null) {
 const complete = { enabled: true, baseUrl: 'https://lf.example', publicKey: 'pk', secretKey: 'sk' }
 
 beforeEach(() => {
+  env.getConfig = null
   env.updateAppOverrides.mockReset().mockResolvedValue(true)
   env.confirm.mockReset().mockResolvedValue(true)
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -140,6 +143,39 @@ describe('paused status when connection details are missing', () => {
     const tree = runner.render(() => AppObservabilityOverride({ appId: 'dh-9', override: true, globalConfig: globalConfig(missingSecret) }) as any)
     nodes(tree).find(n => n.type === 'button' && textOf(n) === 'Off').props.onClick()
     await settle()
+    expect(env.updateAppOverrides).toHaveBeenCalledWith('dh-9', { observabilityEnabled: false })
+  })
+})
+
+describe('Follow global uses CURRENT effective global settings (another client changed it)', () => {
+  it('stale prop says global On, but fresh server says global Off -> Follow global on an Off override does NOT prompt and applies inherit', async () => {
+    const runner = new ComponentRunner()
+    env.getConfig = async () => ({ success: true, data: globalConfig({ ...complete, enabled: false }) })
+    const tree = runner.render(() => AppObservabilityOverride({ appId: 'dh-9', override: false, globalConfig: globalConfig({ ...complete, enabled: true }) }) as any)
+    nodes(tree).find(n => n.type === 'button' && textOf(n) === 'Follow global').props.onClick()
+    await settle()
+    expect(env.confirm).not.toHaveBeenCalled() // fresh effective false, no transition to enabled
+    expect(env.updateAppOverrides).toHaveBeenCalledWith('dh-9', { observabilityEnabled: undefined })
+  })
+
+  it('stale prop says global Off, but fresh server says global On -> Off→Follow global PROMPTS; cancellation writes nothing', async () => {
+    const runner = new ComponentRunner()
+    env.getConfig = async () => ({ success: true, data: globalConfig({ ...complete, enabled: true }) })
+    env.confirm.mockResolvedValue(false) // user cancels
+    const tree = runner.render(() => AppObservabilityOverride({ appId: 'dh-9', override: false, globalConfig: globalConfig({ ...complete, enabled: false }) }) as any)
+    nodes(tree).find(n => n.type === 'button' && textOf(n) === 'Follow global').props.onClick()
+    await settle()
+    expect(env.confirm).toHaveBeenCalledTimes(1) // prompted using fresh global On
+    expect(env.updateAppOverrides).not.toHaveBeenCalled() // cancelled -> no write
+  })
+
+  it('switching OFF from On never prompts even if fresh global changed', async () => {
+    const runner = new ComponentRunner()
+    env.getConfig = async () => ({ success: true, data: globalConfig({ ...complete, enabled: true }) })
+    const tree = runner.render(() => AppObservabilityOverride({ appId: 'dh-9', override: true, globalConfig: globalConfig(complete) }) as any)
+    nodes(tree).find(n => n.type === 'button' && textOf(n) === 'Off').props.onClick()
+    await settle()
+    expect(env.confirm).not.toHaveBeenCalled()
     expect(env.updateAppOverrides).toHaveBeenCalledWith('dh-9', { observabilityEnabled: false })
   })
 })

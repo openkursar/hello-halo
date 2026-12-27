@@ -51,10 +51,16 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
   const [publicKey, setPublicKey] = useState(langfuse?.publicKey ?? '')
   const [secretDraft, setSecretDraft] = useState('')
   const [enableHint, setEnableHint] = useState<string | null>(null)
+  const [conflictPending, setConflictPending] = useState(false)
   /** Fields the user actually edited in this draft — untouched fields are omitted from Save. */
   const [touched, setTouched] = useState<Record<string, boolean>>({})
   /** True after a destination conflict: refresh config prop but KEEP drafts & touched. */
   const holdDraftRef = useRef(false)
+  /** Server destination baseline this draft was composed against — background refresh alone never moves it. */
+  const [draftSnapshot, setDraftSnapshot] = useState<{ baseUrl: string; format: ObservabilityFormat }>({
+    baseUrl: langfuse?.baseUrl ?? '',
+    format: storedFormat,
+  })
   // Target edits are drafts until Save — no half-applied destinations.
   const [formatDraft, setFormatDraft] = useState<ObservabilityFormat>(storedFormat)
 
@@ -66,18 +72,27 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
       holdDraftRef.current = false
       return
     }
+    const hasLocalEdits = Object.values(touched).some(Boolean) || secretDraft.trim() !== '' || clearSecret
+    if (hasLocalEdits) return // background refresh must not clobber or retarget an active draft
     setBaseUrl(langfuse?.baseUrl ?? '')
     setPublicKey(langfuse?.publicKey ?? '')
     setSecretDraft('')
     setClearSecret(false)
     setFormatDraft(storedFormat)
+    setDraftSnapshot({ baseUrl: langfuse?.baseUrl ?? '', format: storedFormat })
     setTouched({})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stored])
 
+  const savedPaused = enabled && destinationProblems({
+    baseUrl: langfuse?.baseUrl ?? '',
+    publicKey: langfuse?.publicKey ?? '',
+    secretKey: langfuse?.secretKey ?? '',
+  }, storedFormat).length > 0
+
   const validationProblems = (targetFormat: ObservabilityFormat, allowClearSecret = true): string[] => {
     const hasSecret = secretDraft.trim().length > 0 || (secretConfigured && !clearSecret && !isDestinationChange(
-      { baseUrl: langfuse?.baseUrl, format: storedFormat },
+      { baseUrl: draftSnapshot.baseUrl, format: draftSnapshot.format },
       { baseUrl: baseUrl.trim(), format: targetFormat },
     ))
     const raw = destinationProblems({ baseUrl, publicKey, secretKey: hasSecret ? 'present' : '' }, targetFormat)
@@ -106,7 +121,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     // destination. (While enabled without a fresh secret, the validation
     // above already refused.)
     const destinationChanged = isDestinationChange(
-      { baseUrl: langfuse?.baseUrl, format: storedFormat },
+      { baseUrl: draftSnapshot.baseUrl, format: draftSnapshot.format },
       { baseUrl: baseUrl.trim(), format: nextFormat },
     )
     // Omit secretKey when the user neither typed a new secret, cleared it, nor
@@ -135,8 +150,8 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     const observabilityPayload: Record<string, unknown> = { langfuse: body }
     if (destinationDependent) {
       observabilityPayload.expectedDestination = JSON.stringify([
-        storedFormat,
-        (langfuse?.baseUrl ?? '').trim().replace(/\/+$/, ''),
+        draftSnapshot.format,
+        draftSnapshot.baseUrl.trim().replace(/\/+$/, ''),
       ])
     }
     if (explicitClear) observabilityPayload.clearSecret = true
@@ -148,6 +163,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
           // Keep the user's draft and touched flags; request a refresh of the
           // latest config for reference, skipping the draft-reset effect once.
           holdDraftRef.current = true
+          setConflictPending(true)
           setSaveFailed(false)
           setEnableHint(t('Destination changed elsewhere — your draft is kept. Review the latest destination and save again to apply it.'))
           const pending = api.getConfig?.()
@@ -160,9 +176,13 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
         }
         throw new Error(result.error || 'Settings could not be saved')
       }
+      setConflictPending(false)
       setConfig(result.data as HaloConfig)
       setSecretDraft('')
       setClearSecret(false)
+      setTouched({})
+      const savedLf = ((result.data as HaloConfig).observability?.langfuse ?? {}) as { baseUrl?: string; format?: ObservabilityFormat }
+      setDraftSnapshot({ baseUrl: savedLf.baseUrl ?? langfuse?.baseUrl ?? '', format: savedLf.format ?? storedFormat })
       // Only show removal/paused or destination-cleared feedback AFTER save succeeded.
       if (explicitClear) {
         setEnableHint(t('Secret Key removed — export is paused until a Secret Key is saved. When reporting is on, saving a new Secret Key resumes export.'))
@@ -183,6 +203,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
   const handleToggle = async (checked: boolean) => {
     setSaveFailed(false)
     setEnableHint(null)
+    setConflictPending(false)
     if (!checked) {
       // Turning reporting OFF is a switch-only change: never commit unsaved
       // drafts or reset connection fields, and leave independently enabled
@@ -331,7 +352,34 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
               </button>
               {saveFailed && <p role="alert" className="text-sm text-destructive">{t('Could not save the change. Please try again.')}</p>}
             </div>
-            {enableHint && <p role="alert" className="text-sm text-halo-warning">{enableHint}</p>}
+            {enabled && savedPaused && (
+              <p role="status" className="text-xs text-halo-warning">
+                {t('Reporting is paused because saved connection settings are incomplete. Re-enter the required fields and enable again.')}
+              </p>
+            )}
+            {enableHint && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="alert" className="text-sm text-halo-warning">{enableHint}</p>
+              {conflictPending && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    // Explicit user action: adopt latest destination as the reviewed baseline.
+                    setDraftSnapshot({ baseUrl: langfuse?.baseUrl ?? '', format: storedFormat })
+                    setBaseUrl(langfuse?.baseUrl ?? '')
+                    setPublicKey(langfuse?.publicKey ?? '')
+                    setFormatDraft(storedFormat)
+                    setTouched({})
+                    setConflictPending(false)
+                    setEnableHint(null)
+                  }}
+                  className="px-2.5 py-1 text-xs rounded-md bg-secondary text-foreground hover:bg-secondary/80"
+                >
+                  {t('Use latest destination')}
+                </button>
+              )}
+            </div>
+          )}
           </div>
         )}
       </div>

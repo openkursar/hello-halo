@@ -201,3 +201,71 @@ describe('two open forms through real controller + persistence', () => {
     expect(saved?.secretKey).toBe('sk-current') // refused — secret untouched
   })
 })
+
+describe('refresh and retry in the SAME form never retarget draft via background refresh', () => {
+  it('after conflict + background refresh, retry in the same form still uses the reviewed snapshot and cannot clobber new destination', async () => {
+    const patches: any[] = []
+    // Bridge wraps real controller to also expose getConfig refresh.
+    env.bridge = async (patch: any) => {
+      patches.push(patch)
+      return ctrl.updateConfig(patch, undefined, true)
+    }
+    svc.saveConfig({ observability: { langfuse: { enabled: true } } } as never) // global switch On at baseUrl lf-a
+    const formB = mountForm() // form B loads reviewed destination lf-a
+
+    // Form A changes destination on server to lf-b with secret sk-b.
+    ctrl.updateConfig({ observability: { langfuse: { baseUrl: 'https://lf-b.example', secretKey: 'sk-b' } } }, undefined, true)
+
+    // Form B edits publicKey (destination-dependent edit under reviewed snapshot lf-a).
+    let tree = formB.render()
+    nodes(tree).find(n => n.type === 'input' && n.props.placeholder?.startsWith('pk-lf')).props.onChange({ target: { value: 'pk-draft-B' } })
+    tree = formB.render()
+    nodes(tree).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick()
+    await new Promise(r => setTimeout(r, 10))
+
+    // Allow background refresh promise to resolve + apply config prop to form B.
+    await new Promise(r => setTimeout(r, 10))
+    expect(patches[0]?.observability?.expectedDestination).toBe(JSON.stringify(['langfuse', 'https://lf-a.example']))
+
+    // RETRY IN THE SAME FORM (no remount): trigger background refresh first if pending, then Save again.
+    tree = formB.render()
+    nodes(tree).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick()
+    await new Promise(r => setTimeout(r, 10))
+
+    expect(patches.length).toBeGreaterThanOrEqual(2)
+    // Retry's expectedDestination is STILL the reviewed snapshot (lf-a) — NOT retargeted to refreshed lf-b!
+    expect(patches[1]?.observability?.expectedDestination).toBe(JSON.stringify(['langfuse', 'https://lf-a.example']))
+    // Server destination lf-b was NOT clobbered by stale form retry.
+    const after = svc.getConfig().observability?.langfuse
+    expect(after?.baseUrl).toBe('https://lf-b.example')
+    expect(after?.publicKey).toBe('pk-a')
+
+    // Explicit user action 'Use latest destination' updates baseline -> subsequent retry succeeds.
+    tree = formB.render()
+    const useLatest = nodes(tree).find(n => n.type === 'button' && textOf(n).trim() === 'Use latest destination')
+    if (useLatest) {
+      useLatest.props.onClick()
+      tree = formB.render()
+      nodes(tree).find(n => n.type === 'button' && textOf(n).trim() === 'Save').props.onClick()
+      await new Promise(r => setTimeout(r, 10))
+      // After adopting lf-b, form B's local edits were reset by 'Use latest destination' (touched cleared) -> clean save.
+      expect(svc.getConfig().observability?.langfuse?.baseUrl).toBe('https://lf-b.example')
+    }
+  })
+
+  it('turn-off is independent of conflict drafts', async () => {
+    const formB = mountForm()
+    svc.saveConfig({ observability: { langfuse: { baseUrl: 'https://lf-b.example', secretKey: 'sk-b' } } } as never)
+    let tree = formB.render()
+    nodes(tree).find(n => n.type === 'input' && n.props.placeholder?.startsWith('pk-lf')).props.onChange({ target: { value: 'pk-x' } })
+    tree = formB.render()
+    switchIn(tree).props.onCheckedChange(false)
+    await new Promise(r => setTimeout(r, 5))
+    expect(svc.getConfig().observability?.langfuse?.enabled).toBe(false) // turned off despite stale draft
+    expect(svc.getConfig().observability?.langfuse?.baseUrl).toBe('https://lf-b.example') // destination untouched
+  })
+})
+
+function switchIn(tree: any) {
+  return nodes(tree).find(n => n.props && typeof n.props.onCheckedChange === 'function')
+}

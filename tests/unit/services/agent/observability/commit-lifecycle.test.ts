@@ -232,3 +232,16 @@ describe('reconcile pending retries even if the affected app never runs again', 
     expect(bodies.join('\n')).not.toContain('drop-me')
   })
 })
+
+describe('Follow global override persistence (JSON Merge Patch semantics)', () => {
+  it('undefined (IPC) and null (HTTP) both clear the override back to inherit', () => {
+    expect(appManager).not.toBeNull()
+    appManager!.updateOverrides('dh-keep', { observabilityEnabled: true })
+    expect(settings.resolveObservability('dh-keep').enabled).toBe(true)
+    appManager!.updateOverrides('dh-keep', { observabilityEnabled: undefined })
+    expect((apps.get('dh-keep')?.userOverrides as Record<string, unknown>)?.observabilityEnabled).toBeUndefined()
+    appManager!.updateOverrides('dh-keep', { observabilityEnabled: false })
+    appManager!.updateOverrides('dh-keep', { observabilityEnabled: null as unknown as undefined })
+    expect((apps.get('dh-keep')?.userOverrides as Record<string, unknown>)?.observabilityEnabled).toBeUndefined()
+  })
+})

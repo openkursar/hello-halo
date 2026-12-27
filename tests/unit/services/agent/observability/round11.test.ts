@@ -184,3 +184,24 @@ describe('persistence contract end-to-end through both save paths (stale forms, 
     expect(svc.getConfig().observability?.langfuse?.secretKey).toBe('sk-new')
   })
 })
+
+describe('analytics grouping unchanged by observability (team turns)', () => {
+  it('deriveAnalyticsSource keeps pre-existing grouping for team keys regardless of export on/off, while export uses team scope', async () => {
+    const { deriveAnalyticsSource, createTurnObserver } = await import('../../../../../src/main/services/agent/observability/observer')
+    const { buildTeamSessionKey } = await import('../../../../../src/shared/apps/im-keys')
+    const teamKey = buildTeamSessionKey('dh-9', 'team-1', 'epoch-2')
+    const expectedLegacy = { source: 'app-chat' as const, appId: 'dh-9:team:team-1:epoch-2', channel: 'native' }
+    expect(deriveAnalyticsSource(teamKey)).toEqual(expectedLegacy) // export settings irrelevant to this pure fn
+
+    // Export ON: trace gets team scope attribution while analytics fn still returns legacy grouping.
+    settings.__resetConfigSnapshotForTests()
+    svc.saveConfig({ observability: { langfuse: { enabled: true, baseUrl: 'https://lf-a.example' } } } as never)
+    const o = createTurnObserver({ spaceId: 's', conversationId: teamKey, engineId: 'halo', displayModel: 'm' })
+    o.onFrame({ type: 'system', subtype: 'init', session_id: 's1' })
+    o.onFrame({ type: 'assistant', message: { id: 'm-t', content: [{ type: 'text', text: 'team reply' }] } })
+    o.onTurnEnd({ finalContent: 'team reply' })
+    await settle()
+    expect(deriveAnalyticsSource(teamKey)).toEqual(expectedLegacy) // unchanged even after exporting
+    expect(bodies.join('\n')).toContain('dh-9')
+  })
+})

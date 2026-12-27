@@ -83,19 +83,27 @@ export function deriveAnalyticsSource(
   if (!isAppChatKey(conversationId)) {
     return { source: 'agent' }
   }
-  // Team session keys (app-chat:{appId}:team:{teamId}:{epochId}) do not
-  // parse as channel-qualified app-chat keys — resolve them through the
-  // production team parser so the owning digital human is still found.
-  const team = parseTeamSessionKey(conversationId)
-  if (team) {
-    return { source: 'app-chat', appId: team.appId, channel: 'team' }
-  }
   const parsed = parseAppChatKey(conversationId)
   if (parsed) {
     return { source: 'app-chat', appId: parsed.appId, channel: parsed.channel }
   }
   // Native default session: "app-chat:{appId}", no channel qualifier.
   return { source: 'app-chat', appId: conversationId.slice('app-chat:'.length), channel: 'native' }
+}
+
+/**
+ * Export-only scope derivation for observability (never used by existing
+ * analytics): team session keys resolve the owning digital human and 'team'
+ * channel for Langfuse export, while deriveAnalyticsSource above keeps its
+ * exact pre-existing grouping for analytics regardless of export on/off.
+ */
+export function deriveObservabilityScope(conversationId: string): { appId?: string; channel?: string } {
+  if (isAppChatKey(conversationId)) {
+    const team = parseTeamSessionKey(conversationId)
+    if (team) return { appId: team.appId, channel: 'team' }
+  }
+  const { appId, channel } = deriveAnalyticsSource(conversationId)
+  return { ...(appId ? { appId } : {}), ...(channel ? { channel } : {}) }
 }
 
 // ---------------------------------------------------------------------------
@@ -109,7 +117,7 @@ const NOOP_OBSERVER: TurnObserver = Object.freeze({
 })
 
 export function createTurnObserver(ctx: TurnContext): TurnObserver {
-  const derived = deriveAnalyticsSource(ctx.conversationId)
+  const derived = deriveObservabilityScope(ctx.conversationId)
   const appId = ctx.appId ?? derived.appId
   const scopeKey = appId ?? 'global'
   const resolved = resolveObservability(appId)
@@ -619,10 +627,11 @@ class RecordingObserver implements TurnObserver {
       return
     }
 
-    const { source, channel } = deriveAnalyticsSource(this.ctx.conversationId)
-    // `source` ('agent' | 'app-chat') folds into channel when no finer channel exists;
-    // an explicit override (e.g. automation runs) wins over the key derivation.
-    const traceChannel = this.ctx.channel ?? channel ?? (source === 'app-chat' ? 'native' : undefined)
+    // Export attribution uses the export-only scope derivation (team keys
+    // included); existing analytics use deriveAnalyticsSource separately.
+    const exportScope = deriveObservabilityScope(this.ctx.conversationId)
+    const derivedSource = this.appId ? 'app-chat' : 'agent'
+    const traceChannel = this.ctx.channel ?? exportScope.channel ?? (derivedSource === 'app-chat' ? 'native' : undefined)
     const failed = info.isInterrupted || info.hasErrorThought === true
     const status = info.endedQuietly ? 'quiet' : info.wasAborted ? 'aborted' : failed ? 'interrupted' : 'ok'
     const trace: NormalizedTrace = {

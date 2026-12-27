@@ -19,8 +19,10 @@ import { useState } from 'react'
 import { Activity } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { useAppsStore } from '../../stores/apps.store'
+import { api } from '../../api'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import type { HaloConfig } from '../../types'
+import type { LangfuseObservabilityConfig } from '../../../shared/types/observability'
 import { destinationProblems } from '../settings/observability-targets'
 
 interface AppObservabilityOverrideProps {
@@ -58,17 +60,33 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
 
   const choose = async (value: 'inherit' | 'on' | 'off') => {
     const active = value === 'inherit' ? override === undefined : value === 'on' ? override === true : override === false
-    if (active) return // already selected — no dialog, no redundant write
+    if (active) return // unchanged: no extra prompt, no redundant write
     setFailed(false)
-    const nextEffective = value === 'on' ? true : value === 'off' ? false : globalEnabled
+    // Read CURRENT effective global settings at click time — another client
+    // may have changed the global switch or connection fields since this
+    // panel last rendered.
+    let freshGlobal: LangfuseObservabilityConfig | undefined = langfuse
+    try {
+      const pending = api.getConfig?.()
+      if (pending) {
+        const res = await pending
+        if (res?.success && res.data) freshGlobal = (res.data as HaloConfig).observability?.langfuse ?? undefined
+      }
+    } catch {
+      // Fall back to prop-derived settings if refresh unavailable.
+    }
+    const freshGlobalEnabled = freshGlobal?.enabled === true
+    const currentEffectiveNow = override ?? freshGlobalEnabled
+    const nextEffective = value === 'on' ? true : value === 'off' ? false : freshGlobalEnabled
     if (nextEffective && value === 'on') {
       // The same transport validation as the global switch: an On that
       // cannot send is a silent no-op, so refuse with a pointer.
+      const fmt = freshGlobal?.format === 'otlp' || freshGlobal?.format === 'langsmith' ? freshGlobal.format : 'langfuse'
       const problems = destinationProblems({
-        baseUrl: langfuse?.baseUrl ?? '',
-        publicKey: langfuse?.publicKey ?? '',
-        secretKey: langfuse?.secretKey ?? '',
-      }, format).map(problem => t(PROBLEM_TEXT_KEYS[problem]))
+        baseUrl: freshGlobal?.baseUrl ?? '',
+        publicKey: freshGlobal?.publicKey ?? '',
+        secretKey: freshGlobal?.secretKey ?? '',
+      }, fmt).map(problem => t(PROBLEM_TEXT_KEYS[problem]))
       if (problems.length > 0) {
         setHint(t('Observability is not fully configured ({{fields}}). Set it in Settings > Advanced first.', { fields: problems.join(', ') }))
         return
@@ -76,7 +94,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
     }
     // Consent follows the EFFECTIVE transition, not just the On button:
     // Off → Follow global while global is on enables this digital human too.
-    if (!currentEffective && nextEffective) {
+    if (!currentEffectiveNow && nextEffective) {
       const confirmed = await showConfirm({
         title: t('Send conversation data to a third-party service?'),
         message: t('When observability is on, the full content of conversations and tool calls — including code, file contents, and any secrets they mention — is sent to the configured external service for every AI turn.'),
