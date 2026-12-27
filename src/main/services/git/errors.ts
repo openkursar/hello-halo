@@ -45,7 +45,7 @@ const FAILURE_PATTERNS: Array<[GitErrorCode, RegExp]> = [
     'GIT_NETWORK',
     /Could not resolve host|Could not read from remote repository|unable to access|Connection (timed out|refused|reset)|Network is unreachable|Operation timed out|Could not connect/i,
   ],
-  ['GIT_NOT_A_REPOSITORY', /not a git repository|gitfile does not point to a valid repository:|invalid gitfile format|invalid line in gitfile|no path in gitfile/i],
+  ['GIT_NOT_A_REPOSITORY', /not a git repository|invalid gitfile format|invalid line in gitfile|no path in gitfile/i],
 ]
 
 /** Longest message carried to the client; git's last lines hold the reason. */
@@ -56,5 +56,9 @@ export function classifyFailure(subcommand: string, stderr: string, stdout: stri
   const text = `${stderr}\n${stdout}`
   const match = FAILURE_PATTERNS.find(([, pattern]) => pattern.test(text))
   const detail = (stderr.trim() || stdout.trim() || `git ${subcommand} failed`).slice(-MAX_MESSAGE_CHARS)
-  return new GitError(match ? match[0] : 'GIT_FAILED', detail)
+  if (match) return new GitError(match[0], detail)
+  if (subcommand === 'rev-parse' && /^fatal: gitfile does not point to a valid repository:/m.test(stderr)) {
+    return new GitError('GIT_NOT_A_REPOSITORY', detail)
+  }
+  return new GitError('GIT_FAILED', detail)
 }
