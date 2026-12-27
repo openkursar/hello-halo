@@ -454,3 +454,20 @@ describe('round-19 keep next edit savable with parent feedback (B saved, C typed
     expect(urlInput().props.value).toBe('https://c.example') // stays C after save
   })
 })
+
+describe('round-20 key hint honesty on draft destination change before save', () => {
+  it('with reporting off and saved key, editing URL changes placeholder/hint away from "leave empty to keep it"', () => {
+    const runner = new ComponentRunner()
+    const cfg = configWith({ enabled: false, format: 'langfuse', baseUrl: 'https://lf-a.example', publicKey: 'pk-1', secretKey: 'sk-saved-1' })
+    let tree = openPanel(runner.render(() => ObservabilitySection({ config: cfg, setConfig: () => {} } as any)),
+                         () => runner.render(() => ObservabilitySection({ config: cfg, setConfig: () => {} } as any)))
+    const secretInput = () => nodes(tree).find(n => n.type === 'input' && n.props.type === 'password')
+    expect(secretInput().props.placeholder).toContain('leave empty to keep it')
+    const urlInput = () => nodes(tree).find(n => n.type === 'input' && String(n.props.value || '').startsWith('https://'))
+    urlInput().props.onChange({ target: { value: 'https://lf-b.example' } })
+    tree = runner.render(() => ObservabilitySection({ config: cfg, setConfig: () => {} } as any))
+    expect(secretInput().props.placeholder).not.toContain('leave empty to keep it')
+    const allText = nodes(tree).map(textOf).join(' | ')
+    expect(allText).toContain('the stored key will be cleared when you save')
+  })
+})

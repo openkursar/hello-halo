@@ -86,6 +86,13 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stored])
 
+  // Whether the draft destination differs from the last committed baseline —
+  // computed for render so the key placeholder/hint never promises "keep it"
+  // when Save will actually clear the old key on a destination change.
+  const draftDestinationChanged = isDestinationChange(
+    { baseUrl: draftSnapshot.baseUrl, format: draftSnapshot.format },
+    { baseUrl: baseUrl.trim(), format: formatDraft },
+  )
   const savedPaused = enabled && destinationProblems({
     baseUrl: langfuse?.baseUrl ?? '',
     publicKey: langfuse?.publicKey ?? '',
@@ -355,7 +362,7 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
                     type="password"
                     value={secretDraft}
                     onChange={e => { setSecretDraft(e.target.value); setClearSecret(false) }}
-                    placeholder={secretConfigured && !clearSecret ? t('Configured — leave empty to keep it') : t('sk-lf-... / lsv2_...')}
+                    placeholder={secretConfigured && !clearSecret ? (draftDestinationChanged ? t('New key for the new destination') : t('Configured — leave empty to keep it')) : t('sk-lf-... / lsv2_...')}
                     autoComplete="new-password"
                     className="mt-1 w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
                   />
@@ -370,6 +377,9 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
                   </button>
                 )}
                 {clearSecret && <p className="mt-1 text-xs text-halo-warning">{t('The stored key will be removed when you save.')}</p>}
+                {!clearSecret && draftDestinationChanged && secretConfigured && (
+                  <p className="mt-1 text-xs text-halo-warning">{t('Destination changed — the stored key will be cleared when you save unless you enter a new key.')}</p>
+                )}
               </div>
             )}
 

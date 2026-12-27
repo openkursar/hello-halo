@@ -45,9 +45,6 @@ export const MAX_PENDING_TRACES = 50
 /** Strict retained-bytes bound across ALL retained retry entries (including in-flight). */
 export const MAX_PENDING_BYTES = 64 * 1024 * 1024
 
-function byteSize(value: unknown): number {
-  return Buffer.byteLength(JSON.stringify(value), 'utf8')
-}
 /** Request-body ceiling for one OTLP POST; oversized payloads are truncated with a marker. */
 export const MAX_BATCH_BYTES = 4 * 1024 * 1024
 
@@ -55,9 +52,9 @@ interface PendingTrace {
   /** Lightweight metadata only — the full original NormalizedTrace is NOT retained. */
   id: string
   attempts: number
-  /** Already-bounded wire payload prepared once at admission; the only heavy data retained. */
-  prepared: unknown
-  /** Retained size in bytes of the prepared payload (bounds queue memory). */
+  /** Independently encoded request bytes (fresh Buffer) prepared once at admission — never V8 string slices into source text. */
+  bodyBytes: Buffer | null
+  /** Retained size in bytes (encoded body + fixed retry metadata overhead). */
   bytes: number
   /** Owning scope key (digital human appId, or 'global'). */
   scope: string
@@ -84,7 +81,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
   private finalFlushMode = false
   private flushDeadlineMs = 0
 
-  protected abstract send(prepared: unknown): Promise<boolean>
+  protected abstract send(bodyBytes: Buffer | null): Promise<boolean>
 
   /** Prepare the wire payload once per trace lifecycle (before queueing). */
   protected prepare(_trace: NormalizedTrace): unknown {
@@ -114,7 +111,11 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     // Retain ONLY the already-bounded wire payload (prepared once here) and
     // minimal retry metadata — never a second copy of the full NormalizedTrace.
     const prepared = this.prepare(trace)
-    const bytes = byteSize(prepared) + 128 // payload + fixed-size retry metadata overhead
+    // Encode once into a fresh Buffer: Node allocates independent byte storage
+    // (outside V8's heap string backing stores), so retry entries never pin
+    // source strings / slice parents and never need re-encoding on retry.
+    const bodyBytes = prepared === null ? null : Buffer.from(String(JSON.stringify(prepared ?? null)), 'utf8')
+    const bytes = (bodyBytes ? bodyBytes.byteLength : 0) + 128 // body bytes + fixed retry metadata overhead
     const drop = (reason: string) => {
       if (this.releaseEpochScope) this.releaseEpochScope(scope)
       console.warn(`[Observability] Pending bound reached — dropping incoming trace ${trace.id} (${reason})`)
@@ -134,7 +135,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
       return drop('in-flight / queue bound full')
     }
     this.retainedBytes += bytes
-    this.pending.push({ id: trace.id, attempts: 0, prepared, bytes, scope, cancelled: false, released: false, epoch: admissionEpoch })
+    this.pending.push({ id: trace.id, attempts: 0, bodyBytes, bytes, scope, cancelled: false, released: false, epoch: admissionEpoch })
     return this.ensureDrain()
   }
 
@@ -250,7 +251,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     this.inFlight = entry
     let synced = false
     try {
-      synced = await this.send(entry.prepared)
+      synced = await this.send(entry.bodyBytes)
     } catch (error) {
       console.warn(`[Observability] Export failed (trace ${entry.id}):`, error instanceof Error ? error.message : error)
     }

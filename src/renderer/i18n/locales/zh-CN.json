@@ -4303,5 +4303,7 @@
   "Zoom in": "放大",
   "Zoom in (+)": "放大 (+)",
   "Zoom out": "缩小",
-  "Zoom out (-)": "缩小 (-)"
+  "Zoom out (-)": "缩小 (-)",
+  "New key for the new destination": "新目标地址使用的密钥",
+  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "目标地址已更改——保存时将清除已存储的密钥，除非你输入新密钥。"
 }

@@ -4303,5 +4303,7 @@
   "Zoom in": "拡大",
   "Zoom in (+)": "拡大 (+)",
   "Zoom out": "縮小",
-  "Zoom out (-)": "縮小 (-)"
+  "Zoom out (-)": "縮小 (-)",
+  "New key for the new destination": "新しい宛先に使用するキー",
+  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "宛先が変更されました。新しいキーを入力しない限り、保存時に保存済みのキーがクリアされます。"
 }

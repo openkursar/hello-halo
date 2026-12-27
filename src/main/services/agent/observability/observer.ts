@@ -142,9 +142,12 @@ function asRecord(value: unknown): AnyRecord | null {
 
 function firstLine(text: string | undefined, max = 100): string | undefined {
   if (!text) return undefined
-  const line = text.trim().split('\n', 1)[0]?.trim() ?? ''
-  if (!line) return undefined
-  return line.length > max ? `${line.slice(0, max)}…` : line
+  // Buffer round-trip allocates an independent string so a short title slice
+  // can never retain a multi-MB source string's backing store in V8.
+  const raw = text.split('\n', 1)[0]?.trim() ?? ''
+  if (!raw) return undefined
+  const sliced = raw.length > max ? `${raw.slice(0, max)}…` : raw
+  return Buffer.from(sliced, 'utf8').toString('utf8')
 }
 
 /** Convert the shared per-call usage shape to the normalized model; absent stays absent. */

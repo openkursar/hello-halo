@@ -4303,5 +4303,7 @@
   "Zoom in": "Zoom in",
   "Zoom in (+)": "Zoom in (+)",
   "Zoom out": "Zoom out",
-  "Zoom out (-)": "Zoom out (-)"
+  "Zoom out (-)": "Zoom out (-)",
+  "New key for the new destination": "New key for the new destination",
+  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "Destination changed — the stored key will be cleared when you save unless you enter a new key."
 }

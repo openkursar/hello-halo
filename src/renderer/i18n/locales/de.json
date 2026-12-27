@@ -4303,5 +4303,7 @@
   "Zoom in": "Vergrößern",
   "Zoom in (+)": "Vergrößern (+)",
   "Zoom out": "Verkleinern",
-  "Zoom out (-)": "Verkleinern (-)"
+  "Zoom out (-)": "Verkleinern (-)",
+  "New key for the new destination": "Neuer Schlüssel für das neue Ziel",
+  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "Ziel geändert – der gespeicherte Schlüssel wird beim Speichern gelöscht, sofern Sie keinen neuen eingeben."
 }

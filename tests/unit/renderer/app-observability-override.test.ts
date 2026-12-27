@@ -408,3 +408,121 @@ describe('round-19 last choice Off through write completion and unverified app r
     expect(alertsIn(env.runner.render(props)).join(' ').length).toBeGreaterThan(0) // unverified hint surfaced
   })
 })
+
+describe('round-20 truthful saved state and retryable failed/cancelled flows', () => {
+  it('start On -> Off write FAILS: Off is NOT reported as saved, and clicking Off a second time RETRIES and persists Off', async () => {
+    let persisted: boolean | undefined = true
+    let offAttempts = 0
+    env.updateAppOverrides.mockImplementation(async (_id: string, patch: Record<string, unknown>) => {
+      if (patch.observabilityEnabled === false) {
+        offAttempts++
+        if (offAttempts === 1) return false // first Off write fails on server
+      }
+      persisted = patch.observabilityEnabled as boolean | undefined
+      return true
+    })
+    const props = { appId: 'dh-1', override: true as boolean | undefined, globalConfig: globalConfig(complete) }
+    renderOverride(props)
+    btn(env.runner.render(props), 'Off').props.onClick()
+    await settle()
+    expect(offAttempts).toBe(1)
+    expect(persisted).toBe(true) // Off NOT saved on server
+    expect(btn(env.runner.render(props), 'On').props['aria-pressed']).toBe(true) // truthful: still shows saved On alongside error
+
+    // Second click on Off must NOT be blocked as "already active":
+    btn(env.runner.render(props), 'Off').props.onClick()
+    await settle()
+    expect(offAttempts).toBe(2) // retried!
+    expect(persisted).toBe(false) // second Off write persisted
+    expect(btn(env.runner.render(props), 'Off').props['aria-pressed']).toBe(true)
+  })
+
+  it('cancelling On confirmation releases pending choice -> clicking On again prompts and writes', async () => {
+    let persisted: boolean | undefined = false
+    env.updateAppOverrides.mockImplementation(async (_id: string, patch: Record<string, unknown>) => {
+      persisted = patch.observabilityEnabled as boolean | undefined
+      return true
+    })
+    env.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const props = { appId: 'dh-2', override: false as boolean | undefined, globalConfig: globalConfig(complete) }
+    renderOverride(props)
+    btn(env.runner.render(props), 'On').props.onClick()
+    await settle()
+    expect(env.confirm).toHaveBeenCalledTimes(1)
+    expect(persisted).toBe(false) // cancelled -> nothing saved
+    btn(env.runner.render(props), 'On').props.onClick() // second click must not be swallowed
+    await settle()
+    expect(env.confirm).toHaveBeenCalledTimes(2)
+    expect(persisted).toBe(true)
+  })
+
+  it('failed app read releases pending choice -> clicking same option again retries after read recovers', async () => {
+    let persisted: boolean | undefined = false
+    let reads = 0
+    env.updateAppOverrides.mockImplementation(async (_id: string, patch: Record<string, unknown>) => {
+      persisted = patch.observabilityEnabled as boolean | undefined
+      return true
+    })
+    env.appGet = async () => {
+      reads++
+      return reads === 1 ? { success: false } : { success: true, data: { userOverrides: { observabilityEnabled: false } } }
+    }
+    const props = { appId: 'dh-3', override: false as boolean | undefined, globalConfig: globalConfig({ ...complete, enabled: true }) }
+    renderOverride(props)
+    btn(env.runner.render(props), 'Follow global').props.onClick() // inherit vs current false -> tries
+    await settle()
+    expect(reads).toBe(1)
+    expect(env.updateAppOverrides).not.toHaveBeenCalled() // unverified read blocked write
+    btn(env.runner.render(props), 'Follow global').props.onClick() // retry same option
+    await settle()
+    expect(reads).toBe(2)
+    expect(persisted).toBeUndefined() // now wrote inherit (undefined)
+    expect(env.updateAppOverrides).toHaveBeenCalledTimes(1)
+  })
+
+  it('parent refresh echo from earlier On write does NOT invalidate a later Follow global still reading settings', async () => {
+    let persisted: boolean | undefined = false
+    let releaseOnWrite!: (v: boolean) => void
+    let onWriteStarted = false
+    const calls: Array<boolean | undefined> = []
+    env.updateAppOverrides.mockImplementation((_id: string, patch: Record<string, unknown>) => {
+      const v = patch.observabilityEnabled as boolean | undefined
+      calls.push(v)
+      if (v === true && !onWriteStarted) {
+        onWriteStarted = true
+        return new Promise<boolean>(r => {
+          releaseOnWrite = (ok: boolean) => { persisted = true; r(ok) }
+        })
+      }
+      persisted = v
+      return Promise.resolve(true)
+    })
+    env.confirm.mockResolvedValue(true)
+    let releaseGlobalRead!: () => void
+    let getConfigCalls = 0
+    env.getConfig = async () => {
+      // Only delay the FOLLOW GLOBAL read (second call):
+      if (getConfigCalls === 0) { getConfigCalls = 1; return { success: true, data: globalConfig({ ...complete, enabled: false }) } }
+      await new Promise<void>(r => { releaseGlobalRead = r })
+      return { success: true, data: globalConfig({ ...complete, enabled: true }) }
+    }
+    const props = { appId: 'dh-4', override: false as boolean | undefined, globalConfig: globalConfig({ ...complete, enabled: false }) }
+    renderOverride(props)
+    btn(env.runner.render(props), 'On').props.onClick() // seq 1: On (global Off -> prompts -> confirmed -> write On held)
+    await new Promise(r => setTimeout(r, 10))
+    expect(onWriteStarted).toBe(true)
+
+    btn(env.runner.render(props), 'Follow global').props.onClick() // seq 2: Follow global starts slow global read
+    await new Promise(r => setTimeout(r, 5))
+
+    releaseOnWrite(true) // On write finishes -> parent refresh updates override prop to true
+    await settle()
+    const refreshedProps = { ...props, override: true as boolean | undefined }
+    renderOverride(refreshedProps) // parent's refresh delivers new `override: true` while Follow global is reading!
+
+    releaseGlobalRead() // now slow global read resolves (global On)
+    await new Promise(r => setTimeout(r, 20))
+    expect(calls).toEqual([true, undefined]) // Follow global write STILL executed after On!
+    expect(persisted).toBeUndefined() // final persisted choice is Follow global (undefined), not invalidated by On refresh
+  })
+})

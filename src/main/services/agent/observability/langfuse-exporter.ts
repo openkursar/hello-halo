@@ -54,8 +54,8 @@ export class LangfuseV4Exporter extends QueuedExporter {
     return preparePayload(trace, 'langfuse-v4')
   }
 
-  protected async send(prepared: unknown): Promise<boolean> {
-    if (prepared === null) return true // unshippable size: skip is terminal, see preparePayload
+  protected async send(bodyBytes: Buffer | null): Promise<boolean> {
+    if (bodyBytes === null) return true // unshippable size: skip is terminal, see preparePayload
     const response = await this.fetchImpl(`${this.baseUrl}/api/public/otel/v1/traces`, {
       method: 'POST',
       headers: {
@@ -63,7 +63,7 @@ export class LangfuseV4Exporter extends QueuedExporter {
         Authorization: this.authHeader(),
         'x-langfuse-ingestion-version': '4',
       },
-      body: JSON.stringify(prepared),
+      body: bodyBytes.toString('utf8'),
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     })
     if (response.status < 200 || response.status >= 300) {

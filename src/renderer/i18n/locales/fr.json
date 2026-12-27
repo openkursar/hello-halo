@@ -4470,5 +4470,7 @@
   "Zoom in": "Zoomer",
   "Zoom in (+)": "Zoomer (+)",
   "Zoom out": "Dézoomer",
-  "Zoom out (-)": "Dézoomer (-)"
+  "Zoom out (-)": "Dézoomer (-)",
+  "New key for the new destination": "Nouvelle clé pour la nouvelle destination",
+  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "Destination modifiée — la clé enregistrée sera effacée lors de l’enregistrement sauf si vous en saisissez une nouvelle."
 }

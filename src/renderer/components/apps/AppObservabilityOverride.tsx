@@ -51,19 +51,39 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   const [failed, setFailed] = useState(false)
   // One committed choice and one current global snapshot drive BOTH selection
   // highlight, confirmation baseline, and status text — never separate props.
+  // `committedChoice` is ONLY the last choice confirmed saved (never optimistic).
+  // `requestedChoiceRef` holds the in-flight user intent while a flow is active,
+  // and is released back to the last saved choice on cancel/validation/read/write
+  // failure (only when that flow is still the latest — never resets a newer choice).
   const [committedChoice, setCommittedChoice] = useState<boolean | undefined>(override)
-  const choiceSeqRef = useRef(0) // monotonic sequence: superseded async choices never write or prompt late
-  const requestedChoiceRef = useRef<boolean | undefined>(override) // latest requested choice (incl. in-flight), so Off stays clickable while a write is pending
-  const writeTailRef = useRef<Promise<unknown>>(Promise.resolve()) // serialize per-app writes so the last choice is the last persisted write
+  const committedRef = useRef<boolean | undefined>(override)
+  const choiceSeqRef = useRef(0) // monotonic sequence: superseded flows never write or prompt late
+  const requestedChoiceRef = useRef<boolean | undefined>(override)
+  const pendingFlowSeqRef = useRef<number | null>(null)
+  const writeTailRef = useRef<Promise<unknown>>(Promise.resolve()) // serialize per-app writes so last choice lands last
+  const lastOwnWriteValueRef = useRef<{ has: boolean; value: boolean | undefined }>({ has: false, value: override })
+  const lastPropOverrideRef = useRef<boolean | undefined>(override)
   const [globalNow, setGlobalNow] = useState<{ enabled: boolean; langfuse?: LangfuseObservabilityConfig }>(() => ({
     enabled: globalConfig?.observability?.langfuse?.enabled === true,
     langfuse: globalConfig?.observability?.langfuse,
   }))
   useEffect(() => {
-    // A real external override change supersedes an in-flight user choice.
-    choiceSeqRef.current += 1
-    requestedChoiceRef.current = override
+    if (Object.is(override, lastPropOverrideRef.current)) return
+    lastPropOverrideRef.current = override
+    // An earlier own write's refresh can deliver its `override` value AFTER a
+    // newer user choice has already started — that echo is NOT an external
+    // change and must NOT invalidate the newer in-flight choice sequence.
+    const isOwnWriteEcho = lastOwnWriteValueRef.current.has && Object.is(override, lastOwnWriteValueRef.current.value)
+    committedRef.current = override
     setCommittedChoice(override)
+    if (isOwnWriteEcho && pendingFlowSeqRef.current !== null) {
+      return // keep newer in-flight flow (seq, requestedChoiceRef) untouched
+    }
+    if (pendingFlowSeqRef.current === null || !isOwnWriteEcho) {
+      choiceSeqRef.current += 1
+      pendingFlowSeqRef.current = null
+      requestedChoiceRef.current = override
+    }
   }, [override])
   useEffect(() => {
     setGlobalNow({
@@ -81,48 +101,65 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
     secretKey: langfuse?.secretKey ?? '',
   }, format)
   const enqueueWrite = (patch: { observabilityEnabled: boolean | undefined }): Promise<boolean> => {
-    const run = writeTailRef.current.then(() => updateAppOverrides(appId, patch))
+    const run = writeTailRef.current.then(() => {
+      lastOwnWriteValueRef.current = { has: true, value: patch.observabilityEnabled }
+      return updateAppOverrides(appId, patch)
+    })
     writeTailRef.current = run.catch(() => false)
     return run
+  }
+  /** Release this flow's pending intent back to last confirmed saved choice (no-op if superseded). */
+  const releasePending = (seq: number) => {
+    if (seq !== choiceSeqRef.current) return
+    requestedChoiceRef.current = committedRef.current
+    pendingFlowSeqRef.current = null
   }
 
   const isPaused = currentEffective && connectionProblems.length > 0
 
   const choose = async (value: 'inherit' | 'on' | 'off') => {
-    // Active is judged against the latest REQUESTED choice (not only the last
-    // completed render state), so clicking Off after starting a Follow global
-    // write — even before its UI commit lands — is never ignored.
     const active = value === 'inherit' ? requestedChoiceRef.current === undefined : value === 'on' ? requestedChoiceRef.current === true : requestedChoiceRef.current === false
-    if (active) return // unchanged: no extra prompt, no redundant write
+    if (active) return // unchanged (and not pending retry of a failed flow): no extra prompt or redundant write
     const seq = ++choiceSeqRef.current // supersede any older in-flight choice
     const targetChoice: boolean | undefined = value === 'inherit' ? undefined : value === 'on' ? true : false
+    pendingFlowSeqRef.current = seq
     requestedChoiceRef.current = targetChoice
     setFailed(false)
     setHint(null)
-    // Turning OFF is immediate and never reads global settings: highlight Off
-    // right away, and enqueue its write AFTER any already-started write so the
-    // final persisted choice on the server is Off.
+    // Turning OFF never waits on global reads. Its write is serialized AFTER
+    // any already-started write so Off lands last on the server; committed
+    // highlight/status only flips once the Off write actually SUCCEEDS.
     if (value === 'off') {
-      setCommittedChoice(false)
       try {
         const ok = await enqueueWrite({ observabilityEnabled: false })
-        if (ok === false) { setFailed(true); return }
-        if (seq === choiceSeqRef.current) setCommittedChoice(false)
+        if (ok === false) {
+          if (seq === choiceSeqRef.current) setFailed(true)
+          releasePending(seq) // Off not saved -> stays clickable for retry
+          return
+        }
+        committedRef.current = false
+        if (seq === choiceSeqRef.current) {
+          setCommittedChoice(false)
+          requestedChoiceRef.current = false
+          pendingFlowSeqRef.current = null
+          setHint(null)
+        }
         setFailed(false)
       } catch {
-        setFailed(true)
+        if (seq === choiceSeqRef.current) setFailed(true)
+        releasePending(seq)
       }
       return
     }
 
     // Read CURRENT saved choice AND CURRENT global state at click time.
     let freshGlobal: LangfuseObservabilityConfig | null = null
-    let savedChoice: boolean | undefined = committedChoice
+    let savedChoice: boolean | undefined = committedRef.current
     try {
       const pending = api.getConfig?.()
       if (pending) {
         const res = await pending
-        if (seq !== choiceSeqRef.current) return // superseded while reading — do not prompt or write
+        if (seq !== choiceSeqRef.current) return
         if (isVerifiedConfigRead(res)) {
           const data = res.data as unknown as HaloConfig
           freshGlobal = data.observability?.langfuse ?? { enabled: false }
@@ -146,6 +183,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
     }
     if (seq !== choiceSeqRef.current) return
     if (!freshGlobal) {
+      releasePending(seq) // failed read -> option stays clickable for retry
       setHint(t('Could not verify current global settings. Try again before changing observability export.'))
       return
     }
@@ -161,11 +199,11 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         secretKey: freshGlobal.secretKey ?? '',
       }, fmt).map(problem => t(PROBLEM_TEXT_KEYS[problem]))
       if (problems.length > 0) {
+        releasePending(seq) // validation failure -> retryable
         setHint(t('Observability is not fully configured ({{fields}}). Set it in Settings > Advanced first.', { fields: problems.join(', ') }))
         return
       }
     }
-    // Effective off→on transition (including when another client changed either setting) -> confirm.
     if (!currentEffectiveNow && nextEffective) {
       const confirmed = await showConfirm({
         title: t('Send conversation data to a third-party service?'),
@@ -174,23 +212,32 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         cancelLabel: t('Cancel'),
         variant: 'warning',
       })
-      if (!confirmed || seq !== choiceSeqRef.current) return // cancelled OR superseded while confirming
+      if (seq !== choiceSeqRef.current) return // superseded — never touch newer choice
+      if (!confirmed) {
+        releasePending(seq) // user cancelled -> On can be clicked again
+        return
+      }
     }
-    if (seq !== choiceSeqRef.current) return // superseded — never write an older choice over Off/newer choice
+    if (seq !== choiceSeqRef.current) return
     try {
       const nextChoice = value === 'inherit' ? undefined : true
       const ok = await enqueueWrite({ observabilityEnabled: nextChoice })
-      if (seq !== choiceSeqRef.current) return // newer choice already owns UI state
       if (ok === false) {
-        setFailed(true)
+        if (seq === choiceSeqRef.current) setFailed(true)
+        releasePending(seq) // failed write -> release pending choice for retry
         return
       }
+      committedRef.current = nextChoice
+      if (seq !== choiceSeqRef.current) return // newer choice owns UI, but committedRef reflects this landed write
       setCommittedChoice(nextChoice)
+      requestedChoiceRef.current = nextChoice
+      pendingFlowSeqRef.current = null
       setGlobalNow({ enabled: freshGlobal.enabled === true, langfuse: freshGlobal })
       setHint(null)
       setFailed(false)
     } catch {
       if (seq === choiceSeqRef.current) setFailed(true)
+      releasePending(seq)
     }
   }
 

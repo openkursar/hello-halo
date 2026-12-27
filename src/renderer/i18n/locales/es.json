@@ -4470,5 +4470,7 @@
   "Zoom in": "Acercar",
   "Zoom in (+)": "Acercar (+)",
   "Zoom out": "Alejar",
-  "Zoom out (-)": "Alejar (-)"
+  "Zoom out (-)": "Alejar (-)",
+  "New key for the new destination": "Clave para el nuevo destino",
+  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "El destino cambió: la clave guardada se borrará al guardar salvo que introduzcas una nueva."
 }

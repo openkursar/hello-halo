@@ -39,21 +39,27 @@ abstract class OtlpHttpExporter extends QueuedExporter {
     return preparePayload(trace, 'generic')
   }
 
-  protected async send(prepared: unknown): Promise<boolean> {
-    if (prepared === null) return true // unshippable size: skip is terminal
+  protected async send(bodyBytes: Buffer | null): Promise<boolean> {
+    if (bodyBytes === null) return true // unshippable size: skip is terminal
     try {
       const response = await this.fetchImpl(this.endpoint(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...this.headers() },
-        body: JSON.stringify(prepared),
+        body: bodyBytes.toString('utf8'),
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       })
       if (response.status < 200 || response.status >= 300) {
-        console.warn(`[Observability] ${this.kind} export rejected: HTTP ${response.status}`)
+        console.warn('[Observability] export rejected', { exporter: this.kind, stage: 'otlp-post', category: 'http-status', status: response.status })
       }
       return response.status >= 200 && response.status < 300
     } catch (error) {
-      console.warn(`[Observability] ${this.kind} export failed:`, error instanceof Error ? error.message : error)
+      // Safe diagnostics only: never log raw transport exception text (may include URLs/headers).
+      const category = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+        ? 'timeout'
+        : error instanceof TypeError
+          ? 'network'
+          : 'transport'
+      console.warn('[Observability] export transport failure', { exporter: this.kind, stage: 'otlp-post', category })
       return false
     }
   }
