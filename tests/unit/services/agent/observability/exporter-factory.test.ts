@@ -13,12 +13,22 @@ import {
 } from '../../../../../src/main/services/agent/observability/exporter'
 import type { ResolvedObservability } from '../../../../../src/main/services/agent/observability/observability-settings'
 
+// The factory's drain-time retry policy queries settings for the scope's
+// current config; feed it the config passed to getExporter in these tests.
+const policyState = vi.hoisted(() => ({ resolved: null as unknown }))
+vi.mock('../../../../../src/main/services/agent/observability/observability-settings', () => ({
+  resolveObservability: () => policyState.resolved,
+  applyCommittedObservability: () => undefined,
+}))
+
 function resolved(format: 'langfuse' | 'otlp' | 'langsmith', over: Record<string, string> = {}): ResolvedObservability {
-  return {
+  const r: ResolvedObservability = {
     enabled: true,
     format,
     config: { baseUrl: 'http://lf', publicKey: 'pk', secretKey: 'sk', ...over },
   }
+  policyState.resolved = r
+  return r
 }
 
 function makeTrace(over: Record<string, unknown> = {}) {
@@ -87,7 +97,8 @@ describe('getExporter', () => {
   it('disposeExporter flushes pending retries and clears the cache', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 500 }))
     vi.stubGlobal('fetch', fetchMock)
-    const exporter = getExporter(resolved('langfuse'))!
+    const cfg = resolved('langfuse')
+    const exporter = getExporter(cfg)!
     await exporter.export({
       id: 'trace-1', name: 't', startedAt: new Date().toISOString(),
       metadata: { engine: 'halo', spaceId: 's' }, generations: [], toolCalls: [],

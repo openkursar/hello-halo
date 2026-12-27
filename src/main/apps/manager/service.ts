@@ -52,6 +52,7 @@ import {
   McpCommandBlockedError,
 } from './errors'
 import { isMcpCommandBlocked } from '../../services/security-policy'
+import { reconcileObservabilityQueues } from '../../services/agent/observability/exporter'
 import { seedAppKnowledgeBases, unbindAppFromAllKBs } from '../../services/tlon'
 import { getTaskStateService } from '../../platform/task-state'
 import type { McpAppChange } from '../../services/app-bridge'
@@ -940,6 +941,12 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         else if (selected?.group) assertEngineSourceCompatible(merged.engineId, { isGroup: true })
       }
       store.updateOverrides(appId, merged as InstalledApp['userOverrides'])
+      // An observability override change must reconcile pending retries even
+      // if this digital human never runs another turn: drop obsolete scopes,
+      // preserve explicitly enabled apps, keep current-destination entries.
+      if (Object.hasOwn(partial, 'observabilityEnabled')) {
+        reconcileObservabilityQueues()
+      }
 
       if (app.userOverrides.engineId !== merged.engineId) {
         console.log('[AppManager] Digital human engine preference saved', { appId, engineId: merged.engineId ?? 'default' })

@@ -31,13 +31,21 @@ let subscriptionInstalled = false
 function ensureSubscription(): void {
   if (subscriptionInstalled) return
   try {
-    onObservabilityConfigChange(() => {
-      snapshot = { loaded: true, value: getConfig().observability?.langfuse ?? null }
+    onObservabilityConfigChange((committed) => {
+      // Consume the committed value handed to us by saveConfig — never
+      // re-read from disk (which could lag or fail).
+      snapshot = { loaded: true, value: committed?.langfuse ?? null }
     })
     subscriptionInstalled = true
   } catch {
     // Unit tests that mock config.service without onObservabilityConfigChange.
   }
+}
+
+/** Apply a committed observability config to the in-memory snapshot (idempotent). */
+export function applyCommittedObservability(committed: import('../../../../shared/types/observability').ObservabilityConfig | undefined): void {
+  ensureSubscription()
+  snapshot = { loaded: true, value: committed?.langfuse ?? null }
 }
 
 /** Current global observability config (in-memory snapshot). */
@@ -106,3 +114,6 @@ export function redactedPublicKey(config: LangfuseObservabilityConfig | null): s
   const pk = config?.publicKey ?? ''
   return pk ? `${pk.slice(0, 8)}…` : '(none)'
 }
+
+// Eager install: snapshot tracks saveConfig even before the first turn.
+ensureSubscription()

@@ -20,7 +20,8 @@
  */
 
 import type { ResolvedObservability } from './observability-settings'
-import { getConfig as foundationGetConfig, onObservabilityConfigChange as foundationOnChange } from '../../../foundation/config.service'
+import { onObservabilityConfigChange as foundationOnChange } from '../../../foundation/config.service'
+import { resolveObservability, applyCommittedObservability } from './observability-settings'
 import { LangfuseV4Exporter } from './langfuse-exporter'
 import { GenericOtlpExporter, LangsmithExporter } from './otlp-exporter'
 import type { ObservabilityExporter } from './queued-exporter'
@@ -46,17 +47,14 @@ let lifecycleSubscribed = false
 function ensureLifecycleSubscription(): void {
   if (lifecycleSubscribed) return
   try {
-    foundationOnChange(() => {
-      const config = foundationGetConfig().observability?.langfuse ?? null
-      if (!cached) return
-      if (connectionKey('langfuse', config) !== cached.key && connectionKeyForAnyTarget(config) !== cached.key) {
-        // Destination changed: discard everything queued for the old destination.
-        cached.exporter.discard()
-      } else if (config?.enabled !== true) {
-        // Global switch turned off: drop the global scope only — a digital
-        // human with an explicit On override stays enabled independently.
-        cached.exporter.discardScope('global')
-      }
+    // Installed eagerly (also called at module load below) so disabled turns
+    // never touching getExporter still trigger immediate reconciliation.
+    foundationOnChange((committed) => {
+      // Consume the COMMITTED observability object handed by saveConfig —
+      // apply to the snapshot FIRST so reconciliation reads fresh values
+      // regardless of listener registration order, never re-reading disk.
+      applyCommittedObservability(committed)
+      reconcileObservabilityQueues(committed)
     })
     lifecycleSubscribed = true
   } catch {
@@ -64,10 +62,34 @@ function ensureLifecycleSubscription(): void {
   }
 }
 
-function connectionKeyForAnyTarget(config: { baseUrl?: string; publicKey?: string; secretKey?: string; format?: string } | null): string {
+function connectionKeyForCommitted(config: { baseUrl?: string; publicKey?: string; secretKey?: string; format?: string } | null): string {
   const raw = config?.format
   const format = raw === 'otlp' || raw === 'langsmith' ? raw : 'langfuse'
-  return connectionKey(format, config as never)
+  return connectionKey(format, config)
+}
+
+/**
+ * Reconcile pending retries against effective settings (scope enablement +
+ * destination), without requiring any intervening turn from an affected
+ * digital human. Explicitly enabled scopes are preserved; obsolete scopes
+ * and old-destination retries are dropped.
+ */
+export function reconcileObservabilityQueues(committed?: import('../../../../shared/types/observability').ObservabilityConfig): void {
+  if (!cached) return
+  if (committed && 'langfuse' in committed) {
+    const committedKey = connectionKeyForCommitted(committed.langfuse ?? null)
+    if (committedKey !== cached.key) {
+      // Destination changed: drop every retry for the old destination.
+      cached.exporter.discard()
+      return
+    }
+  }
+  for (const scope of cached.exporter.pendingScopes()) {
+    const r = resolveObservability(scope === 'global' ? undefined : scope)
+    if (!r.enabled || connectionKey(r.format, r.config) !== cached.key) {
+      cached.exporter.discardScope(scope)
+    }
+  }
 }
 
 function connectionKey(format: string, config: { baseUrl?: string; publicKey?: string; secretKey?: string } | null): string {
@@ -104,14 +126,18 @@ export function getExporter(resolved: ResolvedObservability): ObservabilityExpor
   if (cached && cached.key === key) return cached.exporter
   const previous = cached
   const format = resolved.format
-  cached = {
-    key,
-    exporter: format === 'otlp'
-      ? new GenericOtlpExporter(resolved.config)
-      : format === 'langsmith'
-        ? new LangsmithExporter(resolved.config)
-        : new LangfuseV4Exporter(resolved.config),
-  }
+  const created = format === 'otlp'
+    ? new GenericOtlpExporter(resolved.config)
+    : format === 'langsmith'
+      ? new LangsmithExporter(resolved.config)
+      : new LangfuseV4Exporter(resolved.config)
+  // Drain-time policy: check the scope's CURRENT effective enablement and
+  // that this exporter's destination is still current before every retry.
+  created.setScopePolicy((scope) => {
+    const r = resolveObservability(scope === 'global' ? undefined : scope)
+    return r.enabled && connectionKey(r.format, r.config) === key
+  })
+  cached = { key, exporter: created }
   // Destination changed: discard the old queue rather than draining
   // full-content traces to a destination the user just moved away from.
   if (previous) previous.exporter.discard()
@@ -142,3 +168,7 @@ export function __resetExporterForTests(): void {
   cached = null
   shuttingDown = false
 }
+
+// Eager install: disabled turns bypass getExporter, so the notifier must
+// already be live from module load to reconcile saved settings changes.
+ensureLifecycleSubscription()

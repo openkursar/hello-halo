@@ -1647,9 +1647,6 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
       ...incoming,
       langfuse: { ...currentConfig.observability?.langfuse, ...incoming.langfuse },
     }
-    observabilityConfigChangeHandlers.forEach(handler => {
-      try { handler(newConfig.observability) } catch (e) { console.error('[Config] Error in observability config change handler:', e) }
-    })
   }
   // browser: shallow merge
   if (config.browser !== undefined) {
@@ -1725,6 +1722,16 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   writeFileSync(tmpPath, JSON.stringify(toWrite, null, 2))
   renameSync(tmpPath, configPath)
   projectMcpEnabled = newConfig.agent?.includeProjectMcp === true
+
+  // Observability notifies AFTER persistence succeeds and hands subscribers
+  // the COMMITTED object — never make them re-read a previous file on disk.
+  if (config.observability !== undefined) {
+    for (const handler of observabilityConfigChangeHandlers) {
+      try { handler(newConfig.observability) } catch (e) {
+        console.error('[Config] Error in observability config change handler:', e)
+      }
+    }
+  }
 
   if (config.aiSources !== undefined) {
     for (const handler of aiSourcesConfigChangeHandlers) {

@@ -26,6 +26,10 @@ export interface ObservabilityExporter {
   discard(): void
   /** Drop only one scope's queued traces, preserving independently enabled scopes. */
   discardScope(scope: string): void
+  /** Scope keys currently queued (used to reconcile on settings changes). */
+  pendingScopes(): string[]
+  /** Set the live retry-eligibility policy checked before each send. */
+  setScopePolicy(fn: (scope: string) => boolean): void
 }
 
 /** Attempts (initial send + retries) before a trace is dropped with a warning. */
@@ -60,8 +64,10 @@ export abstract class QueuedExporter implements ObservabilityExporter {
   abstract readonly kind: ExportTarget
   private pending: PendingTrace[] = []
   private inFlight: PendingTrace | null = null
-  private drainPromise: Promise<boolean> | null = null
+  private drainPromise: Promise<void> | null = null
   private disposed = false
+  /** Live policy: should this scope's queued entries still be sent at retry time? */
+  private canRetryScope: ((scope: string) => boolean) | null = null
 
   protected abstract send(trace: NormalizedTrace, prepared: unknown): Promise<boolean>
 
@@ -123,6 +129,15 @@ export abstract class QueuedExporter implements ObservabilityExporter {
     return this.ensureDrain()
   }
 
+  /** Set the live retry-eligibility policy (effective scope enabled + current destination). */
+  setScopePolicy(fn: (scope: string) => boolean): void {
+    this.canRetryScope = fn
+  }
+
+  pendingScopes(): string[] {
+    return [...new Set(this.pending.map(entry => entry.scope))]
+  }
+
   /** Discard every queued trace without sending (destination change). */
   discard(): void {
     for (const entry of this.pending) entry.cancelled = true
@@ -154,25 +169,40 @@ export abstract class QueuedExporter implements ObservabilityExporter {
 
   private ensureDrain(): Promise<void> {
     if (!this.drainPromise) {
-      this.drainPromise = this.drainLoop().then((endedEmpty) => {
-        this.drainPromise = null
-        // A trace queued in the gap between the loop's last length check and
-        // this clearing must not wait for a third export to be attempted.
-        // A failure-driven break (head awaiting its next retry) is left for
-        // the next export, preserving the spread-out retry contract.
-        if (endedEmpty && this.pending.length > 0) void this.ensureDrain()
-        return endedEmpty
-      })
+      this.drainPromise = this.runDrainPump()
     }
-    return this.drainPromise.then(() => undefined)
+    return this.drainPromise
+  }
+
+  /**
+   * Single atomic pump: drainPromise is cleared BEFORE the pump promise
+   * resolves (no .then-chain follow-up), so any caller awaiting export() or
+   * dispose() never receives a stale promise that resolves before remaining
+   * work finishes.
+   */
+  private async runDrainPump(): Promise<void> {
+    try {
+      for (;;) {
+        const drained = await this.drainLoop()
+        if (this.pending.length === 0 || !drained) {
+          this.drainPromise = null
+          return
+        }
+      }
+    } catch (error) {
+      this.drainPromise = null
+      throw error
+    }
   }
 
   /** Drains until the queue is empty; returns true when it ended empty. */
   private async drainLoop(): Promise<boolean> {
     while (this.pending.length > 0) {
       const entry = this.pending[0]
-      if (entry.cancelled) {
-        // Already discarded while queued (e.g. discardScope before drain ran).
+      // Effective destination/scope check BEFORE every attempt (including
+      // retries at shutdown or during another app's export): an entry whose
+      // scope has been disabled is dropped even if it never runs again.
+      if (entry.cancelled || (this.canRetryScope && !this.canRetryScope(entry.scope))) {
         this.pending.splice(this.pending.indexOf(entry), 1)
         this.retainedBytes -= entry.bytes
         continue
