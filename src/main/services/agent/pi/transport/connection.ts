@@ -9,7 +9,8 @@
  * legal inside JSON strings, so the buffer is split on bytes here.
  *
  * Stdout is reserved for protocol records; pi writes diagnostics to stderr,
- * which this transport logs and never parses as protocol data.
+ * which this transport never parses as protocol data and reports only as
+ * bounded per-stage byte counts, never raw content.
  *
  * Failure contract (a dead child must never hang or crash the main process):
  * - stdin carries an 'error' listener, so a write to a dead child (EPIPE)
@@ -17,8 +18,8 @@
  * - a spawn failure emits 'error' without 'exit', so that path marks the
  *   connection dead itself — isAlive() reads false and close() settles;
  * - close() takes the whole process tree down (group kill on POSIX, taskkill
- *   on Windows), because pi's bash/MCP grandchildren outlive a lone child
- *   signal otherwise.
+ *   on Windows), even when the direct child already exited, because pi's
+ *   bash/MCP grandchildren outlive a lone child otherwise.
  */
 
 import { spawn, type ChildProcess } from 'child_process'
@@ -60,6 +61,10 @@ class PiRpcConnection implements PiRpcClient {
   private exited = false
   /** Set when spawn itself failed — no 'exit' event will ever arrive. */
   private startFailed = false
+  private stage: 'starting' | 'ready' | 'closed' = 'starting'
+  private stderrBytes = 0
+  private readonly stderrStagesReported = new Set<string>()
+  private readonly parseStagesReported = new Set<string>()
 
   constructor(launch: PiLaunchSpec) {
     this.launch = launch
@@ -86,6 +91,7 @@ class PiRpcConnection implements PiRpcClient {
 
   async getState(): Promise<{ sessionId: string; model?: string; provider?: string }> {
     const data = await this.command('get_state', {})
+    if (this.stage === 'starting') this.stage = 'ready'
     return {
       sessionId: String(data?.sessionId ?? ''),
       provider: data?.model?.provider,
@@ -126,15 +132,18 @@ class PiRpcConnection implements PiRpcClient {
   }
 
   async close(): Promise<void> {
-    if (this.exited) return
     this.deliberateClose = true
+    this.stage = 'closed'
     const child = this.child
-    // A child that never started (spawn error) emits 'error' without 'exit';
-    // close() must still settle instead of waiting forever on exitWaiters.
-    if (!child || child.exitCode !== null || child.signalCode !== null || this.startFailed) {
-      this.exited = true
-      this.notifyExit()
-      for (const waiter of this.exitWaiters.splice(0)) waiter()
+    // A dead parent can leave live group children (bash/MCP servers); signal
+    // the group even when the direct child has already exited or failed to start.
+    if (this.exited || !child || child.exitCode !== null || child.signalCode !== null || this.startFailed) {
+      if (child) killProcessTree(child)
+      if (!this.exited) {
+        this.exited = true
+        this.notifyExit()
+        for (const waiter of this.exitWaiters.splice(0)) waiter()
+      }
       return
     }
     await new Promise<void>((resolve) => {
@@ -187,8 +196,13 @@ class PiRpcConnection implements PiRpcClient {
 
     child.stderr?.setEncoding('utf-8')
     child.stderr?.on('data', (chunk: string) => {
-      // Diagnostics, not protocol data — log without parsing.
-      console.error(`[Pi][child stderr] ${chunk.trimEnd()}`)
+      // Never log raw child stderr (may carry prompts, file contents or keys);
+      // report bounded byte counts once per lifecycle stage.
+      this.stderrBytes += Buffer.byteLength(String(chunk))
+      if (!this.stderrStagesReported.has(this.stage)) {
+        this.stderrStagesReported.add(this.stage)
+        console.warn(`[Pi][transport] child stderr during ${this.stage} (${this.stderrBytes} bytes so far; content omitted)`)
+      }
     })
 
     child.on('error', (error) => {
@@ -219,7 +233,10 @@ class PiRpcConnection implements PiRpcClient {
     try {
       record = JSON.parse(line)
     } catch {
-      console.warn('[Pi][transport] dropping unparseable record:', line.slice(0, 200))
+      if (!this.parseStagesReported.has(this.stage)) {
+        this.parseStagesReported.add(this.stage)
+        console.warn(`[Pi][transport] dropping unparseable record during ${this.stage} (${line.length} chars; content omitted)`)
+      }
       return
     }
 
@@ -321,10 +338,10 @@ function killProcessTree(child: ChildProcess): void {
   }
   setTimeout(() => {
     try {
-      if (child.exitCode === null && child.signalCode === null) {
-        if (child.pid) process.kill(-child.pid, 'SIGKILL')
-        else child.kill('SIGKILL')
-      }
+      if (child.pid) process.kill(-child.pid, 'SIGKILL')
+    } catch { /* process group already gone */ }
+    try {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
     } catch { /* already gone */ }
   }, KILL_GRACE_MS).unref()
 }

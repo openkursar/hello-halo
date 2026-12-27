@@ -19,8 +19,12 @@
 
 import type { AnthropicRequest, AnthropicThinkingConfig, BackendConfig } from '../types'
 import {
+  MIN_ANSWER_TOKENS,
+  MIN_THINKING_BUDGET,
+  REASONING_EFFORT_THINKING_BUDGET,
   inferReasoningEffortFromBudget,
   isReasoningEffortLevel,
+  type ReasoningEffortLevel,
 } from '../../../shared/constants/reasoning-effort'
 import {
   forcedThinkingLevel,
@@ -52,11 +56,20 @@ function resolveTarget(
   return undefined
 }
 
+function budgetForLevel(level: ReasoningEffortLevel, maxTokens?: number): number | null {
+  const budget = level === 'off' ? undefined : REASONING_EFFORT_THINKING_BUDGET[level]
+  if (!budget) return null
+  if (typeof maxTokens !== 'number' || !Number.isFinite(maxTokens) || maxTokens <= 0) return budget
+  const ceiling = maxTokens - MIN_ANSWER_TOKENS
+  return ceiling < MIN_THINKING_BUDGET ? null : Math.min(budget, ceiling)
+}
+
 /** Thinking block and effort for `target`; `undefined` leaves a field out. */
 function shape(
   thinking: AnthropicThinkingConfig,
   profile: ReasoningEffortProfile,
-  target: Target
+  target: Target,
+  maxTokens?: number
 ): { thinking?: AnthropicThinkingConfig; effort?: string } {
   const claude = profile.anthropic
   const forced = target.off ? forcedThinkingLevel(profile) : undefined
@@ -75,6 +88,18 @@ function shape(
     // A model that cannot stop thinking rejects `disabled`; left out, it
     // thinks by default.
     return { thinking: forced && thinking.type === 'disabled' ? undefined : thinking, effort }
+  }
+
+  if (claude.mode === 'budget' && thinking.type === 'disabled') {
+    // An engine that keeps thinking off at launch (Pi) still sends a pick; on a
+    // budget-only model the level has to become a supported token budget.
+    const budget = isReasoningEffortLevel(effort) ? budgetForLevel(effort, maxTokens) : null
+    if (budget !== null) {
+      return {
+        thinking: { type: 'enabled', budget_tokens: budget },
+        effort: claude.effort ? effort : undefined,
+      }
+    }
   }
 
   return {
@@ -108,7 +133,7 @@ export function resolveAnthropicReasoning(
   const target = resolveTarget(original, profile, config.reasoningEffort, config.pickedReasoningEffort)
   if (!target) return { request, modified: false }
 
-  const { thinking, effort } = shape(original, profile, target)
+  const { thinking, effort } = shape(original, profile, target, request.max_tokens)
 
   const outputConfig = { ...request.output_config }
   if (effort) outputConfig.effort = effort

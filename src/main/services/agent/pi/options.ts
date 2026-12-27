@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 import type { EffectiveReasoning } from '@hello-halo/agent-sdk/collaboration'
-import { encodeBackendConfig, ensureOpenAICompatRouter } from '../../../openai-compat-router'
+import { encodeBackendConfig, ensureOpenAICompatRouter, normalizeApiUrl } from '../../../openai-compat-router'
 import { isReasoningEffortLevel } from '../../../../shared/constants/reasoning-effort'
 import { credentialsToBackendConfig } from '../helpers'
 import { getCleanUserEnv, getSdkApiCredentials } from '../sdk-config'
@@ -49,7 +49,14 @@ export async function resolvePiOptions(
   const inheritedReasoning: EffectiveReasoning | undefined = sdkOptions.inheritedReasoning
     ? { ...sdkOptions.inheritedReasoning }
     : undefined
-  const backend = credentialsToBackendConfig(credentials)
+  // Native Anthropic sources carry a bare Messages root without an apiType;
+  // Pi speaks Anthropic Messages to the router, so send native and explicit
+  // passthrough accounts to the Messages passthrough path (not OpenAI conversion).
+  const nativeAnthropic = credentials.provider === 'anthropic' || credentials.apiType === 'anthropic_passthrough'
+  const backend = credentialsToBackendConfig(credentials, nativeAnthropic ? {
+    url: normalizeApiUrl(credentials.baseUrl, 'anthropic_passthrough'),
+    apiType: 'anthropic_passthrough',
+  } : undefined)
   if (inheritedReasoning && !(credentials.isGroup && inheritedReasoning.mode === 'provider-default')) {
     const inheritedEffort = inheritedReasoning.mode === 'effort' || inheritedReasoning.mode === 'adaptive'
       ? inheritedReasoning.effort

@@ -160,7 +160,7 @@ export function registerAgentHandlers(): void {
   ipcMain.handle(connect.channel, async (event, path: string) => {
     if (!isDesktopOwner(event)) return { success: false }
     try { return { success: true, data: await connectLocalEngine(path) } }
-    catch { return { success: false } }
+    catch (error) { return { success: false, error: (error as Error).message } }
   })
   ipcMain.handle(warm.channel, (event, spaceId: string, conversationId: string) => {
     if (isDesktopOwner(event)) {

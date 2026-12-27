@@ -226,6 +226,12 @@ export async function connectLocalEngine(executable: string): Promise<LocalEngin
   if (!selected || revision !== selectionRevision) throw new Error('Installation could not be verified')
   const agent = getConfig().agent
   saveConfig({ agent: { maxTurns: DEFAULT_MAX_TURNS, ...agent, piRuntime: selected } })
+  // saveConfig skips the write when config.json is unreadable; getConfig()
+  // re-reads disk so a skipped write is never reported as a connection.
+  const persisted = getConfig().agent?.piRuntime
+  if (persisted?.selectedPath !== selected.selectedPath || persisted.stamp !== selected.stamp) {
+    throw new Error('Could not save the Pi installation because the Halo configuration file could not be updated')
+  }
   return selected
 }
 

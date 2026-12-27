@@ -5,7 +5,7 @@ import { requiresLocalInstallation, ENGINE_IDS, isEngineId, type EngineId } from
 import { getSdkInitialization, initializeSdkOnce, waitForSdkInitialization } from './initialization'
 import { resolveHistoricalEngine } from './engine-migration'
 import { getEngineAvailability, type EngineAvailability } from './engine-availability'
-import { defaultCapabilitiesFor, type EngineCapabilities } from './capabilities'
+import { assertQueryTaskCapabilities, defaultCapabilitiesFor, type EngineCapabilities } from './capabilities'
 import { tool as defineTool, createSdkMcpServer as defineMcpServer } from './mcp/sdk-server'
 import { withClaudeCodeSkills } from './skill-availability'
 import type { ReadSessionToolContextModeOptions, SessionToolContextMode } from '@hello-halo/agent-sdk/native'
@@ -343,6 +343,7 @@ export function query(params: any): AsyncIterable<any> { return queryIterable(pa
 async function* queryIterable(params: any): AsyncGenerator<any> {
   await waitForSdkInitialization()
   const engineId = params.options?.engineId ?? await resolveDefaultEngine()
+  assertQueryTaskCapabilities(getEngineCapabilities(engineId) ?? defaultCapabilitiesFor(engineId), params.options ?? {})
   const borrow = await borrowEngine(engineId, params.options?.abortController?.signal)
   const { engineId: _engineId, engineHandoffContent: _engineHandoffContent, engineHandoffRecovered: _engineHandoffRecovered, ...options } = params.options ?? {}
   try {

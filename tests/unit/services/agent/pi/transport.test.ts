@@ -7,7 +7,7 @@
  * settle (the child emits 'error' without 'exit').
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { EventEmitter } from 'events'
 import { PassThrough } from 'stream'
 
@@ -45,6 +45,13 @@ const LAUNCH = { command: 'pi', args: ['--mode', 'rpc'], env: {}, cwd: '/tmp' }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Never signal a real process group with the fake child's pid in unit tests.
+  vi.spyOn(process, 'kill').mockImplementation(() => true)
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 describe('pi transport failure contract', () => {
@@ -111,5 +118,50 @@ describe('pi transport failure contract', () => {
     child.emit('error', new Error('spawn pi ENOENT'))
     await expect(pending).rejects.toThrow('spawn pi ENOENT')
     await expect(client.close()).resolves.toBeUndefined()
+  })
+
+  it('signals and escalates on the process group even when the parent exited first', async () => {
+    vi.useFakeTimers()
+    const child = fakeChild()
+    spawnMock.mockReturnValue(child)
+    const client = createPiRpcClient({ launch: LAUNCH })
+
+    child.exitCode = 0
+    child.emit('exit', 0, null)
+    await expect(client.close()).resolves.toBeUndefined()
+    expect(process.kill).toHaveBeenCalledWith(-4242, 'SIGTERM')
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(process.kill).toHaveBeenCalledWith(-4242, 'SIGKILL')
+  })
+
+  it('logs bounded stage-based diagnostics without raw stderr or malformed records', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const child = fakeChild()
+    spawnMock.mockReturnValue(child)
+    const client = createPiRpcClient({ launch: LAUNCH })
+
+    for (let i = 0; i < 20; i++) child.stderr.write(`TOP_SECRET_STDERR_${i}\n`)
+    for (let i = 0; i < 20; i++) child.stdout.write(`{"broken":"TOP_SECRET_RAW_${i}"\n`)
+
+    const startupLogs = warn.mock.calls.map(call => String(call[0]))
+    expect(startupLogs.filter(line => line.includes('child stderr'))).toHaveLength(1)
+    expect(startupLogs.filter(line => line.includes('unparseable record'))).toHaveLength(1)
+
+    const statePromise = client.getState()
+    const { id } = JSON.parse(child.stdin.read()!.toString())
+    child.stdout.write(JSON.stringify({ type: 'response', id, success: true, data: { sessionId: 's1' } }) + '\n')
+    await statePromise
+
+    child.stderr.write('TOP_SECRET_AFTER_READY\n')
+    child.stdout.write('{"still":"TOP_SECRET_AFTER_READY"\n')
+    const allLogs = [...warn.mock.calls, ...error.mock.calls].map(call => String(call[0]))
+    expect(allLogs.some(line => line.includes('TOP_SECRET_'))).toBe(false)
+    expect(allLogs.filter(line => line.includes('child stderr during ready'))).toHaveLength(1)
+
+    child.exitCode = 0
+    child.emit('exit', 0, null)
+    await client.close()
   })
 })

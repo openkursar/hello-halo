@@ -212,3 +212,34 @@ export function defaultCapabilitiesFor(engineId: EngineId): EngineCapabilities {
     case 'pi': return PI_CAPABILITIES
   }
 }
+
+/**
+ * Contract of one-shot background `query()` tasks (team member suggestions,
+ * memory consolidation, MCP probes) against what the target engine can honor.
+ * Interactive sessions run through `createSession` and are not restricted here.
+ */
+export function assertQueryTaskCapabilities(
+  capabilities: Pick<EngineCapabilities, 'displayName' | 'features'>,
+  options: Record<string, any>
+): void {
+  const features = capabilities.features
+  const missing: string[] = []
+  const serverNames = options.mcpServers && typeof options.mcpServers === 'object'
+    ? Object.keys(options.mcpServers)
+    : []
+  const allowedTools = Array.isArray(options.allowedTools) ? options.allowedTools as unknown[] : undefined
+  const mcpAllowlisted = allowedTools?.some(tool => typeof tool === 'string' && tool.startsWith('mcp__')) === true
+  if ((serverNames.length > 0 || mcpAllowlisted) && !features.mcp) missing.push('MCP servers')
+  if (options.hooks && typeof options.hooks === 'object' && Object.keys(options.hooks).length > 0 && !features.hooks) {
+    missing.push('hooks')
+  }
+  if (allowedTools && allowedTools.length === 0 && !features.permissionRules) {
+    missing.push('a tool-free policy (allowedTools: [])')
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `Engine "${capabilities.displayName}" cannot run this task because it cannot honor ${missing.join(', ')}. ` +
+      `The task was declined without switching engines.`,
+    )
+  }
+}
