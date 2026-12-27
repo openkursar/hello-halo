@@ -78,6 +78,25 @@ scenarios:
     notes:
       en: Local owner UI actions, actual decision records, one continuation attempt per question and the next model inputs establish routing. The scripted model records those inputs without judging the user's decision. This does not claim cross-client duplicate-RPC coverage, other-owner authorization or complete recovery of earlier model history.
       zh: 通过本地主人界面操作、真实决策记录、每题一次续跑计数及下一模型输入验证路由。脚本模型只记录输入，不评判用户决策。不据此宣称跨客户端重复 RPC、其他主人授权或此前完整模型历史恢复已覆盖。
+  - id: people.decisions.retry-warning
+    title:
+      en: Check the task before retrying an unconfirmed answer
+      zh: 答复处理结果未知时，重试前核对任务
+    verifies: [identity]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    preconditions:
+      - en: The isolated profile contains a saved answer with an unconfirmed delivery error.
+        zh: 隔离环境中已有保存成功但处理结果未知的答复。
+    steps:
+      - en: Open the person's activity in Simplified Chinese and inspect the saved answer.
+        zh: 用简体中文打开数字人的工作动态，查看已保存答复。
+    expected:
+      - en: The card advises checking the task before retrying in Chinese and keeps the manual retry action available.
+        zh: 卡片用中文提示重试前先检查任务，保留手动重试入口。
   - id: people.decisions.natural
     title:
       en: Reply naturally through a connected channel

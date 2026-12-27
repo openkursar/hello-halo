@@ -213,6 +213,9 @@ by its own run, and each is answerable in any order; answering one resumes only 
   only at execution start so expiry can return the draft. Once started, the execution
   remains stoppable until it settles, even if the question expires meanwhile. An expired
   question cannot block discussion of a still-open one, regardless of their order.
+  Discussion of a successful result carries its finish time through queuing and
+  execution. Decisions already marked expired by then stay closed but do not
+  block that discussion. This exception never applies to failed-run recovery.
   Live answers carry the corresponding question to the model without adding it to the
   user's transcript. Live turns, including resumed ones, can hear new events until a
   new question cuts the turn. At a decision cut,

@@ -51,6 +51,30 @@ test('inbox includes dedicated coordinators, pages requests, and retains unsent 
   await expect(window.locator('article').first().getByRole('textbox')).toHaveValue('Preserve this decision draft')
 })
 
+test('the saved answer warns in the selected language before a manual retry', {
+  annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'people.decisions.retry-warning', evidence: 'app-e2e', mode: 'none', variant: {} }) },
+}, async ({ window }, info) => {
+  await window.evaluate(() => localStorage.setItem('halo-locale', 'zh-CN'))
+  await window.reload()
+  const skip = window.getByRole('button', { name: '暂时跳过', exact: true })
+  const people = window.getByRole('button', { name: '数字人', exact: true }).first()
+  await expect(skip.or(people).first()).toBeVisible()
+  if (await skip.isVisible()) await skip.click()
+  await people.click()
+  await window.getByRole('textbox', { name: '搜索数字人' }).fill('Analyst 001')
+  await window.getByRole('button', { name: 'Analyst 001', exact: true }).click()
+  await window.getByRole('button', { name: '工作动态', exact: true }).click()
+  const card = window.locator('#activity-unconfirmed-delivery')
+  await expect(card.getByRole('button', { name: '重试继续', exact: true })).toBeEnabled()
+  await expect(card).toContainText('无法确认你的回答是否已被处理。重试前请先检查任务进展。')
+  await expect(card).not.toContainText('Could not confirm whether')
+  for (const theme of ['dark', 'light'] as const) {
+    await setTheme(window, theme)
+    await card.scrollIntoViewIfNeeded()
+    await info.attach(`retry-${theme}`, { body: await card.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
+  }
+})
+
 test.describe('large directory and responsive detail', () => {
   test.use({ peopleCount: 200 })
   test('200 people and 34 requests remain bounded across themes and 320/375px', { annotation: { type: 'acceptance', description: "{\"caseId\":\"people.directory.scale\",\"evidence\":\"app-e2e\",\"mode\":\"none\",\"variant\":{}}" } }, async ({ window }) => {

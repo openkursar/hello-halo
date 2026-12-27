@@ -370,20 +370,13 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
   function buildContinueTriggerContext(
     app: InstalledApp,
     sessionId?: string,
-    userMessage?: string,
-    interactive?: boolean,
-    references?: ContentReference[]
+    followup?: TriggerContext['continue']
   ): TriggerContext {
     return {
       type: 'continue_followup',
       description: `User-initiated continue for "${app.spec.name}". ` +
         `Time: ${new Date().toISOString()}`,
-      continue: {
-        sessionId,
-        userMessage,
-        interactive,
-        ...(references?.length ? { references } : {}),
-      },
+      continue: { ...followup, sessionId },
     }
   }
 
@@ -616,7 +609,8 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         await semaphore.acquire(queuedController.signal)
         acquired = true
         if (queuedController.signal.aborted) throw queuedController.signal.reason
-        if (trigger.type === 'continue_followup' && options?.existingRunId && store.runDecisionBlock(options.existingRunId) === 'expired') {
+        if (trigger.type === 'continue_followup' && options?.existingRunId &&
+            store.runDecisionBlock(options.existingRunId, trigger.continue?.completedAt) === 'expired') {
           console.warn('[Runtime] Follow-up expired before execution', { appId: app.id, runId: options.existingRunId })
           throw new Error(RUN_DECISION_ERRORS.expired)
         }
@@ -752,7 +746,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
             publishDecision(store.getEntry(entry.id)!)
             console.warn('[Runtime] Decision input retained after an escalation cut', { appId: app.id, runId: executingRunId, entryId: entry.id })
           } else if (withdrawalIssue === 'unconfirmed') {
-            finishContinuation(entry, 'Could not confirm whether the answer was processed. Check the task before retrying.', 'manual')
+            finishContinuation(entry, RUN_DECISION_ERRORS.unconfirmed, 'manual')
           } else {
             finishContinuation(entry, abortController.signal.aborted ? 'Execution stopped before the decision follow-up completed'
               : result.outcome === 'error' ? result.errorMessage || 'Continuation failed' : undefined)
@@ -1774,7 +1768,8 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       }
       if (store.isRunClosed(runId)) throw new Error('This task is closed')
       if (run.transcriptClearedAt) throw new Error(RUN_PROCESS_CLEARED_MESSAGE)
-      const blockedBy = store.runDecisionBlock(runId)
+      const completedAt = run.status === 'ok' ? run.finishedAt : undefined
+      const blockedBy = store.runDecisionBlock(runId, completedAt)
       if (blockedBy && blockedBy !== 'pending') throw new Error(RUN_DECISION_ERRORS[blockedBy])
       const appIsRunning = isAppBusy(appId) || store.hasQueuedSoloContinuation(appId)
       if (appIsRunning) {
@@ -1783,7 +1778,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
 
       // Asking for context is not a decision. Only the answer transaction resolves the question.
       const interactive = run.status === 'ok' || blockedBy === 'pending'
-      const trigger = buildContinueTriggerContext(app, run.sessionId, trimmed, interactive, references)
+      const trigger = buildContinueTriggerContext(app, run.sessionId, {
+        userMessage: trimmed, interactive, completedAt,
+        ...(references?.length ? { references } : {}),
+      })
       // The composer restores the draft on refusal. A slot reservation is not yet acceptance.
       await new Promise<void>((resolve, reject) => {
         let started = false

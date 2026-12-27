@@ -55,6 +55,8 @@ export interface TriggerContext {
      * report_to_user.
      */
     interactive?: boolean
+    /** Reopening clears the run's finish time. Earlier expirations belong to its history. */
+    completedAt?: number
   }
   /**
    * The user started this run from the desktop and can watch it: its browser

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Loader2, CheckCircle2, ChevronDown, AlertCircle, FileText } from 'lucide-react'
 import type { ActivityEntry, EscalationAnswer } from '../../../shared/apps/app-types'
 import { getEscalationQuestions, formatEscalationAnswer } from '../../../shared/apps/app-types'
+import { RUN_DECISION_ERRORS } from '../../../shared/apps/run-decision'
 import { useAppsStore } from '../../stores/apps.store'
 import { usePeopleViewStore } from '../../stores/people-view.store'
 import { useTranslation } from '../../i18n'
@@ -86,7 +87,12 @@ export function EscalationCard({ entry, appId, onResolved, compactResolved = fal
       </summary><div className="space-y-3 border-t border-border p-3 text-sm"><MarkdownRenderer content={current.content.summary} className="text-sm" />{resolution?.legacyText && <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">{t('Original record')}: {resolution.legacyText}</p>}{questions.length > 1 && questions.map((question, index) => <MarkdownRenderer key={index} content={question.question} className="text-sm" />)}{data && <MarkdownRenderer content={data} className="text-sm" />}</div>
     </details>
     {response && <div role="status" className="rounded-lg bg-secondary/40 p-3 text-xs text-muted-foreground">{continuation?.status === 'queued' ? t('Answer received. Waiting to continue the original work.') : continuation?.status === 'running' ? t('Answer received. The original work is continuing.') : continuation?.status === 'failed' ? t('Your answer is saved, but the work could not continue.') : continuation?.status === 'completed' ? t('The work continued after your answer.') : continuation?.status === 'cancelled' ? t('Your answer is saved. The task has since closed.') : t('Your answer has been received.')}
-      {continuation?.status === 'failed' && <><p className="mt-2 break-words">{continuation.error}</p><button disabled={submitting} onClick={() => void perform(() => api.appRetryEscalationContinuation(appId, entry.id))} className="mt-2 min-h-8 text-primary disabled:opacity-50">{t('Retry continuing')}</button></>}
+      {continuation?.status === 'failed' && <>
+        <p className="mt-2 break-words">{continuation.error === RUN_DECISION_ERRORS.unconfirmed
+          ? t('Could not confirm whether the answer was processed. Check the task before retrying.')
+          : continuation.error}</p>
+        <button disabled={submitting} onClick={() => void perform(() => api.appRetryEscalationContinuation(appId, entry.id))} className="mt-2 min-h-8 text-primary disabled:opacity-50">{t('Retry continuing')}</button>
+      </>}
     </div>}
     {drafts.some(answer => answer.text || answer.choice) && <details className="text-xs text-muted-foreground"><summary>{t('Your unsent draft was preserved')}</summary><p className="whitespace-pre-wrap break-words">{drafts.map(answer => answer.text ?? answer.choice).join('\n')}</p></details>}
     {error && <p role="alert" className="text-xs text-destructive">{t('Could not apply this action. Please try again.')}</p>}

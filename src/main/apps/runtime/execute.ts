@@ -863,7 +863,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
 
     // Escalation is detected via the onEscalation callback closure,
     // which sets escalationEntryId when report_to_user(type="escalation") is called.
-    const decision = isInteractiveFollowup ? store.runDecisionBlock(runId) : undefined
+    const decision = isInteractiveFollowup ? store.runDecisionBlock(runId, trigger.continue?.completedAt) : undefined
     if (hasUnansweredEscalation() || (decision === 'pending' && !streamResult.engineError)) {
       finalStatus = 'waiting_user'
       outcome = stopped ? 'noop' : 'useful'

@@ -927,9 +927,10 @@ export class ActivityStore {
     return !!this.runDecisionBlock(runId)
   }
 
-  runDecisionBlock(runId: string) {
+  runDecisionBlock(runId: string, completedAt?: number) {
     const row = this.db.prepare(`SELECT CASE
-        WHEN json_extract(e.content_json, '$.resolution.reason') = 'expired' THEN 'expired'
+        WHEN json_extract(e.content_json, '$.resolution.reason') = 'expired' THEN
+          CASE WHEN json_extract(e.content_json, '$.resolution.ts') <= ? THEN NULL ELSE 'expired' END
         WHEN e.user_response_json IS NULL AND json_extract(e.content_json, '$.resolution') IS NULL THEN
           CASE WHEN json_extract(e.content_json, '$.deadlineAt') <= ? AND COALESCE(json_extract(e.content_json, '$.deadlineReviewRequired'), 0) = 0
             THEN 'expired' ELSE 'pending' END
@@ -938,7 +939,7 @@ export class ActivityStore {
       END AS reason FROM activity_entries e LEFT JOIN decision_continuations c ON c.entry_id = e.id
       WHERE e.run_id = ? AND e.type = 'escalation' AND reason IS NOT NULL
       ORDER BY (reason = 'expired'), e.ts DESC
-      LIMIT 1`).get(Date.now(), runId) as { reason: 'expired' | 'pending' | 'failed' | 'running' } | undefined
+      LIMIT 1`).get(completedAt ?? null, Date.now(), runId) as { reason: 'expired' | 'pending' | 'failed' | 'running' } | undefined
     return row?.reason
   }
 

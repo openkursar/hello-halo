@@ -146,6 +146,26 @@ scenarios:
     expected:
       - en: A distinct second answer follows the original content without replacing it.
         zh: 不同的第二轮回答追加在原记录后，不覆盖第一轮。
+  - id: automation.runs.completed-discussion
+    title:
+      en: Discuss a completed result despite a past deadline
+      zh: 旧问题已过期，仍可追问后来完成的结果
+    verifies: [followup]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A run asks a question. A second overdue request is seeded in the closed test profile before restart.
+        zh: 执行提出一个问题，重启前在已关闭的测试环境中准备同一任务的另一条逾期请求。
+    steps:
+      - en: Answer the open question. After completion ask how the result was calculated.
+        zh: 回答有效问题，执行完成后追问计算方法。
+    expected:
+      - en: The same run replies and remains successful. The expired request is unanswered and the accepted answer is not replayed.
+        zh: 同一任务回答追问并保持成功，过期问题没有得到回答，有效答复不重复执行。
   - id: automation.runs.refused-draft
     title:
       en: Keep a refused follow-up separate from the next draft

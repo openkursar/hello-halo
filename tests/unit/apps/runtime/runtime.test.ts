@@ -4229,7 +4229,7 @@ describe('AppRuntimeService', () => {
       } finally { vi.useRealTimers(); await service.deactivateAll() }
     })
 
-    it.each([false, true])('rechecks queued discussion when a decision expires (another open: %s)', async anotherOpen => {
+    it.each(['last expires', 'another open', 'already completed'])('rechecks queued discussion: %s', async scenario => {
       const others = Array.from({ length: 10 }, () => randomUUID())
       mockAppManager.getApp.mockImplementation((id: string) => ({ ...activeApp, id }))
       for (const id of [testAppId, ...others]) persistMockApp(id)
@@ -4237,8 +4237,14 @@ describe('AppRuntimeService', () => {
       seedQuestion('review', 'approval', now)
       store.updateRunSessionId('review', 'original')
       store.confirmDeadline(testAppId, 'approval', now + 10000)
-      if (anotherOpen) store.insertEntry({ id: 'valid', appId: testAppId, runId: 'review', type: 'escalation', ts: now - 1,
+      if (scenario !== 'last expires') store.insertEntry({ id: 'valid', appId: testAppId, runId: 'review', type: 'escalation', ts: now - 1,
         content: { summary: 'Still open?' } })
+      if (scenario === 'already completed') {
+        expect(store.expireDecisions(now + 10000).map(entry => entry.id)).toEqual(['approval'])
+        store.acceptDecision(testAppId, 'valid', { text: 'Proceed', ts: now })
+        store.updateContinuation('valid', 'completed')
+        store.completeRun('review', { status: 'ok', finishedAt: now + 10001, durationMs: 1 })
+      }
       const service = createService()
       const releases: Array<() => void> = []
       for (const id of others) vi.mocked(executeRun).mockImplementationOnce(async () => {
@@ -4246,24 +4252,26 @@ describe('AppRuntimeService', () => {
         return { appId: id, runId: id, sessionKey: id, outcome: 'useful', startedAt: 0, finishedAt: 1, durationMs: 1 }
       })
       const blockers = others.map(id => service.triggerManually(id))
-      vi.useFakeTimers({ now, toFake: ['Date'] })
+      vi.useFakeTimers({ now: scenario === 'already completed' ? now + 10002 : now, toFake: ['Date'] })
       try {
         const result = service.injectIntoRun(testAppId, 'review', 'What are the risks?')
-        expect(service.getAppState(testAppId).status).toBe('queued')
+        const admission = service.getAppState(testAppId).status
         vi.setSystemTime(now + 11000)
         releases.forEach(release => release())
-        if (anotherOpen) {
+        if (scenario !== 'last expires') {
           await result
           expect(executeRun).toHaveBeenCalledTimes(11)
           expect(vi.mocked(executeRun).mock.lastCall?.[0]).toMatchObject({ existingRunId: 'review', trigger: {
             continue: { interactive: true, userMessage: 'What are the risks?' },
           } })
-          expect(store.getPendingEscalation(testAppId, 'valid')).not.toBeNull()
+          if (scenario === 'another open') expect(store.getPendingEscalation(testAppId, 'valid')).not.toBeNull()
+          else expect(store.getEntry('valid')?.continuation?.status).toBe('completed')
         } else {
           await expect(result).rejects.toThrow('The decision deadline has passed')
           expect(executeRun).toHaveBeenCalledTimes(10)
           expect(store.getRun('review')?.status).not.toBe('running')
         }
+        expect(admission).toBe('queued')
         expect(store.getEntry('approval')?.userResponse).toBeUndefined()
         expect(service.getAppState(testAppId).status).not.toBe('queued')
       } finally {
