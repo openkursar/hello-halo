@@ -33,6 +33,8 @@ export interface ActiveRunHandle {
   spaceId: string
   /** What started the run. */
   triggerType: TriggerType
+  readonly awaitingDecision?: boolean
+  onDecisionDelivered?: (entryId: string) => void
   /** Epoch ms the run began. */
   startedAt: number
   /** The run's V2 SDK session. Only `send` is required for injection. */
@@ -53,6 +55,8 @@ export const onActiveRunReady = ready.event
 
 export interface RunSupplement {
   text: string
+  /** Context for the engine only; the transcript preserves the person's own words. */
+  modelText?: string
   references?: ContentReference[]
 }
 
@@ -67,7 +71,7 @@ const liveGate = createTurnGate<{ appId: string; messages: readonly RunSupplemen
   deliverMidTurn: (runId, job) => {
     const run = activeRuns.get(runId)
     if (!run || run.appId !== job.appId || !run.session.sendIntoLiveTurn) return false
-    const text = job.messages.map((message) => formatReferencesBlock(message.references, undefined) + message.text).join('\n\n')
+    const text = job.messages.map((message) => formatReferencesBlock(message.references, undefined) + (message.modelText ?? message.text)).join('\n\n')
     const inputIds: string[] = []
     if (!run.session.sendIntoLiveTurn(text, { onWithdrawn: () => job.onWithdrawn(inputIds) })) return false
     for (const message of job.messages) {

@@ -206,10 +206,10 @@ is idle from the executor's point of view, and a further trigger can produce a s
 question before the first is answered. Each is an independent `activity_entries` row keyed
 by its own run, and each is answerable in any order; answering one resumes only its own run.
 Two consequences follow:
-- **Automatic triggers stand down while any question is open** (`admitAutomaticRun`). The app
-  asking is the app declaring it cannot proceed alone, so starting the next scheduled or
-  event-driven run would route around the person it just asked. Manual triggers are
-  unaffected — that is the user acting, not the app acting around the user.
+- **Only the asking run waits.** An idle digital human can start independent scheduled
+  or event-driven work in a fresh session. A trigger never answers a question or
+  reopens its run. Events that yield to an answer keep their own turn; new live
+  input still reaches an executing session. The usual busy and pause rules apply.
 - **Pending questions are resolved by query, never from the app record.** `waiting_user` and
   `pendingEscalationId` are caches of the same fact and can be stale or absent; the store is
   the authority (`hasPendingSoloEscalation`). Open questions are

@@ -29,6 +29,14 @@ import { EscalationAnswerValidationError } from './errors'
 import type { EscalationAnswer, EscalationAnswerPayload, RunTokenUsage, WorkspaceNoticeKind } from '../../../shared/apps/app-types'
 import { addRunTokenUsage, getEscalationAnswers, getEscalationQuestions } from '../../../shared/apps/app-types'
 
+// A saved answer does not reserve the executor while its run still has open questions.
+const runnableContinuation = `(
+  c.status = 'running' OR json_extract(e.content_json, '$.teamContext') IS NOT NULL OR NOT EXISTS (
+    SELECT 1 FROM activity_entries q WHERE q.run_id = e.run_id AND q.type = 'escalation'
+      AND q.user_response_json IS NULL AND json_extract(q.content_json, '$.resolution') IS NULL
+  )
+)`
+
 // ============================================
 // Internal Row Types (flat DB shape)
 // ============================================
@@ -828,8 +836,9 @@ export class ActivityStore {
       FROM activity_entries WHERE type = 'escalation' AND user_response_json IS NULL
       AND json_extract(content_json, '$.resolution') IS NULL GROUP BY app_id`).all() as Array<{ app_id: string; pending: number; solo: number }>
     for (const row of pending) result[row.app_id] = { pending: row.pending, solo: row.solo, continuations: 0 }
-    const continuations = this.db.prepare(`SELECT app_id, COUNT(*) AS count FROM decision_continuations
-      WHERE status IN ('queued', 'running') GROUP BY app_id`).all() as Array<{ app_id: string; count: number }>
+    const continuations = this.db.prepare(`SELECT c.app_id, COUNT(*) AS count FROM decision_continuations c
+      JOIN activity_entries e ON e.id = c.entry_id
+      WHERE c.status IN ('queued', 'running') AND ${runnableContinuation} GROUP BY c.app_id`).all() as Array<{ app_id: string; count: number }>
     for (const row of continuations) (result[row.app_id] ??= { pending: 0, solo: 0, continuations: 0 }).continuations = row.count
     return result
   }
@@ -848,13 +857,15 @@ export class ActivityStore {
       COALESCE(SUM(CASE WHEN json_extract(content_json, '$.teamContext.epochId') IS NULL THEN 1 ELSE 0 END), 0) AS solo
       FROM activity_entries WHERE app_id = ? AND type = 'escalation' AND user_response_json IS NULL
       AND json_extract(content_json, '$.resolution') IS NULL`).get(appId) as { pending: number; solo: number }
-    const continuation = this.db.prepare(`SELECT COUNT(*) AS count FROM decision_continuations WHERE app_id = ? AND status IN ('queued', 'running')`).get(appId) as { count: number }
+    const continuation = this.db.prepare(`SELECT COUNT(*) AS count FROM decision_continuations c JOIN activity_entries e ON e.id = c.entry_id
+      WHERE c.app_id = ? AND c.status IN ('queued', 'running') AND ${runnableContinuation}`).get(appId) as { count: number }
     return { ...counts, continuations: continuation.count }
   }
 
   hasQueuedSoloContinuation(appId: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM decision_continuations c JOIN activity_entries e ON e.id = c.entry_id
-      WHERE c.app_id = ? AND c.status IN ('queued', 'running') AND json_extract(e.content_json, '$.teamContext') IS NULL LIMIT 1`).get(appId)
+      WHERE c.app_id = ? AND c.status IN ('queued', 'running') AND json_extract(e.content_json, '$.teamContext') IS NULL
+        AND ${runnableContinuation} LIMIT 1`).get(appId)
   }
 
   confirmDeadline(appId: string, entryId: string, deadlineAt: number | null): ActivityEntry {

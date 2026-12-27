@@ -56,7 +56,8 @@ import { createAppRuntimeService } from './service'
 import { MIGRATION_NAMESPACE, migrations } from './migrations'
 import { createEventRouter, type EventRouter } from './event-router'
 import { FileWatcherSource } from './sources/file-watcher.source'
-import { WebhookSource, type WebhookSecretResolver } from './sources/webhook.source'
+import { WebhookSource } from './sources/webhook.source'
+import { createWebhookSecretResolver } from './sources/webhook-secret'
 import { ImChannelManager, WecomBotProvider, WeixinIlinkBotProvider, FeishuBotProvider, setActiveImChannelManager, getActiveImChannelManager } from './im-channels'
 import { ImSessionRegistry, setImSessionRegistry } from './im-session-registry'
 import { PendingRelayStore, setPendingRelayStore, getPendingRelayStore } from './pending-relays'
@@ -258,14 +259,6 @@ interface InitAppRuntimeDeps {
 }
 
 /**
- * Normalize a webhook path for matching.
- * Strips leading/trailing slashes and lowercases for consistent comparison.
- */
-function normalizeWebhookPath(path: string): string {
-  return path.replace(/^\/+|\/+$/g, '').toLowerCase()
-}
-
-/**
  * Initialize the App Runtime module.
  *
  * 1. Gets the app-level database from DatabaseManager
@@ -361,23 +354,8 @@ async function initializeAppRuntime(deps: InitAppRuntimeDeps): Promise<AppRuntim
   // inbound webhooks from external services (GitHub, Stripe, etc.). The
   // router is a process-lifetime singleton, so this works even though the
   // HTTP server starts after initAppRuntime and may be restarted later.
-  // The secret resolver looks up HMAC secrets from installed Apps' webhook
-  // subscription configs for per-hook signature verification.
-  const webhookSecretResolver: WebhookSecretResolver = (hookPath: string) => {
-    const apps = deps.appManager.listApps({ status: 'active', type: 'automation' })
-    for (const app of apps) {
-      if (app.spec.type !== 'automation') continue
-      for (const sub of app.spec.subscriptions ?? []) {
-        if (sub.source.type !== 'webhook') continue
-        const config = sub.source.config
-        // Match if the subscription's configured path matches the incoming hook path
-        if (config.path && normalizeWebhookPath(config.path) === normalizeWebhookPath(hookPath)) {
-          if (config.secret) return config.secret
-        }
-      }
-    }
-    return null
-  }
+  // Subscriptions verify their own keys. The path gate also protects listeners without one.
+  const webhookSecretResolver = createWebhookSecretResolver(deps.appManager)
   const webhookSource = new WebhookSource(getWebhookIngressRouter(), webhookSecretResolver)
   eventRouter.registerSource(webhookSource)
 
