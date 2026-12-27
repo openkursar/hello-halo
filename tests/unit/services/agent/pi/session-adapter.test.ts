@@ -20,7 +20,7 @@ class FakeRpcClient implements PiRpcClient {
   abortCount = 0
   cleared = 0
   closed = false
-  state: { sessionId: string } = { sessionId: SESSION }
+  state: { sessionId: string; messageCount?: number } = { sessionId: SESSION, messageCount: 2 }
   disposition: string = 'started'
   promptError: Error | null = null
   /** Emit events before the prompt response resolves. */
@@ -30,7 +30,7 @@ class FakeRpcClient implements PiRpcClient {
   private exitHandlers = new Set<(error?: Error) => void>()
   private childExited = false
 
-  async getState(): Promise<{ sessionId: string }> {
+  async getState(): Promise<{ sessionId: string; messageCount?: number }> {
     return this.state
   }
 
@@ -444,5 +444,38 @@ describe('PiSession — lifecycle', () => {
 
     await expect(PiSession.create({ clientFactory: factory, abortController })).rejects.toBeTruthy()
     expect(factory).not.toHaveBeenCalled()
+  })
+
+  it('resumes an existing Pi session natively from its stored id', async () => {
+    const client = new FakeRpcClient()
+    client.state = { sessionId: SESSION, messageCount: 14 }
+    const session = await PiSession.create({
+      resume: SESSION, cwd: '/tmp', command: 'pi', args: [], env: {}, clientFactory: () => client,
+    })
+    expect(session.sessionId).toBe(SESSION)
+    await session.close()
+  })
+
+  it('rejects resume with NativeSessionResumeError and closes the child when Pi started an empty session', async () => {
+    const client = new FakeRpcClient()
+    client.state = { sessionId: SESSION, messageCount: 0 }
+
+    const error = await PiSession.create({
+      resume: SESSION, cwd: '/tmp', command: 'pi', args: [], env: {}, clientFactory: () => client,
+    }).catch(err => err)
+
+    const { isNativeSessionResumeError } = await import('../../../../../src/shared/types/engine-session')
+    expect(isNativeSessionResumeError(error)).toBe(true)
+    expect(client.closed).toBe(true)
+  })
+
+  it('allows a fresh session with zero initial messages when resume was not requested', async () => {
+    const client = new FakeRpcClient()
+    client.state = { sessionId: 'fresh-pi-id', messageCount: 0 }
+    const session = await PiSession.create({
+      cwd: '/tmp', command: 'pi', args: [], env: {}, clientFactory: () => client,
+    })
+    expect(session.sessionId).toBe('fresh-pi-id')
+    await session.close()
   })
 })

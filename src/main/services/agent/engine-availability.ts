@@ -217,6 +217,13 @@ export async function scanLocalEngine(): Promise<string[]> {
   return findPiInstallations()
 }
 
+export class PiConnectionPersistError extends Error {
+  constructor() {
+    super('Could not save the Pi installation because the Halo configuration file could not be updated')
+    this.name = 'PiConnectionPersistError'
+  }
+}
+
 let selectionRevision = 0
 
 export async function connectLocalEngine(executable: string): Promise<LocalEngineInstallation> {
@@ -230,7 +237,7 @@ export async function connectLocalEngine(executable: string): Promise<LocalEngin
   // re-reads disk so a skipped write is never reported as a connection.
   const persisted = getConfig().agent?.piRuntime
   if (persisted?.selectedPath !== selected.selectedPath || persisted.stamp !== selected.stamp) {
-    throw new Error('Could not save the Pi installation because the Halo configuration file could not be updated')
+    throw new PiConnectionPersistError()
   }
   return selected
 }

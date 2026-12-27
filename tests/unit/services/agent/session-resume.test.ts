@@ -239,6 +239,38 @@ describe('continuing from the transcript when the stored record is lost', () => 
     expect(createSession.mock.calls[0][0]).toMatchObject({ resume: sessionId })
     expect(createSession.mock.calls[0][0]).not.toHaveProperty('strictResume')
   })
+
+  it('resumes Pi natively after a cold restart without requiring a Claude session file', async () => {
+    getActiveEngine.mockReturnValue('pi')
+    const { configDir, sessionId } = fixture()
+    // No Claude JSONL written: Pi's session store is independent of Claude's.
+    createSession.mockResolvedValue(session())
+    const { acquired } = await lease({
+      root: configDir, sessionId, workDir: join(directories[0], 'workspace'), engine: 'pi',
+      recover: () => { throw new Error('transcript handoff must not replace a native Pi resume') },
+    })
+    expect(createSession).toHaveBeenCalledTimes(1)
+    expect(createSession.mock.calls[0][0]).toMatchObject({ engineId: 'pi', resume: sessionId })
+    expect(createSession.mock.calls[0][0]).not.toHaveProperty('engineHandoffContent')
+    acquired.release()
+  })
+
+  it('uses transcript recovery for Pi only after Pi reports the stored record missing', async () => {
+    getActiveEngine.mockReturnValue('pi')
+    const { configDir, sessionId } = fixture()
+    createSession.mockRejectedValueOnce(new NativeSessionResumeError('pi', sessionId)).mockResolvedValueOnce(session())
+    const { acquired } = await lease({
+      root: configDir, sessionId, workDir: join(directories[0], 'workspace'), engine: 'pi',
+      recover: () => 'Historical context beyond Claude file checks.',
+    })
+    expect(createSession).toHaveBeenCalledTimes(2)
+    expect(createSession.mock.calls[0][0]).toMatchObject({ resume: sessionId })
+    expect(createSession.mock.calls[1][0].resume).toBeUndefined()
+    expect(createSession.mock.calls[1][0]).toMatchObject({
+      engineHandoffContent: 'Historical context beyond Claude file checks.', engineHandoffRecovered: true,
+    })
+    acquired.release()
+  })
 })
 
 

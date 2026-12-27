@@ -36,6 +36,7 @@ import { rmSync } from 'fs'
 import { PiEventNormalizer } from './event-normalizer'
 import type { SessionLiveInputOptions } from '../types'
 import { PiCommandRejectedError, type PiLaunchSpec, type PiRpcClient, type PiSessionEvent } from './types'
+import { NativeSessionResumeError } from '../../../../shared/types/engine-session'
 
 /**
  * Builds the wire client for one pi child process. The transport half of the
@@ -63,6 +64,8 @@ export class PiSession {
   private readonly normalizer: PiEventNormalizer
   private readonly sessionDir: string | null
   private readonly provider: string
+  /** Requested native resume id; Pi verifies continuation from get_state. */
+  private readonly resumeId: string | null = null
   /** The id reported by `get_state`; set at start. */
   sessionId: string
 
@@ -114,10 +117,12 @@ export class PiSession {
     sessionDir: string | null,
     model: string,
     provider: string,
+    resumeId: string | null = null,
   ) {
     this.sessionId = sessionId
     this.sessionDir = sessionDir
     this.provider = provider
+    this.resumeId = resumeId
     this.normalizer = new PiEventNormalizer({ sessionId, model, mcpServerNames: [] })
 
     const isReady = (): boolean => !this.closed && this.client !== null && this.client.isAlive()
@@ -160,6 +165,7 @@ export class PiSession {
       (sdkOptions.sessionDir as string | undefined) ?? null,
       model,
       provider,
+      (typeof sdkOptions.resume === 'string' && sdkOptions.resume) || null,
     )
     session.client = client
     if (signal) {
@@ -213,6 +219,12 @@ export class PiSession {
         this.normalizer.setSessionId(state.sessionId)
       }
       if (state.model) this.normalizer.setModel(state.model)
+      // Pi's --session-id creates an empty session when no stored session has
+      // that id. Report a missing record through Halo's resume-recovery path
+      // instead of continuing a new session while claiming the old history.
+      if (this.resumeId && (state.messageCount ?? 0) === 0) {
+        throw new NativeSessionResumeError('pi', this.resumeId)
+      }
     } catch (err) {
       // The factory spawned the child before it returns, so only this scope
       // still refers to it. Throwing out of here would abandon the session

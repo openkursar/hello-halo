@@ -1109,6 +1109,7 @@
   "Could not rename this task. Please try again.": "タスク名を変更できませんでした。もう一度お試しください。",
   "Could not resume. Please try again.": "再開できませんでした。もう一度お試しください。",
   "Could not revoke this link. Please try again.": "このリンクを失効できませんでした。もう一度お試しください。",
+  "Could not save Pi connection. Check that the Halo configuration file is writable and try again.": "Pi の接続を保存できませんでした。Halo の設定ファイルが書き込み可能か確認して、もう一度お試しください。",
   "Could not save the change.": "変更を保存できませんでした。",
   "Could not save the change. Please try again.": "変更を保存できませんでした。もう一度お試しください。",
   "Could not save the custom copy.": "カスタムコピーを保存できませんでした。",

@@ -67,8 +67,9 @@ export const PI_CAPABILITIES: EngineCapabilities = {
     // cannot be enforced, so callers must refuse restricted turns rather
     // than run them unguarded.
     permissionRules: false,
-    // `--session-id` reopens the stored session with that id, creating it when
-    // unknown, so a replayed conversation id resumes where pi left off.
+    // `--session-id` reopens the stored session with that id; the adapter checks
+    // `get_state.messageCount` so an unknown id (empty new session) is reported
+    // as a missing record and recovered from Halo's transcript instead.
     sessionResume: true,
     sessionFork: false,
     // `abort` is a real cancel: the turn stops and the session survives.

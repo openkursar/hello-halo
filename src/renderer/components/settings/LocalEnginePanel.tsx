@@ -32,7 +32,12 @@ export function LocalEnginePanel({ id, selected, available, onConnected }: Props
         return
       }
       const response = await api.connectLocalEngine(executable)
-      if (!response.success) throw new Error()
+      if (!response.success) {
+        setMessage(response.code === 'persist'
+          ? t('Could not save Pi connection. Check that the Halo configuration file is writable and try again.')
+          : t('Could not connect Pi. Check the executable path and try again.'))
+        return
+      }
       await onConnected()
       setPath('')
       setPaths([])

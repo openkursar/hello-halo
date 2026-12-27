@@ -29,7 +29,7 @@ import type { GoalInput } from '../../shared/types/goal'
 import type { AgentInjectRequest, AgentSendRequest } from '../../shared/types/agent-send'
 import * as agentController from '../controllers/agent.controller'
 import { getEngineCapabilities, getEngineAvailabilityReport, getActiveEngine, resolveDefaultEngine } from '../services/agent/resolved-sdk'
-import { connectLocalEngine, scanLocalEngine } from '../services/agent/engine-availability'
+import { connectLocalEngine, scanLocalEngine, PiConnectionPersistError } from '../services/agent/engine-availability'
 import { defaultCapabilitiesFor } from '../services/agent/capabilities'
 import { resolveCodexPendingQuestion } from '../services/agent/codex'
 import { getMainWindow } from '../foundation/window.service'
@@ -160,7 +160,9 @@ export function registerAgentHandlers(): void {
   ipcMain.handle(connect.channel, async (event, path: string) => {
     if (!isDesktopOwner(event)) return { success: false }
     try { return { success: true, data: await connectLocalEngine(path) } }
-    catch (error) { return { success: false, error: (error as Error).message } }
+    catch (error) {
+      return { success: false, ...(error instanceof PiConnectionPersistError ? { code: 'persist' as const } : {}) }
+    }
   })
   ipcMain.handle(warm.channel, (event, spaceId: string, conversationId: string) => {
     if (isDesktopOwner(event)) {

@@ -343,7 +343,7 @@ export function query(params: any): AsyncIterable<any> { return queryIterable(pa
 async function* queryIterable(params: any): AsyncGenerator<any> {
   await waitForSdkInitialization()
   const engineId = params.options?.engineId ?? await resolveDefaultEngine()
-  assertQueryTaskCapabilities(getEngineCapabilities(engineId) ?? defaultCapabilitiesFor(engineId), params.options ?? {})
+  assertQueryTaskCapabilities(engineId, getEngineCapabilities(engineId) ?? defaultCapabilitiesFor(engineId), params.options ?? {})
   const borrow = await borrowEngine(engineId, params.options?.abortController?.signal)
   const { engineId: _engineId, engineHandoffContent: _engineHandoffContent, engineHandoffRecovered: _engineHandoffRecovered, ...options } = params.options ?? {}
   try {

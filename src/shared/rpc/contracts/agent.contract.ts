@@ -17,7 +17,7 @@ export const agentRpc = {
   answerQuestion: rawRpcMethod('agent:answer-question'),
   getEngineCapabilities: rawRpcMethod('agent:get-engine-capabilities'),
   scanLocalEngine: rawRpcMethod<[], RpcResponse<string[]>>('agent:scan-local-engine'),
-  connectLocalEngine: rawRpcMethod<[path: string], RpcResponse<LocalEngineInstallation>>('agent:connect-local-engine'),
+  connectLocalEngine: rawRpcMethod<[path: string], RpcResponse<LocalEngineInstallation> & { code?: 'persist' }>('agent:connect-local-engine'),
   getEngineAvailability: rawRpcMethod('agent:get-engine-availability'),
   injectMessage: rawRpcMethod('agent:inject-message'),
   testMcpConnections: rawRpcMethod('agent:test-mcp'),

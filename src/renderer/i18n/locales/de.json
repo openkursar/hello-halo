@@ -1109,6 +1109,7 @@
   "Could not rename this task. Please try again.": "Diese Aufgabe konnte nicht umbenannt werden. Bitte versuchen Sie es erneut.",
   "Could not resume. Please try again.": "Fortsetzen nicht möglich. Bitte versuchen Sie es erneut.",
   "Could not revoke this link. Please try again.": "Dieser Link konnte nicht widerrufen werden. Bitte versuchen Sie es erneut.",
+  "Could not save Pi connection. Check that the Halo configuration file is writable and try again.": "Pi-Verbindung konnte nicht gespeichert werden. Prüfen Sie, ob die Halo-Konfigurationsdatei beschreibbar ist, und versuchen Sie es erneut.",
   "Could not save the change.": "Die Änderung konnte nicht gespeichert werden.",
   "Could not save the change. Please try again.": "Die Änderung konnte nicht gespeichert werden. Bitte versuchen Sie es erneut.",
   "Could not save the custom copy.": "Die benutzerdefinierte Kopie konnte nicht gespeichert werden.",

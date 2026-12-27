@@ -1109,6 +1109,7 @@
   "Could not rename this task. Please try again.": "無法重新命名此任務。請再試一次。",
   "Could not resume. Please try again.": "無法恢復,請再試一次。",
   "Could not revoke this link. Please try again.": "無法撤銷此連結。請再試一次。",
+  "Could not save Pi connection. Check that the Halo configuration file is writable and try again.": "無法儲存 Pi 連線。請檢查 Halo 設定檔是否可寫入後再試一次。",
   "Could not save the change.": "無法儲存變更。",
   "Could not save the change. Please try again.": "無法儲存變更。請再試一次。",
   "Could not save the custom copy.": "無法儲存自訂副本。",

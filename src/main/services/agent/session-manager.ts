@@ -1426,7 +1426,7 @@ async function getOrCreateV2SessionInner(
   if (sessionId && engineId === 'dsh') {
     // A new harness process has no native history, even if given the previous id.
     await recoverNativeSession(new NativeSessionResumeError(engineId, sessionId))
-  } else if (sessionId && workDir && engineId !== 'codex') {
+  } else if (sessionId && workDir && engineId !== 'codex' && engineId !== 'pi') {
     // Attempt to migrate session file from old config directory if needed
     const sessionExists = await migrateSessionIfNeeded(workDir, sessionId, sdkOptions.env?.CLAUDE_CONFIG_DIR, engineId, sdkOptions.strictNativeResume === true)
     if (sessionExists) {

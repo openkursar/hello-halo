@@ -1109,6 +1109,7 @@
   "Could not rename this task. Please try again.": "Could not rename this task. Please try again.",
   "Could not resume. Please try again.": "Could not resume. Please try again.",
   "Could not revoke this link. Please try again.": "Could not revoke this link. Please try again.",
+  "Could not save Pi connection. Check that the Halo configuration file is writable and try again.": "Could not save Pi connection. Check that the Halo configuration file is writable and try again.",
   "Could not save the change.": "Could not save the change.",
   "Could not save the change. Please try again.": "Could not save the change. Please try again.",
   "Could not save the custom copy.": "Could not save the custom copy.",

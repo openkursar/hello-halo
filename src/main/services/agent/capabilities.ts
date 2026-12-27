@@ -215,13 +215,17 @@ export function defaultCapabilitiesFor(engineId: EngineId): EngineCapabilities {
 
 /**
  * Contract of one-shot background `query()` tasks (team member suggestions,
- * memory consolidation, MCP probes) against what the target engine can honor.
- * Interactive sessions run through `createSession` and are not restricted here.
+ * memory consolidation) on Pi, whose adapter cannot take Halo MCP servers,
+ * hooks or a tool-free allowlist. Non-Pi engines keep their existing query
+ * dispatch (an empty auto-allow list is not a universal tool prohibition), and
+ * interactive `createSession` use is never restricted here.
  */
 export function assertQueryTaskCapabilities(
+  engineId: EngineId,
   capabilities: Pick<EngineCapabilities, 'displayName' | 'features'>,
   options: Record<string, any>
 ): void {
+  if (engineId !== 'pi') return
   const features = capabilities.features
   const missing: string[] = []
   const serverNames = options.mcpServers && typeof options.mcpServers === 'object'
@@ -233,9 +237,9 @@ export function assertQueryTaskCapabilities(
   if (options.hooks && typeof options.hooks === 'object' && Object.keys(options.hooks).length > 0 && !features.hooks) {
     missing.push('hooks')
   }
-  if (allowedTools && allowedTools.length === 0 && !features.permissionRules) {
-    missing.push('a tool-free policy (allowedTools: [])')
-  }
+  // Pi ignores allowedTools entirely; on Pi an explicit `allowedTools: []`
+  // task contract cannot be honored without running its full built-in tool set.
+  if (allowedTools && allowedTools.length === 0) missing.push('a tool-free policy (allowedTools: [])')
   if (missing.length > 0) {
     throw new Error(
       `Engine "${capabilities.displayName}" cannot run this task because it cannot honor ${missing.join(', ')}. ` +

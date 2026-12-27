@@ -89,13 +89,14 @@ class PiRpcConnection implements PiRpcClient {
     return () => this.exitHandlers.delete(handler)
   }
 
-  async getState(): Promise<{ sessionId: string; model?: string; provider?: string }> {
+  async getState(): Promise<{ sessionId: string; model?: string; provider?: string; messageCount?: number }> {
     const data = await this.command('get_state', {})
     if (this.stage === 'starting') this.stage = 'ready'
     return {
       sessionId: String(data?.sessionId ?? ''),
       provider: data?.model?.provider,
       model: typeof data?.model === 'object' && data.model ? String(data.model.id ?? '') : undefined,
+      messageCount: typeof data?.messageCount === 'number' ? data.messageCount : undefined,
     }
   }
 

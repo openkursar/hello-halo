@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { checkPiInstallation, findPiInstallations } from '../../../../../src/main/services/agent/pi/resolve'
@@ -134,4 +135,72 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       rmSync(root, { recursive: true, force: true })
     }
   }, 60_000)
+
+  it('resumes a cold Pi session natively beyond the replay window and rejects a missing record', async () => {
+    const [command] = await findPiInstallations()
+    expect(command).toBeTruthy()
+    config.agent.piRuntime = await checkPiInstallation(command)
+    expect(config.agent.piRuntime).toBeTruthy()
+    const { createPiSdkModule } = await import('../../../../../src/main/services/agent/pi')
+    const { stopOpenAICompatRouter } = await import('../../../../../src/main/openai-compat-router')
+    const { isNativeSessionResumeError } = await import('../../../../../src/shared/types/engine-session')
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-live-resume-'))
+    const bodies: Array<{ messages?: unknown[] }> = []
+    const server = createServer(async (request, response) => {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      const parsed = JSON.parse(body)
+      bodies.push(parsed)
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      response.write('data: ' + JSON.stringify({ id: 'local', model: 'custom-halo-model', choices: [{ index: 0, delta: { role: 'assistant', content: 'Stored marker.' }, finish_reason: null }] }) + '\n\n')
+      response.write('data: ' + JSON.stringify({ id: 'local', model: 'custom-halo-model', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n')
+      response.end('data: [DONE]\n\n')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    let resumed
+    try {
+      if (!address || typeof address === 'string') throw new Error('Local model did not start')
+      vi.stubEnv('PI_CODING_AGENT_DIR', path.join(root, 'agent'))
+      vi.stubEnv('PI_SKIP_VERSION_CHECK', '1')
+      const credentials = {
+        baseUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`,
+        apiKey: 'local-fixture', model: 'custom-halo-model', apiType: 'chat_completions',
+      }
+
+      const marker = 'EARLY_CONTEXT_MARKER_7Q9Z'
+      const longInput = `${marker}\n${'filler-context-'.repeat(12_000)}` // >180 KB, far past the 64 KB handoff cap
+      const first = await createPiSdkModule().createSession({ cwd: root, apiCredentials: credentials })
+      const firstId = first.sessionId
+      first.send(longInput)
+      for await (const _frame of first.stream()) { /* drain */ }
+      await first.close() // cold shutdown: no resident process survives
+
+      const piModule = createPiSdkModule()
+      resumed = await piModule.createSession({ cwd: root, resume: firstId, apiCredentials: credentials })
+      bodies.length = 0
+      resumed.send('Reply briefly.')
+      for await (const _frame of resumed.stream()) { /* drain */ }
+      expect(bodies.length).toBeGreaterThan(0)
+      const sent = JSON.stringify(bodies[0].messages)
+      expect(sent).toContain(marker)
+      expect(sent.length).toBeGreaterThan(64 * 1024)
+      expect(sent).not.toContain('Historical conversation context follows')
+      expect(resumed.sessionId).toBe(firstId)
+      await resumed.close()
+      resumed = undefined
+
+      const missingId = randomUUID()
+      const error = await piModule.createSession({ cwd: root, resume: missingId, apiCredentials: credentials }).catch(err => err)
+      expect(isNativeSessionResumeError(error)).toBe(true)
+      expect(error).toMatchObject({ engineId: 'pi', sessionId: missingId })
+    } finally {
+      await resumed?.close()
+      await stopOpenAICompatRouter()
+      server.closeAllConnections()
+      server.close()
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 90_000)
 })
