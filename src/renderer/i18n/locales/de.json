@@ -4307,5 +4307,7 @@
   "New key for the new destination": "Neuer Schlüssel für das neue Ziel",
   "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "Ziel geändert – der gespeicherte Schlüssel wird beim Speichern gelöscht, sofern Sie keinen neuen eingeben.",
   "a Latin-1 LangSmith project name": "Latin-1-LangSmith-Projektname",
-  "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "Der Projektname wird in einem HTTP-Header gesendet und darf nur Latin-1-Zeichen enthalten."
+  "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "Der Projektname wird in einem HTTP-Header gesendet und darf nur Latin-1-Zeichen enthalten.",
+  "Paused — observability connection settings are incomplete. Complete them in Settings > Advanced on the connected desktop to resume export for this digital human.": "Pausiert – Observability-Verbindung unvollständig. Ergänzen Sie sie in „Einstellungen > Erweitert“ auf dem verbundenen Desktop.",
+  "Observability is not fully configured ({{fields}}). Set it in Settings > Advanced on the connected desktop first.": "Observability ist unvollständig konfiguriert ({{fields}}). Bitte zuerst in „Einstellungen > Erweitert“ auf dem verbundenen Desktop einrichten."
 }

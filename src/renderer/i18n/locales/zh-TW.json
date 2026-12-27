@@ -4307,5 +4307,7 @@
   "New key for the new destination": "新目標地址使用的金鑰",
   "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "目標地址已變更——儲存時將清除已儲存的金鑰，除非你輸入新金鑰。",
   "a Latin-1 LangSmith project name": "使用 Latin-1 字元的 LangSmith 專案名稱",
-  "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "專案名稱透過 HTTP 標頭傳送，只能使用 Latin-1 字元（中文、日文等非 Latin-1 字元無法傳送）。"
+  "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "專案名稱透過 HTTP 標頭傳送，只能使用 Latin-1 字元（中文、日文等非 Latin-1 字元無法傳送）。",
+  "Paused — observability connection settings are incomplete. Complete them in Settings > Advanced on the connected desktop to resume export for this digital human.": "已暫停——可觀測性連線設定不完整。請在已連線桌面的「設定 > 進階」中補全，以恢復該數字人的匯出。",
+  "Observability is not fully configured ({{fields}}). Set it in Settings > Advanced on the connected desktop first.": "可觀測性設定不完整（{{fields}}）。請先在已連線桌面的「設定 > 進階」中完成設定。"
 }

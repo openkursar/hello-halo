@@ -21,6 +21,7 @@ import { useTranslation } from '../../i18n'
 import { useAppsStore } from '../../stores/apps.store'
 import { api } from '../../api'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
+import { useServerBackend } from '../../hooks/useServerBackend'
 import type { HaloConfig } from '../../types'
 import type { LangfuseObservabilityConfig } from '../../../shared/types/observability'
 import { destinationProblems } from '../settings/observability-targets'
@@ -48,6 +49,9 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   const { t } = useTranslation()
   const { updateAppOverrides } = useAppsStore()
   const { showConfirm, DialogComponent } = useConfirmDialog()
+  const serverBackend = useServerBackend()
+  // Mirror SettingsPage: browser attached to a desktop hides Advanced; headless-server web keeps it.
+  const pointsToDesktopSettings = api.isRemoteMode() && !serverBackend
   const [hint, setHint] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   // One committed choice and one current global snapshot drive BOTH selection
@@ -134,7 +138,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
     requestedChoiceRef.current = targetChoice
     setFailed(false)
     setHint(null)
-    if (value !== 'inherit') setGlobalStatusUnverified(false)
+    if (value === 'inherit') setGlobalStatusUnverified(true) // inherited status pending until verified refresh
     // Turning OFF never waits on global reads. Its write is serialized AFTER
     // any already-started write so Off lands last on the server; committed
     // highlight/status only flips once the Off write actually SUCCEEDS.
@@ -151,6 +155,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         // may still fail). Only reset newer intent/errors when still latest.
         committedRef.current = false
         setCommittedChoice(false)
+        setGlobalStatusUnverified(false) // successful explicit Off clears unknown inherited status
         if (seq === choiceSeqRef.current) {
           requestedChoiceRef.current = false
           pendingFlowSeqRef.current = null
@@ -212,7 +217,9 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
       }, fmt).map(problem => t(PROBLEM_TEXT_KEYS[problem]))
       if (problems.length > 0) {
         releasePending(seq) // validation failure -> retryable
-        setHint(t('Observability is not fully configured ({{fields}}). Set it in Settings > Advanced first.', { fields: problems.join(', ') }))
+        setHint(t(pointsToDesktopSettings
+          ? 'Observability is not fully configured ({{fields}}). Set it in Settings > Advanced on the connected desktop first.'
+          : 'Observability is not fully configured ({{fields}}). Set it in Settings > Advanced first.', { fields: problems.join(', ') }))
         return
       }
     }
@@ -313,13 +320,16 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
           )
         })}
       </div>
-      {isPaused
-        ? <p className="text-xs text-halo-warning">{t('Paused — observability connection settings are incomplete. Complete them in Settings > Advanced to resume export for this digital human.')}</p>
-        : committedChoice === undefined && globalStatusUnverified
-          ? <p className="text-xs text-muted-foreground">{t('Could not verify current global settings. Try again before changing observability export.')}</p>
+      {/* Inherited status pending/unknown has priority over Paused or stale snapshot claims */}
+      {committedChoice === undefined && globalStatusUnverified
+        ? <p className="text-xs text-muted-foreground">{t('Could not verify current global settings. Try again before changing observability export.')}</p>
+        : isPaused
+          ? <p className="text-xs text-halo-warning">{pointsToDesktopSettings
+            ? t('Paused — observability connection settings are incomplete. Complete them in Settings > Advanced on the connected desktop to resume export for this digital human.')
+            : t('Paused — observability connection settings are incomplete. Complete them in Settings > Advanced to resume export for this digital human.')}</p>
           : currentEffective
-          ? <p className="text-xs text-muted-foreground">{t('This digital human’s turns are sent to the observability service configured in Settings > Advanced.')}</p>
-          : <p className="text-xs text-muted-foreground">{t('Turns are not exported for this digital human.')}</p>}
+            ? <p className="text-xs text-muted-foreground">{t('This digital human’s turns are sent to the observability service configured in Settings > Advanced.')}</p>
+            : <p className="text-xs text-muted-foreground">{t('Turns are not exported for this digital human.')}</p>}
       {hint && <p role="alert" className="text-xs text-halo-warning">{hint}</p>}
       {failed && <p role="alert" className="text-xs text-destructive">{t('Could not save the change. Please try again.')}</p>}
       {DialogComponent}

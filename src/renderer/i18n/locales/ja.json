@@ -4307,5 +4307,7 @@
   "New key for the new destination": "新しい宛先に使用するキー",
   "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "宛先が変更されました。新しいキーを入力しない限り、保存時に保存済みのキーがクリアされます。",
   "a Latin-1 LangSmith project name": "Latin-1 文字の LangSmith プロジェクト名",
-  "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "プロジェクト名は HTTP ヘッダーで送信されるため Latin-1 文字のみ使用できます（日本語・中国語などは送信できません）。"
+  "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "プロジェクト名は HTTP ヘッダーで送信されるため Latin-1 文字のみ使用できます（日本語・中国語などは送信できません）。",
+  "Paused — observability connection settings are incomplete. Complete them in Settings > Advanced on the connected desktop to resume export for this digital human.": "一時停止中 — 可観測性の接続設定が不完全です。接続されたデスクトップの「設定 > 詳細」で補完して、このデジタルヒューマンの送信を再開してください。",
+  "Observability is not fully configured ({{fields}}). Set it in Settings > Advanced on the connected desktop first.": "可観測性が完全に設定されていません（{{fields}}）。接続されたデスクトップの「設定 > 詳細」で先に設定してください。"
 }

@@ -17,6 +17,8 @@ const env = vi.hoisted(() => ({
   appGet: null as null | (() => Promise<any>),
   currentOverride: undefined as boolean | undefined,
   lastGlobal: undefined as any,
+  isRemoteMode: false,
+  serverBackend: false,
 }))
 
 vi.mock('react', async original => ({
@@ -33,11 +35,13 @@ vi.mock('../../../src/renderer/api', () => ({
   api: {
     getConfig: () => env.getConfig ? env.getConfig() : Promise.resolve({ success: true, data: env.lastGlobal }),
     appGet: () => env.appGet ? env.appGet() : Promise.resolve({ success: true, data: { userOverrides: { observabilityEnabled: env.currentOverride } } }),
+    isRemoteMode: () => env.isRemoteMode,
   },
 }))
 vi.mock('../../../src/renderer/stores/apps.store', () => ({
   useAppsStore: () => ({ updateAppOverrides: env.updateAppOverrides }),
 }))
+vi.mock('../../../src/renderer/hooks/useServerBackend', () => ({ useServerBackend: () => env.serverBackend }))
 vi.mock('../../../src/renderer/hooks/useConfirmDialog', () => ({
   useConfirmDialog: () => ({ showConfirm: env.confirm, DialogComponent: null }),
 }))
@@ -107,6 +111,8 @@ beforeEach(() => {
   env.getConfig = null
   env.appGet = null
   env.currentOverride = undefined
+  env.isRemoteMode = false
+  env.serverBackend = false
   env.lastGlobal = undefined
   env.updateAppOverrides.mockReset().mockResolvedValue(true)
   env.confirm.mockReset().mockResolvedValue(true)
