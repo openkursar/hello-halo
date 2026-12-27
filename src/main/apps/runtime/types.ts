@@ -55,7 +55,7 @@ export interface TriggerContext {
      * report_to_user.
      */
     interactive?: boolean
-    /** Reopening clears the run's finish time. Earlier expirations belong to its history. */
+    /** Earlier expirations belong to the completed result's history, not the current discussion. */
     completedAt?: number
   }
   /**

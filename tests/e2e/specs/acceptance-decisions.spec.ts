@@ -119,10 +119,17 @@ test('a completed result stays discussable after another question expired', acce
   const explanation = 'I added the seven daily figures.'
   const clarification = 'Which days did you include?'
   const detail = 'Monday through Sunday.'
+  const interrupted = 'Please verify the daily figures.'
+  const hold = createModelGate()
+  let attempts = 0
   const appId = automation.appId
   const expired = randomUUID()
   model.respond(request => {
     if (request.lastUserText.includes(clarification)) return { text: detail }
+    if (request.lastUserText.includes(interrupted)) {
+      attempts++
+      return { text: 'Checking the figures.', hold: hold.promise }
+    }
     if (request.lastUserText.includes(followup)) return { text: explanation }
     const done = request.lastUserText.includes(answer)
     const id = done ? 'total' : 'source'
@@ -167,11 +174,29 @@ test('a completed result stays discussable after another question expired', acce
   await expect(window.getByRole('alert').filter({ hasText: 'deadline' })).toHaveCount(0)
   await waitForAutomationResult(window, appId, run.runId, 'ok')
   await expect(reply).toBeVisible()
-  await composer.fill(clarification)
-  await composer.press('Enter')
+  try {
+    await composer.fill(interrupted)
+    await composer.press('Enter')
+    await expect.poll(() => attempts, { timeout: 30000 }).toBe(1)
+    const running = (await readAutomationRuns(window, appId)).find(item => item.runId === run.runId)
+    expect(running?.status).toBe('running')
+    expect(running?.finishedAt).toBeUndefined()
+    const owned = automation.session.app.process()
+    expect(owned.kill('SIGKILL')).toBe(true)
+    await expect.poll(() => owned.signalCode ?? owned.exitCode).not.toBeNull()
+  } finally { hold.release() }
+  window = await automation.session.restart()
+  await openAutomation(window, automation)
+  const stopped = await waitForAutomationResult(window, appId, run.runId, 'error')
+  expect(stopped.errorMessage).toMatch(/interrupted/i)
+  await openAutomationProcess(window, appId, run.runId)
+  const next = window.getByPlaceholder('Reply to continue this run...')
+  await next.fill(clarification)
+  await next.press('Enter')
   await expect(window.locator('.message-assistant [data-message-content]').filter({ hasText: detail })).toBeVisible({ timeout: 30000 })
   await waitForAutomationResult(window, appId, run.runId, 'ok')
   const saved = await readAutomationTranscript(window, appId, run.runId)
+  expect(attempts).toBe(1)
   for (const question of [followup, clarification]) {
     expect(saved.filter(m => m.role === 'user' && m.content.includes(question))).toHaveLength(1)
   }

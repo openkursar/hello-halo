@@ -95,7 +95,7 @@ function rowToRun(row: RunRow): AutomationRun {
     triggerType: row.trigger_type as TriggerType,
     triggerData: row.trigger_data_json ? JSON.parse(row.trigger_data_json) : undefined,
     startedAt: row.started_at,
-    finishedAt: row.finished_at ?? undefined,
+    finishedAt: row.status === 'running' ? undefined : row.finished_at ?? undefined,
     durationMs: row.duration_ms ?? undefined,
     tokensUsed: row.tokens_used ?? undefined,
     errorMessage: row.error_message ?? undefined,
@@ -330,13 +330,11 @@ export class ActivityStore {
       UPDATE automation_runs SET session_id = ? WHERE run_id = ?
     `)
 
-    // Reopen any terminal run (error/waiting_user/ok) back to 'running', clearing
-    // finished_at, duration_ms, and error_message so it appears live again. 'ok' is
-    // included so a user can resume a normally-completed run with a follow-up
-    // ("this part is wrong, fix it"). A run already 'running' is never reopened.
+    // During discussion only, keep the prior result's finish time atomically with reopening.
+    // It belongs to crash recovery, not to the live attempt returned by rowToRun.
     this.stmtReopenRun = db.prepare(`
       UPDATE automation_runs
-      SET status = 'running', finished_at = NULL, duration_ms = NULL, error_message = NULL, stopped_at = NULL
+      SET status = 'running', finished_at = ?, duration_ms = NULL, error_message = NULL, stopped_at = NULL
       WHERE run_id = ? AND status IN ('error', 'waiting_user', 'ok')
     `)
   }
@@ -451,23 +449,14 @@ export class ActivityStore {
     this.stmtUpdateRunSessionId.run(sessionId, runId)
   }
 
-  /**
-   * Reopen a failed or waiting run back to running state.
-   *
-   * Used by user-initiated continue (error → running) and
-   * escalation follow-up (waiting_user → running). Only transitions
-   * from 'error' or 'waiting_user'; other statuses are no-ops.
-   */
-  reopenRun(runId: string): void {
-    this.stmtReopenRun.run(runId)
+  reopenRun(runId: string, discussedResultAt?: number): void {
+    this.stmtReopenRun.run(discussedResultAt ?? null, runId)
   }
 
-  /** Every run the database still believes is executing. */
-  listRunningRuns(): AutomationRun[] {
-    const rows = this.db
-      .prepare(`SELECT * FROM automation_runs WHERE status = 'running' ORDER BY started_at ASC`)
-      .all() as RunRow[]
-    return rows.map(rowToRun)
+  listRunningRuns(): Array<{ runId: string; discussedResultAt: number | null }> {
+    return this.db.prepare(`SELECT run_id AS runId, finished_at AS discussedResultAt
+      FROM automation_runs WHERE status = 'running' ORDER BY started_at ASC`)
+      .all() as Array<{ runId: string; discussedResultAt: number | null }>
   }
 
   /**

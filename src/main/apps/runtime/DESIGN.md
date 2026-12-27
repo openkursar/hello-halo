@@ -216,9 +216,11 @@ by its own run, and each is answerable in any order; answering one resumes only 
   question cannot block discussion of a still-open one, regardless of their order.
   Discussion of a successful result carries its finish time through queuing and
   execution. Decisions already marked expired by then stay closed but do not
-  block that discussion. A failed discussion records the result time on its error
-  entry so a new message can retry the discussion after restart. This exception
-  never applies to failed-run recovery or decisions expiring after the result.
+  block that discussion. Only a discussion keeps the prior result's `finished_at`
+  while running; live views still have no finish time. On failure or startup after
+  interruption, the error entry carries that time so a new message can retry the
+  discussion. No input is replayed. This exception never applies to failed-run
+  recovery or decisions expiring after the result.
   Live answers carry the corresponding question to the model without adding it to the
   user's transcript. Live turns, including resumed ones, can hear new events until a
   new question cuts the turn. At a decision cut,

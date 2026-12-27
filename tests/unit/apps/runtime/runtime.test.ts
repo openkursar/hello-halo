@@ -4763,6 +4763,25 @@ describe('AppRuntimeService', () => {
       expect(entries.some(e => e.type === 'run_error')).toBe(true)
     })
 
+    it('does not inherit a completion time when an interrupted attempt was waiting for authorization', async () => {
+      const now = Date.now()
+      const runId = 'approval'
+      store.insertRun({ runId, appId: testAppId, sessionKey: 'waiting', status: 'running', triggerType: 'manual', startedAt: now - 3000 })
+      store.updateRunSessionId(runId, 'original-session')
+      store.insertEntry({ id: 'expired', appId: testAppId, runId, type: 'escalation', ts: now - 2000,
+        content: { summary: 'Proceed?', resolution: { reason: 'expired', ts: now - 1000 } } })
+      store.completeRun(runId, { status: 'waiting_user', finishedAt: now - 500, durationMs: 1 })
+      store.reopenRun(runId)
+      const service = createService()
+      try {
+        await service.activateAll()
+        expect(store.getRun(runId)?.errorMessage).toContain('Interrupted')
+        await expect(service.injectIntoRun(testAppId, runId, 'Continue')).rejects.toThrow('deadline')
+        await expect(service.continueFailedRun(testAppId, runId)).rejects.toThrow('Answer or retry the original decision')
+        expect(store.getEntry('expired')?.userResponse).toBeUndefined()
+      } finally { await service.deactivateAll() }
+    })
+
     it('leaves finished runs untouched', async () => {
       store.insertRun({
         runId: 'run-done', appId: testAppId, sessionKey: 'sess-2',

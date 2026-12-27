@@ -694,7 +694,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       emitActivityEntry(entry)
     }
     try {
-      if (options?.existingRunId) store.reopenRun(options.existingRunId)
+      if (options?.existingRunId) store.reopenRun(options.existingRunId, discussedResultAt)
       const result = await executeRun({
         app,
         trigger,
@@ -1105,8 +1105,9 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     try {
       // Anything this process is actually driving is excluded, so the sweep
       // stays safe if it is ever reached outside of startup.
-      const stranded = store.listRunningRuns().filter(run => !isRunActive(run.runId))
-      const interrupted = store.failRuns(stranded.map(run => run.runId), INTERRUPTED_RUN_MESSAGE)
+      const stranded = new Map(store.listRunningRuns().filter(run => !isRunActive(run.runId))
+        .map(run => [run.runId, run.discussedResultAt]))
+      const interrupted = store.failRuns([...stranded.keys()], INTERRUPTED_RUN_MESSAGE)
       if (interrupted.length === 0) return
 
       for (const run of interrupted) {
@@ -1119,6 +1120,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
           sessionKey: run.sessionKey,
           content: {
             summary: INTERRUPTED_RUN_MESSAGE,
+            discussedResultAt: stranded.get(run.runId) ?? undefined,
             status: 'error',
             error: INTERRUPTED_RUN_MESSAGE,
           },
