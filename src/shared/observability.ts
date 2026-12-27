@@ -48,5 +48,5 @@ export function isDestinationChange(
   next: { baseUrl: string; format: string },
 ): boolean {
   const storedFormat = stored.format === 'otlp' || stored.format === 'langsmith' ? stored.format : 'langfuse'
-  return storedFormat !== next.format || (stored.baseUrl ?? '').trim() !== next.baseUrl.trim()
+  return storedFormat !== next.format || (stored.baseUrl ?? '').trim().replace(/\/+$/, '') !== next.baseUrl.trim().replace(/\/+$/, '')
 }

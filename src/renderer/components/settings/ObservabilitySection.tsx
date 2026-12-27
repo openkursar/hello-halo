@@ -71,8 +71,10 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
       { baseUrl: langfuse?.baseUrl, format: storedFormat },
       { baseUrl: baseUrl.trim(), format: targetFormat },
     ))
-    return destinationProblems({ baseUrl, publicKey, secretKey: hasSecret ? 'present' : '' }, targetFormat)
-      .map(problem => t(PROBLEM_TEXT_KEYS[problem]))
+    const raw = destinationProblems({ baseUrl, publicKey, secretKey: hasSecret ? 'present' : '' }, targetFormat)
+    // Clearing the secret is an explicit user action and must never be blocked.
+    const filtered = clearSecret && !secretDraft.trim() ? raw.filter(problem => problem !== 'secret') : raw
+    return filtered.map(problem => t(PROBLEM_TEXT_KEYS[problem]))
   }
 
   const hintFor = (problems: string[]): string =>
@@ -98,16 +100,25 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
       { baseUrl: langfuse?.baseUrl, format: storedFormat },
       { baseUrl: baseUrl.trim(), format: nextFormat },
     )
-    const secretValue = secretDraft.trim() || (clearSecret || destinationChanged ? '' : (secretConfigured ? langfuse!.secretKey : ''))
-    setEnableHint(destinationChanged && !secretDraft.trim() && secretConfigured && !clearSecret
-      ? t('Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.')
-      : null)
+    // Omit secretKey when the user neither typed a new secret, cleared it, nor
+    // changed destination: server shallow-merge keeps the CURRENT stored
+    // secret — a stale form never overwrites a secret changed elsewhere.
+    const explicitClear = clearSecret && !secretDraft.trim()
+    const newSecret = secretDraft.trim()
+    const secretPatch = newSecret ? { secretKey: newSecret } : (explicitClear || destinationChanged ? { secretKey: '' } : {})
+    const enabledPatch = explicitClear && willBeEnabled ? { enabled: false } : {}
+    setEnableHint(explicitClear
+      ? t('Secret Key removed — export is paused until a new Secret Key is saved and reporting is re-enabled.')
+      : destinationChanged && !newSecret && secretConfigured
+        ? t('Destination changed — the stored Secret Key was cleared. Re-enter it for the new destination.')
+        : null)
     const body = {
       enabled,
       baseUrl: baseUrl.trim(),
       publicKey: publicKey.trim(),
       format: formatDraft,
-      secretKey: secretValue,
+      ...secretPatch,
+      ...enabledPatch,
       ...patch,
     }
     try {

@@ -1657,10 +1657,15 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
       const prevFormat = prevLangfuse?.format ?? 'langfuse'
       const nextFormat = incomingLangfuse.format ?? prevFormat
       const nextBase = incomingLangfuse.baseUrl !== undefined ? incomingLangfuse.baseUrl : (prevLangfuse?.baseUrl ?? '')
-      const baseChanged = (prevLangfuse?.baseUrl ?? '').trim() !== nextBase.trim()
+      const normBase = (v: string) => v.trim().replace(/\/+$/, '')
+      const baseChanged = normBase(prevLangfuse?.baseUrl ?? '') !== normBase(nextBase)
       const targetChanged = prevFormat !== nextFormat || baseChanged
-      const hasExplicitSecret = Object.hasOwn(incomingLangfuse, 'secretKey') && incomingLangfuse.secretKey !== '***'
-      const mergedLangfuse: Record<string, unknown> = { ...prevLangfuse, ...incomingLangfuse }
+      // A literal '***' sentinel is never a real secret — never persist it
+      // directly, and never treat it as an explicit replacement.
+      const cleanIncoming = { ...incomingLangfuse } as Record<string, unknown>
+      if (cleanIncoming.secretKey === '***') delete cleanIncoming.secretKey
+      const hasExplicitSecret = Object.hasOwn(cleanIncoming, 'secretKey') && String(cleanIncoming.secretKey ?? '').trim() !== ''
+      const mergedLangfuse: Record<string, unknown> = { ...prevLangfuse, ...cleanIncoming }
       if (targetChanged && !hasExplicitSecret) mergedLangfuse.secretKey = ''
       newConfig.observability = { ...currentConfig.observability, ...incoming, langfuse: mergedLangfuse as HaloConfig['observability'] extends infer O ? (O extends { langfuse?: infer L } ? L : never) : never }
     } else {

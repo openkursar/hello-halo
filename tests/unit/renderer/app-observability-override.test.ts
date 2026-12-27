@@ -122,3 +122,24 @@ describe('per-digital-human observability override', () => {
     expect(alertsIn(tree).join(' ')).toContain('Could not save')
   })
 })
+
+describe('paused status when connection details are missing', () => {
+  it('a saved On preference with a cleared global secret shows Paused + recovery, not "are sent", and keeps the preference', () => {
+    const runner = new ComponentRunner()
+    const missingSecret = { enabled: true, baseUrl: 'https://lf.example', publicKey: 'pk', secretKey: '' }
+    const tree = runner.render(() => AppObservabilityOverride({ appId: 'dh-9', override: true, globalConfig: globalConfig(missingSecret) }) as any)
+    const text = textOf(tree)
+    expect(text).toContain('Paused')
+    expect(text).toContain('Settings > Advanced')
+    expect(text).not.toContain('are sent to the observability service')
+  })
+
+  it('explicit Off still works from the paused state without being blocked', async () => {
+    const runner = new ComponentRunner()
+    const missingSecret = { enabled: true, baseUrl: 'https://lf.example', publicKey: 'pk', secretKey: '' }
+    const tree = runner.render(() => AppObservabilityOverride({ appId: 'dh-9', override: true, globalConfig: globalConfig(missingSecret) }) as any)
+    nodes(tree).find(n => n.type === 'button' && textOf(n) === 'Off').props.onClick()
+    await settle()
+    expect(env.updateAppOverrides).toHaveBeenCalledWith('dh-9', { observabilityEnabled: false })
+  })
+})

@@ -30,6 +30,8 @@ export interface ObservabilityExporter {
   pendingScopes(): string[]
   /** Set the live retry-eligibility policy checked before each send. */
   setScopePolicy(fn: (scope: string) => boolean): void
+  /** Set the source of per-scope reporting epochs; entries from older epochs are retired at retry. */
+  setEpochSource(fn: (scope: string) => number): void
   /** Currently retained bytes (original records + prepared payloads). */
   retainedSize(): number
 }
@@ -62,6 +64,8 @@ interface PendingTrace {
   cancelled: boolean
   /** Idempotence guard so an entry's bytes are released at most once. */
   released: boolean
+  /** Reporting epoch of its scope at admission — retired if scope epoch advances. */
+  epoch: number
 }
 
 export abstract class QueuedExporter implements ObservabilityExporter {
@@ -72,6 +76,7 @@ export abstract class QueuedExporter implements ObservabilityExporter {
   private drainPromise: Promise<void> | null = null
   private disposed = false
   private canRetryScope: ((scope: string) => boolean) | null = null
+  private epochSource: ((scope: string) => number) | null = null
   /** Set when dispose() runs — even a pump already in flight upgrades to final-flush mode. */
   private finalFlushMode = false
   private flushDeadlineMs = 0
@@ -121,8 +126,13 @@ export abstract class QueuedExporter implements ObservabilityExporter {
       }
     }
     this.retainedBytes += bytes
-    this.pending.push({ trace, attempts: 0, prepared, bytes, scope, cancelled: false, released: false })
+    this.pending.push({ trace, attempts: 0, prepared, bytes, scope, cancelled: false, released: false, epoch: this.epochSource ? this.epochSource(scope) : 0 })
     return this.ensureDrain()
+  }
+
+  /** Set the per-scope epoch source so stale-period entries are retired before retry. */
+  setEpochSource(fn: (scope: string) => number): void {
+    this.epochSource = fn
   }
 
   /** Set the live retry-eligibility policy (effective scope enabled + current destination). */
@@ -234,7 +244,8 @@ export abstract class QueuedExporter implements ObservabilityExporter {
   private async drainOnce(retryLater: PendingTrace[]): Promise<boolean> {
     while (this.pending.length > 0) {
       const entry = this.pending[0]
-      if (entry.cancelled || (this.canRetryScope && !this.canRetryScope(entry.scope))) {
+      const epochStale = this.epochSource && entry.epoch !== this.epochSource(entry.scope)
+      if (entry.cancelled || epochStale || (this.canRetryScope && !this.canRetryScope(entry.scope))) {
         this.removeAt(0)
         continue
       }

@@ -22,6 +22,8 @@
 import type { ResolvedObservability } from './observability-settings'
 import { onObservabilityConfigChange as foundationOnChange } from '../../../foundation/config.service'
 import { resolveObservability, applyCommittedObservability } from './observability-settings'
+import { getScopeEpoch } from './scope-epoch'
+import { onObservabilityScopeChange } from '../../app-bridge'
 import { LangfuseV4Exporter } from './langfuse-exporter'
 import { GenericOtlpExporter, LangsmithExporter } from './otlp-exporter'
 import type { ObservabilityExporter } from './queued-exporter'
@@ -55,6 +57,10 @@ function ensureLifecycleSubscription(): void {
       // regardless of listener registration order, never re-reading disk.
       applyCommittedObservability(committed)
       reconcileObservabilityQueues(committed)
+    })
+    onObservabilityScopeChange(() => {
+      // Per-app override change: prune obsolete scopes from queues immediately.
+      reconcileObservabilityQueues()
     })
     lifecycleSubscribed = true
   } catch {
@@ -137,6 +143,7 @@ export function getExporter(resolved: ResolvedObservability): ObservabilityExpor
     const r = resolveObservability(scope === 'global' ? undefined : scope)
     return r.enabled && connectionKey(r.format, r.config) === key
   })
+  created.setEpochSource(getScopeEpoch)
   cached = { key, exporter: created }
   // Destination changed: discard the old queue rather than draining
   // full-content traces to a destination the user just moved away from.

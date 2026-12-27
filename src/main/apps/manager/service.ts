@@ -52,10 +52,10 @@ import {
   McpCommandBlockedError,
 } from './errors'
 import { isMcpCommandBlocked } from '../../services/security-policy'
-import { reconcileObservabilityQueues } from '../../services/agent'
 import { seedAppKnowledgeBases, unbindAppFromAllKBs } from '../../services/tlon'
 import { getTaskStateService } from '../../platform/task-state'
 import type { McpAppChange } from '../../services/app-bridge'
+import { emitObservabilityScopeChange } from '../../services/app-bridge'
 import { createSkillLifecycle, readPersonalSkill } from './skill-lifecycle'
 import { classifySkillSource } from '../../services/skills'
 import { isBuiltinApp } from './types'
@@ -945,7 +945,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       // if this digital human never runs another turn: drop obsolete scopes,
       // preserve explicitly enabled apps, keep current-destination entries.
       if (Object.hasOwn(partial, 'observabilityEnabled')) {
-        reconcileObservabilityQueues()
+        emitObservabilityScopeChange(appId)
       }
 
       if (app.userOverrides.engineId !== merged.engineId) {

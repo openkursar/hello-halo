@@ -21,9 +21,18 @@ vi.mock('os', async orig => {
 })
 
 const bridgeMock = vi.hoisted(() => ({ manager: null as unknown }))
-vi.mock('../../../../../src/main/services/app-bridge', () => ({
-  getAppManager: () => bridgeMock.manager,
-}))
+vi.mock('../../../../../src/main/services/app-bridge', async () => {
+  // Use the REAL Emitter from platform/event so manager→bridge→exporter
+  // notifications run the exact production wiring.
+  const { Emitter } = await import('../../../../../src/main/platform/event')
+  const emitter = new Emitter<string>({ leakWarningThreshold: 0 })
+  ;(globalThis as Record<string, unknown>).__commitScopeEmitter = emitter
+  return {
+    getAppManager: () => bridgeMock.manager,
+    onObservabilityScopeChange: emitter.event,
+    emitObservabilityScopeChange: (appId: string) => emitter.fire(appId),
+  }
+})
 vi.mock('../../../../../src/main/services/agent/engine-availability', () => ({
   getEngineAvailability: async () => [],
 }))

@@ -65,6 +65,7 @@ interface AppBridgeImpl {
 
 let impl: AppBridgeImpl | null = null
 const skillCatalogReady = new Emitter<void>()
+const _onObservabilityScopeChange = new Emitter<string>()
 
 /**
  * Wire the Apps layer into the services tier. Called once by
@@ -114,6 +115,16 @@ export function onMcpAppsChange(handler: McpAppsChangeHandler): () => void {
  * Status of every configured IM channel instance, for the diagnostic report.
  * Empty when the Apps layer has not been wired.
  */
+/**
+ * Fired when an app's observability scope override changes. Lives on the
+ * bridge so apps/manager never imports the agent stack (or private exporter
+ * modules) to reconcile pending observability retries.
+ */
+export const onObservabilityScopeChange = _onObservabilityScopeChange.event
+export function emitObservabilityScopeChange(appId: string): void {
+  _onObservabilityScopeChange.fire(appId)
+}
+
 export function getImChannelStatuses(): ImChannelInstanceStatus[] {
   return impl?.getImChannelStatuses?.() ?? []
 }

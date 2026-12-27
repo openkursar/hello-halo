@@ -231,4 +231,4 @@ export type {
 } from './execution'
 export { requestSessionRebuild } from './session-manager'
 export { createTurnObserver, type TurnObserver, type TurnContext } from './observability/observer'
-export { disposeExporter, reconcileObservabilityQueues } from './observability/exporter'
+export { disposeExporter } from './observability/exporter'

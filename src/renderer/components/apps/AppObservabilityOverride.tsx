@@ -47,6 +47,14 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   const globalEnabled = langfuse?.enabled === true
   const format = langfuse?.format === 'otlp' || langfuse?.format === 'langsmith' ? langfuse.format : 'langfuse'
   const currentEffective = override ?? globalEnabled
+  const connectionProblems = destinationProblems({
+    baseUrl: langfuse?.baseUrl ?? '',
+    publicKey: langfuse?.publicKey ?? '',
+    secretKey: langfuse?.secretKey ?? '',
+  }, format)
+  // A saved On preference whose connection details were cleared is PAUSED,
+  // not sending — the saved preference stays On until the user changes it.
+  const isPaused = currentEffective && connectionProblems.length > 0
 
   const choose = async (value: 'inherit' | 'on' | 'off') => {
     const active = value === 'inherit' ? override === undefined : value === 'on' ? override === true : override === false
@@ -121,9 +129,11 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
           )
         })}
       </div>
-      {currentEffective
-        ? <p className="text-xs text-muted-foreground">{t('This digital human’s turns are sent to the observability service configured in Settings > Advanced.')}</p>
-        : <p className="text-xs text-muted-foreground">{t('Turns are not exported for this digital human.')}</p>}
+      {isPaused
+        ? <p className="text-xs text-halo-warning">{t('Paused — observability connection settings are incomplete. Complete them in Settings > Advanced to resume export for this digital human.')}</p>
+        : currentEffective
+          ? <p className="text-xs text-muted-foreground">{t('This digital human’s turns are sent to the observability service configured in Settings > Advanced.')}</p>
+          : <p className="text-xs text-muted-foreground">{t('Turns are not exported for this digital human.')}</p>}
       {hint && <p role="alert" className="text-xs text-halo-warning">{hint}</p>}
       {failed && <p role="alert" className="text-xs text-destructive">{t('Could not save the change. Please try again.')}</p>}
       {DialogComponent}

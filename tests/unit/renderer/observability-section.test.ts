@@ -196,3 +196,33 @@ describe('switch-off is a switch-only change', () => {
     expect(patch).toEqual({ observability: { langfuse: { enabled: false } } }) // switch only, no draft fields
   })
 })
+
+describe('credential removal and stale form protection', () => {
+  it('explicit Clear + Save is not blocked when switch is on — clears secret and pauses (enabled false)', async () => {
+    const runner = new ComponentRunner()
+    const cfg = configWith({ ...baseConfig, enabled: true })
+    const render = () => runner.render(() => ObservabilitySection({ config: cfg, setConfig: vi.fn() }) as any)
+    let tree = openPanel(render(), render)
+    const clearBtn = nodes(tree).find(n => n.type === 'button' && textOf(n) === 'Clear')
+    clearBtn.props.onClick()
+    tree = render()
+    buttonWith(tree, 'Save')[0].props.onClick()
+    await settle()
+    expect(env.setConfig).toHaveBeenCalledTimes(1)
+    const body = env.setConfig.mock.calls[0][0].observability.langfuse
+    expect(body.secretKey).toBe('')
+    expect(body.enabled).toBe(false)
+  })
+
+  it('Save without touching the secret omits secretKey from the patch (stale form never overwrites server secret)', async () => {
+    const runner = new ComponentRunner()
+    const cfg = configWith({ ...baseConfig, enabled: true })
+    const render = () => runner.render(() => ObservabilitySection({ config: cfg, setConfig: vi.fn() }) as any)
+    const tree = openPanel(render(), render)
+    buttonWith(tree, 'Save')[0].props.onClick()
+    await settle()
+    expect(env.setConfig).toHaveBeenCalledTimes(1)
+    const body = env.setConfig.mock.calls[0][0].observability.langfuse
+    expect('secretKey' in body).toBe(false) // server shallow-merge keeps current stored secret
+  })
+})

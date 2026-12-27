@@ -36,6 +36,7 @@ import {
 } from '../context-usage'
 import type { SingleCallUsage } from '../types'
 import { getExporter, discardScopeQueue } from './exporter'
+import { getScopeEpoch } from './scope-epoch'
 import { resolveObservability } from './observability-settings'
 import { getEngineAvailability } from '../engine-availability'
 
@@ -208,6 +209,8 @@ export function __resetEngineVersionMemoForTests(): void {
 }
 
 class RecordingObserver implements TurnObserver {
+  private readonly epochAtStart: number
+
   private readonly traceId = randomUUID()
   // Bound at the turn's first frame, not when the reader starts waiting:
   // a resident consumer blocks inside stream() between turns, and the idle
@@ -238,6 +241,7 @@ class RecordingObserver implements TurnObserver {
     private readonly scopeKey: string,
     private readonly resolved: import('./observability-settings').ResolvedObservability,
   ) {
+    this.epochAtStart = getScopeEpoch(scopeKey)
     if (typeof ctx.messageContent === 'string' && ctx.messageContent.trim()) {
       this.inputParts.push(ctx.messageContent)
     }
@@ -641,7 +645,9 @@ class RecordingObserver implements TurnObserver {
     // Re-check scope enablement at turn end: a turn that started before a
     // disable (finishing out of order) must not send after its scope went off,
     // and must not touch an independently enabled scope's queued retries.
-    if (!resolveObservability(this.appId).enabled) {
+    if (!resolveObservability(this.appId).enabled || getScopeEpoch(this.scopeKey) !== this.epochAtStart) {
+      // Disabled now, or its reporting period was interrupted mid-turn
+      // (rapid Off→On or destination change): retire this turn's export.
       discardScopeQueue(this.scopeKey)
       return
     }
@@ -653,7 +659,7 @@ class RecordingObserver implements TurnObserver {
     // and send cannot route this turn to a stale exporter.
     const engine = this.ctx.engineId
     const safeExport = (): Promise<void> => {
-      if (!resolveObservability(this.appId).enabled) return Promise.resolve()
+      if (!resolveObservability(this.appId).enabled || getScopeEpoch(this.scopeKey) !== this.epochAtStart) return Promise.resolve()
       const currentResolved = resolveObservability(this.appId)
       // Delivery boundary: a turn bound to destination A at its start is
       // retired (not exported) if destination changed to B before its
