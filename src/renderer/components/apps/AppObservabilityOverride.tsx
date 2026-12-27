@@ -64,7 +64,12 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   const [committedChoice, setCommittedChoice] = useState<boolean | undefined>(override)
   // Inherited global freshness is unknown until a fresh read verifies it on mount:
   // start 'pending' (unknown neutral text, never stale Off/On or premature failure).
-  const [globalStatusMode, setGlobalStatusMode] = useState<'verified' | 'pending' | 'unverified'>(override === undefined ? 'pending' : 'verified')
+  const [globalStatusMode, setGlobalStatusModeState] = useState<'verified' | 'pending' | 'unverified'>(override === undefined ? 'pending' : 'verified')
+  const globalStatusRef = useRef<'verified' | 'pending' | 'unverified'>(override === undefined ? 'pending' : 'verified')
+  const setGlobalStatusMode = (mode: 'verified' | 'pending' | 'unverified') => {
+    globalStatusRef.current = mode
+    setGlobalStatusModeState(mode)
+  }
   const committedRef = useRef<boolean | undefined>(override)
   const choiceSeqRef = useRef(0) // monotonic sequence: superseded flows never write or prompt late
   const requestedChoiceRef = useRef<boolean | undefined>(override)
@@ -127,11 +132,11 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
           setGlobalNow({ enabled: lf.enabled === true, langfuse: lf })
           setGlobalStatusMode('verified')
         } else {
-          setGlobalStatusMode(prev => (committedRef.current === undefined ? 'unverified' : prev))
+          if (committedRef.current === undefined) setGlobalStatusMode('unverified')
         }
       } catch {
         if (!cancelled && readOrder === globalReadSeqRef.current && mountChoiceSeq === choiceSeqRef.current) {
-          setGlobalStatusMode(prev => (committedRef.current === undefined ? 'unverified' : prev))
+          if (committedRef.current === undefined) setGlobalStatusMode('unverified')
         }
       }
     })()
@@ -160,6 +165,13 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
     if (seq !== choiceSeqRef.current) return
     requestedChoiceRef.current = committedRef.current
     pendingFlowSeqRef.current = null
+    // If we are STILL inheriting and status was 'pending' (e.g. the mount read was
+    // invalidated by this choice's sequence bump and no choice read is left
+    // running after this failure/cancel), finish the check as unverified rather
+    // than leaving 'Checking…' stuck next to an error forever.
+    if (committedRef.current === undefined && globalStatusRef.current === 'pending') {
+      setGlobalStatusMode('unverified')
+    }
   }
 
   const isPaused = currentEffective && connectionProblems.length > 0

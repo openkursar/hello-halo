@@ -644,6 +644,14 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     try {
       const res = await api.appUpdateOverrides(appId, overrides)
       if (res.success) {
+        // Server confirmed these override fields — reflect them in the existing
+        // app record immediately so a failed detail refresh (which leaves the old
+        // record in place) can never re-display the pre-write choice on reopen.
+        set(state => ({
+          apps: state.apps.map(a => a.id === appId
+            ? { ...a, userOverrides: { ...a.userOverrides, ...overrides } }
+            : a),
+        }))
         await get().refreshApp(appId)
         return true
       }
