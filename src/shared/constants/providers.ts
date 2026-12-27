@@ -471,6 +471,26 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     icon: 'route'
   },
   {
+    id: 'haryai',
+    name: 'HaryAI',
+    authType: 'api-key',
+    apiUrl: 'https://api.haryai.com/v1',
+    modelsUrl: 'https://api.haryai.com/v1/models',
+    defaultModel: 'deepseek-flash',
+    models: [
+      { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash' },
+      { id: 'claude-sonnet-5-6', name: 'Claude Sonnet 5.6' },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol' },
+      { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro' },
+      { id: 'MiniMax-M4', name: 'MiniMax M4' },
+      { id: 'gpt-6-luna', name: 'GPT-6 Luna' }
+    ],
+    description: 'HaryAI OpenAI-compatible model API',
+    website: 'https://haryai.com/en',
+    region: 'global',
+    icon: 'route'
+  },
+  {
     id: 'standardcompute',
     name: 'Standard Compute',
     authType: 'api-key',

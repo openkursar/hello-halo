@@ -121,6 +121,14 @@ describe('first-run Custom API: a preset with its own default model', () => {
     expect(form.saved().model).toBe(PRESET_DEFAULT)
   })
 
+  it('saves the HaryAI default when a Claude ID sorts first', async () => {
+    env.fetchModels = vi.fn(async () => ({ success: true, data: { models: [{ id: 'claude-fable-5-2', name: 'Claude Fable 5.2' }, { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash' }] } }))
+    const form = open()
+    form.chooseProvider('haryai')
+    await form.press('Save and enter')
+    expect(form.saved().model).toBe('deepseek-flash')
+  })
+
   it('leaves a preset without defaultModel on the first listed ID', async () => {
     env.fetchModels = vi.fn(async () => ({ success: true, data: { models: [SORTS_FIRST, { id: 'deepseek-flash', name: 'DeepSeek Flash' }] } }))
     const form = open()

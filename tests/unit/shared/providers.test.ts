@@ -160,6 +160,35 @@ describe('MartLLM built-in provider', () => {
   })
 })
 
+describe('HaryAI built-in provider', () => {
+  it('registers an OpenAI-compatible provider with dynamic model discovery', () => {
+    const provider = getBuiltinProvider('haryai')
+
+    expect(provider).toMatchObject({
+      id: 'haryai',
+      authType: 'api-key',
+      apiUrl: 'https://api.haryai.com/v1',
+      modelsUrl: 'https://api.haryai.com/v1/models',
+      region: 'global'
+    })
+    expect(provider?.recommended).toBeUndefined()
+    expect(getAllProviderIds()).toContain('haryai')
+  })
+
+  it('names the same default for first run and for the static list, with plain model ids', () => {
+    expect(getBuiltinProvider('haryai')?.defaultModel).toBe('deepseek-flash')
+    expect(getDefaultModel('haryai')).toBe('deepseek-flash')
+    expect(getBuiltinProvider('haryai')?.models?.map(model => model.id)).toEqual([
+      'deepseek-flash',
+      'claude-sonnet-5-6',
+      'gpt-6.2-sol',
+      'kimi-k3.1-pro',
+      'MiniMax-M4',
+      'gpt-6-luna'
+    ])
+  })
+})
+
 describe('Standard Compute built-in provider', () => {
   it('registers an OpenAI-compatible gateway provider with dynamic model discovery', () => {
     const provider = getBuiltinProvider('standardcompute')
