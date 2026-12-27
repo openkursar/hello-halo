@@ -7,7 +7,7 @@
 
 export type ObservabilityTargetFormat = 'langfuse' | 'otlp' | 'langsmith'
 
-export type DestinationProblem = 'invalid-url' | 'http-not-loopback' | 'secret' | 'public-key'
+export type DestinationProblem = 'invalid-url' | 'http-not-loopback' | 'secret' | 'public-key' | 'project-header'
 
 export interface DestinationFields {
   baseUrl: string
@@ -39,7 +39,23 @@ export function destinationProblems(fields: DestinationFields, format: Observabi
   if (format === 'otlp') return problems // an unauthenticated collector is valid
   if (!fields.secretKey.trim()) problems.push('secret')
   if (format === 'langfuse' && !fields.publicKey.trim()) problems.push('public-key')
+  if (format === 'langsmith') {
+    // Langsmith-Project is an HTTP header (Node Headers enforce ByteString:
+    // char codes > 255 throw a ByteString TypeError before any network call).
+    // Reject unsendable values explicitly at validation — never silently
+    // redirect to 'default'.
+    const project = fields.publicKey.trim()
+    if (project && !isByteString(project)) problems.push('project-header')
+  }
   return problems
+}
+
+/** True when every character fits in a Latin-1 ByteString header value (charCode <= 0xFF). */
+export function isByteString(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0xff) return false
+  }
+  return true
 }
 
 /** True when the stored credential must NOT be forwarded (host or vendor changed). */

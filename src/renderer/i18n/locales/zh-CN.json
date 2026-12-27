@@ -4305,5 +4305,7 @@
   "Zoom out": "缩小",
   "Zoom out (-)": "缩小 (-)",
   "New key for the new destination": "新目标地址使用的密钥",
-  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "目标地址已更改——保存时将清除已存储的密钥，除非你输入新密钥。"
+  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "目标地址已更改——保存时将清除已存储的密钥，除非你输入新密钥。",
+  "a Latin-1 LangSmith project name": "使用 Latin-1 字符的 LangSmith 项目名称",
+  "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "项目名称通过 HTTP 请求头发送，只能使用 Latin-1 字符（中文、日文等非 Latin-1 字符无法发送）。"
 }

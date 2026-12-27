@@ -41,6 +41,7 @@ const PROBLEM_TEXT_KEYS: Record<string, string> = {
   'http-not-loopback': 'an https:// Base URL',
   'secret': 'a Secret Key',
   'public-key': 'a Public Key',
+  'project-header': 'a Latin-1 LangSmith project name',
 }
 
 export function AppObservabilityOverride({ appId, override, globalConfig }: AppObservabilityOverrideProps) {
@@ -118,7 +119,12 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
   const isPaused = currentEffective && connectionProblems.length > 0
 
   const choose = async (value: 'inherit' | 'on' | 'off') => {
-    const active = value === 'inherit' ? requestedChoiceRef.current === undefined : value === 'on' ? requestedChoiceRef.current === true : requestedChoiceRef.current === false
+    // While a choice flow is pending, compare against the requested choice
+    // (so Off can override an in-flight write). When NO flow is pending,
+    // compare against the SAVED choice (`committedRef.current`) — never a stale
+    // request value released after an older flow superseded it.
+    const compareChoice = pendingFlowSeqRef.current !== null ? requestedChoiceRef.current : committedRef.current
+    const active = value === 'inherit' ? compareChoice === undefined : value === 'on' ? compareChoice === true : compareChoice === false
     if (active) return // unchanged (and not pending retry of a failed flow): no extra prompt or redundant write
     const seq = ++choiceSeqRef.current // supersede any older in-flight choice
     const targetChoice: boolean | undefined = value === 'inherit' ? undefined : value === 'on' ? true : false
@@ -230,6 +236,20 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
         releasePending(seq) // failed write -> release pending choice for retry
         return
       }
+      // For Follow global, refresh global state AT SAVE TIME: another client
+      // may have enabled/disabled global export between our pre-save read and
+      // write commit. Only adopt verified reads (never claim Off unverified).
+      let savedGlobalSnapshot: { enabled: boolean; langfuse: LangfuseObservabilityConfig } = { enabled: freshGlobal.enabled === true, langfuse: freshGlobal }
+      if (value === 'inherit') {
+        try {
+          const postRead = api.getConfig ? await api.getConfig() : null
+          if (postRead && isVerifiedConfigRead(postRead)) {
+            const postData = postRead.data as unknown as HaloConfig
+            const postLf = postData.observability?.langfuse ?? { enabled: false }
+            savedGlobalSnapshot = { enabled: postLf.enabled === true, langfuse: postLf }
+          }
+        } catch { /* keep last verified snapshot */ }
+      }
       // Always update the saved display to this landed write, without
       // resetting newer in-flight intent or error feedback.
       committedRef.current = nextChoice
@@ -237,7 +257,7 @@ export function AppObservabilityOverride({ appId, override, globalConfig }: AppO
       if (seq !== choiceSeqRef.current) return
       requestedChoiceRef.current = nextChoice
       pendingFlowSeqRef.current = null
-      setGlobalNow({ enabled: freshGlobal.enabled === true, langfuse: freshGlobal })
+      setGlobalNow(savedGlobalSnapshot)
       setHint(null)
       setFailed(false)
     } catch {

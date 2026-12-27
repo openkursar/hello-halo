@@ -4305,5 +4305,7 @@
   "Zoom out": "Verkleinern",
   "Zoom out (-)": "Verkleinern (-)",
   "New key for the new destination": "Neuer Schlüssel für das neue Ziel",
-  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "Ziel geändert – der gespeicherte Schlüssel wird beim Speichern gelöscht, sofern Sie keinen neuen eingeben."
+  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "Ziel geändert – der gespeicherte Schlüssel wird beim Speichern gelöscht, sofern Sie keinen neuen eingeben.",
+  "a Latin-1 LangSmith project name": "Latin-1-LangSmith-Projektname",
+  "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "Der Projektname wird in einem HTTP-Header gesendet und darf nur Latin-1-Zeichen enthalten."
 }

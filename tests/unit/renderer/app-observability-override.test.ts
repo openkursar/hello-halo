@@ -596,3 +596,66 @@ describe('round-21 last successful write display and per-digital-human isolation
     expect(appWrites.some(w => w.startsWith('B:'))).toBe(false) // nothing written to B
   })
 })
+
+describe('round-22 Off after failed read + effective global at Follow global save time', () => {
+  it('start Off -> confirm On -> choose Follow global (read fails) -> On succeeds with stale refresh -> click Off issues write', async () => {
+    let persisted: boolean | undefined = false
+    let releaseOnWrite!: (v: boolean) => void
+    let onStarted = false
+    const writes: Array<boolean | undefined> = []
+    env.updateAppOverrides.mockImplementation((_id: string, patch: Record<string, unknown>) => {
+      const v = patch.observabilityEnabled as boolean | undefined
+      writes.push(v)
+      if (v === true && !onStarted) {
+        onStarted = true
+        return new Promise<boolean>(r => { releaseOnWrite = (ok: boolean) => { persisted = true; r(ok) } })
+      }
+      persisted = v
+      return Promise.resolve(true)
+    })
+    env.confirm.mockResolvedValue(true)
+    let globalReadCalls = 0
+    env.getConfig = async () => {
+      globalReadCalls++
+      if (globalReadCalls === 2) return { success: false, code: 'CONFIG_UNREADABLE' } // Follow global pre-save read fails!
+      return { success: true, data: globalConfig({ ...complete, enabled: true }) }
+    }
+    const props = { appId: 'dh-7', override: false as boolean | undefined, globalConfig: globalConfig(complete) }
+    renderOverride(props)
+    btn(env.runner.render(props), 'On').props.onClick() // start On (confirm On) -> write held
+    await new Promise(r => setTimeout(r, 10))
+    expect(onStarted).toBe(true)
+    btn(env.runner.render(props), 'Follow global').props.onClick() // choose Follow global while On saving
+    await new Promise(r => setTimeout(r, 10))
+    expect(globalReadCalls).toBeGreaterThanOrEqual(2) // read attempted and failed
+    releaseOnWrite(true) // now On succeeds; refresh fails/stale so parent override prop stays false
+    await settle()
+    expect(btn(env.runner.render(props), 'On').props['aria-pressed']).toBe(true) // panel shows saved On
+
+    btn(env.runner.render(props), 'Off').props.onClick() // clicking Off must ISSUE A WRITE
+    await settle()
+    expect(writes[writes.length - 1]).toBe(false) // Off write actually issued!
+    expect(persisted).toBe(false)
+  })
+
+  it('Follow global refresh at save time reflects another client enabling global between read and commit', async () => {
+    env.confirm.mockResolvedValue(true)
+    let getConfigCalls = 0
+    env.getConfig = async () => {
+      getConfigCalls++
+      // pre-save read says global Off; post-save refresh says another client enabled global On:
+      return { success: true, data: globalConfig({ ...complete, enabled: getConfigCalls >= 2 }) }
+    }
+    env.appGet = async () => ({ success: true, data: { userOverrides: { observabilityEnabled: false } } })
+    env.updateAppOverrides.mockImplementation(async () => true)
+    const props = { appId: 'dh-8', override: false as boolean | undefined, globalConfig: globalConfig({ ...complete, enabled: false }) }
+    renderOverride(props)
+    btn(env.runner.render(props), 'Follow global').props.onClick()
+    await settle()
+    await new Promise(r => setTimeout(r, 10))
+    expect(env.updateAppOverrides).toHaveBeenCalledWith('dh-8', { observabilityEnabled: undefined }) // inherited
+    const text = nodes(env.runner.render(props)).map(textOf).join(' ')
+    expect(text).toContain('turns are sent to the observability service') // effective On at save time — NOT "not exported"
+    expect(text).not.toContain('Turns are not exported for this digital human.')
+  })
+})

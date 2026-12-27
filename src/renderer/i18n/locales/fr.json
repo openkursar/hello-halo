@@ -4472,5 +4472,7 @@
   "Zoom out": "Dézoomer",
   "Zoom out (-)": "Dézoomer (-)",
   "New key for the new destination": "Nouvelle clé pour la nouvelle destination",
-  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "Destination modifiée — la clé enregistrée sera effacée lors de l’enregistrement sauf si vous en saisissez une nouvelle."
+  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "Destination modifiée — la clé enregistrée sera effacée lors de l’enregistrement sauf si vous en saisissez une nouvelle.",
+  "a Latin-1 LangSmith project name": "nom de projet LangSmith en Latin-1",
+  "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "Le nom du projet est envoyé dans un en-tête HTTP et doit contenir uniquement des caractères Latin-1."
 }

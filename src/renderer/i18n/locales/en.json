@@ -4305,5 +4305,7 @@
   "Zoom out": "Zoom out",
   "Zoom out (-)": "Zoom out (-)",
   "New key for the new destination": "New key for the new destination",
-  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "Destination changed — the stored key will be cleared when you save unless you enter a new key."
+  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "Destination changed — the stored key will be cleared when you save unless you enter a new key.",
+  "a Latin-1 LangSmith project name": "a Latin-1 LangSmith project name",
+  "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent)."
 }

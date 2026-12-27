@@ -709,7 +709,13 @@ class RecordingObserver implements TurnObserver {
       if (memoized) trace.metadata.engineVersion = memoized
       void safeExport()
     } else if (engine) {
-      void enrichEngineVersion(trace, engine).then(safeExport).catch(error => {
+      void enrichEngineVersion(trace, engine).then(() => {
+        // Fire delivery WITHOUT returning/adopting its promise into the
+        // enrichment chain: adopting it chained the final catch closure (and
+        // its captured observer/trace context) onto the shared stalled drain
+        // promise for the first turn of an engine.
+        void safeExport()
+      }, (error: unknown) => {
         console.warn('[Observability] engine-version enrichment failed', { category: transportErrorCategory(error) })
         this.releaseTurnEpoch()
       })

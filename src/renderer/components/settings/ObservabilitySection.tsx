@@ -21,7 +21,7 @@ import type { HaloConfig } from '../../types'
 import { Switch, switchRowHover } from '../ui/Switch'
 import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import type { ObservabilityFormat } from '../../../shared/types/observability'
-import { destinationProblems, isDestinationChange } from './observability-targets'
+import { destinationProblems, isDestinationChange, isByteString } from './observability-targets'
 import { isVerifiedConfigRead } from '../../../shared/observability-read'
 
 interface ObservabilitySectionProps {
@@ -34,6 +34,7 @@ const PROBLEM_TEXT_KEYS: Record<string, string> = {
   'http-not-loopback': 'an https:// Base URL (http:// is only allowed on localhost)',
   'secret': 'a Secret Key',
   'public-key': 'a Public Key',
+  'project-header': 'a Latin-1 LangSmith project name',
 }
 
 export function ObservabilitySection({ config, setConfig }: ObservabilitySectionProps) {
@@ -366,6 +367,9 @@ export function ObservabilitySection({ config, setConfig }: ObservabilitySection
                     autoComplete="new-password"
                     className="mt-1 w-full px-3 py-1.5 text-sm bg-secondary border border-transparent rounded-lg focus:outline-none focus:border-primary/50"
                   />
+                  {formatDraft === 'langsmith' && !isByteString(publicKey.trim()) && (
+                    <p className="mt-1 text-xs text-halo-warning">{t('Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).')}</p>
+                  )}
                 </label>
                 {secretConfigured && !clearSecret && (
                   <button

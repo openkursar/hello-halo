@@ -4305,5 +4305,7 @@
   "Zoom out": "縮小",
   "Zoom out (-)": "縮小 (-)",
   "New key for the new destination": "新しい宛先に使用するキー",
-  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "宛先が変更されました。新しいキーを入力しない限り、保存時に保存済みのキーがクリアされます。"
+  "Destination changed — the stored key will be cleared when you save unless you enter a new key.": "宛先が変更されました。新しいキーを入力しない限り、保存時に保存済みのキーがクリアされます。",
+  "a Latin-1 LangSmith project name": "Latin-1 文字の LangSmith プロジェクト名",
+  "Project name is sent in an HTTP header and must use Latin-1 characters only (Chinese/Japanese etc. cannot be sent).": "プロジェクト名は HTTP ヘッダーで送信されるため Latin-1 文字のみ使用できます（日本語・中国語などは送信できません）。"
 }

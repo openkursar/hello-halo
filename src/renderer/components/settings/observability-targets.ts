@@ -5,6 +5,7 @@
 export {
   destinationProblems,
   isDestinationChange,
+  isByteString,
   type DestinationFields,
   type DestinationProblem,
   type ObservabilityTargetFormat,

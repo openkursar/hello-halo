@@ -498,3 +498,20 @@ describe('round-21 removal notice stays visible when generic OTLP hides key inpu
     expect(nodes(tree2).map(textOf).join(' | ')).toContain('the stored key will be cleared when you save')
   })
 })
+
+describe('round-22 LangSmith project ByteString header field validation', () => {
+  it('unsendable project name 项目甲 explains limitation at the field; normal Latin-1 project does not', () => {
+    const runner = new ComponentRunner()
+    const cfg = configWith({ enabled: false, format: 'langsmith', baseUrl: 'https://api.smith.langchain.com', publicKey: 'proj-1', secretKey: 'ls-key' })
+    const mount = () => ObservabilitySection({ config: cfg, setConfig: () => {} } as any)
+    let tree = openPanel(runner.render(mount), () => runner.render(mount))
+    expect(nodes(tree).map(textOf).join(' ')).not.toContain('Project name is sent in an HTTP header')
+    const pubInput = () => nodes(tree).find(n => n.type === 'input' && n.props.placeholder === 'Project name (default)')
+    pubInput().props.onChange({ target: { value: '项目甲' } })
+    tree = runner.render(mount)
+    expect(nodes(tree).map(textOf).join(' ')).toContain('Project name is sent in an HTTP header')
+    pubInput().props.onChange({ target: { value: 'proyecto-1' } }) // Latin-1 accent is ByteString-compatible
+    tree = runner.render(mount)
+    expect(nodes(tree).map(textOf).join(' ')).not.toContain('Project name is sent in an HTTP header')
+  })
+})
