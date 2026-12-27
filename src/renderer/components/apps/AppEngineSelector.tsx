@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Cpu, Loader2 } from 'lucide-react'
 import type { InstalledApp } from '../../../shared/apps/app-types'
-import { ENGINE_IDS, type EngineId } from '../../../shared/types/engine'
+import type { EngineId } from '../../../shared/types/engine'
 import { engineSourceOf, getEngineSourceCompatibility } from '../../../shared/engine-source'
-import { listEngineChoices, resolveEnginePick } from '../ai-config/engine-choices'
+import { listEngineChoices, loadEngineReportAndCapabilities, resolveEnginePick } from '../ai-config/engine-choices'
 import { EngineAccountNotes } from '../ai-config/EngineAccountNotes'
 import { AppEngineUnavailableNotice } from './AppEngineUnavailableNotice'
 import { api } from '../../api'
@@ -42,16 +42,11 @@ export function AppEngineSelector({ app, onChange }: Props) {
     setLoading(true)
     setError(null)
     try {
-      const report = await api.getEngineAvailability()
-      if (!report.success || !report.data) throw new Error('Engine settings unavailable')
-      const reportData = report.data as EngineAvailabilityReport
-      // A newer client may pair with a pre-Pi host that does not report Pi.
-      const requestedIds = ENGINE_IDS.filter(engineId => reportData.engines.some(item => item.engineId === engineId))
-      const descriptors = await Promise.all(requestedIds.map(engineId => api.getEngineCapabilities(engineId)))
-      if (descriptors.some(result => !result.success || !result.data)) throw new Error('Engine settings unavailable')
+      const loaded = await loadEngineReportAndCapabilities(api)
+      if (!loaded) throw new Error('Engine settings unavailable')
       if (!mounted.current) return
-      setAvailability(reportData)
-      setCapabilities(Object.fromEntries(descriptors.map((result, index) => [requestedIds[index], result.data])) as Partial<Record<EngineId, EngineCapabilities>>)
+      setAvailability(loaded.report)
+      setCapabilities(loaded.capabilities)
     } catch (cause) {
       console.warn('[AppEngineSelector] Engine choices could not be loaded', { name: cause instanceof Error ? cause.name : 'UnknownError' })
       if (mounted.current) setError(t('Engine availability could not be checked. Please try again.'))

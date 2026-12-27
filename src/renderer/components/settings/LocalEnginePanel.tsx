@@ -9,7 +9,7 @@ interface Props {
   id: string
   selected?: LocalEngineInstallation
   available?: boolean
-  onConnected: () => Promise<unknown>
+  onConnected: () => Promise<boolean>
 }
 
 export function LocalEnginePanel({ id, selected, available, onConnected }: Props) {
@@ -18,13 +18,11 @@ export function LocalEnginePanel({ id, selected, available, onConnected }: Props
   const [path, setPath] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
-  const [refreshFailed, setRefreshFailed] = useState(false)
 
   async function run(executable?: string) {
     if (busy) return
     setBusy(true)
     setMessage('')
-    setRefreshFailed(false)
     let saved = false
     try {
       if (!executable) {
@@ -44,9 +42,11 @@ export function LocalEnginePanel({ id, selected, available, onConnected }: Props
       setPath('')
       setPaths([])
       saved = true
-      await onConnected()
+      if (!await onConnected()) {
+        setMessage(t('Pi connection was saved. Reopen settings to refresh its status.'))
+        return
+      }
     } catch {
-      if (saved) setRefreshFailed(true)
       setMessage(saved
         ? t('Pi connection was saved. Reopen settings to refresh its status.')
         : executable ? t('Could not connect Pi. Check the executable path and try again.') : t('Could not scan for installations. Try again.'))
@@ -58,7 +58,7 @@ export function LocalEnginePanel({ id, selected, available, onConnected }: Props
   return <div id={id} className="mx-3 space-y-3 border-t border-border py-3 text-xs">
     {selected && <div className="space-y-1">
       <p className="break-all text-muted-foreground">Pi {selected.version} · {selected.selectedPath}</p>
-      {available === false && !refreshFailed && <p role="alert" className="text-halo-warning">{t('This installation changed or moved. Reconnect it to use Pi.')}</p>}
+      {available === false && <p role="alert" className="text-halo-warning">{t('This installation changed or moved. Reconnect it to use Pi.')}</p>}
     </div>}
     <RuntimeButton primary disabled={busy} onClick={() => void run()}>
       {busy ? <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" /> : <Search aria-hidden="true" className="h-4 w-4" />}

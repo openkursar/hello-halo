@@ -1,31 +1,71 @@
 /**
- * AppEngineSelector against a host that predates Pi (source-pinned: unit tests run in Node).
+ * Engine report + capability loading against pre-Pi hosts and overlapped requests.
  */
 
-import { readFileSync } from 'fs'
-import { resolve } from 'path'
 import { describe, expect, it } from 'vitest'
+import { ENGINE_IDS, type EngineId } from '../../../src/shared/types/engine'
+import { loadEngineReportAndCapabilities } from '../../../src/renderer/components/ai-config/engine-choices'
 
-const code = readFileSync(
-  resolve(__dirname, '../../../src/renderer/components/apps/AppEngineSelector.tsx'),
-  'utf-8',
-)
+const caps = (engineId: string) => ({ engineId, features: { mcp: engineId !== 'pi' } })
 
-describe('AppEngineSelector engine descriptor loading', () => {
-  it('only requires descriptors for engines the host availability report reports', () => {
-    const loadStart = code.indexOf('const load = async () =>')
-    const loadEnd = code.indexOf('useEffect(', loadStart)
-    const body = code.slice(loadStart, loadEnd)
+describe('loadEngineReportAndCapabilities', () => {
+  it('overlaps capability requests with availability and requires only host-reported results', async () => {
+    let resolveReport!: (value: unknown) => void
+    const reportPending = new Promise(resolve => { resolveReport = resolve })
+    const started: EngineId[] = []
 
-    const availabilityIndex = body.indexOf('await api.getEngineAvailability()')
-    const filterIndex = body.indexOf('ENGINE_IDS.filter(engineId => reportData.engines.some(')
-    const descriptorIndex = body.indexOf('api.getEngineCapabilities(engineId)')
-    expect(availabilityIndex).toBeGreaterThan(-1)
-    expect(filterIndex).toBeGreaterThan(availabilityIndex)
-    expect(descriptorIndex).toBeGreaterThan(filterIndex)
-    // No fan-out over all client ENGINE_IDS when the host never reported them.
-    expect(body).not.toContain('...ENGINE_IDS.map(engineId => api.getEngineCapabilities')
-    expect(body).toContain('requestedIds.map(engineId => api.getEngineCapabilities(engineId))')
-    expect(body).toContain('[requestedIds[index], result.data]')
+    const api = {
+      getEngineAvailability: () => reportPending.then(() => ({
+        success: true,
+        data: { defaultEngine: 'halo', activeEngine: 'halo', degradedFrom: null,
+          engines: [{ engineId: 'halo', available: true }, { engineId: 'codex', available: true }] },
+      })),
+      getEngineCapabilities: (engineId: EngineId) => {
+        started.push(engineId)
+        // A pre-Pi host either refuses or throws on an unknown Pi id.
+        if (engineId === 'pi') return Promise.reject(new Error('Unknown agent engine'))
+        return Promise.resolve({ success: true, data: caps(engineId) })
+      },
+    }
+
+    const pending = loadEngineReportAndCapabilities(api)
+    // Availability has not answered yet, but capability calls already started.
+    expect(started).toEqual(ENGINE_IDS)
+    resolveReport(null)
+
+    const loaded = await pending
+    expect(loaded?.report.defaultEngine).toBe('halo')
+    expect(loaded?.capabilities.halo).toBeTruthy()
+    expect(loaded?.capabilities.codex).toBeTruthy()
+    expect(loaded?.capabilities.pi).toBeUndefined()
+  })
+
+  it('handles a pre-Pi host returning success:false for an unreported Pi descriptor', async () => {
+    const api = {
+      getEngineAvailability: async () => ({
+        success: true,
+        data: { defaultEngine: 'halo', activeEngine: 'halo', degradedFrom: null,
+          engines: ENGINE_IDS.filter(id => id !== 'pi').map(engineId => ({ engineId, available: true })) },
+      }),
+      getEngineCapabilities: async (engineId: EngineId) => engineId === 'pi'
+        ? { success: false }
+        : { success: true, data: caps(engineId) },
+    }
+    const loaded = await loadEngineReportAndCapabilities(api)
+    expect(loaded).not.toBeNull()
+    expect(loaded?.capabilities.pi).toBeUndefined()
+    expect(loaded?.capabilities.halo).toBeTruthy()
+  })
+
+  it('still fails when a descriptor for a host-reported engine cannot be loaded', async () => {
+    const api = {
+      getEngineAvailability: async () => ({
+        success: true,
+        data: { defaultEngine: 'pi', activeEngine: 'pi', degradedFrom: null,
+          engines: [{ engineId: 'pi', available: true }] },
+      }),
+      getEngineCapabilities: async () => ({ success: false }),
+    }
+    expect(await loadEngineReportAndCapabilities(api)).toBeNull()
   })
 })
