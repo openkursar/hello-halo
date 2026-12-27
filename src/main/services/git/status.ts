@@ -110,7 +110,7 @@ export async function getWorkingTreeStatus(spaceId: string, repoRoot: string, re
   if (typeof remember !== 'boolean') throw new GitError('GIT_INVALID_ARGUMENT', 'Repository remembering requires a boolean')
   const dataPath = remember ? getSpace(spaceId)?.path : undefined
   const workingDir = remember ? getSpaceDir(spaceId) : undefined
-  const ctx = await requireRepository(spaceId, repoRoot, true)
+  const ctx = await requireRepository(spaceId, repoRoot, 'verify')
   const status = await readWorkingTreeStatus(ctx)
   if (!remember) return status
   if (!workingDir || resolve(workingDir) !== ctx.spaceDir || getSpaceDir(spaceId) !== workingDir || getSpace(spaceId)?.path !== dataPath) {
