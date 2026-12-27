@@ -43,9 +43,19 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
 
 describe('holdArtifactSpace', () => {
+  it('loads on a plain-HTTP origin, which has no crypto.randomUUID', async () => {
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
+    vi.resetModules()
+    const mod: Mod = await import('../../../src/renderer/services/artifact-space-holds')
+
+    mod.holdArtifactSpace('s1')
+    expect(retainArtifactSpace).toHaveBeenCalledWith('s1', expect.stringMatching(/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/))
+  })
+
   it('retains once and releases once after the last hold and the grace period', () => {
     const a = holdArtifactSpace('s1')
     const b = holdArtifactSpace('s1')

@@ -61,12 +61,11 @@ export function convertAnthropicToOpenAIChat(
     openaiRequest.stream_options = buildStreamOptionsIncludeUsage()
   }
 
-  // OpenAI reasoning models (o1/o3/o4-mini, gpt-5 thinking variants) reject
-  // `max_tokens` with HTTP 400 and only accept `max_completion_tokens`. Route
-  // the value to the correct field based on the model family.
   const outputTokens = resolveOutputTokenLimit(anthropicRequest.max_tokens)
   if (outputTokens !== undefined) {
-    if (isReasoningModelById(anthropicRequest.model)) {
+    const model = anthropicRequest.model.replace(/^openai\//i, '')
+    // GPT-5 rejects max_tokens even without a reasoning suffix.
+    if (/^gpt-5(?:$|[-.])/i.test(model) || isReasoningModelById(model)) {
       openaiRequest.max_completion_tokens = outputTokens
     } else {
       openaiRequest.max_tokens = outputTokens

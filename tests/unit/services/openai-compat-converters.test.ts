@@ -26,6 +26,33 @@ import type { AnthropicRequest } from '../../../src/main/openai-compat-router/ty
 import { isReasoningModelById } from '../../../src/shared/constants/model-capabilities'
 
 describe('Chat Completions — max_tokens forwarding (issue #137)', () => {
+  describe.each([true, false])('stream=%s', (stream) => {
+    it.each([
+      'gpt-5', 'gpt-5-mini', 'gpt-5.5', 'gpt-5.2-mini', 'openai/gpt-5.2',
+      'o1', 'o3', 'o4-mini', 'openai/o3', 'OpenAI/GPT-5.5'
+    ])('preserves the model and sends only the completion limit for %s', (model) => {
+      const { request } = convertAnthropicToOpenAIChat({ model, stream, messages: [], max_tokens: 128000 })
+      expect(request).toMatchObject({ model, stream, max_completion_tokens: 128000 })
+      expect(request).not.toHaveProperty('max_tokens')
+    })
+
+    it.each(['gpt-4o', 'gpt-50', 'gpt-5x', 'openai/o30', 'my-gpt-5', 'other/gpt-5'])('keeps the legacy limit for %s', (model) => {
+      const { request } = convertAnthropicToOpenAIChat({ model, stream, messages: [], max_tokens: 4096 })
+      expect(request).toMatchObject({ model, stream, max_tokens: 4096 })
+      expect(request).not.toHaveProperty('max_completion_tokens')
+    })
+  })
+
+  it('does not invent a limit for GPT-5 or change the Responses field', () => {
+    const input = { model: 'gpt-5.5', messages: [], max_tokens: 0 }
+    const { request } = convertAnthropicToOpenAIChat(input)
+    expect(request).not.toHaveProperty('max_tokens')
+    expect(request).not.toHaveProperty('max_completion_tokens')
+    const responses = convertAnthropicToOpenAIResponses({ ...input, max_tokens: 128000 }).request
+    expect(responses.max_output_tokens).toBe(128000)
+    expect(responses).not.toHaveProperty('max_completion_tokens')
+  })
+
   it('routes max_tokens to max_completion_tokens for OpenAI reasoning models', () => {
     // The OpenAI reasoning family (o1/o3/o4-mini, gpt-5-thinking) rejects
     // `max_tokens` with HTTP 400. The converter must emit

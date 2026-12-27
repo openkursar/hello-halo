@@ -192,6 +192,42 @@ describe('opened-file repository discovery', () => {
     await expect(resolveRepository('s', repo.root)).rejects.toMatchObject({ code: 'GIT_NOT_A_REPOSITORY' })
   })
 
+  it('reopens only the selected hidden worktree and reads its own changes after a reload', async () => {
+    const outer = initRepo(root)
+    outer.write('note.txt', 'base\n')
+    outer.commitAll('base')
+    const selected = join(root, '.worktrees', 'feature-a')
+    const sibling = join(root, '.worktrees', 'feature-b')
+    for (const path of [selected, sibling]) outer.git('worktree', 'add', '-q', '--detach', path, 'HEAD')
+    outer.write('note.txt', 'outer\n')
+    writeFileSync(join(selected, 'note.txt'), 'feature\n')
+
+    expect(await discoverRepository('s', join(selected, 'note.txt'))).toBeNull()
+    expect((await listRepositories('s', { shallow: true })).repositories.map((item) => item.root)).toEqual([root])
+    await expect(getWorkingTreeStatus('s', selected, true)).rejects.toMatchObject({ code: 'GIT_NOT_A_REPOSITORY' })
+    expect(await openRepository('s', selected)).toMatchObject({ root: selected, branch: null })
+    await expect(resolveRepository('s', sibling)).rejects.toMatchObject({ code: 'GIT_NOT_A_REPOSITORY' })
+
+    vi.resetModules()
+    const restarted = await import('../../../../src/main/services/git')
+    expect((await restarted.listRepositories('s')).repositories.map((item) => item.root)).toEqual([root, selected])
+    expect((await restarted.getWorkingTreeStatus('s', selected)).unstaged).toMatchObject([{ path: 'note.txt', state: 'modified' }])
+    const scope = { kind: 'uncommitted' } as const
+    const { beforeRevision } = await restarted.getChangeList('s', selected, scope)
+    expect(await restarted.readFileContents('s', selected, { scope, beforeRevision, path: 'note.txt' }))
+      .toMatchObject({ before: 'base\n', after: 'feature\n' })
+    rmSync(store)
+    await expect(resolveRepository('s', selected)).rejects.toMatchObject({ code: 'GIT_NOT_A_REPOSITORY' })
+    await expect(restarted.resolveRepository('s', selected)).rejects.toMatchObject({ code: 'GIT_NOT_A_REPOSITORY' })
+  })
+
+  it('never opens repositories under Git metadata, even by explicit selection', async () => {
+    initRepo(root)
+    const internal = initRepo(join(root, '.git', 'nested'))
+    await expect(openRepository('s', internal.root)).rejects.toMatchObject({ code: 'GIT_NOT_A_REPOSITORY' })
+    expect(existsSync(store)).toBe(false)
+  })
+
   it('does not register a forged gitfile but accepts external linked-worktree metadata', async () => {
     const outside = initRepo(join(base, 'outside'))
     outside.write('a.txt', 'a\n')
@@ -207,6 +243,20 @@ describe('opened-file repository discovery', () => {
       await expect(openRepository('s', fake)).rejects.toMatchObject({ code: 'GIT_NOT_A_REPOSITORY' })
       expect(await discoverRepository('s', join(fake, 'a'))).toBeNull()
     }
+  })
+
+  it('rejects a moved worktree until Git repairs its stale backpointer', async () => {
+    const outer = initRepo(root)
+    outer.write('note.txt', 'base\n')
+    outer.commitAll('base')
+    const before = join(root, '.worktrees', 'before')
+    const after = join(root, '.worktrees', 'after')
+    outer.git('worktree', 'add', '-q', '--detach', before, 'HEAD')
+    renameSync(before, after)
+    await expect(openRepository('s', after)).rejects.toMatchObject({ code: 'GIT_NOT_A_REPOSITORY' })
+    expect(existsSync(store)).toBe(false)
+    outer.git('worktree', 'repair', after)
+    expect(await openRepository('s', after)).toMatchObject({ root: after })
   })
 
   it('preserves separate-git-dir repositories with external metadata', async () => {

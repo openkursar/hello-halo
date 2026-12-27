@@ -13,6 +13,11 @@ Before planning or changing code, read the halo-dev skill and its `LAWS.md` firs
 
 **Long-term principle**
 
+Judge a change by what people gain and what they lose. Preserve their ability to
+get work done, including the workflows and integrations they already rely on.
+Choose the simplest solution that meets the real need. Challenge unnecessary
+complexity even when a previous review requested it.
+
 Always design with high maintainability and modularity, aligned with long-term architectural planning and the evolution of code quality. Where to place code files/modules is a crucial issue — they cannot be placed randomly based on proximity to other files, nor can dependencies be introduced arbitrarily just because they happen to be needed. It is necessary to truly consider the responsibility category and abstract boundary of each file, whether to re-abstract, whether to refactor, whether to adjust the folder and module code relationships, etc. These are the points that should always be considered at the architectural level for any new feature or module.
 
 **Halo is a partner, not a tool: quiet, simple like a smile, carrying the complexity, reliable. Performance first, features second.** Before designing how the AI talks to people, adding, keeping or reshaping any user-visible feature or background work, or changing how any screen is operated (even inside a bug fix), read the `product-principles` skill.

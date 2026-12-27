@@ -134,8 +134,11 @@ new git is picked up at once). A failure is otherwise re-checked after 60 s rath
   never recursive search). Discovery returns null for outside/non-repository paths. No deeper scan,
   startup work, polling or watcher is added.
 - Every request names `spaceId` + `repoRoot`. `requireRepository` revalidates the space boundary and
-  every directory component below it, at any depth: no dot-folders, dot traversal segments, symlink
-  directories or `.git` internals. Discovery, opening and selected status reads verify Git's top-level and metadata identity;
+  every directory component below it, at any depth: no dot traversal segments, symlink directories
+  or `.git` internals. Both discovery routes skip dot-folders. Only explicit opening may introduce a
+  root under a dot-folder; subsequent requests must match that exact path in the space's current
+  records. Discovery, opening, selected status reads and all requests for roots under dot-folders
+  verify Git's top-level and metadata identity;
   every request using a gitfile also verifies metadata identifying this worktree (linked-worktree backpointer or configured worktree).
   A separate git directory without a reverse pointer follows Git's gitfile binding; legitimate external metadata is allowed.
   The cache is never authorization. Full space-relative paths distinguish similarly named deep roots.
@@ -158,7 +161,7 @@ new git is picked up at once). A failure is otherwise re-checked after 60 s rath
   selectable until loaded. Status retires a non-manual path only on repeated leaf ENOENT with a
   validated parent. Missing ancestors, failed Git reads and permission errors remain retryable.
   Selecting an unremembered shallow path requests remembering only after its status loads successfully;
-  successful routine status refreshes do not read or write repository records.
+  routine status refreshes never write records and only read them for roots under dot-folders.
 - Only manually opened non-default roots allow removal. Removed direct children are suppressed from
   passive shallow discovery until opened again or rediscovered through a file. Record failures leave file
   viewing and session discovery usable, but surface a user-visible warning. Recorded paths never

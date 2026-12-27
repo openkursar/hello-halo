@@ -1,8 +1,8 @@
 # SDK code review
 
 Read [AGENTS.md](AGENTS.md) and the affected module designs first. These criteria
-supplement the shared `code-review` and `code-review-one` workflows; they do not
-replace their authorization, review organization or finding classification.
+supplement the shared `code-review` workflow; they do not replace its rules for
+authorization, team review or finding classification.
 Use [TESTING.md](TESTING.md) for verification commands and evidence requirements.
 
 ## Regression protection

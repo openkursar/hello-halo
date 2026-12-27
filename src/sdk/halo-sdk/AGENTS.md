@@ -88,7 +88,7 @@ Changing the Harness:
 
 Read [REVIEW.md](REVIEW.md) before SDK design or code review. It defines the
 SDK-specific criteria for Harness task quality, cache/cost, runtime performance,
-safety and package contracts. Use the shared single/team review workflows and
+safety and package contracts. Use the shared `code-review` team workflow and
 [TESTING.md](TESTING.md) for verification; do not maintain a parallel checklist.
 
 ## Delivery

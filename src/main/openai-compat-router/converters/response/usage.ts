@@ -12,11 +12,8 @@
  * So assigning an OpenAI prompt total straight into `input_tokens` and then
  * adding the cache figure counts every cached token twice.
  *
- * Cache-hit field naming is equally inconsistent in the wild: the OpenAI
- * standard is `prompt_tokens_details.cached_tokens`, but gateways fronting
- * Anthropic-protocol clients routinely emit the Anthropic name
- * `cache_read_input_tokens` inside an otherwise-OpenAI body. Both are read,
- * standard name first — never summed, exactly one wins.
+ * Gateways can report the same cache hits under several names. A standard
+ * count of zero is authoritative; never add the aliases together.
  */
 
 /** Anthropic-shaped usage, the single internal currency of this router. */
@@ -35,6 +32,7 @@ interface OpenAIUsageLike {
   output_tokens?: number
   prompt_tokens_details?: { cached_tokens?: number }
   input_tokens_details?: { cached_tokens?: number }
+  prompt_cache_hit_tokens?: number
   cache_read_input_tokens?: number
   cache_creation_input_tokens?: number
 }
@@ -81,7 +79,8 @@ export function normalizeOpenAIUsage(usage: OpenAIUsageLike | undefined | null):
   const cacheRead = toCount(
     usage.prompt_tokens_details?.cached_tokens ??
       usage.input_tokens_details?.cached_tokens ??
-      usage.cache_read_input_tokens
+      usage.cache_read_input_tokens ??
+      usage.prompt_cache_hit_tokens
   )
 
   return {
