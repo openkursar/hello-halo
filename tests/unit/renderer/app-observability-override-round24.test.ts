@@ -1,4 +1,3 @@
-import { __resetObservabilityVerifiedCacheForTests } from '../../../src/renderer/components/apps/observability-verified-cache'
 /**
  * Round 24 — inherited unverified status priority and remote-vs-desktop copy
  * in AppObservabilityOverride (self-contained hook runner; asserts the direct
@@ -92,7 +91,6 @@ const complete = { enabled: true, baseUrl: 'https://lf.example', publicKey: 'pk'
 const globalCfg = (lf: Record<string, unknown>) => ({ observability: { langfuse: lf } })
 
 beforeEach(() => {
-  __resetObservabilityVerifiedCacheForTests()
   env.runner = new Runner()
   env.isRemoteMode = false
   env.serverBackend = false
@@ -133,11 +131,6 @@ describe('round-24 unverified inherited status priority', () => {
   it('unverified inherited status takes priority over old Paused snapshot', async () => {
     env.updateAppOverrides.mockImplementation(async () => true)
     let calls = 0
-    env.getConfigImpl = async () => {
-      calls++
-      return calls === 1 ? { success: true, data: globalCfg({ ...complete, enabled: true }) } : { success: false } // post-save fails
-    }
-    // globalNow after write initially has incomplete secret so isPaused true; unknown status must outrank it:
     env.getConfigImpl = async () => {
       calls++
       return calls === 1 ? { success: true, data: globalCfg({ ...complete, enabled: true, secretKey: '' }) } : { success: false }

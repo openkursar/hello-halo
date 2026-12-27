@@ -1,4 +1,3 @@
-import { __resetObservabilityVerifiedCacheForTests } from '../../../src/renderer/components/apps/observability-verified-cache'
 /**
  * AppObservabilityOverride — per-digital-human scope control: On is refused
  * with a hint when the global destination is not fully configured, consent
@@ -107,7 +106,6 @@ function globalConfig(langfuse: Record<string, unknown> | null) {
 const complete = { enabled: true, baseUrl: 'https://lf.example', publicKey: 'pk', secretKey: 'sk' }
 
 beforeEach(() => {
-  __resetObservabilityVerifiedCacheForTests()
   env.runner = new ComponentRunner()
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   env.getConfig = null
@@ -253,6 +251,7 @@ describe('round-17 coherent selection/status from one committed state, prop reco
   it('reconciles subsequent prop updates (later global switch change updates inherited status and selection)', async () => {
     const props1 = { appId: 'dh-9', override: undefined as boolean | undefined, globalConfig: globalConfig({ ...complete, enabled: false }) }
     renderOverride(props1)
+    await settle() // mount verification read resolves verified Off before asserting status
     expect(textOf(env.runner.render(props1))).toContain('Turns are not exported')
     // Later parent delivers global switch turned On by another client:
     const props2 = { ...props1, globalConfig: globalConfig({ ...complete, enabled: true }) }
@@ -509,8 +508,9 @@ describe('round-20 truthful saved state and retryable failed/cancelled flows', (
     let releaseGlobalRead!: () => void
     let getConfigCalls = 0
     env.getConfig = async () => {
-      // Only delay the FOLLOW GLOBAL read (second call):
-      if (getConfigCalls === 0) { getConfigCalls = 1; return { success: true, data: globalConfig({ ...complete, enabled: false }) } }
+      getConfigCalls++
+      // On pre-read verified Off; Follow global slow pre-read waits on releaseGlobalRead:
+      if (getConfigCalls <= 1) return { success: true, data: globalConfig({ ...complete, enabled: false }) }
       await new Promise<void>(r => { releaseGlobalRead = r })
       return { success: true, data: globalConfig({ ...complete, enabled: true }) }
     }
@@ -651,7 +651,7 @@ describe('round-22 Off after failed read + effective global at Follow global sav
     let getConfigCalls = 0
     env.getConfig = async () => {
       getConfigCalls++
-      // pre-save read says global Off; post-save refresh says another client enabled global On:
+      // call 1 mount + call 2 pre-save say global Off; call 3 post-save refresh says another client enabled global On:
       return { success: true, data: globalConfig({ ...complete, enabled: getConfigCalls >= 2 }) }
     }
     env.appGet = async () => ({ success: true, data: { userOverrides: { observabilityEnabled: false } } })
@@ -717,7 +717,7 @@ describe('round-23 saved choice independent of post-save global refresh', () => 
     let getConfigCalls = 0
     env.getConfig = async () => {
       getConfigCalls++
-      // pre-save read verified global Off; post-save refresh fails -> must NOT claim definite Off status
+      // mount + pre-save verified global Off; post-save refresh fails -> must NOT claim definite Off status
       return getConfigCalls === 1 ? { success: true, data: globalConfig({ ...complete, enabled: false }) } : { success: false, code: 'CONFIG_UNREADABLE' }
     }
     env.appGet = async () => ({ success: true, data: { userOverrides: { observabilityEnabled: false } } })
