@@ -856,13 +856,15 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     let finalStatus: RunStatus
     let outcome: AppRunResult['outcome']
     let finalErrorMessage: string | undefined
-    // Stopped from outside: the stop, not the model, is why nothing was reported.
-    const stopped = abortSignal?.aborted === true
-
-    // Escalation is detected via the onEscalation callback closure,
-    // which sets escalationEntryId when report_to_user(type="escalation") is called.
-    const decision = isInteractiveFollowup ? store.runDecisionBlock(runId, trigger.continue?.completedAt) : undefined
-    if (hasUnansweredEscalation() || (decision === 'pending' && !streamResult.engineError)) {
+    // Closing resolves the question before unread inputs are withdrawn and the abort arrives.
+    const closed = isInteractiveFollowup && store.isRunClosed(runId)
+    const stopped = closed || abortSignal?.aborted === true
+    const decision = isInteractiveFollowup && !closed ? store.runDecisionBlock(runId, trigger.continue?.completedAt) : undefined
+    if (closed) {
+      finalStatus = 'error'
+      outcome = 'error'
+      finalErrorMessage = 'Task closed during discussion'
+    } else if (hasUnansweredEscalation() || (decision === 'pending' && !streamResult.engineError)) {
       finalStatus = 'waiting_user'
       outcome = stopped ? 'noop' : 'useful'
     } else if (decision === 'expired') {

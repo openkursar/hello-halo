@@ -205,11 +205,13 @@ test('a completed result stays discussable after another question expired', acce
   expect(await readAutomationRuns(window, appId)).toHaveLength(1)
 })
 
-test('an answer delivered during discussion requires a result, not just acknowledgement', acceptance('people.decisions.live-result'), async ({ model, automation, window }) => {
+for (const action of ['answer', 'close'] as const) test(`a discussion with an outstanding request: ${action}`,
+  acceptance(action === 'answer' ? 'people.decisions.live-result' : 'people.decisions.close-discussion'), async ({ model, automation, window }) => {
   const { appId } = automation
   const gate = createAutomationToolGate(automation.session.profile, 'decision-discussion')
   const question = 'Which route should we use?'
   const discussion = 'Explain the alternatives.'
+  const partial = 'Here is my preliminary explanation.'
   const answer = 'Route A'
   const summary = 'The route is now selected.'
   let delivered = false
@@ -225,7 +227,7 @@ test('an answer delivered during discussion requires a result, not just acknowle
       delivered = !tool.error && tool.text.includes('AUTOMATION_TOOL_RELEASED') && request.text.includes(answer)
       return { text: 'OK' }
     }
-    if (request.lastUserText.includes(discussion)) return { tools: [modelTool(request, 'Bash', {
+    if (request.lastUserText.includes(discussion)) return { text: partial, tools: [modelTool(request, 'Bash', {
       command: gate.command, timeout: 60000, run_in_background: false,
     }, 'discussion')] }
     if (request.toolResults.some(item => item.id === 'question')) return { text: 'Waiting for a decision.' }
@@ -241,6 +243,20 @@ test('an answer delivered during discussion requires a result, not just acknowle
     expect(ask.success).toBe(true)
     await expect.poll(gate.started, { timeout: 30000 }).toBe(true)
     const card = decisionCard(window, entry.id)
+    if (action === 'close') {
+      await expect.poll(async () => (await readAutomationTranscript(window, appId, run.runId))
+        .some(item => item.role === 'assistant' && item.content.includes(partial))).toBe(true)
+      await card.getByRole('button', { name: 'Close this work…', exact: true }).click()
+      await card.getByRole('button', { name: 'Close this work', exact: true }).click()
+      await expect.poll(async () => (await readDecision(window, appId, entry.id)).content.resolution?.reason).toBe('task_closed')
+      gate.release()
+      await expect.poll(async () => (await readAutomationRuns(window, appId))[0]?.status).not.toBe('running')
+      expect((await readAutomationRuns(window, appId))[0]).toMatchObject({ runId: run.runId, status: 'error' })
+      expect((await readDecision(window, appId, entry.id)).userResponse).toBeUndefined()
+      expect((await readAutomationActivity(window, appId)).some(item => item.runId === run.runId && item.type === 'run_complete')).toBe(false)
+      expect(reminders).toBe(0)
+      return
+    }
     await card.getByRole('textbox', { name: question, exact: true }).fill(answer)
     await card.getByRole('button', { name: 'Submit and continue this work' }).click()
     await expect.poll(async () => (await readDecision(window, appId, entry.id)).continuation?.status).toBe('running')

@@ -95,6 +95,23 @@ scenarios:
     expected:
       - en: The live turn receives the answer once and must report a result before completion. The answer is not replayed.
         zh: 当前执行实时收到答复一次，报告结果后才算完成，不重发答案。
+  - id: people.decisions.close-discussion
+    title:
+      en: Close work during an explanation without publishing a result
+      zh: 解释过程中关闭工作，不把半截内容当作成果
+    verifies: [identity]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: Ask for context, wait for partial text during a local tool call, then close the work and confirm.
+        zh: 追问背景，等到本地工具运行中已有部分解释时，关闭工作并确认。
+    expected:
+      - en: Work remains closed with no answer, completion record or automatic request to finish the task.
+        zh: 工作保持关闭，不代为回答，不记为完成，不自动要求模型继续工作。
   - id: people.decisions.retry-warning
     title:
       en: Check the task before retrying an unconfirmed answer

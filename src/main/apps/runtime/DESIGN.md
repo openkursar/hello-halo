@@ -223,7 +223,8 @@ by its own run, and each is answerable in any order; answering one resumes only 
   recovery or decisions expiring after the result.
   Live answers carry the corresponding question to the model without adding it to the
   user's transcript. An answer delivered into a discussion requires the ordinary
-  task report; an answer still queued or withdrawn does not. Cancelling a queued
+  task report; an answer still queued or withdrawn does not. Closing work during
+  discussion never publishes the partial reply as a result. Cancelling a queued
   follow-up wakes ready answers before automatic deliveries. Live turns, including
   resumed ones, can hear new events until a new question cuts the turn. At a decision cut,
   the engine can return accepted but unread events to the mailbox.
