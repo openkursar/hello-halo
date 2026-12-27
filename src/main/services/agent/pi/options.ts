@@ -40,22 +40,28 @@ export async function resolvePiOptions(
     )
   }
 
-  // The loopback router is where a backend descriptor becomes a request; the
-  // child speaks Anthropic Messages to it and the descriptor travels as the key.
-  // The picked reasoning effort reaches the router through the descriptor, same
-  // as the other router-backed engines — without it the user's reasoning choice
-  // would be silently dropped.
+  // Pi runs with `--thinking off` and leaves effort to the loopback router, so
+  // the router key carries the level on every session: frozen reasoning first,
+  // then the conversation's pick ('off' included), then the resolved session
+  // level. Pi emits only `thinking: { type: 'disabled' }`, which the router
+  // reshapes from this one field on both wires.
   const router = await ensureOpenAICompatRouter({ debug: false })
   const inheritedReasoning: EffectiveReasoning | undefined = sdkOptions.inheritedReasoning
     ? { ...sdkOptions.inheritedReasoning }
     : undefined
   const backend = credentialsToBackendConfig(credentials)
   if (inheritedReasoning && !(credentials.isGroup && inheritedReasoning.mode === 'provider-default')) {
-    const effort = inheritedReasoning.mode === 'effort' || inheritedReasoning.mode === 'adaptive'
-      ? inheritedReasoning.effort!
+    const inheritedEffort = inheritedReasoning.mode === 'effort' || inheritedReasoning.mode === 'adaptive'
+      ? inheritedReasoning.effort
       : 'off'
-    backend.pickedReasoningEffort = isReasoningEffortLevel(effort) ? effort : undefined
-    backend.reasoningEffort = effort
+    backend.pickedReasoningEffort = isReasoningEffortLevel(inheritedEffort) ? inheritedEffort : undefined
+    backend.reasoningEffort = inheritedEffort
+  } else {
+    const effort = isReasoningEffortLevel(sdkOptions.pickedReasoningEffort) ? sdkOptions.pickedReasoningEffort
+      : isReasoningEffortLevel(sdkOptions.reasoningEffort) ? sdkOptions.reasoningEffort
+        : undefined
+    backend.pickedReasoningEffort = effort
+    if (effort) backend.reasoningEffort = effort
   }
   const apiKey = encodeBackendConfig(backend)
 

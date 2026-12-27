@@ -70,7 +70,9 @@ export class PiSession {
   private unsubscribe: (() => void) | null = null
   private unsubscribeExit: (() => void) | null = null
   private closed = false
+  private closing: Promise<void> | null = null
   private starting: Promise<void> | null = null
+  private abortDisposer: (() => void) | null = null
 
   private frameQueue: any[] = []
   private frameWaiters: Array<() => void> = []
@@ -133,6 +135,8 @@ export class PiSession {
   }
 
   static async create(sdkOptions: Record<string, any>): Promise<PiSession> {
+    const signal = sdkOptions.abortController?.signal as AbortSignal | undefined
+    signal?.throwIfAborted()
     const factory = (sdkOptions.clientFactory as PiClientFactory | undefined) ?? registeredClientFactory
     if (!factory) {
       throw new Error('[pi] No RPC client factory registered. Call setPiClientFactory() at engine wire-up.')
@@ -158,8 +162,21 @@ export class PiSession {
       provider,
     )
     session.client = client
-    await session.start(client, model)
-    return session
+    if (signal) {
+      const abort = () => { void session.close() }
+      signal.addEventListener('abort', abort, { once: true })
+      session.abortDisposer = () => signal.removeEventListener('abort', abort)
+      if (signal.aborted) abort()
+    }
+    try {
+      signal?.throwIfAborted()
+      await session.start(client, model)
+      signal?.throwIfAborted()
+      return session
+    } catch (error) {
+      await session.close()
+      throw error
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -314,16 +331,21 @@ export class PiSession {
     }
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return
+  close(): Promise<void> {
+    if (this.closing) return this.closing
     this.closed = true
     this.livePending.clear()
     const client = this.client
     this.detachClient()
-    try { await client?.close() } catch { /* best-effort */ }
+    this.abortDisposer?.()
+    this.abortDisposer = null
     this.cleanupSessionDir()
     this.notifyExit()
     this.wakeFrameWaiters()
+    this.closing = (async () => {
+      try { await client?.close() } catch { /* best-effort */ }
+    })()
+    return this.closing
   }
 
   /**

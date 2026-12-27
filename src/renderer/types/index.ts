@@ -601,6 +601,7 @@ export interface EngineAvailability {
 
 /** Payload of `agent:get-engine-availability`. */
 export interface EngineAvailabilityReport {
+  /** Configured default engine, kept distinct from `activeEngine` when it cannot run yet. */
   defaultEngine?: EngineId | null;
   engines: EngineAvailability[];
   /** Engine actually running; null when no engine could be loaded. */

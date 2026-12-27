@@ -105,17 +105,10 @@ export function registerAgentRoutes(app: Express): void {
     try {
       const { waitForSdkInitialization } = await import('../../services/agent')
       await waitForSdkInitialization()
-      const { getActiveEngine, getDegradedFromEngine, resolveDefaultEngine } = await import('../../services/agent/resolved-sdk')
-      const { getEngineAvailability } = await import('../../services/agent/engine-availability')
-      await resolveDefaultEngine()
+      const { getEngineAvailabilityReport } = await import('../../services/agent/resolved-sdk')
       res.json({
         success: true,
-        data: {
-          engines: await getEngineAvailability(),
-          activeEngine: getActiveEngine(),
-          defaultEngine: getActiveEngine(),
-          degradedFrom: getDegradedFromEngine(),
-        },
+        data: await getEngineAvailabilityReport(),
       })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })

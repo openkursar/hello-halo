@@ -376,4 +376,73 @@ describe('PiSession — lifecycle', () => {
     expect(exits).toHaveLength(1)
     expect(session.query.transport.isReady()).toBe(false)
   })
+
+  it('abort signal releases the child and ends stream() with no further frame', async () => {
+    const client = new FakeRpcClient()
+    const abortController = new AbortController()
+    const session = await PiSession.create({
+      resume: SESSION,
+      model: 'claude-sonnet-4-20250514',
+      provider: 'anthropic',
+      cwd: '/tmp',
+      command: 'pi',
+      args: [],
+      env: {},
+      clientFactory: () => client,
+      abortController,
+    })
+    const reading = collectTurn(session)
+
+    session.send('hello')
+    await settle()
+    client.emit({ type: 'agent_start' }, { type: 'turn_start' })
+    abortController.abort()
+
+    await Promise.race([
+      reading,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('stream did not end on abort')), 2000)),
+    ])
+    expect(client.closed).toBe(true)
+    expect(client.abortCount).toBe(0)
+    expect(session.query.transport.isReady()).toBe(false)
+  })
+
+  it('abort signal during startup closes the child and rejects create()', async () => {
+    class SlowStateClient extends FakeRpcClient {
+      private rejectState?: (error: Error) => void
+      override async getState(): Promise<{ sessionId: string }> {
+        return new Promise((_, reject) => { this.rejectState = reject })
+      }
+      override async close(): Promise<void> {
+        await super.close()
+        this.rejectState?.(new Error('closed'))
+      }
+    }
+    const client = new SlowStateClient()
+    const abortController = new AbortController()
+    const creating = PiSession.create({
+      resume: SESSION,
+      cwd: '/tmp',
+      command: 'pi',
+      args: [],
+      env: {},
+      clientFactory: () => client,
+      abortController,
+    })
+
+    await settle()
+    abortController.abort()
+
+    await expect(creating).rejects.toBeTruthy()
+    expect(client.closed).toBe(true)
+  })
+
+  it('an already-aborted signal spawns nothing', async () => {
+    const factory = vi.fn()
+    const abortController = new AbortController()
+    abortController.abort()
+
+    await expect(PiSession.create({ clientFactory: factory, abortController })).rejects.toBeTruthy()
+    expect(factory).not.toHaveBeenCalled()
+  })
 })

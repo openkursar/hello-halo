@@ -78,4 +78,60 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       rmSync(root, { recursive: true, force: true })
     }
   }, 60_000)
+
+  it('sends a conversation reasoning pick and explicit Off to the model request', async () => {
+    const [command] = await findPiInstallations()
+    expect(command).toBeTruthy()
+    config.agent.piRuntime = await checkPiInstallation(command)
+    expect(config.agent.piRuntime).toBeTruthy()
+    const { createPiSdkModule } = await import('../../../../../src/main/services/agent/pi')
+    const { stopOpenAICompatRouter } = await import('../../../../../src/main/openai-compat-router')
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-live-effort-'))
+    const wireEfforts: Array<string | undefined> = []
+    const server = createServer(async (request, response) => {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      const parsed = JSON.parse(body)
+      wireEfforts.push(parsed.reasoning_effort)
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      response.write('data: ' + JSON.stringify({ id: 'local', model: 'custom-halo-model', choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: null }] }) + '\n\n')
+      response.write('data: ' + JSON.stringify({ id: 'local', model: 'custom-halo-model', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n')
+      response.end('data: [DONE]\n\n')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    try {
+      if (!address || typeof address === 'string') throw new Error('Local model did not start')
+      vi.stubEnv('PI_CODING_AGENT_DIR', path.join(root, 'agent'))
+      vi.stubEnv('PI_SKIP_VERSION_CHECK', '1')
+      for (const level of ['low', 'off']) {
+        wireEfforts.length = 0
+        const session = await createPiSdkModule().createSession({
+          cwd: root,
+          reasoningEffort: level,
+          pickedReasoningEffort: level,
+          apiCredentials: {
+            baseUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`,
+            apiKey: 'local-fixture', model: 'custom-halo-model', apiType: 'chat_completions',
+            capabilities: { reasoningEffort: 'high', maxOutputTokens: 8192 },
+          },
+        })
+        try {
+          session.send('Say ok.')
+          for await (const _frame of session.stream()) { /* drain */ }
+        } finally {
+          await session.close()
+        }
+        expect(wireEfforts.length).toBeGreaterThan(0)
+        if (level === 'low') expect(wireEfforts.every(effort => effort === 'low')).toBe(true)
+        else expect(wireEfforts.every(effort => effort === undefined)).toBe(true)
+      }
+    } finally {
+      await stopOpenAICompatRouter()
+      server.closeAllConnections()
+      server.close()
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

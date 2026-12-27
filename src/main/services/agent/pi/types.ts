@@ -75,5 +75,6 @@ export interface PiSdkModule {
   createSdkMcpServer: (options: any) => any
   createSession: (options: Record<string, any>) => Promise<any>
   query: (params: any) => AsyncIterable<any>
+  close?: () => Promise<void>
   capabilities: EngineCapabilities
 }

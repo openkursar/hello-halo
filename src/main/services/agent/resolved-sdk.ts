@@ -4,7 +4,7 @@ import { installSdkLogger } from '../../foundation/logging'
 import { requiresLocalInstallation, ENGINE_IDS, isEngineId, type EngineId } from '../../../shared/types/engine'
 import { getSdkInitialization, initializeSdkOnce, waitForSdkInitialization } from './initialization'
 import { resolveHistoricalEngine } from './engine-migration'
-import { getEngineAvailability } from './engine-availability'
+import { getEngineAvailability, type EngineAvailability } from './engine-availability'
 import { defaultCapabilitiesFor, type EngineCapabilities } from './capabilities'
 import { tool as defineTool, createSdkMcpServer as defineMcpServer } from './mcp/sdk-server'
 import { withClaudeCodeSkills } from './skill-availability'
@@ -208,6 +208,32 @@ export function getDefaultEngine(): EngineId {
   if (requiresLocalInstallation(wanted)) return wanted
   return defaultEngine ?? 'halo'
 }
+
+export interface EngineAvailabilityReport {
+  engines: EngineAvailability[]
+  activeEngine: EngineId | null
+  defaultEngine: EngineId
+  degradedFrom: EngineId | null
+}
+
+/**
+ * Availability report shared by desktop IPC and remote HTTP. `defaultEngine` is
+ * the configured preference even when a local installation cannot run and
+ * `activeEngine` is null; execution still refuses fallback for that engine,
+ * while pickers get the configured choice and the runnable alternatives.
+ */
+export async function getEngineAvailabilityReport(): Promise<EngineAvailabilityReport> {
+  try { await resolveDefaultEngine() } catch (error) {
+    if (!(error instanceof EngineUnavailableError)) throw error
+  }
+  return {
+    engines: await getEngineAvailability(),
+    activeEngine: getActiveEngine(),
+    defaultEngine: getDefaultEngine(),
+    degradedFrom: getDegradedFromEngine(),
+  }
+}
+
 export function getStartupEngine(): EngineId { return startupEngine ?? getDefaultEngine() }
 export function getActiveEngine(): EngineId | null { return defaultEngine }
 export function getDegradedFromEngine(): EngineId | null { return degradedFrom }

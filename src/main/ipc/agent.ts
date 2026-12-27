@@ -28,8 +28,8 @@ import {
 import type { GoalInput } from '../../shared/types/goal'
 import type { AgentInjectRequest, AgentSendRequest } from '../../shared/types/agent-send'
 import * as agentController from '../controllers/agent.controller'
-import { EngineUnavailableError, getEngineCapabilities, getActiveEngine, getDegradedFromEngine, resolveDefaultEngine } from '../services/agent/resolved-sdk'
-import { connectLocalEngine, getEngineAvailability, scanLocalEngine } from '../services/agent/engine-availability'
+import { getEngineCapabilities, getEngineAvailabilityReport, getActiveEngine, resolveDefaultEngine } from '../services/agent/resolved-sdk'
+import { connectLocalEngine, scanLocalEngine } from '../services/agent/engine-availability'
 import { defaultCapabilitiesFor } from '../services/agent/capabilities'
 import { resolveCodexPendingQuestion } from '../services/agent/codex'
 import { getMainWindow } from '../foundation/window.service'
@@ -267,19 +267,7 @@ export function registerAgentHandlers(): void {
     // it to offer only runnable engines and to explain a degradation.
     getEngineAvailability: async () => {
       try {
-        // A stale default must not prevent Settings from listing recovery options.
-        try { await resolveDefaultEngine() } catch (error) {
-          if (!(error instanceof EngineUnavailableError)) throw error
-        }
-        return {
-          success: true,
-          data: {
-            engines: await getEngineAvailability(),
-            activeEngine: getActiveEngine(),
-            defaultEngine: getActiveEngine(),
-            degradedFrom: getDegradedFromEngine(),
-          },
-        }
+        return { success: true, data: await getEngineAvailabilityReport() }
       } catch (error: unknown) {
         const err = error as Error
         console.error('[IPC] agent:get-engine-availability error:', err)

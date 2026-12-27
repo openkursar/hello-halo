@@ -19,7 +19,9 @@ export function routerExtension(model: string, baseUrl: string, limits: { contex
     api: 'anthropic-messages',
     apiKey: '$HALO_PI_ROUTER_KEY',
     models: [{
-      id: model, name: model, reasoning: false, input: ['text', 'image'],
+      // Reasoning-capable with `--thinking off`: Pi sends an explicit disabled
+      // thinking block rather than omitting it, so the router can reshape it.
+      id: model, name: model, reasoning: true, input: ['text', 'image'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: limits.contextWindow ?? 128000,
       maxTokens: limits.maxOutputTokens ?? 8192,
