@@ -70,18 +70,18 @@ describe('round-28 immediate update scoped to observabilityEnabled only (no mcpC
   it('mode-only mcpContext patch + failing refresh does NOT blank summary; successful refresh path still updates full mcpContext', async () => {
     apiMocks.appUpdateOverrides.mockResolvedValue({ success: true })
     apiMocks.appGet.mockResolvedValue({ success: false, error: 'refresh failed' })
-    await useAppsStore.getState().updateAppOverrides('mcp-1', { mcpContext: { loading: 'always' } as any })
+    await useAppsStore.getState().updateAppOverrides('mcp-1', { mcpContext: { loading: 'eager' } as any })
     let mc = useAppsStore.getState().apps.find(a => a.id === 'mcp-1')?.userOverrides.mcpContext
     expect(mc?.summary).toBe('original description') // summary not blanked on failed refresh
 
     // Now successful refresh with server-merged mcpContext still updates as before:
     apiMocks.appGet.mockResolvedValue({ success: true, data: {
       id: 'mcp-1', spec: { type: 'mcp' }, status: 'installed',
-      userOverrides: { observabilityEnabled: false, mcpContext: { loading: 'always', summary: 'original description' } },
+      userOverrides: { observabilityEnabled: false, mcpContext: { loading: 'eager', summary: 'original description' } },
     } })
-    await useAppsStore.getState().updateAppOverrides('mcp-1', { mcpContext: { loading: 'always' } as any })
+    await useAppsStore.getState().updateAppOverrides('mcp-1', { mcpContext: { loading: 'eager' } as any })
     mc = useAppsStore.getState().apps.find(a => a.id === 'mcp-1')?.userOverrides.mcpContext
-    expect(mc).toEqual({ loading: 'always', summary: 'original description' })
+    expect(mc).toEqual({ loading: 'eager', summary: 'original description' })
   })
 
   it('observabilityEnabled immediate update still works (including reset to Follow global) without touching mcpContext', async () => {
