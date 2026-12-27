@@ -47,7 +47,9 @@ sections behind `AppSettingsNav`, whose entries double as a status board (dirty
 edits, empty required config, trigger interval) — a group id is the anchor a deep
 link (`openAppConfigAt`) scrolls to. `RunsSummaryBand` at the top of
 `ActivityThread` is the only run-history summary; the thread itself remains the
-full record.
+full record. The band and timeline share one paged run query. Successful runs
+without an activity entry appear inline as execution facts, never as reports or
+notifications. A cleared transcript keeps its row without a link.
 
 `PeopleDirectory` renders server-filtered bounded pages from `appListPeople`.
 Removed people are a collapsed section below the pages, fetched in pages of their

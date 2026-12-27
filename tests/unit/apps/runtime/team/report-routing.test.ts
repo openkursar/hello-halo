@@ -331,22 +331,20 @@ describe('report routing (§5.3)', () => {
   it('refuses a final run report while collaborators remain but still permits progress and escalation', async () => {
     const { store, entries } = makeStore()
     let ready = false
-    const onReported = vi.fn()
     const handler = getReportHandler({
       appId: 'app-solo', appName: 'Solo', runId: 'run', sessionKey: 'run-session',
-      canComplete: () => ready, onReported,
+      canComplete: () => ready,
     }, store)
     expect((await handler({ type: 'run_complete', message: 'too early' })).isError).toBe(true)
     expect((await handler({ type: 'run_skipped', message: 'too early' })).isError).toBe(true)
     expect(entries).toHaveLength(0)
-    expect(onReported).not.toHaveBeenCalled()
     await handler({ type: 'milestone', message: 'Checking evidence' })
     await handler({ type: 'escalation', message: 'Approve the next step?' })
     expect(entries.map(entry => entry.type)).toEqual(['milestone', 'escalation'])
     ready = true
     expect((await handler({ type: 'run_complete', message: 'reviewed' })).isError).not.toBe(true)
     expect(entries.at(-1)?.content.summary).toBe('reviewed')
-    expect(onReported).toHaveBeenCalledTimes(3)
+    expect(entries).toHaveLength(3)
   })
 
   it('does not claim a task record when the escalation could not be persisted', async () => {
@@ -360,14 +358,14 @@ describe('report routing (§5.3)', () => {
     expect(postActivity).not.toHaveBeenCalled()
   })
 
-  it('a failed report write never satisfies the run completion signal', async () => {
+  it('returns the write failure instead of claiming the report was saved', async () => {
     const { store } = makeStore()
-    const onReported = vi.fn()
     const handler = getReportHandler({
-      appId: 'app-solo', appName: 'Solo', runId: 'run', sessionKey: 'run-session', onReported,
+      appId: 'app-solo', appName: 'Solo', runId: 'run', sessionKey: 'run-session',
     }, store, () => { throw new Error('write failed') })
-    expect((await handler({ type: 'run_complete', message: 'result' })).isError).toBe(true)
-    expect(onReported).not.toHaveBeenCalled()
+    const result = await handler({ type: 'run_complete', message: 'result' })
+    expect(result.isError).toBe(true)
+    expect(result.content[0].text).toContain('write failed')
   })
 
   it('non-team turn → unchanged: a normal activity entry is written', async () => {

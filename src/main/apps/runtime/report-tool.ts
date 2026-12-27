@@ -47,7 +47,6 @@ export interface ReportToolContext {
   teamContext?: TeamTriggerContext
   taskTitle?: string
   canComplete?: () => boolean
-  onReported?: () => void
 }
 
 /** Callback invoked when an escalation entry is created */
@@ -126,7 +125,7 @@ export function createReportToolServer(
   // Build tool description with optional plans directory guidance
   const baseDescription =
     'Write an entry to the Activity Thread so the user knows what happened. ' +
-    'ALWAYS call this at the end of every execution.\n\n' +
+    'Use your judgment about what is worth reporting.\n\n' +
     '`message` is what the user reads — plain markdown, written for a human.\n' +
     'For an escalation, `message` IS the question: one concrete thing to decide.\n' +
     'Add `choices` when the answers are obvious. End your turn after the call.\n' +
@@ -142,8 +141,8 @@ export function createReportToolServer(
     'The run ends at this call and resumes when the user answers, so ask for ' +
     'everything you need first.\n' +
     '- output — a file or report was produced; say what it is and where.\n\n' +
-    'App instructions that say to alert or notify the user about something mean ' +
-    'a milestone or an escalation, not a line in the final report.\n\n' +
+    'Honor the requested alert timing and channel. For an immediate Activity Thread alert, ' +
+    'use milestone, or escalation if a decision is needed.\n\n' +
     'Plans, proposals and long reports go in a .md file: pass its absolute path ' +
     'as `data_path` and Edit that file to revise.'
 
@@ -165,9 +164,7 @@ export function createReportToolServer(
         'escalation',
         'output',
       ]).describe(
-        'Entry type. Use "run_complete" for normal task completion, or pick by ' +
-        'what the entry needs from the user. The five values are described in ' +
-        'the tool description.'
+        'Choose the entry type that matches the purpose of this report.'
       ),
       // Optional in the schema so a missing value reaches the handler, which can
       // answer with an instruction the model acts on rather than a schema dump.
@@ -355,7 +352,6 @@ export function createReportToolServer(
       }
 
       if (persisted) {
-        runContext.onReported?.()
         // The escalation IS the question a person must answer. A turn's final
         // reply is a separate message and is counted where it is delivered.
         if (safeType === 'escalation') {

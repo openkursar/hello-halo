@@ -150,10 +150,7 @@ export interface ExecuteRunOptions {
 interface StreamResult {
   /** Final text content from the AI */
   finalText: string
-  /** Accepted input can produce more results in the same submission. The first replay stop wins. */
-  engineError?: { detail?: string; blocksAutoContinue: boolean }
-  /** Whether a report was saved after the last input the run accepted */
-  reportToolCalled: boolean
+  engineError?: string
   /** V2 session ID captured from the system init message (for escalation recovery) */
   sessionId?: string
 }
@@ -161,33 +158,6 @@ interface StreamResult {
 // ============================================
 // Constants
 // ============================================
-
-/**
- * Max auto-continue attempts when AI ends without calling report_to_user.
- *
- * LLM premature termination is almost always a backend issue (context pressure,
- * transient API behaviour), not a failure to understand the task. A higher limit
- * gives the model more chances to recover without human intervention.
- */
-const MAX_AUTO_CONTINUES = 10
-
-/**
- * Message appended to every automatic retry.
- *
- * Prepended with "Continue. " on each auto-retry cycle so the full message reads:
- *   "Continue. You ended your response without calling report_to_user. ..."
- *
- * User-initiated continues send only "Continue." (no suffix) to keep the signal
- * clean and avoid over-constraining the model.
- */
-const AUTO_CONTINUE_MESSAGE =
-  'You ended your response without calling report_to_user. ' +
-  'Every execution MUST end with a report_to_user call. ' +
-  'If your task is complete, call report_to_user now with a summary of what you did. ' +
-  'If your task is not complete, continue working and call report_to_user when finished.'
-
-/** Full auto-retry prompt: short directive + reminder */
-const AUTO_CONTINUE_FULL = `Continue. ${AUTO_CONTINUE_MESSAGE}`
 
 /** User-initiated continue: minimal prompt to avoid over-constraining the model */
 const USER_CONTINUE_MESSAGE = 'Continue.'
@@ -420,8 +390,6 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       signal: abortSignal,
     })
     execution = agentExecution
-    // A report counts only while no input has arrived since it was saved.
-    let reportedAt = -1
 
     // ── Merge config_schema defaults into userConfig ─────
     //    Ensures defaults are available even if the user never opened the config panel.
@@ -537,7 +505,6 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       workDir,
       plansDir,
       canComplete: () => agentExecution.canComplete(),
-      onReported: () => { reportedAt = agentExecution.inputRevision },
     }
 
     const reportMcpServer = createReportToolServer(
@@ -607,7 +574,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       // Built-in server ids below are mirrored in shared/apps/builtin-mcp.ts — keep in sync.
       mcpServers: {
         ...requiredMcpServers,              // declared MCP dependencies
-        'halo-report': reportMcpServer,     // built-in: completion signal
+        'halo-report': reportMcpServer,     // built-in: activity and decisions
         'halo-notify': notifyMcpServer,     // built-in: user notification
         ...baseToolset,                     // built-in: web search, Halo documentation
         'ocr': createOcrMcpServer(),              // built-in: on-device image OCR
@@ -759,7 +726,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       return escalationEntryIds.size > 0
     }
 
-    // ── 6. Process stream (headless: persist JSONL + detect report_to_user) ──
+    // ── 6. Process the headless stream ─────────────────────
     let expectedEngineState = engineState
     const persistEngineSession = (sessionId: string) => {
       if (expectedEngineState.binding?.engineId === engineId && expectedEngineState.binding.sessionId === sessionId) return
@@ -783,65 +750,19 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       conversationId: sessionKey,
       displayModel: resolvedCreds.displayModel,
       onSessionId: persistEngineSession,
-      reportSaved: () => reportedAt === agentExecution.inputRevision,
       onSent: () => {
         orgReminder.delivered()
         if (!opensWithSlashCommand(initialMessage)) workspaceNotice.delivered()
       },
       spaceId: app.spaceId ?? undefined,
     }
-    let streamResult = await processStream(
+    const streamResult = await processStream(
       formatReferencesBlock(followupReferences, workDir)
         + orgReminder.context
         + (workspaceNotice.context && !opensWithSlashCommand(initialMessage) ? `${workspaceNotice.context}\n\n` : '') + initialMessage,
       turnContext
     )
 
-    // A free-text follow-up to an already-completed run (continue.interactive) is
-    // a conversational turn: reply once and stop. The report_to_user auto-continue
-    // enforcement below applies only to autonomous execution and the premature-error
-    // "Continue" recovery — never to a chat follow-up, which must not be nagged.
-    const isInteractiveFollowup =
-      trigger.type === 'continue_followup' && trigger.continue?.interactive === true
-
-    // A report reminder is a new instruction, not a safe retry of a damaged tool response.
-    let autoContinueCount = 0
-    while (
-      !isInteractiveFollowup &&
-      !streamResult.engineError?.blocksAutoContinue &&
-      !streamResult.reportToolCalled &&
-      !abortController.signal.aborted &&
-      autoContinueCount < MAX_AUTO_CONTINUES
-    ) {
-      autoContinueCount++
-
-      console.log(
-        `[Runtime][${runTag}] ⟳ Auto-continue #${autoContinueCount}/${MAX_AUTO_CONTINUES}: ` +
-        `AI ended without calling report_to_user`
-      )
-
-      // Log the continue prompt to the session file for "View process" drill-down
-      if (sessionWriter) {
-        sessionWriter.writeTrigger(`[Auto-continue #${autoContinueCount}] ${AUTO_CONTINUE_FULL}`)
-      }
-
-      registerActiveRun(activeRunHandle)
-      const nextResult = await processStream(AUTO_CONTINUE_FULL, turnContext)
-
-      streamResult = {
-        ...nextResult,
-        finalText: streamResult.finalText + nextResult.finalText,
-        sessionId: streamResult.sessionId || nextResult.sessionId,
-      }
-    }
-
-    if (autoContinueCount > 0) {
-      console.log(
-        `[Runtime][${runTag}] Auto-continue finished: attempts=${autoContinueCount}, ` +
-        `reportCalled=${streamResult.reportToolCalled}, ` +
-        `error=${!!streamResult.engineError}`
-      )
-    }
     // Everything the run owns is stopped before its cost is read.
     await agentExecution.close()
     const usage = agentExecution.usage()
@@ -854,7 +775,6 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     let finalStatus: RunStatus
     let outcome: AppRunResult['outcome']
     let finalErrorMessage: string | undefined
-    // Stopped from outside: the stop, not the model, is why nothing was reported.
     const stopped = abortSignal?.aborted === true
 
     // Escalation is detected via the onEscalation callback closure,
@@ -862,26 +782,10 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     if (hasUnansweredEscalation()) {
       finalStatus = 'waiting_user'
       outcome = 'useful'
-    } else if (streamResult.engineError) {
+    } else if (stopped || streamResult.engineError) {
       finalStatus = 'error'
       outcome = 'error'
-      finalErrorMessage = streamResult.engineError.detail || 'AI reported an error without details'
-    } else if (!streamResult.reportToolCalled && !isInteractiveFollowup) {
-      // AI never called report_to_user despite auto-continue prompts —
-      // treat as error so it shows in Activity Thread and counts toward
-      // consecutive error tracking. Interactive chat follow-ups are exempt:
-      // a conversational reply has nothing to report, so it completes normally.
-      finalStatus = 'error'
-      outcome = 'error'
-      if (stopped) {
-        finalErrorMessage = 'Stopped before reporting results'
-      } else {
-        finalErrorMessage = `AI ended without reporting results after ${autoContinueCount} auto-continue attempt(s)`
-        console.warn(
-          `[Runtime][${runTag}] AI never called report_to_user after ` +
-          `${autoContinueCount} auto-continue attempt(s) — marking as error`
-        )
-      }
+      finalErrorMessage = stopped ? 'Stopped by user' : streamResult.engineError
     } else {
       finalStatus = 'ok'
       outcome = streamResult.finalText.length > 0 ? 'useful' : 'noop'
@@ -917,24 +821,12 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
         type: 'run_error',
         ts: finishedAt,
         sessionKey,
-        content: streamResult.engineError
-          ? {
-            summary: streamResult.reportToolCalled
-              ? `This run finally ended with an error: ${reason}`
-              : `Run failed: ${reason}`,
-            status: 'error',
-            durationMs,
-            error: reason,
-          }
-          : stopped
-            ? { summary: 'Stopped before it reported results.', status: 'error', durationMs }
-            : {
-              summary: `AI ended without reporting results after ${autoContinueCount} auto-continue attempt(s). ` +
-                'The model may have encountered an issue or exhausted its context.',
-              status: 'error',
-              durationMs,
-              error: 'report_to_user not called',
-            },
+        content: {
+          summary: stopped ? reason : `Run failed: ${reason}`,
+          status: 'error',
+          durationMs,
+          error: reason,
+        },
       }
       try {
         emitEntry ? emitEntry(failureEntry) : store.insertEntry(failureEntry)
@@ -1123,8 +1015,6 @@ interface RunTurnContext {
   conversationId: string
   displayModel?: string
   onSessionId: (sessionId: string) => void
-  /** A report was saved and no input has arrived since. */
-  reportSaved: () => boolean
   onSent?: () => void
 }
 
@@ -1160,10 +1050,7 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     conversationId,
     displayModel,
   } = turn
-  const result: StreamResult = {
-    finalText: '',
-    reportToolCalled: false,
-  }
+  const result: StreamResult = { finalText: '' }
 
   // Stopped before this turn was sent (e.g. while the engine was starting): do not start it.
   if (abortController.signal.aborted) {
@@ -1181,8 +1068,6 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
   })
   let messageCount = 0
   let toolUseCount = 0
-  let streamFailed = false
-  let streamErrorText: string | undefined
   const cutPoint = new TurnCutPoint()
   let stopNoticed = false
 
@@ -1227,16 +1112,11 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     if (msgType === 'result') {
       const m = sdkMessage as { is_error?: boolean; error_during_execution?: boolean; result?: unknown }
       if (m.is_error || m.error_during_execution) {
-        if (result.engineError?.blocksAutoContinue) {
-          console.warn(`[Runtime][${runTag}] Later engine error; retaining the first response integrity failure`)
-        } else {
-          const detail = typeof m.result === 'string' && m.result.length > 0
-            ? explainEngineError(m.result, engineId)
-            : result.engineError?.detail
-          const blocksAutoContinue = isModelResponseIntegrityError(detail)
-          result.engineError = { detail, blocksAutoContinue }
-          console.warn(`[Runtime][${runTag}] Engine error${blocksAutoContinue ? ': response integrity failure, auto-continue blocked' : ''}`)
-        }
+        const detail = typeof m.result === 'string' && m.result.length > 0
+          ? explainEngineError(m.result, engineId)
+          : 'AI reported an error without details'
+        if (!isModelResponseIntegrityError(result.engineError)) result.engineError = detail
+        console.warn(`[Runtime][${runTag}] Engine returned an error result`)
       }
     }
 
@@ -1263,34 +1143,25 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
   } catch (streamErr) {
     if (abortController.signal.aborted) {
       console.log(`[Runtime][${runTag}] Stream aborted (expected)`)
-    } else if (result.engineError?.blocksAutoContinue) {
+    } else if (isModelResponseIntegrityError(result.engineError)) {
       console.warn(`[Runtime][${runTag}] Stream failed after a response integrity failure; retaining the original reason`)
     } else {
-      streamFailed = true
-      streamErrorText = streamErr instanceof Error ? streamErr.message : String(streamErr)
-      console.error(`[Runtime][${runTag}] Stream processing error:`, streamErr)
-      throw new RunExecutionError(
-        'unknown',
-        'unknown',
-        streamErr instanceof Error ? streamErr.message : String(streamErr)
-      )
+      result.engineError = (streamErr instanceof Error ? streamErr.message : String(streamErr)) || 'Engine stream failed'
+      throw streamErr
     }
   } finally {
     // Close acceptance before any asynchronous run finalization can receive a late message.
     if (runId) unregisterActiveRun(runId)
     if (abortController.signal.aborted && execution.session.hasPendingInput?.()) onPendingInputAbandoned?.()
     callTelemetry.finish({
-      failed: streamFailed || abortController.signal.aborted || !!result.engineError,
-      errorText: result.engineError?.detail ?? streamErrorText
+      failed: abortController.signal.aborted || !!result.engineError,
+      errorText: result.engineError
         ?? (abortController.signal.aborted ? 'aborted' : undefined),
     })
   }
-  result.reportToolCalled = turn.reportSaved()
-
   console.log(
-    `[Runtime][${runTag}] Stream cycle finished: messages=${messageCount}, ` +
-    `toolCalls=${toolUseCount}, textLen=${result.finalText.length}, ` +
-    `reportToolCalled=${result.reportToolCalled}`
+    `[Runtime][${runTag}] Stream finished: messages=${messageCount}, ` +
+    `toolCalls=${toolUseCount}, textLen=${result.finalText.length}`
   )
 
   return result
