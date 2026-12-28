@@ -781,11 +781,22 @@ describe('summary request prefix', () => {
     expect(sent.maxTokens).toBe(20_000);
   });
 
-  it('retries an oversized summary once using only the head being replaced', async () => {
+  const overflow = 'Your input exceeds the context window of this model. Please adjust your input and try again.';
+  it.each([
+    new Error(overflow),
+    ...[400, 413, 422].map(status => Object.assign(new Error(overflow), { status })),
+    ProviderError.contextWindowExceeded(),
+    new ProviderError('Model "auth-test" rejected the request: prompt is too long', { statusCode: 413 }),
+    new ProviderError(`400 ${JSON.stringify({ error: { message: overflow, code: 'context_length_exceeded' } })}`, { statusCode: 400 }),
+    new ProviderError(JSON.stringify({ error: { type: 'context_length_exceeded', message: 'Request too large' } }), { statusCode: 400 }),
+    new ProviderError(JSON.stringify({ message: 'prompt is too long' }), { statusCode: 400 }),
+    new ProviderError("400 Bad Request: This model's maximum context length is 8192 tokens. However, you requested 9800 tokens.", { statusCode: 400 }),
+    new ProviderError('The number of tokens in the prompt exceeds the available context size. Please reduce your input.', { statusCode: 400 }),
+  ])('recovers a rejected summary using only the replaced head: %s', async failure => {
     const source = history();
     const request: ProviderRequest = { model: 'fixture', messages: source, stream: true, maxTokens: 4000,
       systemPrompt: 'Stable', tools: [] };
-    const createMessage = vi.fn().mockRejectedValueOnce(ProviderError.contextWindowExceeded())
+    const createMessage = vi.fn().mockRejectedValueOnce(failure)
       .mockResolvedValue(response());
     const result = await fullCompact(source, { createMessage } as unknown as LlmProvider, 'fixture', '', [], undefined, undefined, {
       request, maxTokens: 4000, targetInputTokens: 20_000, estimateInputTokens: estimateMessageTokens,
@@ -794,6 +805,55 @@ describe('summary request prefix', () => {
     expect(createMessage.mock.calls[1][0].messages.length).toBeLessThan(createMessage.mock.calls[0][0].messages.length);
     expect(result.messages.at(-1)).toEqual(source.at(-1));
   });
+  it.each([
+    new Error(`Callback quoted: "${overflow}"`),
+    new ProviderError(`Invalid field: "${overflow}"`, { statusCode: 400 }),
+    new ProviderError(`Quoted input: '${overflow}'`, { statusCode: 400 }),
+    new ProviderError(`Quota exceeded. ${overflow}`, { statusCode: 400 }),
+    new ProviderError(`400 ${JSON.stringify({ error: { message: overflow, code: 'insufficient_quota' } })}`, { statusCode: 400 }),
+    new ProviderError(JSON.stringify({ error: { message: 'Invalid field value', field: overflow } }), { statusCode: 400 }),
+    new ProviderError(`Invalid field value: ${JSON.stringify({ error: { message: overflow } })}`, { statusCode: 400 }),
+    new ProviderError(overflow, { statusCode: 401 }),
+    new ProviderError(overflow, { statusCode: 429 }),
+    Object.assign(new Error(overflow), { code: 'insufficient_quota' }),
+    new Error('Context window configuration unavailable'),
+    new ProviderError('Context window configuration unavailable', { statusCode: 400 }),
+  ])('does not segment unrelated failures: %s', async failure => {
+    const source = history();
+    const createMessage = vi.fn().mockRejectedValue(failure);
+    await expect(fullCompact(source, { createMessage } as unknown as LlmProvider, 'fixture', '', [], undefined, undefined, {
+      request: { model: 'fixture', messages: source, maxTokens: 4000, stream: true },
+    })).rejects.toThrow(failure.message);
+    expect(createMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('stops persistent summary overflow without changing history (cancel=%s)', async cancel => {
+    const source = history();
+    const before = structuredClone(source);
+    const controller = new AbortController();
+    const createMessage = vi.fn(async () => {
+      if (cancel && createMessage.mock.calls.length === 2) controller.abort();
+      throw new Error(overflow);
+    });
+    const operation = fullCompact(source, { createMessage } as unknown as LlmProvider, 'fixture', '', [], undefined, undefined, {
+      request: { model: 'fixture', messages: source, maxTokens: 4000, stream: true }, signal: controller.signal,
+    });
+    await expect(operation).rejects.toMatchObject(cancel ? { name: 'AbortError' } : { reason: 'capacity' });
+    expect(createMessage.mock.calls.length).toBeGreaterThan(1);
+    expect(createMessage.mock.calls.length).toBeLessThanOrEqual(cancel ? 2 : 16);
+    expect(source).toEqual(before);
+  });
+
+  it('does not retry a response observer even when it throws a provider rejection', async () => {
+    const source = history();
+    const createMessage = vi.fn().mockResolvedValue(response());
+    await expect(fullCompact(source, { createMessage } as unknown as LlmProvider, 'fixture', '', [], undefined, undefined, {
+      request: { model: 'fixture', messages: source, maxTokens: 4000, stream: true },
+      onResponse() { throw ProviderError.contextWindowExceeded(); },
+    })).rejects.toThrow('Context window exceeded');
+    expect(createMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('appends the handover instruction without changing the effective request prefix', async () => {
     const source = history();
     const request: ProviderRequest = { model: 'fixture', messages: source, stream: true, maxTokens: 4000,

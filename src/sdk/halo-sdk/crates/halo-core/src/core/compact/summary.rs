@@ -1,5 +1,5 @@
 use super::{
-    check_cancel, compact_error_template, is_context_exceeded,
+    check_cancel, compact_error_template, contains_context_error,
     local::{self, KEEP_RECENT},
     summary_budget, CompactCallbacks, CompactCandidate, CompactResult, MessageOrigin, SummaryProvider,
 };
@@ -136,6 +136,77 @@ async fn complete(
 ) -> Result<Value> {
     tokio::select! {biased;response=provider.complete(request,cancel)=>response,_=cancel.cancelled()=>Err(Error::cancelled())}
 }
+enum SummaryFailure {
+    Overflow(Error),
+    Other(Error),
+}
+impl From<Error> for SummaryFailure {
+    fn from(error: Error) -> Self {
+        Self::Other(error)
+    }
+}
+impl From<SummaryFailure> for Error {
+    fn from(failure: SummaryFailure) -> Self {
+        match failure {
+            SummaryFailure::Overflow(error) | SummaryFailure::Other(error) => error,
+        }
+    }
+}
+fn provider_failure(error: Error) -> SummaryFailure {
+    if !error.is_abort() && input_rejected(&error) {
+        SummaryFailure::Overflow(error)
+    } else {
+        SummaryFailure::Other(error)
+    }
+}
+
+fn conflicting_rejection(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    ["auth", "quota", "rate_limit", "rate limit", "rate-limit", "ratelimit",
+     "permission", "billing", "api_key", "api key", "too many requests"]
+        .iter().any(|term| text.contains(term))
+}
+
+fn input_rejected(error: &Error) -> bool {
+    let details = error.details.as_ref().unwrap_or(&Value::Null);
+    let message = details["retryReason"].as_str().unwrap_or(&error.message).trim();
+    if conflicting_rejection(&error.code) {
+        return false;
+    }
+    let Some(status) = details.get("statusCode").or(details.get("status")) else {
+        return matches!(message.trim_end_matches('.').to_ascii_lowercase().as_str(),
+            "your input exceeds the context window of this model. please adjust your input and try again"
+            | "your input exceeds the context window of this model"
+            | "context_length_exceeded" | "context_window_exceeded" | "prompt_too_long"
+            | "context window exceeded" | "prompt is too long");
+    };
+    if !matches!(status.as_u64(), Some(400 | 413 | 422)) {
+        return false;
+    }
+    let body = message.strip_prefix(&status.to_string()).unwrap_or(message).trim_start();
+    let parsed;
+    let (reason, codes) = if body.starts_with('{') {
+        let Ok(value) = serde_json::from_str::<Value>(body) else { return false };
+        parsed = value;
+        let rejection = parsed.get("error").unwrap_or(&parsed);
+        let reason = [&rejection["message"], &rejection["error"]["message"], &parsed["message"], &parsed["detail"]]
+            .into_iter().find_map(Value::as_str).unwrap_or("");
+        (reason, [rejection["code"].as_str(), rejection["type"].as_str()])
+    } else {
+        (message, [Some(error.code.as_str()), None])
+    };
+    static QUOTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#""[^"]*"|`[^`]*`|“[^”]*”|‘[^’]*’|(?:^|\W)'[^']*'"#).unwrap()
+    });
+    let reason = QUOTED.replace_all(reason, " ").to_ascii_lowercase();
+    if codes.into_iter().flatten().any(conflicting_rejection) || conflicting_rejection(&reason) {
+        return false;
+    }
+    codes.into_iter().flatten().any(|code| matches!(code, "context_length_exceeded" | "context_window_exceeded" | "prompt_too_long"))
+        || contains_context_error(&reason)
+        || (reason.contains("context window") && ["exceed", "too long", "too large", "overflow", "does not fit", "larger than"]
+            .iter().any(|phrase| reason.contains(phrase)))
+}
 struct Recovery<'a> {
     provider: &'a dyn SummaryProvider,
     callbacks: &'a dyn CompactCallbacks,
@@ -148,12 +219,43 @@ struct Recovery<'a> {
     request: Value,
     prefix: Vec<Value>,
     prompt: String,
+    envelope_valid: bool,
     envelope_max: Option<f64>,
     base_budget: f64,
     harness: Arc<ResolvedHarness>,
 }
 impl Recovery<'_> {
-    async fn summarize(&mut self, mut sent: Value, ceiling: Option<f64>) -> Result<String> {
+    async fn summarize_head(
+        &mut self,
+        request: Value,
+        ceiling: Option<f64>,
+        head: &[Value],
+        retained: usize,
+    ) -> Result<String> {
+        match self.summarize(request, ceiling).await {
+            Ok(text) => Ok(text),
+            Err(SummaryFailure::Overflow(_))
+                if self.envelope_valid && !self.cancel.is_cancelled() =>
+            {
+                tracing::warn!(head_messages=head.len(),retained_messages=retained,"Summary input exceeded the provider window; summarizing ordered records without dropping evidence");
+                if let Some(max) = ceiling {
+                    self.request["maxTokens"] = json!(max);
+                    self.envelope_max = Some(max);
+                    self.prompt = self.harness.render(
+                        TextId::ContextCompactionReduceRetry,
+                        &[("prompt", &self.prompt)],
+                    );
+                }
+                self.records(head.to_vec()).await
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+    async fn summarize(
+        &mut self,
+        mut sent: Value,
+        ceiling: Option<f64>,
+    ) -> std::result::Result<String, SummaryFailure> {
         check_cancel(self.cancel)?;
         self.calls += 1;
         if self.calls > 16 {
@@ -161,7 +263,8 @@ impl Recovery<'_> {
                 "capacity",
                 TextId::ContextCompactionRequestLimit,
                 &[],
-            ));
+            )
+            .into());
         }
         let ceiling = ceiling
             .or(self.envelope_max)
@@ -169,7 +272,7 @@ impl Recovery<'_> {
         self.last_request = sent.clone();
         let response = complete(self.provider, &mut sent, self.cancel).await;
         self.last_request = sent.clone();
-        let mut response = response?;
+        let mut response = response.map_err(provider_failure)?;
         self.callbacks.response(&mut response).await?;
         check_cancel(self.cancel)?;
         match summary_text(
@@ -186,11 +289,11 @@ impl Recovery<'_> {
                     .and_then(|details| details["reason"].as_str())
                     .unwrap_or("");
                 if !["empty", "truncated", "tool_use"].contains(&reason) {
-                    return Err(error);
+                    return Err(error.into());
                 }
                 self.calls += 1;
                 if self.calls > 16 {
-                    return Err(error);
+                    return Err(error.into());
                 }
                 if reason == "truncated" {
                     sent["maxTokens"] = json!(ceiling.min(
@@ -209,7 +312,7 @@ impl Recovery<'_> {
                 self.last_request = sent.clone();
                 let response = complete(self.provider, &mut sent, self.cancel).await;
                 self.last_request = sent.clone();
-                let mut response = response?;
+                let mut response = response.map_err(provider_failure)?;
                 self.callbacks.response(&mut response).await?;
                 check_cancel(self.cancel)?;
                 summary_text(
@@ -218,6 +321,7 @@ impl Recovery<'_> {
                     TextId::ContextCompactionEmpty,
                     &self.harness,
                 )
+                .map_err(Into::into)
             }
         }
     }
@@ -242,10 +346,9 @@ impl Recovery<'_> {
             candidate["messages"] = json!(messages);
             match self.summarize(candidate, Some(limit)).await {
                 Ok(text) => return Ok(text),
-                Err(error) => {
-                    if !is_context_exceeded(&error) || self.cancel.is_cancelled() {
-                        return Err(error);
-                    }
+                Err(error) if self.cancel.is_cancelled() => return Err(error.into()),
+                Err(SummaryFailure::Other(error)) => return Err(error),
+                Err(SummaryFailure::Overflow(_)) => {
                     let reduced = minimum.max(thinking + ((limit - thinking) / 2.0).floor());
                     if reduced < limit {
                         limit = reduced;
@@ -293,10 +396,9 @@ impl Recovery<'_> {
             sent["messages"] = json!(messages);
             match self.summarize(sent, None).await {
                 Ok(text) => Ok(text),
-                Err(error) => {
-                    if !is_context_exceeded(&error) || self.cancel.is_cancelled() {
-                        return Err(error);
-                    }
+                Err(error) if self.cancel.is_cancelled() => return Err(error.into()),
+                Err(SummaryFailure::Other(error)) => return Err(error),
+                Err(SummaryFailure::Overflow(_)) => {
                     let mut pending = HashSet::new();
                     let mut boundary = 0;
                     for (index, message) in records
@@ -581,24 +683,14 @@ pub async fn full_compact_with_harness(
         request: request.clone(),
         prefix,
         prompt,
+        envelope_valid: envelope.is_some() && prefix_length >= 0,
         envelope_max: envelope.and_then(|envelope| envelope["maxTokens"].as_f64()),
         base_budget: summary_budget(options)?,
         harness: harness.clone(),
     };
-    let mut summary = match recovery.summarize(request, None).await {
-        Ok(summary) => summary,
-        Err(error) => {
-            if envelope.is_none()
-                || prefix_length < 0
-                || cancel.is_cancelled()
-                || !is_context_exceeded(&error)
-            {
-                return Err(error);
-            }
-            tracing::warn!(head_messages=head.len(),retained_messages=tail.len(),"Summary input exceeded the provider window; summarizing ordered records without dropping evidence");
-            recovery.records(head.to_vec()).await?
-        }
-    };
+    let mut summary = recovery
+        .summarize_head(request, None, head, tail.len())
+        .await?;
     let (mut new_messages, mut current) = candidate(
         messages,
         &snapshot,
@@ -621,7 +713,9 @@ pub async fn full_compact_with_harness(
             .unwrap_or_else(|| recovery.prompt.clone());
         sent.push(json!({"role":"user","content":harness.render(TextId::ContextCompactionReduceRetry,&[("prompt",&last)])}));
         request["messages"] = json!(sent);
-        summary = recovery.summarize(request, Some(max)).await?;
+        summary = recovery
+            .summarize_head(request, Some(max), head, tail.len())
+            .await?;
         (new_messages, current) = candidate(
             messages,
             &snapshot,
