@@ -471,6 +471,26 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     icon: 'route'
   },
   {
+    id: 'voight',
+    name: 'Voight',
+    authType: 'api-key',
+    apiUrl: 'https://gateway.voight.xyz/v1',
+    modelsUrl: 'https://gateway.voight.xyz/v1/models',
+    defaultModel: 'qwen/qwen3.8-27b',
+    models: [
+      { id: 'qwen/qwen3.8-27b', name: 'Qwen3.8 27B' },
+      { id: 'qwen/qwen4-35b-a3b', name: 'Qwen4 35B A3B' },
+      { id: 'z-ai/glm-5.4', name: 'GLM-5.4' },
+      { id: 'z-ai/glm-5.3-flash', name: 'GLM-5.3 Flash' },
+      { id: 'z-ai/glm-4.7', name: 'GLM-4.7' },
+      { id: 'openai/gpt-oss-20b', name: 'gpt-oss-20b' }
+    ],
+    description: 'Voight OpenAI-compatible model API',
+    website: 'https://voight.xyz/',
+    region: 'global',
+    icon: 'route'
+  },
+  {
     id: 'standardcompute',
     name: 'Standard Compute',
     authType: 'api-key',

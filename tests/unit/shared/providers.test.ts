@@ -160,6 +160,35 @@ describe('MartLLM built-in provider', () => {
   })
 })
 
+describe('Voight built-in provider', () => {
+  it('registers an OpenAI-compatible provider with dynamic model discovery', () => {
+    const provider = getBuiltinProvider('voight')
+
+    expect(provider).toMatchObject({
+      id: 'voight',
+      authType: 'api-key',
+      apiUrl: 'https://gateway.voight.xyz/v1',
+      modelsUrl: 'https://gateway.voight.xyz/v1/models',
+      region: 'global'
+    })
+    expect(provider?.recommended).toBeUndefined()
+    expect(getAllProviderIds()).toContain('voight')
+  })
+
+  it('names its first static model as the first-run default, with vendor-prefixed model ids', () => {
+    expect(getBuiltinProvider('voight')?.defaultModel).toBe('qwen/qwen3.8-27b')
+    expect(getDefaultModel('voight')).toBe('qwen/qwen3.8-27b')
+    expect(getBuiltinProvider('voight')?.models?.map(model => model.id)).toEqual([
+      'qwen/qwen3.8-27b',
+      'qwen/qwen4-35b-a3b',
+      'z-ai/glm-5.4',
+      'z-ai/glm-5.3-flash',
+      'z-ai/glm-4.7',
+      'openai/gpt-oss-20b'
+    ])
+  })
+})
+
 describe('Standard Compute built-in provider', () => {
   it('registers an OpenAI-compatible gateway provider with dynamic model discovery', () => {
     const provider = getBuiltinProvider('standardcompute')
