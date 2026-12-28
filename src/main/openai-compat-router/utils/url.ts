@@ -49,6 +49,7 @@ export function isNativeAnthropicHost(url: string): boolean {
  * - 'anthropic'              — base URL only (Claude Agent SDK appends /v1/messages natively)
  * - 'anthropic_passthrough'  — full URL with /v1/messages suffix (router POSTs as-is)
  * - 'openai'                 — full URL with /chat/completions suffix
+ * - 'responses'              — full URL with /responses suffix
  *
  * For `anthropic_passthrough` the router's handleAnthropicPassthrough sends
  * the body to backendUrl verbatim, so callers must supply the complete
@@ -61,7 +62,7 @@ export function isNativeAnthropicHost(url: string): boolean {
  */
 export function normalizeApiUrl(
   apiUrl: string,
-  provider: 'anthropic' | 'anthropic_passthrough' | 'openai'
+  provider: 'anthropic' | 'anthropic_passthrough' | 'openai' | 'responses'
 ): string {
   let normalized = trimPastedValue(apiUrl).replace(/\s/g, '').replace(/\/+$/, '')
 
@@ -75,6 +76,19 @@ export function normalizeApiUrl(
       return normalized
     }
     return `${normalized}/v1/messages`
+  }
+
+  if (provider === 'responses') {
+    if (normalized.endsWith('/responses')) return normalized
+    if (normalized.endsWith('/chat/completions')) {
+      normalized = normalized.slice(0, -'/chat/completions'.length)
+    } else if (normalized.endsWith('/chat')) {
+      normalized = normalized.slice(0, -'/chat'.length)
+    }
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]+$/.test(normalized)) {
+      normalized = `${normalized}/v1`
+    }
+    return `${normalized}/responses`
   }
 
   // OpenAI compatible: ensure URL ends with valid endpoint

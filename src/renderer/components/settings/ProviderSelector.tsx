@@ -516,7 +516,11 @@ export function ProviderSelector({
       const validationResponse = await api.validateApi(
         enteredKey,
         trimPastedValue(apiUrl),
-        (isAnthropicProvider(selectedProvider) || currentProvider?.apiType === 'anthropic_passthrough') ? 'anthropic' : 'openai',
+        (isAnthropicProvider(selectedProvider) || currentProvider?.apiType === 'anthropic_passthrough')
+          ? 'anthropic'
+          : resolvedApiType === 'responses'
+            ? 'responses'
+            : 'openai',
         finalModel
       )
 
@@ -738,7 +742,7 @@ export function ProviderSelector({
       {/* Selected Provider Config */}
       {currentProvider && (
         <div className={variant === 'inline' ? accountForm.fields : 'space-y-4 p-4 bg-secondary/30 rounded-lg border border-border'}>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
             <h3 className="font-medium text-foreground">
               {t('Configure')} {t(currentProvider.name)}
             </h3>
@@ -747,7 +751,7 @@ export function ProviderSelector({
                 href={currentProvider.website}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="flex items-center gap-1 text-sm text-primary hover:underline"
+                className="inline-flex items-center gap-1 whitespace-nowrap text-sm text-primary hover:underline"
               >
                 {t('Get API Key')}
                 <ExternalLink size={14} />

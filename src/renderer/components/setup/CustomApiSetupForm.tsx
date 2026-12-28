@@ -260,7 +260,12 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
       if (canBackfillTestedModel(staticModels.length > 0, modelField)) {
         setModelField(onTestSelected(model))
       }
-      const result = await api.validateApi(enteredKey, requestUrl, isAnthropic ? 'anthropic' : 'openai', model)
+      const validationProtocol = isAnthropic
+        ? 'anthropic'
+        : builtin?.apiType === 'responses'
+          ? 'responses'
+          : 'openai'
+      const result = await api.validateApi(enteredKey, requestUrl, validationProtocol, model)
       if (!requestGate.current.isCurrent(token)) return
 
       if (!result.success || !result.data?.valid) {
@@ -335,6 +340,16 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
         <p className="mt-1 text-xs text-muted-foreground">
           {t('Auto-filled when you pick a provider; editable for a custom proxy')}
         </p>
+        {builtin?.website && (
+          <button
+            type="button"
+            onClick={() => { void api.openExternal(builtin.website!) }}
+            className="mt-2 inline-flex items-center gap-1 text-xs text-primary hover:underline"
+          >
+            <ExternalLink className="w-3 h-3" />
+            {t('Get API Key')}
+          </button>
+        )}
       </div>
 
       {/* Protocol entries have no vendor catalog — let the user name a model.

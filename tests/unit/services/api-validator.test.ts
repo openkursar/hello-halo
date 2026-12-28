@@ -82,3 +82,15 @@ describe('normalizeApiUrl — openai', () => {
       .toBe('https://api.openai.com/v1/chat/completions')
   })
 })
+
+describe('normalizeApiUrl — responses', () => {
+  it('uses /responses for a base URL', () => {
+    expect(normalizeApiUrl('https://api.example.com/v1', 'responses'))
+      .toBe('https://api.example.com/v1/responses')
+  })
+
+  it('replaces a chat completions endpoint instead of testing the wrong protocol', () => {
+    expect(normalizeApiUrl('https://api.example.com/v1/chat/completions', 'responses'))
+      .toBe('https://api.example.com/v1/responses')
+  })
+})
