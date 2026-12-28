@@ -19,8 +19,11 @@ export async function copyToClipboard(text: string): Promise<void> {
   el.style.opacity = '0'
   el.style.pointerEvents = 'none'
   document.body.appendChild(el)
-  el.focus()
-  el.select()
-  document.execCommand('copy')
-  document.body.removeChild(el)
+  try {
+    el.focus()
+    el.select()
+    if (!document.execCommand('copy')) throw new Error('Clipboard copy command failed')
+  } finally {
+    el.remove()
+  }
 }

@@ -60,9 +60,13 @@ state. Both derive from the same incremental `ThoughtPanelModel`
   (they can differ: a tool result that lands as the turn stops is saved, not
   streamed). A reply finished folded is not read or kept in memory. A step
   the person opened keeps its stretch open when the next step joins it, until
-  they fold the stretch. A digital human's saved steps are rebuilt with new
-  ids, so only the work itself reopens there. Hosts without a memory (trace
-  views) keep choices only while drawn.
+  they fold the stretch. The just-finished reply keeps choices by step ID.
+  For rebuilt IDs, matching steps inherit choices in occurrence order.
+  Hosts without a memory (trace views) keep choices only while drawn.
+- **Following live work is a client preference.** The last outer work toggle
+  during a running reply becomes the default for later replies on this client.
+  Finished replies keep their own view. Live reasoning opens as it arrives,
+  including within a stretch; explicit step and stretch choices take precedence.
 - **A saved work is read once.** Opening it and reopening it on mount share
   one read (`LazyCollapsedThoughtProcess`).
 - **Icons follow the tool family.** `operationIcon` gives MCP tools the icon

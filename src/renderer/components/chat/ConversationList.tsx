@@ -16,7 +16,9 @@ import { useAppRemindersStore, useReminderCount } from '../../stores/app-reminde
 import { createPortal } from 'react-dom'
 import { useShallow } from 'zustand/react/shallow'
 import { Plus } from '../icons/ToolIcons'
-import { EllipsisVertical, Pin, Pencil, Trash2, ChevronRight, Timer } from 'lucide-react'
+import { Copy, EllipsisVertical, Pin, Pencil, Trash2, ChevronRight, Timer } from 'lucide-react'
+import { useNotificationStore } from '../../stores/notification.store'
+import { copyToClipboard } from '../../utils/clipboard'
 import { useCategories, useCategoryScope, useCategoryReveal, requestCategoryReveal, clearCategoryReveal } from '../../stores/conversation-categories.store'
 import { publishSidebarCandidates } from '../../stores/sidebar-candidates.store'
 import { buildSidebarIndex } from '../../hooks/useSidebarCandidates'
@@ -1175,7 +1177,8 @@ export const ConversationList = memo(function ConversationList({
     setMenuOpenId(null)
     setMenuPosition(null)
   }, [])
-  useRowMenu(menuPosition, menuRef, closeMenu)
+  const menuAppChat = menuOpenId ? allAppChatRows.find(row => row.id === menuOpenId) : undefined
+  useRowMenu(menuPosition, menuRef, closeMenu, menuAppChat ? 'more-space' : 'bottom-end')
   useLayoutEffect(closeMenu, [closeMenu, spaceKey, categoryScope, folded])
   useLayoutEffect(() => { if (menuPosition && !menuPosition.isConnected) closeMenu() })
 
@@ -1688,14 +1691,14 @@ export const ConversationList = memo(function ConversationList({
         )
       }
 
-      const dhRow = allAppChatRows.find(r => r.id === menuOpenId)
+      const dhRow = menuAppChat
       if (!dhRow) return null
       const confirming = pendingDeleteAppChatId === dhRow.id
       return createPortal(
         <div
           ref={menuRef}
           role="menu" data-category-layer=""
-          className="no-drag fixed z-[9999] min-w-[160px] max-w-[240px] max-h-[calc(100dvh-16px)] overflow-y-auto bg-popover border border-border rounded-lg shadow-lg py-1"
+          className="no-drag fixed z-[9999] min-w-[160px] max-w-[240px] max-h-[var(--row-menu-space,calc(100dvh-16px))] overflow-y-auto bg-popover border border-border rounded-lg shadow-lg py-1"
         >
           {confirming ? (
             <div className="px-3 py-2">
@@ -1733,6 +1736,24 @@ export const ConversationList = memo(function ConversationList({
                 <span>{t('Rename')}</span>
               </button>
               {categoryMenu(dhRow.id, closeMenu)}
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation()
+                  closeMenu()
+                  const showToast = useNotificationStore.getState().show
+                  try {
+                    await copyToClipboard(dhRow.id)
+                    showToast({ id: 'copy-conversation-id', title: t('Copied'), variant: 'success', duration: 1600 })
+                  } catch (error) {
+                    console.warn('[ConversationList] Copying the conversation ID failed:', error)
+                    showToast({ id: 'copy-conversation-id', title: t('Could not copy the conversation ID. Try again.'), variant: 'error', duration: 4000 })
+                  }
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-secondary transition-colors"
+              >
+                <Copy className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('Copy conversation ID')}</span>
+              </button>
               <button
                 onClick={(e) => { e.stopPropagation(); setPendingDeleteAppChatId(dhRow.id) }}
                 className="w-full flex items-center gap-2 px-3 py-1.5 text-sm text-destructive hover:bg-destructive/10 transition-colors"

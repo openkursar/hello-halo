@@ -34,7 +34,7 @@ interface OperationRowProps {
 
 export const OperationRow = memo(function OperationRow({ thought, live, childThoughts, baseDir }: OperationRowProps) {
   const { t } = useTranslation()
-  const [open, setOpen] = useRememberedOpen(thought.id, false)
+  const [open, setOpen] = useRememberedOpen(thought.id, live && thought.type === 'thinking')
   // A narrow window can cut a subject shorter than its fixed length; what opens then shows it whole.
   const subjectRef = useRef<HTMLSpanElement>(null)
   const [cutByWidth, setCutByWidth] = useState(false)
