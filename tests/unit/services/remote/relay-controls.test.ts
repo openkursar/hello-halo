@@ -1,10 +1,11 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { registerRemoteHost, regeneratePassword, setCustomPassword, disableTunnel, enableTunnel, getRemoteAccessStatus, onRemoteAccessStatusChange, resetTunnelAddress } from '../../../../src/main/services/remote/service'
+import { registerRemoteHost, regeneratePassword, setCustomPassword, disableRemoteAccess, disableTunnel, enableTunnel, getRemoteAccessStatus, onRemoteAccessStatusChange, resetTunnelAddress } from '../../../../src/main/services/remote/service'
 import { stopRelayClient } from '../../../../src/main/services/remote/relay-client'
 
 const env = vi.hoisted(() => ({
-  relay: { serverUrl: '', deviceId: '', deviceToken: '', grantEpoch: '' },
+  manual: false, enabled: false, lan: true,
+  relay: { serverUrl: '', deviceId: '', deviceToken: '', grantEpoch: '' } as { serverUrl: string; deviceId: string; deviceToken: string; grantEpoch: string; browserUrl?: string; approvedServerUrl?: string; approvedBrowserUrl?: string },
   set: vi.fn(() => ({ ok: true })), generate: vi.fn(() => 'generated'), password: undefined as string | undefined,
   unreadable: false, safe: false, provider: undefined as string | undefined, trust: undefined as unknown,
   save: vi.fn(), stopHttp: vi.fn(), stopCloud: vi.fn(), revoke: vi.fn(),
@@ -13,20 +14,19 @@ const env = vi.hoisted(() => ({
   sockets: [] as EventEmitter[]
 }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({
-  getConfig: () => ({ relay: env.relay, remoteAccess: { enabled: true, password: env.password, namedTunnel: env.grant ?? undefined } }),
+  getConfig: () => ({ relay: env.relay, remoteAccess: { enabled: env.lan, tunnelEnabled: env.enabled, password: env.password, namedTunnel: env.grant ?? undefined } }),
   saveConfig: env.save, isConfigUnreadable: () => env.unreadable
 }))
-vi.mock('../../../../src/main/foundation/product-config', () => ({ loadProductConfig: () => ({ name: 'Halo', tunnelProvider: env.provider, relayTrust: env.trust }) }))
+vi.mock('../../../../src/main/foundation/product-config', () => ({ loadProductConfig: () => ({ name: 'Halo', security: { tunnelSafe: env.safe, allowConfiguredRelay: env.manual }, tunnelProvider: env.provider, relayTrust: env.trust }) }))
 vi.mock('../../../../src/main/foundation/device-identity', () => ({ getDeviceIdentity: () => 'device' }))
 vi.mock('../../../../src/main/foundation/host-identity', () => ({ getLocalIp: () => '192.0.2.1' }))
 vi.mock('../../../../src/main/services/remote/relay-session', () => ({ attachRelaySigningKey: () => vi.fn(), issueRelaySession: () => undefined, validRelaySession: () => false }))
 vi.mock('../../../../src/main/foundation/crypto-envelope', () => ({ encodeForStorage: (s: string) => `wrapped:${s}` }))
 registerRemoteHost({
   setCustomAccessToken: env.set, generateAccessToken: env.generate, disconnectRemoteControlClients: vi.fn(),
-  getServerInfo: () => ({ running: true, port: 3456, clients: 0, token: null }), stopHttpServer: env.stopHttp,
+  getServerInfo: () => ({ running: !env.stopHttp.mock.calls.length, port: 3456, clients: 0, token: null }), stopHttpServer: env.stopHttp,
   startHttpServer: vi.fn(), isCredentialRestoreError: () => false, logAuthEvent: vi.fn()
 })
-vi.mock('../../../../src/main/services/security-policy', () => ({ isTunnelSafe: () => env.safe }))
 vi.mock('../../../../src/main/services/remote/issuer-client', () => ({
   revokeNamedTunnel: env.revoke, issueNamedTunnel: env.issue,
   TunnelIssueError: class TunnelIssueError extends Error { code = '' }
@@ -51,6 +51,121 @@ vi.mock('../../../../src/main/services/remote/reverse-http2', () => ({
 }))
 
 const validId = '00000000-0000-4000-8000-000000000001'
+
+it.each([undefined, 'http://web.invalid', 'https://user@web.invalid', 'https://web.invalid/?token=x', 'https://web.invalid/#x', 'bad'])('keeps an incomplete manual profile offline: %s', async browserUrl => {
+  env.manual = env.safe = true
+  env.relay.browserUrl = browserUrl
+  expect(getRemoteAccessStatus().configuredRelay).toBe(false)
+  await expect(enableTunnel()).rejects.toThrow()
+  expect(env.issue).not.toHaveBeenCalled()
+  expect(env.save).not.toHaveBeenCalled()
+})
+
+it('creates a local identity from only two URLs and keeps the gateway', async () => {
+  env.manual = env.safe = true
+  env.relay = { serverUrl: 'https://relay.invalid', browserUrl: 'https://web.invalid/gateway/' } as typeof env.relay
+  await expect(enableTunnel()).resolves.toBe('https://web.invalid/gateway/')
+  expect(env.relay.deviceId).toMatch(/^[\da-f-]{36}$/)
+  expect(env.relay.browserUrl).toBe('https://web.invalid/gateway/')
+  await disableTunnel()
+  expect(env.enabled).toBe(false)
+})
+
+it.each(['throw', 'skip', 'unreadable'])('reports an unsaved stop and retries without reconnecting: %s', async failure => {
+  env.manual = env.safe = true
+  env.relay.browserUrl = 'https://web.invalid/'
+  await enableTunnel()
+  expect(env.enabled).toBe(true)
+  const notify = vi.fn()
+  onRemoteAccessStatusChange(notify)
+  env.save.mockImplementationOnce(() => {
+    if (failure === 'throw') throw Error('write failed')
+    if (failure === 'unreadable') env.unreadable = true
+  })
+  await expect(disableTunnel()).rejects.toThrow('Failed to save relay settings')
+  expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ relayStopUnsaved: 'relay', tunnel: expect.objectContaining({ status: 'stopped' }) }))
+  expect(env.enabled).toBe(true)
+  env.unreadable = false
+  await disableTunnel()
+  expect(env.enabled).toBe(false)
+  expect(getRemoteAccessStatus().relayStopUnsaved).toBeFalsy()
+  expect(getRemoteAccessStatus().tunnel.status).toBe('stopped')
+})
+
+it.each(['throw', 'skip', 'lan-only', 'relay-only', 'unreadable'])('retries the entire remote stop after %s', async failure => {
+  env.manual = env.safe = true
+  env.relay.browserUrl = 'https://web.invalid/'
+  await enableTunnel()
+  env.save.mockImplementationOnce(() => {
+    if (failure === 'throw') throw Error('write failed')
+    if (failure === 'lan-only') env.lan = false
+    if (failure === 'relay-only') env.enabled = false
+    if (failure === 'unreadable') env.unreadable = true
+  })
+  await expect(disableRemoteAccess()).rejects.toThrow('Failed to save remote access settings')
+  expect(push).toHaveBeenLastCalledWith(expect.objectContaining({
+    enabled: false, relayStopUnsaved: 'all', tunnel: expect.objectContaining({ status: 'stopped' })
+  }))
+  env.unreadable = false
+  await disableRemoteAccess()
+  expect([env.lan, env.enabled]).toEqual([false, false])
+  expect(getRemoteAccessStatus().relayStopUnsaved).toBeUndefined()
+  expect(push).toHaveBeenLastCalledWith(getRemoteAccessStatus())
+})
+
+it('stops when saving the manual consent silently fails', async () => {
+  env.manual = env.safe = true
+  env.relay.browserUrl = 'https://web.invalid/'
+  env.save.mockImplementationOnce(() => undefined)
+  await expect(enableTunnel()).rejects.toThrow('Failed to save relay settings')
+  expect(getRemoteAccessStatus().tunnel.status).toBe('stopped')
+})
+
+it.each(['http://relay.invalid', 'https://relay.invalid:0', 'https://relay.invalid/\u0000'])('rejects invalid control URLs (%#)', async serverUrl => {
+  env.manual = env.safe = true
+  Object.assign(env.relay, { serverUrl, browserUrl: 'https://web.invalid/' })
+  expect(getRemoteAccessStatus().configuredRelay).toBe(false)
+  await expect(enableTunnel()).rejects.toThrow()
+  expect(env.save).not.toHaveBeenCalled()
+})
+
+it('requires new consent before restoring and keeps the gateway path separate', async () => {
+  env.manual = env.safe = true
+  env.relay.browserUrl = 'https://web.invalid/gateway/'
+  expect(getRemoteAccessStatus().configuredRelay).toBe(true)
+  await expect(enableTunnel('restore')).rejects.toThrow()
+  expect(env.save).not.toHaveBeenCalled()
+  await expect(enableTunnel()).resolves.toBe(env.relay.browserUrl)
+  expect(env.save).toHaveBeenCalledWith(expect.objectContaining({relay: expect.objectContaining({approvedServerUrl: 'https://relay.invalid/', approvedBrowserUrl: env.relay.browserUrl})}))
+  await disableTunnel()
+})
+
+it('restores only the previously approved pair of endpoints', async () => {
+  env.manual = env.safe = true
+  env.relay.approvedServerUrl = 'https://relay.invalid/'
+  env.relay.approvedBrowserUrl = 'https://web.invalid/old/'
+  env.relay.browserUrl = 'https://web.invalid/new/'
+  await expect(enableTunnel('restore')).rejects.toThrow()
+  env.relay.browserUrl = env.relay.approvedBrowserUrl
+  await expect(enableTunnel('restore')).resolves.toBe(env.relay.browserUrl)
+  await disableTunnel()
+})
+
+it.each(['cloudflare', undefined])('never falls back to %s in manual mode', async provider => {
+  env.manual = env.safe = true
+  env.provider = provider
+  env.relay.browserUrl = 'https://web.invalid/'
+  await expect(enableTunnel()).rejects.toThrow()
+  expect(env.issue).not.toHaveBeenCalled()
+  expect(env.startNamed).not.toHaveBeenCalled()
+})
+
+it('does not send a paired token to a replacement endpoint', async () => {
+  env.manual = env.safe = true
+  Object.assign(env.relay, { browserUrl: 'https://web.invalid/', deviceToken: 'test', approvedServerUrl: 'https://old.invalid/' })
+  await expect(enableTunnel()).rejects.toThrow()
+  expect(env.save).not.toHaveBeenCalled()
+})
 const post = vi.fn()
 const push = vi.fn()
 beforeEach(() => {
@@ -63,6 +178,17 @@ beforeEach(() => {
   // no longer inferred from the user's relay.serverUrl (default: Cloudflare).
   env.provider = 'halo'
   env.trust = undefined
+  env.manual = false
+  env.enabled = false
+  env.lan = true
+  env.save.mockImplementation(patch => {
+    if (!env.manual) return
+    if (patch.remoteAccess) {
+      env.enabled = patch.remoteAccess.tunnelEnabled
+      env.lan = patch.remoteAccess.enabled
+    }
+    if (patch.relay) Object.assign(env.relay, patch.relay)
+  })
   env.safe = false
   env.password = undefined
   env.unreadable = false

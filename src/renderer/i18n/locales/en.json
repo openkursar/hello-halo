@@ -3274,6 +3274,8 @@
   "Resume work": "Resume work",
   "Resuming…": "Resuming…",
   "Retained work may use": "Retained work may use",
+  "Relay stopped, but the setting was not saved. It may reconnect on restart. Retry saving to keep it off.": "Relay stopped, but the setting was not saved. It may reconnect on restart. Retry saving to keep it off.",
+  "LAN access and the relay stopped, but the settings were not saved. Both may restart with the app. Retry saving to keep them off.": "LAN access and the relay stopped, but the settings were not saved. Both may restart with the app. Retry saving to keep them off.",
   "Retry": "Retry",
   "Retry {{label}}": "Retry {{label}}",
   "Retry continuing": "Retry continuing",

@@ -5,7 +5,9 @@ import { getLocalIp } from '../../foundation/host-identity'
 import { randomBytes } from 'node:crypto'
 import { getConfig, saveConfig } from '../../foundation/config.service'
 import { encodeForStorage } from '../../foundation/crypto-envelope'
-import { isTunnelSafe } from '../security-policy'
+import { isManualRelayMode, isTunnelSafe } from '../security-policy'
+import { loadProductConfig } from '../../foundation/product-config'
+import { manualEndpoints, type ManualEndpoints } from './manual-relay'
 import {
   readTunnelConfig,
   type RelayPairingState
@@ -31,6 +33,8 @@ export function registerRemoteHost(adapter: RemoteHost): void {
 }
 
 let active: { provider: TunnelProvider; controller: AbortController } | undefined
+let warnedInvalidProfile = false
+let relayStopUnsaved: RemoteAccessStatus['relayStopUnsaved']
 let stopping: Promise<void> | undefined
 // In-flight enableTunnel() promise. A duplicate start is rejected while this
 // is set, so a second call can never abort the first call's controller and
@@ -101,6 +105,8 @@ function persistRemotePassword(token: string, config: ReturnType<typeof readTunn
 }
 
 export interface RemoteAccessStatus {
+  configuredRelay?: boolean
+  relayStopUnsaved?: 'relay' | 'all'
   enabled: boolean
   server: {
     running: boolean
@@ -196,11 +202,9 @@ export async function enableRemoteAccess(
 
   // Push status so the renderer reflects the running server even when the
   // service starts outside a user-initiated IPC call (e.g. idle auto-restore).
-  if (statusCallback) {
-    statusCallback(getRemoteAccessStatus())
-  }
-
-  return getRemoteAccessStatus()
+  const status = getRemoteAccessStatus()
+  statusCallback?.(status)
+  return status
 }
 
 /**
@@ -210,20 +214,30 @@ export async function enableRemoteAccess(
  * auto-restore on next start. For app shutdown use shutdownRemoteAccess().
  */
 export async function disableRemoteAccess(): Promise<void> {
+  const hadRelay = !!active || !!starting || !!relayStopUnsaved
   await stopProviders()
   host.stopHttpServer()
 
-  // Update config — tunnelEnabled is cleared too: a user-initiated full
-  // disable withdraws the tunnel intent, so nothing auto-restores.
+  // A retry must cover both settings, even if the first write saved only one.
   const config = getConfig()
-  saveConfig({
-    ...config,
-    remoteAccess: {
-      ...config.remoteAccess,
-      enabled: false,
-      tunnelEnabled: false
+  const verifyStop = isManualRelayMode() && (hadRelay || config.remoteAccess.tunnelEnabled === true)
+  try {
+    saveConfig({
+      ...config,
+      remoteAccess: { ...config.remoteAccess, enabled: false, tunnelEnabled: false }
+    })
+    if (verifyStop) {
+      const saved = readTunnelConfig().remoteAccess
+      if (saved.enabled !== false || saved.tunnelEnabled !== false) throw Error('Remote access still enabled')
+      relayStopUnsaved = undefined
     }
-  })
+  } catch (error) {
+    if (!verifyStop) throw error
+    relayStopUnsaved = 'all'
+    throw Error('Failed to save remote access settings')
+  } finally {
+    if (verifyStop) statusCallback?.(getRemoteAccessStatus())
+  }
 }
 
 /**
@@ -239,12 +253,20 @@ export async function shutdownRemoteAccess(): Promise<void> {
 }
 
 /** Persist the user's tunnel on/off intent so it survives restarts. */
-function persistTunnelEnabled(enabled: boolean): void {
+function persistTunnelEnabled(enabled: boolean, manual?: ManualEndpoints): void {
   const config = getConfig()
   saveConfig({
     ...config,
+    ...(manual && { relay: { ...config.relay, approvedServerUrl: manual.serverUrl, approvedBrowserUrl: manual.browserUrl } }),
     remoteAccess: { ...config.remoteAccess, tunnelEnabled: enabled },
   })
+  if (manual) {
+    const saved = readTunnelConfig()
+    const approved = manualEndpoints(loadProductConfig(), saved.relay, true)
+    if (saved.remoteAccess.tunnelEnabled !== true || approved?.serverUrl !== manual.serverUrl || approved.browserUrl !== manual.browserUrl) {
+      throw Error('Failed to save relay settings')
+    }
+  }
 }
 
 /**
@@ -265,8 +287,11 @@ function persistTunnelEnabled(enabled: boolean): void {
  * the IPC layer still hits the policy gate (defense in depth). The
  * underlying start functions reject as well.
  */
-export async function enableTunnel(): Promise<string | null> {
-  if (isTunnelSafe()) {
+export async function enableTunnel(source: 'user' | 'restore' = 'user'): Promise<string | null> {
+  const manual = isManualRelayMode()
+    ? manualEndpoints(loadProductConfig(), readTunnelConfig().relay, source === 'restore')
+    : undefined
+  if (isTunnelSafe() && !manual) {
     throw new TunnelDisabledByPolicyError()
   }
 
@@ -292,11 +317,12 @@ export async function enableTunnel(): Promise<string | null> {
   const run = async (): Promise<string | null> => {
     try {
       // Commit synchronous acceptance before a pairing task can write credentials.
-      const accepted = provider.start({ localPort: serverInfo.port, signal: controller.signal })
+      const accepted = provider.start({ localPort: serverInfo.port, signal: controller.signal, manual })
       const url = accepted instanceof Promise ? await accepted : accepted
       controller.signal.throwIfAborted()
       try {
-        persistTunnelEnabled(true)
+        persistTunnelEnabled(true, manual)
+        relayStopUnsaved = undefined
       } catch (error) {
         await stopActive()
         throw error
@@ -327,6 +353,14 @@ export async function disableTunnel(): Promise<void> {
   await stopProviders()
   try {
     persistTunnelEnabled(false)
+    if (isManualRelayMode() && readTunnelConfig().remoteAccess.tunnelEnabled !== false) {
+      throw Error('Failed to save relay settings')
+    }
+    if (relayStopUnsaved === 'relay') relayStopUnsaved = undefined
+  } catch (error) {
+    if (!isManualRelayMode()) throw error
+    relayStopUnsaved ??= 'relay'
+    throw Error('Failed to save relay settings')
   } finally {
     // We unsubscribed before stopping. Report the actual tunnel state
     // even if saving the preference for the next launch failed.
@@ -386,8 +420,22 @@ export function getRemoteAccessStatus(): RemoteAccessStatus {
     }
   }
   const localIp = getLocalIp()
+  let configuredRelay: boolean | undefined
+  if (isManualRelayMode()) {
+    // Keep Stop reachable if the file is removed while a relay is active.
+    try {
+      const profile = active ? undefined : readTunnelConfig().relay
+      configuredRelay = !!active || !!manualEndpoints(loadProductConfig(), profile)
+      if (!configuredRelay && profile && Object.keys(profile).length && !warnedInvalidProfile) {
+        warnedInvalidProfile = true
+        console.warn('[Remote] Manual relay unavailable: check both HTTPS endpoints and device binding')
+      }
+    } catch { configuredRelay = false }
+  }
 
   return {
+    configuredRelay,
+    ...(relayStopUnsaved && { relayStopUnsaved }),
     enabled: serverInfo.running,
     server: {
       running: serverInfo.running,

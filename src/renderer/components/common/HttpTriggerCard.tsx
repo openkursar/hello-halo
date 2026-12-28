@@ -64,7 +64,8 @@ export function HttpTriggerCard({ kind, id }: HttpTriggerCardProps) {
     if (server?.localUrl) opts.push({ id: 'local', label: t('Local'), url: server.localUrl })
     else if (server?.port) opts.push({ id: 'local', label: t('Local'), url: `http://127.0.0.1:${server.port}` })
     if (server?.lanUrl) opts.push({ id: 'lan', label: t('LAN'), url: server.lanUrl })
-    if (status?.tunnel.status === 'running' && status.tunnel.url) {
+    // A manual login gateway must never receive the local HTTP bearer token.
+    if (status?.configuredRelay === undefined && status?.tunnel.status === 'running' && status.tunnel.url) {
       opts.push({ id: 'internet', label: t('Internet'), url: status.tunnel.url })
     }
     return opts

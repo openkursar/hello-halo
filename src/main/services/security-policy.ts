@@ -98,6 +98,8 @@ export interface SecurityPolicy {
    * `useSecurityPolicy`.
    */
   tunnelSafe?: boolean
+  /** Allow only a manually configured Halo relay, never a public tunnel. */
+  allowConfiguredRelay?: boolean
 
   /**
    * Command-level blacklist for stdio-transport MCP servers. Each entry is
@@ -163,14 +165,19 @@ export function isRemoteMcpSafe(): boolean {
 }
 
 /**
- * True only when `tunnelSafe` is explicitly set to boolean true.
+ * Public tunnels stay disabled in manual mode, even for inconsistent policies.
  *
  * Any non-boolean truthy value is treated as false to prevent accidental
  * enablement via config typos (matches the convention used by every
  * other `<surface>Safe` predicate).
  */
 export function isTunnelSafe(): boolean {
-  return getSecurityPolicy().tunnelSafe === true
+  const policy = getSecurityPolicy()
+  return policy.tunnelSafe === true || policy.allowConfiguredRelay === true
+}
+
+export function isManualRelayMode(): boolean {
+  return getSecurityPolicy().allowConfiguredRelay === true
 }
 
 /**

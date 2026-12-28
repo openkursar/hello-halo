@@ -1692,8 +1692,10 @@ export function initializeExtendedServices(): void {
   registerIdleTask('restore-remote-access', async () => {
     const cfg = getConfig()
     if (!cfg.remoteAccess.enabled) return
+    let manualRelay = false
     try {
-      await enableRemoteAccess(cfg.remoteAccess.port)
+      const status = await enableRemoteAccess(cfg.remoteAccess.port)
+      manualRelay = status.configuredRelay !== undefined
     } catch (err) {
       console.warn(
         '[Bootstrap] Remote access auto-restore failed:',
@@ -1703,12 +1705,13 @@ export function initializeExtendedServices(): void {
     }
     if (!cfg.remoteAccess.tunnelEnabled) return
     try {
-      const url = await enableTunnel()
-      console.log('[Bootstrap] Tunnel auto-restored:', url)
+      const url = await enableTunnel('restore')
+      if (manualRelay) console.log('[Bootstrap] Tunnel auto-restored')
+      else console.log('[Bootstrap] Tunnel auto-restored:', url)
     } catch (err) {
       console.warn(
         '[Bootstrap] Tunnel auto-restore failed:',
-        (err as Error).message,
+        manualRelay ? 'Relay unavailable' : (err as Error).message,
       )
     }
   })

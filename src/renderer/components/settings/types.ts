@@ -31,6 +31,8 @@ export interface SettingsSectionProps {
  * Remote access status type
  */
 export interface RemoteAccessStatus {
+  configuredRelay?: boolean
+  relayStopUnsaved?: 'relay' | 'all'
   enabled: boolean
   server: {
     running: boolean

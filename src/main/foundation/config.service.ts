@@ -993,6 +993,10 @@ interface HaloConfig {
   relay?: {
     /** A distribution can supply the initial endpoint through relayTrust. */
     serverUrl?: string
+    /** Manual profiles separate the mobile gateway from the desktop endpoint. */
+    browserUrl?: string
+    approvedServerUrl?: string
+    approvedBrowserUrl?: string
     /** Stable per-profile UUID v4, independent of pairing and computer name. */
     deviceId?: string
     /** Issued at pairing, encrypted at rest and masked on output. */
@@ -1132,7 +1136,6 @@ const DEFAULT_CONFIG: HaloConfig = {
     enabled: false,
     port: 3456
   },
-  relay: {},
   onboarding: {
     completed: false
   },
@@ -1670,7 +1673,7 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
     newConfig.federation = { ...currentConfig.federation, ...config.federation }
   }
   // A device ID supersedes the legacy routing slug.
-  if (config.relay !== undefined) {
+  if (config.relay && typeof config.relay === 'object' && !Array.isArray(config.relay)) {
     newConfig.relay = { ...currentConfig.relay, ...config.relay }
     if (config.relay.deviceId) Reflect.deleteProperty(newConfig.relay, 'slug')
   }

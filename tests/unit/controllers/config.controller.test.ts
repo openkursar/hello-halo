@@ -18,6 +18,7 @@ vi.mock('../../../src/main/foundation/config.service', () => ({
 
 vi.mock('../../../src/main/foundation/product-config', () => ({
   getProductFederationGatewayUrl: vi.fn(),
+  loadProductConfig: () => ({ security: { allowConfiguredRelay: true } }),
 }))
 
 vi.mock('../../../src/main/services/api-validator.service', () => ({
@@ -48,6 +49,13 @@ import {
 
 import { getProductFederationGatewayUrl } from '../../../src/main/foundation/product-config'
 import { validateApiConnection } from '../../../src/main/services/api-validator.service'
+
+it('does not arm or retarget the tunnel through a generic settings patch', () => {
+  vi.mocked(getConfig).mockReturnValueOnce({} as ReturnType<typeof getConfig>)
+  const result = setConfig({ theme: 'dark', relay: { serverUrl: 'https://other.invalid' }, remoteAccess: { tunnelEnabled: true } })
+  expect(result.success).toBe(true)
+  expect(saveConfig).toHaveBeenLastCalledWith({ theme: 'dark' })
+})
 import { MASK_SENTINEL } from '../../../src/main/foundation/config-encryption'
 
 describe('read-only build defaults', () => {
