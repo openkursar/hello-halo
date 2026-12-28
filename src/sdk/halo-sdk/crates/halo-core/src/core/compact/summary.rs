@@ -1,5 +1,5 @@
 use super::{
-    check_cancel, compact_error_template, contains_context_error,
+    check_cancel, compact_error_template, contains_context_error, mentions_context_limit,
     local::{self, KEEP_RECENT},
     summary_budget, CompactCallbacks, CompactCandidate, CompactResult, MessageOrigin, SummaryProvider,
 };
@@ -180,32 +180,45 @@ fn input_rejected(error: &Error) -> bool {
             | "context_length_exceeded" | "context_window_exceeded" | "prompt_too_long"
             | "context window exceeded" | "prompt is too long");
     };
-    if !matches!(status.as_u64(), Some(400 | 413 | 422)) {
+    let Some(status @ (400 | 413 | 422)) = status.as_u64() else {
         return false;
-    }
-    let body = message.strip_prefix(&status.to_string()).unwrap_or(message).trim_start();
+    };
+    let status = reqwest::StatusCode::from_u16(status as u16).unwrap();
+    let body = message.strip_prefix("HTTP ").unwrap_or(message);
+    let body = body.strip_prefix(&status.to_string()).or_else(|| body.strip_prefix(status.as_str()))
+        .map(|rest| rest.trim_start_matches(':').trim_start()).unwrap_or(message);
     let parsed;
     let (reason, codes) = if body.starts_with('{') {
         let Ok(value) = serde_json::from_str::<Value>(body) else { return false };
         parsed = value;
         let rejection = parsed.get("error").unwrap_or(&parsed);
-        let reason = [&rejection["message"], &rejection["error"]["message"], &parsed["message"], &parsed["detail"]]
+        let reason = [rejection, &rejection["message"], &rejection["error"]["message"], &parsed["message"], &parsed["detail"]]
             .into_iter().find_map(Value::as_str).unwrap_or("");
         (reason, [rejection["code"].as_str(), rejection["type"].as_str()])
     } else {
-        (message, [Some(error.code.as_str()), None])
+        (body, [Some(error.code.as_str()), None])
     };
     static QUOTED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#""[^"]*"|`[^`]*`|“[^”]*”|‘[^’]*’|(?:^|\W)'[^']*'"#).unwrap()
+        regex::Regex::new(r#"(?s)"[^"]*"|`[^`]*`|“[^”]*”|‘.*?’\B|\B'.*?'\B"#).unwrap()
     });
     let reason = QUOTED.replace_all(reason, " ").to_ascii_lowercase();
     if codes.into_iter().flatten().any(conflicting_rejection) || conflicting_rejection(&reason) {
         return false;
     }
-    codes.into_iter().flatten().any(|code| matches!(code, "context_length_exceeded" | "context_window_exceeded" | "prompt_too_long"))
+    if codes.into_iter().flatten().any(|code| matches!(code,
+        "context_length_exceeded" | "context_window_exceeded" | "prompt_too_long"))
         || contains_context_error(&reason)
-        || (reason.contains("context window") && ["exceed", "too long", "too large", "overflow", "does not fit", "larger than"]
-            .iter().any(|phrase| reason.contains(phrase)))
+    {
+        return true;
+    }
+    if !mentions_context_limit(&reason) {
+        return false;
+    }
+    let comparison = ["exceed", "too long", "too large", "overflow", "does not fit", "larger than", "longer than"];
+    comparison.iter().any(|phrase| reason.contains(phrase))
+        || reason.split_once("requested").is_some_and(|(limit, requested)| {
+            limit.contains(|c: char| c.is_ascii_digit()) && requested.contains(|c: char| c.is_ascii_digit())
+        })
 }
 struct Recovery<'a> {
     provider: &'a dyn SummaryProvider,

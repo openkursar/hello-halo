@@ -790,6 +790,10 @@ describe('summary request prefix', () => {
     new ProviderError(`400 ${JSON.stringify({ error: { message: overflow, code: 'context_length_exceeded' } })}`, { statusCode: 400 }),
     new ProviderError(JSON.stringify({ error: { type: 'context_length_exceeded', message: 'Request too large' } }), { statusCode: 400 }),
     new ProviderError(JSON.stringify({ message: 'prompt is too long' }), { statusCode: 400 }),
+    new ProviderError(JSON.stringify({ error: 'prompt is too long' }), { statusCode: 400 }),
+    new ProviderError('Input is longer than the context window of the model', { statusCode: 400 }),
+    ...['400 Bad Request:', 'HTTP 400 Bad Request:'].map(prefix => new ProviderError(
+      `${prefix} ${JSON.stringify({ error: { message: overflow, code: 'context_length_exceeded' } })}`, { statusCode: 400 })),
     new ProviderError("400 Bad Request: This model's maximum context length is 8192 tokens. However, you requested 9800 tokens.", { statusCode: 400 }),
     new ProviderError('The number of tokens in the prompt exceeds the available context size. Please reduce your input.', { statusCode: 400 }),
   ])('recovers a rejected summary using only the replaced head: %s', async failure => {
@@ -809,6 +813,9 @@ describe('summary request prefix', () => {
     new Error(`Callback quoted: "${overflow}"`),
     new ProviderError(`Invalid field: "${overflow}"`, { statusCode: 400 }),
     new ProviderError(`Quoted input: '${overflow}'`, { statusCode: 400 }),
+    new ProviderError("Invalid value: 'This model's maximum context length is 8192 tokens. However, you requested 9800 tokens.'", { statusCode: 400 }),
+    new ProviderError('Maximum context length must be a positive integer', { statusCode: 400 }),
+    new ProviderError(`400 Invalid field: ${JSON.stringify({ error: { message: overflow } })}`, { statusCode: 400 }),
     new ProviderError(`Quota exceeded. ${overflow}`, { statusCode: 400 }),
     new ProviderError(`400 ${JSON.stringify({ error: { message: overflow, code: 'insufficient_quota' } })}`, { statusCode: 400 }),
     new ProviderError(JSON.stringify({ error: { message: 'Invalid field value', field: overflow } }), { statusCode: 400 }),
