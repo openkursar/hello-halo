@@ -9,7 +9,9 @@ import { createPortal } from 'react-dom'
 import { Virtuoso, type Components } from 'react-virtuoso'
 import { useShallow } from 'zustand/react/shallow'
 import { Plus } from '../icons/ToolIcons'
-import { EllipsisVertical, Pin, Pencil, Trash2, ChevronRight } from 'lucide-react'
+import { Copy, EllipsisVertical, Pin, Pencil, Trash2, ChevronRight } from 'lucide-react'
+import { useNotificationStore } from '../../stores/notification.store'
+import { copyToClipboard } from '../../utils/clipboard'
 import { useTranslation } from '../../i18n'
 import { useChatStore, useAllConversationStatuses } from '../../stores/chat.store'
 import { useSpaceStore } from '../../stores/space.store'
@@ -404,7 +406,7 @@ export const ConversationList = memo(function ConversationList({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null)
-  const [menuPosition, setMenuPosition] = useState<{ top: number; left: number } | null>(null)
+  const [menuPosition, setMenuPosition] = useState<React.CSSProperties | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const editContainerRef = useRef<HTMLDivElement>(null)
   const editInputRef = useRef<HTMLInputElement | null>(null)
@@ -659,7 +661,7 @@ export const ConversationList = memo(function ConversationList({
     if (spaceId) useChatStore.getState().toggleStarConversation(spaceId, conv.id, !conv.starred)
   }
 
-  const openMoreMenu = (e: React.MouseEvent, conversationId: string) => {
+  const openMoreMenu = (e: React.MouseEvent, conversationId: string, digitalHuman = false) => {
     e.stopPropagation()
     setPendingDeleteAppChatId(null)
     if (menuOpenId === conversationId) {
@@ -668,12 +670,24 @@ export const ConversationList = memo(function ConversationList({
       return
     }
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-    const MENU_HEIGHT_ESTIMATE = 90
     const spaceBelow = window.innerHeight - rect.bottom - 4
-    const top = spaceBelow >= MENU_HEIGHT_ESTIMATE
-      ? rect.bottom + 4
-      : Math.max(4, rect.top - MENU_HEIGHT_ESTIMATE - 4)
-    setMenuPosition({ top, left: rect.right })
+    if (digitalHuman) {
+      // Anchor the near edge so wrapped labels and the confirmation never cover the trigger.
+      const spaceAbove = rect.top - 4
+      const above = spaceAbove > spaceBelow
+      setMenuPosition({
+        left: rect.right,
+        top: above ? spaceAbove : rect.bottom + 4,
+        maxHeight: Math.max(spaceAbove, spaceBelow) - 4,
+        transform: `translate(max(-100%, ${4 - rect.right}px), ${above ? '-100%' : '0'})`
+      })
+    } else {
+      const MENU_HEIGHT_ESTIMATE = 90
+      const top = spaceBelow >= MENU_HEIGHT_ESTIMATE
+        ? rect.bottom + 4
+        : Math.max(4, rect.top - MENU_HEIGHT_ESTIMATE - 4)
+      setMenuPosition({ top, left: rect.right, transform: 'translateX(-100%)' })
+    }
     setMenuOpenId(conversationId)
   }
 
@@ -906,7 +920,7 @@ export const ConversationList = memo(function ConversationList({
             </button>
 
             <button
-              onClick={(e) => openMoreMenu(e, row.id)}
+              onClick={(e) => openMoreMenu(e, row.id, true)}
               className="w-[22px] h-[22px] flex-shrink-0 rounded-[6px] flex items-center justify-center text-faint-foreground transition-colors hover:bg-surface-hover hover:text-foreground"
               title={t('More')}
             >
@@ -1250,7 +1264,7 @@ export const ConversationList = memo(function ConversationList({
           <div
             ref={menuRef}
             className="fixed z-[9999] min-w-[140px] bg-popover border border-border rounded-lg shadow-lg py-1"
-            style={{ top: menuPosition.top, left: menuPosition.left, transform: 'translateX(-100%)' }}
+            style={menuPosition}
           >
             <button
               onClick={(e) => {
@@ -1282,17 +1296,14 @@ export const ConversationList = memo(function ConversationList({
         )
       }
 
-      // Digital-human row menu: delete only (rename is meaningless —
-      // the title is always the digital-human's own name), with an inline
-      // confirm step since it either clears history or drops a local session.
       const dhRow = allAppChatRows.find(r => r.id === menuOpenId)
       if (!dhRow) return null
       const confirming = pendingDeleteAppChatId === dhRow.id
       return createPortal(
         <div
           ref={menuRef}
-          className="fixed z-[9999] min-w-[160px] bg-popover border border-border rounded-lg shadow-lg py-1"
-          style={{ top: menuPosition.top, left: menuPosition.left, transform: 'translateX(-100%)' }}
+          className="fixed z-[9999] min-w-[160px] overflow-y-auto bg-popover border border-border rounded-lg shadow-lg py-1"
+          style={menuPosition}
         >
           {confirming ? (
             <div className="px-3 py-2">
@@ -1328,6 +1339,25 @@ export const ConversationList = memo(function ConversationList({
               >
                 <Pencil className="w-3.5 h-3.5" />
                 <span>{t('Rename')}</span>
+              </button>
+              <button
+                onClick={async (e) => {
+                  e.stopPropagation()
+                  setMenuOpenId(null)
+                  setMenuPosition(null)
+                  const showToast = useNotificationStore.getState().show
+                  try {
+                    await copyToClipboard(dhRow.id)
+                    showToast({ id: 'copy-conversation-id', title: t('Copied'), variant: 'success', duration: 1600 })
+                  } catch (error) {
+                    console.warn('[ConversationList] Copying the conversation ID failed:', error)
+                    showToast({ id: 'copy-conversation-id', title: t('Could not copy the conversation ID. Try again.'), variant: 'error', duration: 4000 })
+                  }
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-secondary transition-colors"
+              >
+                <Copy className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('Copy conversation ID')}</span>
               </button>
               <button
                 onClick={(e) => { e.stopPropagation(); setPendingDeleteAppChatId(dhRow.id) }}
