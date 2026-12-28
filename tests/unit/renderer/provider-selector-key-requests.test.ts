@@ -198,3 +198,23 @@ describe('a key pasted with invisible padding', () => {
     expect(env.fetchModels).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('a Responses provider', () => {
+  it('uses its saved protocol for testing and saving', async () => {
+    env.fetchModels = vi.fn(async () => ({ success: true, data: { models: [{ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' }] } }))
+    const form = open()
+    form.chooseProvider('xindu')
+    await form.enterKey(KEY)
+
+    await form.press('Test connection')
+    expect(env.validateApi).toHaveBeenCalledWith(KEY, 'https://xindu.xyz/v1', 'responses', 'gpt-6.3-astra')
+
+    await form.press('Save')
+    expect(form.onSave).toHaveBeenCalledWith(expect.objectContaining({
+      provider: 'xindu',
+      apiType: 'responses',
+      apiUrl: 'https://xindu.xyz/v1',
+      model: 'gpt-6.3-astra'
+    }))
+  })
+})

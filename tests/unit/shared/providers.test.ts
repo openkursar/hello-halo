@@ -160,6 +160,29 @@ describe('MartLLM built-in provider', () => {
   })
 })
 
+describe('Xindu built-in provider', () => {
+  it('registers an opt-in Responses provider with dynamic model discovery', () => {
+    const provider = getBuiltinProvider('xindu')
+
+    expect(provider).toMatchObject({
+      id: 'xindu',
+      authType: 'api-key',
+      apiType: 'responses',
+      apiUrl: 'https://xindu.xyz/v1',
+      modelsUrl: 'https://xindu.xyz/v1/models',
+      website: 'https://xindu.xyz',
+      region: 'global'
+    })
+    expect(provider?.recommended).toBeUndefined()
+    expect(getAllProviderIds()).toContain('xindu')
+  })
+
+  it('only seeds the verified Responses model before the key-scoped catalog loads', () => {
+    expect(getDefaultModel('xindu')).toBe('gpt-6.3-astra')
+    expect(getBuiltinProvider('xindu')?.models?.map(model => model.id)).toEqual(['gpt-6.3-astra'])
+  })
+})
+
 describe('Standard Compute built-in provider', () => {
   it('registers an OpenAI-compatible gateway provider with dynamic model discovery', () => {
     const provider = getBuiltinProvider('standardcompute')
