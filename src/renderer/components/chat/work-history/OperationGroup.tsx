@@ -124,15 +124,17 @@ function GroupSteps({ steps, live, childGroups, baseDir, panelId, headingId, ear
   const [pageEnd, setPageEnd] = useState(() => Math.max(GROUP_PAGE, steps.length))
   const end = Math.min(pageEnd, steps.length)
   const start = Math.max(0, end - GROUP_PAGE - earlier)
-  let currentReasoning: Thought | undefined
+  let offPageReasoning: Thought | undefined
   if (live) {
     for (let index = steps.length - 1; index >= end; index--) {
       if (steps[index].type === 'thinking') {
-        currentReasoning = steps[index]
+        offPageReasoning = steps[index]
         break
       }
     }
   }
+  const latest = steps[steps.length - 1]
+  const currentReasoning = live && latest.type === 'thinking' ? latest : offPageReasoning
   const scrollable = end - start > INLINE_STEPS
   const position = useRef<number | 'end' | null>('end')
   const following = useRef(true)
@@ -192,8 +194,8 @@ function GroupSteps({ steps, live, childGroups, baseDir, panelId, headingId, ear
           {t('Back to latest')}
         </button>
       )}
-      {currentReasoning && (
-        <OperationRow key={currentReasoning.id} thought={currentReasoning} live={live} childThoughts={childGroups.get(currentReasoning.id)} baseDir={baseDir} />
+      {offPageReasoning && (
+        <OperationRow key={offPageReasoning.id} thought={offPageReasoning} live={live} childThoughts={childGroups.get(offPageReasoning.id)} baseDir={baseDir} />
       )}
     </div>
   )
