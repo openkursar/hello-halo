@@ -138,12 +138,14 @@ describe('OpenAI Responses storage', () => {
 
   it.each([
     ['gpt-5.4', 'max_completion_tokens'], ['gpt-6.2-astra', 'max_completion_tokens'],
-    ['chat-latest', 'max_completion_tokens'], ['openai/gpt-5.4', 'max_tokens'],
+    ['chat-latest', 'max_completion_tokens'], ['openai/gpt-5.4', 'max_completion_tokens'],
+    ['other/gpt-5.4', 'max_tokens'],
   ])('keeps the configured gateway Chat request for %s', async (model, limit) => {
     upstreams.set('openai.test', () => openAiText('answer'))
     const { text } = await ask({ ...CONFIGS.openai, model })
     expect(text).toContain('answer')
     expect(seen[0].body).toMatchObject({ model, [limit]: 100, stream_options: { include_usage: true } })
+    expect(seen[0].body).not.toHaveProperty(limit === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens')
     expect(seen[0].body).not.toHaveProperty('store')
   })
 
