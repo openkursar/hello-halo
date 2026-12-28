@@ -248,6 +248,223 @@ test('a running reply keeps its latest words in view and shows them once when op
     await expect(reply.getByText(FIRST_WORDS, { exact: true })).toBeVisible()
   })
 
+test('a live work choice follows the person across conversations and restarts', acceptance('chat.work-history.preference-persistence'), async ({ acceptanceApp, model }, info) => {
+  test.setTimeout(240000)
+  let seeded!: SeededDigitalHumanChat
+  let page = await acceptanceApp.restart(profile => { seeded = seedDigitalHumanChat(profile, { name: 'Work preference person', turnCount: 1 }) })
+  const firstSpace = await seedManagedSpace(page, 'Work preference first')
+  const secondSpace = await seedManagedSpace(page, 'Work preference second')
+  const first = await seedManagedConversation(page, firstSpace.id, 'Work preference first chat', [])
+  const second = await seedManagedConversation(page, secondSpace.id, 'Work preference second chat', [])
+  const home = await seedManagedConversation(page, 'halo-temp', 'Work preference home', [])
+  let gate = createModelGate()
+  let sequence = 0
+  model.respond(() => ({ reasoning: `Reasoning marker ${sequence}`, text: `Answer marker ${sequence}`, hold: gate.promise }))
+
+  const start = async (expectedOpen: boolean) => {
+    sequence++
+    gate = createModelGate()
+    const turn = await sendAcceptanceMessage(page, `Follow work ${sequence}`)
+    await expect(page.getByText(`Answer marker ${sequence}`, { exact: true })).toBeVisible({ timeout: 30000 })
+    const work = page.locator('.group\\/work').filter({ has: page.locator('svg.animate-spin') }).last()
+    await expect(work).toHaveAttribute('aria-expanded', String(expectedOpen))
+    return { turn, work }
+  }
+  const finish = async (turn: { conversationId: string }) => {
+    gate.release()
+    await waitForAcceptanceIdle(page, turn.conversationId, { timeout: 60000 })
+  }
+
+  await openManagedConversation(page, first.title, firstSpace.id, { empty: true })
+  const initial = await start(false)
+  await initial.work.click()
+  await expect(page.locator('p', { hasText: 'Reasoning marker 1' })).toBeVisible()
+  await finish(initial.turn)
+  const saved = page.locator('[data-transcript-index]').filter({ hasText: 'Answer marker 1' }).last()
+  await expect(saved.getByRole('button', { name: /^Work process/ })).toHaveAttribute('aria-expanded', 'true')
+  await saved.getByRole('button', { name: /^Work process/ }).click()
+  const following = await start(true)
+  await finish(following.turn)
+
+  await openManagedConversation(page, second.title, secondSpace.id, { empty: true })
+  const otherSpace = await start(true)
+  await finish(otherSpace.turn)
+  page = await acceptanceApp.restart()
+  await openManagedConversation(page, second.title, secondSpace.id)
+  const afterRestart = await start(true)
+  await afterRestart.work.click()
+  await finish(afterRestart.turn)
+
+  await openManagedConversation(page, home.title, 'halo-temp', { empty: true })
+  await openDigitalHumanConversation(page, seeded.name, seeded.turns[0].reply.slice(0, 20))
+  const personFolded = await start(false)
+  await personFolded.work.click()
+  const personReasoning = page.getByRole('button', { name: /^Reasoning/ }).last()
+  await expect(personReasoning).toHaveAttribute('aria-expanded', 'true')
+  await personReasoning.click()
+  await finish(personFolded.turn)
+  const foldedReply = page.locator('[data-transcript-index]').filter({ hasText: 'Answer marker 5' }).last()
+  await expect(foldedReply.getByRole('button', { name: /^Reasoning/ })).toHaveAttribute('aria-expanded', 'false')
+  const personFollowing = await start(true)
+  await expect(page.locator('p', { hasText: 'Reasoning marker 6' })).toBeVisible()
+  await finish(personFollowing.turn)
+  const openReply = page.locator('[data-transcript-index]').filter({ hasText: 'Answer marker 6' }).last()
+  await expect(openReply.locator('p', { hasText: 'Reasoning marker 6' })).toBeVisible()
+  await info.attach('work-preference-journey', { body: JSON.stringify({ completedTurns: sequence }), contentType: 'application/json' })
+})
+
+test('grouped live reasoning respects a folded step as more reasoning arrives', acceptance('chat.work-history.live-preference'), async ({ window, model }, info) => {
+  const continuation = createModelGate()
+  const finish = createModelGate()
+  const space = await seedManagedSpace(window, 'Grouped live reasoning')
+  const conversation = await seedManagedConversation(window, space.id, 'Grouped live reasoning chat', [])
+  model.respond(request => {
+    if (!request.tools.length) return { text: 'Grouped live reasoning chat' }
+    if (!done(request, 'group-one')) return { tools: [
+      modelTool(request, 'Bash', { command: "printf 'group-one'", description: 'First operation' }, 'group-one'),
+      modelTool(request, 'Bash', { command: "printf 'group-two'", description: 'Second operation' }, 'group-two'),
+    ] }
+    return { reasoning: 'First reasoning fragment', reasoningContinuation: { after: continuation.promise, text: ' and the continuation' }, text: 'Grouped reasoning answer', hold: finish.promise }
+  })
+  await openManagedConversation(window, conversation.title, space.id, { empty: true })
+  const turn = await sendAcceptanceMessage(window, 'Show grouped reasoning.')
+  const work = window.locator('.group\\/work').filter({ has: window.locator('svg.animate-spin') }).last()
+  await expect(work).toBeVisible({ timeout: 30000 })
+  await work.click()
+  const reasoning = window.getByRole('button', { name: /^Reasoning/ })
+  await expect(window.locator('p', { hasText: 'First reasoning fragment' })).toBeVisible({ timeout: 30000 })
+  await expect(window.getByRole('button', { name: /group-one/ })).toHaveAttribute('aria-expanded', 'false')
+  await expect(window.getByRole('button', { name: /group-two/ })).toHaveAttribute('aria-expanded', 'false')
+  await expect(reasoning).toHaveAttribute('aria-expanded', 'true')
+  for (const width of [1280, 390]) {
+    await window.setViewportSize({ width, height: 844 })
+    for (const theme of ['dark', 'light'] as const) {
+      await setTheme(window, theme)
+      await reasoning.scrollIntoViewIfNeeded()
+      await noSidewaysScroll(window)
+      await info.attach(`live-reasoning-${width}-${theme}`, { body: await window.screenshot(), contentType: 'image/png' })
+    }
+  }
+  await window.setViewportSize({ width: 1280, height: 844 })
+  await reasoning.click()
+  await expect(reasoning).toHaveAttribute('aria-expanded', 'false')
+  continuation.release()
+  await expect(window.getByText('Grouped reasoning answer', { exact: true })).toBeVisible({ timeout: 30000 })
+  await expect(reasoning).toHaveAttribute('aria-expanded', 'false')
+  await expect(window.locator('p', { hasText: 'First reasoning fragment' })).toHaveCount(0)
+  finish.release()
+  await waitForAcceptanceIdle(window, turn.conversationId, { timeout: 60000 })
+  await expect(reasoning).toHaveAttribute('aria-expanded', 'false')
+  await reasoning.click()
+  await expect(window.locator('p', { hasText: 'First reasoning fragment and the continuation' })).toBeVisible()
+})
+
+test('reopening a conversation loads each saved work only when opened', acceptance('chat.work-history.lazy-saved-work'), async ({ acceptanceApp, model }) => {
+  let page = await acceptanceApp.restart()
+  const space = await seedManagedSpace(page, 'Lazy work history')
+  const conversation = await seedManagedConversation(page, space.id, 'Lazy work history chat', [])
+  let sequence = 0
+  model.respond(() => ({ reasoning: `Saved reasoning ${sequence}`, text: `Saved answer ${sequence}` }))
+  await openManagedConversation(page, conversation.title, space.id, { empty: true })
+  for (sequence = 1; sequence <= 2; sequence++) {
+    const turn = await sendAcceptanceMessage(page, `Save work ${sequence}`)
+    await waitForAcceptanceIdle(page, turn.conversationId, { timeout: 60000 })
+    await expect(page.getByText(`Saved answer ${sequence}`, { exact: true })).toBeVisible()
+  }
+  page = await acceptanceApp.restart()
+  await openManagedConversation(page, conversation.title, space.id)
+  const first = page.locator('[data-transcript-index]').filter({ hasText: 'Saved answer 1' }).last()
+  const second = page.locator('[data-transcript-index]').filter({ hasText: 'Saved answer 2' }).last()
+  const thoughtCount = (row: Locator) => row.evaluate(element => {
+    const key = Object.keys(element).find(name => name.startsWith('__reactFiber$'))
+    const queue = key ? [(element as any)[key]] : []
+    while (queue.length) {
+      const fiber = queue.shift()
+      if (fiber.memoizedProps?.message?.role === 'assistant') {
+        const thoughts = fiber.memoizedProps.message.thoughts
+        return Array.isArray(thoughts) ? thoughts.length : thoughts === null ? null : 'missing'
+      }
+      if (fiber.child) queue.push(fiber.child)
+      if (fiber.sibling) queue.push(fiber.sibling)
+    }
+    return 'missing'
+  })
+  await expect(first).toBeVisible()
+  await expect(second).toBeVisible()
+  expect(await thoughtCount(first)).toBeNull()
+  expect(await thoughtCount(second)).toBeNull()
+  await first.getByRole('button', { name: /^Work process/ }).click()
+  await expect(first.getByRole('button', { name: /Reasoning.*Saved reasoning 1/ })).toBeVisible()
+  expect(await thoughtCount(second)).toBeNull()
+})
+
+test('answer-only replies do not request saved work with the live preference enabled', acceptance('chat.work-history.answer-only-no-read'), async ({ acceptanceApp, model }) => {
+  test.setTimeout(240000)
+  let page = acceptanceApp.window
+  const space = await seedManagedSpace(page, 'Answer only work')
+  const preferenceChat = await seedManagedConversation(page, space.id, 'Set work preference', [])
+  const answerChat = await seedManagedConversation(page, space.id, 'Answer only chat', [])
+  const gate = createModelGate()
+  model.respond(request => request.lastUserText.includes('Set preference')
+    ? { reasoning: 'Preference reasoning', text: 'Preference answer', hold: gate.promise }
+    : { text: 'Only the answer' })
+  await openManagedConversation(page, preferenceChat.title, space.id, { empty: true })
+  const preferenceTurn = await sendAcceptanceMessage(page, 'Set preference')
+  await expect(page.getByText('Preference answer', { exact: true })).toBeVisible({ timeout: 30000 })
+  const work = page.locator('.group\\/work').filter({ has: page.locator('svg.animate-spin') }).last()
+  await work.click()
+  await expect(page.locator('p', { hasText: 'Preference reasoning' })).toBeVisible()
+  gate.release()
+  await waitForAcceptanceIdle(page, preferenceTurn.conversationId, { timeout: 60000 })
+  const preferenceOpen = () => page.evaluate(() => JSON.parse(localStorage.getItem('halo-work-view-prefs') ?? '{}').state?.openWhileRunning)
+  await expect.poll(preferenceOpen).toBe(true)
+
+  const observeDetailRequests = async () => {
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Runtime.enable')
+    await cdp.send('Debugger.enable')
+    const fn = await cdp.send('Runtime.evaluate', { expression: 'window.halo.getMessageThoughts' })
+    if (!fn.result.objectId) throw new Error('Cannot observe the work detail API')
+    await cdp.send('Debugger.setBreakpointOnFunctionCall', { objectId: fn.result.objectId })
+    let calls = 0
+    cdp.on('Debugger.paused', () => { calls++; void cdp.send('Debugger.resume') })
+    return { calls: () => calls, close: () => cdp.detach() }
+  }
+  const hasSeparatedWork = async () => page.locator('[data-transcript-index]').filter({ hasText: 'Only the answer' }).last().evaluate(element => {
+    const key = Object.keys(element).find(name => name.startsWith('__reactFiber$'))
+    const queue = key ? [(element as any)[key]] : []
+    while (queue.length) {
+      const fiber = queue.shift()
+      if (fiber.memoizedProps?.thoughtsSummary && typeof fiber.memoizedProps.onLoadThoughts === 'function') return true
+      if (fiber.child) queue.push(fiber.child)
+      if (fiber.sibling) queue.push(fiber.sibling)
+    }
+    return false
+  })
+
+  await openManagedConversation(page, answerChat.title, space.id, { empty: true })
+  let observer = await observeDetailRequests()
+  const turn = await sendAcceptanceMessage(page, 'Give only the answer')
+  await waitForAcceptanceIdle(page, turn.conversationId, { timeout: 60000 })
+  await expect(page.getByText('Only the answer', { exact: true })).toBeVisible()
+  await expect.poll(hasSeparatedWork).toBe(true)
+  await page.waitForTimeout(500)
+  expect(observer.calls()).toBe(0)
+  await observer.close()
+
+  page = await acceptanceApp.restart()
+  await expect.poll(preferenceOpen).toBe(true)
+  observer = await observeDetailRequests()
+  await openManagedConversation(page, answerChat.title, space.id)
+  await expect(page.getByText('Only the answer', { exact: true })).toBeVisible()
+  await expect.poll(hasSeparatedWork).toBe(true)
+  await page.waitForTimeout(500)
+  expect(observer.calls()).toBe(0)
+  await page.evaluate(({ spaceId, conversationId }) => window.halo.getMessageThoughts(spaceId, conversationId, 'observation-check'), { spaceId: space.id, conversationId: turn.conversationId })
+  expect(observer.calls()).toBe(1)
+  await observer.close()
+})
+
 test('a digital human stopped mid-sentence keeps the words it had shown after the app restarts',
   acceptance('chat.work-history.person-stopped'), async ({ acceptanceApp, model }, info) => {
     const SHOWN = 'Half of the rollout plan is'

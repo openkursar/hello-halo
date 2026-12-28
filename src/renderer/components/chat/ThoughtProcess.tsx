@@ -7,10 +7,11 @@
 
 import { useRef, useMemo, memo } from 'react'
 import { describeThoughtActivity, parseTodoInput } from '../../utils/thought-activity'
-import { WorkHistory, useWorkOpen, useWorkViewMemory } from './work-history'
+import { LIVE_WORK, WorkHistory, useWorkOpen, useWorkViewMemory } from './work-history'
 import { nextThoughtPanelModel, type ThoughtPanelModel } from './thought-utils'
 import type { Thought } from '../../types'
 import { useTranslation } from '../../i18n'
+import { useWorkViewPrefs } from '../../stores/work-view-prefs.store'
 
 interface ThoughtProcessProps {
   thoughts: Thought[]
@@ -40,7 +41,10 @@ export const ThoughtProcess = memo(function ThoughtProcess({
   const { t } = useTranslation()
   const memory = useWorkViewMemory()
   const view = memory && workKey ? memory.view(workKey) : null
-  const [open, setOpen] = useWorkOpen(view, false)
+  const followsPreference = workKey === LIVE_WORK && !embedded
+  const defaultOpen = followsPreference && useWorkViewPrefs.getState().openWhileRunning
+  if (view && view.open === undefined && defaultOpen) view.open = true
+  const [open, setOpen] = useWorkOpen(view, defaultOpen)
 
   // Header summary of what the agent is doing right now. Recomputed per render
   // without this memo — a backwards scan of the whole step list, on the hottest
@@ -73,7 +77,11 @@ export const ThoughtProcess = memo(function ThoughtProcess({
       activity={writing ? t('Replying...') : actionSummary ? t(actionSummary.key, actionSummary.params) : undefined}
       liveTextIds={liveTextIds}
       open={open}
-      onToggle={() => setOpen(!open)}
+      onToggle={() => {
+        const next = !open
+        setOpen(next)
+        if (followsPreference) useWorkViewPrefs.getState().setOpenWhileRunning(next)
+      }}
       embedded={embedded}
       showOperations={embedded}
       view={view}

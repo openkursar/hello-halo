@@ -10,6 +10,7 @@
  */
 
 import { createContext, createElement, useContext, useRef, useState, type ReactNode } from 'react'
+import type { Thought } from '../../../types'
 
 export interface WorkViewState {
   /** The work opened or folded by the person; unset until they choose. */
@@ -21,10 +22,17 @@ export interface WorkViewState {
 /** The running reply's key until it is saved. */
 export const LIVE_WORK = 'live'
 
+function rebuiltStepKey(step: Thought): string {
+  return step.type === 'tool_use'
+    ? `tool_use:${step.toolName}:${JSON.stringify(step.toolInput)}`
+    : `${step.type}:${step.content}`
+}
+
 export class WorkViewMemory {
   private readonly replies = new Map<string, WorkViewState>()
   /** The saved reply whose view was carried over from the running one, until the next turn. */
   private carried: string | null = null
+  private reconciled: string | null = null
 
   /** The view of `key`'s work, created on first use. */
   view(key: string): WorkViewState {
@@ -59,10 +67,41 @@ export class WorkViewMemory {
     return this.carried === replyId && this.isOpen(replyId)
   }
 
+  /** Carry live step choices onto the reconstructed steps of the just-finished reply. */
+  reconcileSteps(replyId: string, streamed: readonly Thought[], saved: readonly Thought[]): void {
+    if (this.carried !== replyId || this.reconciled === replyId || streamed === saved) return
+    const view = this.replies.get(replyId)
+    if (!view?.steps.size) return
+    this.reconciled = replyId
+    if (streamed.length === saved.length && streamed.every((step, index) => step.id === saved[index].id)) return
+
+    // Stable IDs already address the right choices, even when identical steps reorder.
+    const rebuilt = new Set(saved.map(step => step.id))
+    const matches = new Map<string, string[]>()
+    for (let i = streamed.length - 1; i >= 0; i--) {
+      const step = streamed[i]
+      if (rebuilt.delete(step.id)) continue
+      const identity = rebuiltStepKey(step)
+      const group = matches.get(identity) ?? []
+      group.push(step.id)
+      matches.set(identity, group)
+    }
+    for (const step of saved) {
+      if (!rebuilt.has(step.id)) continue
+      const originalId = matches.get(rebuiltStepKey(step))?.pop()
+      if (!originalId) continue
+      for (const prefix of ['', 'group:']) {
+        const choice = view.steps.get(prefix + originalId)
+        if (choice !== undefined && !view.steps.has(prefix + step.id)) view.steps.set(prefix + step.id, choice)
+      }
+    }
+  }
+
   /** A new turn starts with its work as first drawn. */
   startTurn(): void {
     this.replies.delete(LIVE_WORK)
     this.carried = null
+    this.reconciled = null
   }
 }
 
@@ -95,7 +134,11 @@ export function WorkViewScope({ view, children }: { view: WorkViewState | null; 
  */
 export function useRememberedOpen(id: string, fallback: boolean): [boolean, (open: boolean) => void] {
   const view = useContext(ScopeContext)
-  const [state, setState] = useState(() => ({ open: view?.steps.get(id) ?? fallback }))
+  const [state, setState] = useState(() => {
+    const open = view?.steps.get(id) ?? fallback
+    if (view && open && !view.steps.has(id)) view.steps.set(id, true)
+    return { open }
+  })
   const set = (next: boolean) => {
     view?.steps.set(id, next)
     setState({ open: next })

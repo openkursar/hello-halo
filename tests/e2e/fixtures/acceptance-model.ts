@@ -20,6 +20,8 @@ export interface ModelRequest {
 
 export interface ModelReply {
   text?: string
+  reasoning?: string
+  reasoningContinuation?: { after: Promise<void>; text: string }
   tools?: ModelToolCall[]
   /** Ends the reply without text or a tool call, as a model with nothing to say does. */
   silent?: true
@@ -179,6 +181,7 @@ export async function startAcceptanceModel() {
     const id = `acceptance-${randomUUID()}`
     const model = String(body.model ?? 'gpt-4o')
     const calls = reply.tools ?? []
+    if (reply.reasoning && (normalized.protocol !== 'openai' || body.stream === false)) throw new Error('Scripted reasoning requires OpenAI streaming')
     const content = [
       ...(reply.text ? [{ type: 'text', text: reply.text }] : []),
       ...calls.map(call => ({ type: 'tool_use', id: call.id, name: call.name, input: call.input })),
@@ -222,6 +225,12 @@ export async function startAcceptanceModel() {
         event('content_block_stop', { type: 'content_block_stop', index })
       }
     } else {
+      if (reply.reasoning) chunk({ reasoning_content: reply.reasoning })
+      if (reply.reasoningContinuation) {
+        await Promise.race([reply.reasoningContinuation.after, closed])
+        if (response.destroyed) return
+        chunk({ reasoning_content: reply.reasoningContinuation.text })
+      }
       chunk({ role: 'assistant', ...(reply.text ? { content: reply.text } : {}) })
       for (const [index, call] of calls.entries()) chunk({ tool_calls: [{ index, id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input) } }] })
     }

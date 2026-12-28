@@ -32,6 +32,9 @@ promises:
   live-words:
     en: While the reply runs, its latest words stay in the reply's own place in the body color, whether the work is folded or open, and are not repeated inside the work; the folded line says what it is doing, or that it is replying. Work left open stays open, with what was opened inside it, when the reply finishes.
     zh: 回复运行中，最近的文字始终留在回复原位、正文颜色，工作经过展开或收起都一样，且不在工作经过里重复；折叠行说明它正在做什么，或正在回复。回复结束时，展开着的工作经过及其中点开的内容保持展开。
+  live-preference:
+    en: The last outer work toggle during a running reply sets this client's default for future replies. Open work shows streaming reasoning, including in groups, while individual steps and groups retain their own choices. A finished reply keeps its view, and reviewing it does not change the default. Reopening a conversation does not load all saved work.
+    zh: 运行中最后一次展开或收起外层工作经过的选择，成为此客户端后续回复的默认值。展开时显示流式推理，包括操作组中的推理，并保留各步骤和操作组的单独选择。回复结束时保持原样，回看已完成回复不改变默认值。重新打开会话不会加载所有历史工作经过。
   operation-detail:
     en: One click on an operation shows Halo's existing result view for it, and the operation's line keeps its shape while it is open. Lines end at a fixed length; an error a tool reported only tints that tool's icon, and nothing in the work calls it unsuccessful.
     zh: 点一条操作即显示 Halo 现有的结果视图，展开时这一行保持原样不变形。各行按固定长度截断；工具报告的错误只让该工具的图标变淡琥珀色，工作经过中不出现“未成功”之类的说法。
@@ -45,6 +48,86 @@ promises:
     en: A conversation's team takes one line at the end of the chat — its name, how many members and how many are working — and opens the full team view; the chat does not list the members.
     zh: 对话的团队在聊天底部只占一行：团队名称、成员数和工作中人数，并可打开完整团队视图；聊天中不列出成员。
 scenarios:
+  - id: chat.work-history.preference-persistence
+    title:
+      en: Keep my work preference across chats and restarts
+      zh: 在不同聊天和重启后保留工作经过偏好
+    verifies: [live-preference]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: Separate space conversations and a digital-human chat use the Halo SDK engine with a scripted model endpoint.
+        zh: 不同空间的会话和数字人聊天使用 Halo SDK 引擎，并由脚本控制模型端点。
+    steps:
+      - en: Open live work, finish the reply and fold its work; start new replies in another space and after restarting. Fold the live work and switch to the digital-human chat, then open it and start another reply.
+        zh: 展开运行中的工作经过，等待回复结束后收起；在另一个空间和重启后开始新回复。运行中收起工作经过，切换到数字人聊天，然后展开并开始另一条回复。
+    expected:
+      - en: Live work starts folded initially. The running toggle sets the default across spaces, the restart and digital-human chat; folding finished work does not change it. Reasoning is visible while running and the outer view stays open through completion.
+        zh: 运行中的工作经过初始收起。运行时的切换决定跨空间、重启和数字人聊天的默认值；收起已完成的工作经过不改变默认值。运行中推理可见，外层展开状态在回复结束时保留。
+  - id: chat.work-history.live-preference
+    title:
+      en: Follow grouped reasoning as it streams
+      zh: 跟随操作组中流式输出的推理
+    verifies: [live-preference]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A reply runs two commands and streams reasoning while the model endpoint is scripted.
+        zh: 一条回复运行两条命令并流式输出推理，模型端点由脚本控制。
+    steps:
+      - en: Open the running work, fold its reasoning, continue the reasoning stream and finish the reply; then open the reasoning again.
+        zh: 展开运行中的工作经过，收起其中的推理，继续输出推理并完成回复；然后再次展开推理。
+    expected:
+      - en: The grouped reasoning is visible automatically while tool results remain folded. The reasoning stays folded as more arrives and after completion; reopening it shows both fragments.
+        zh: 操作组中的推理自动可见，工具结果保持收起。继续输出及回复完成后推理仍保持收起；再次展开时能看到两段内容。
+  - id: chat.work-history.lazy-saved-work
+    title:
+      en: Load saved work on request
+      zh: 按需加载已保存的工作经过
+    verifies: [live-preference]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: A conversation contains two completed replies with saved reasoning.
+        zh: 一个会话中有两条包含已保存推理的完成回复。
+    steps:
+      - en: Restart the application, reopen the conversation, then open the first reply's work.
+        zh: 重启应用，重新打开会话，然后展开第一条回复的工作经过。
+    expected:
+      - en: Both replies start without loaded thoughts. Opening the first shows its saved reasoning while the second remains unloaded.
+        zh: 两条回复起初均没有加载推理内容。展开第一条后显示其已保存的推理，第二条仍未加载。
+  - id: chat.work-history.answer-only-no-read
+    title:
+      en: Do not read work for an answer-only reply
+      zh: 只有答案的回复不读取工作详情
+    verifies: [live-preference, answer-first]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: The client default is set to open running work, and the model returns an answer without work.
+        zh: 客户端默认展开运行中的工作经过，模型返回只有答案的回复。
+    steps:
+      - en: Read the reply, restart the client and reopen the conversation while observing requests for saved work.
+        zh: 查看回复，重启客户端并重新打开会话，同时观察已保存工作详情的请求。
+    expected:
+      - en: No work detail request is made for the answer-only reply, before or after the restart.
+        zh: 对只有答案的回复，重启前后均不请求工作详情。
   - id: chat.work-history.finished
     title:
       en: Read a finished reply's answer, words and operations
