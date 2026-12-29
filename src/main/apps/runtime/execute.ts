@@ -94,6 +94,7 @@ import { appConsolidationInputs } from './memory-control'
 import { registerActiveRun, unregisterActiveRun, notifyActiveRunReady, type RunSupplement } from './active-runs'
 import { describeSelfInstance, formatInstanceTag } from './live-instances'
 import { renderTriggerContext } from './event-input'
+import { watchWebhookConnections, watchWebhookTools } from './webhook-correlation'
 import type { EngineId } from '../../../shared/types/engine'
 
 // ============================================
@@ -126,7 +127,7 @@ export interface ExecuteRunOptions {
   /** Existing session key matching the run record (required when existingRunId is set). */
   existingSessionKey?: string
   /** Session setup is asynchronous; the subscription or its grants may have changed. */
-  webhook?: { canSend: () => boolean; accepted: (runId: string) => void }
+  webhook?: { canSend: () => boolean; accepted: (runId: string) => void; invalidateTools: () => void }
   /** Original inputs retained as separate transcript rows when one turn receives a batch. */
   recordedInputs?: RunSupplement[]
   /** Accepted additions still pending when a safety cut closes the engine remain unprocessed. */
@@ -301,6 +302,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
   // Session reference for cleanup
   let session: any = null
   let sessionLease: V2SessionLease | undefined
+  let stopToolWatch: (() => void) | undefined
+  let stopConnectionWatch: (() => void) | undefined
   let managedSessionActive = false
   let execution: AgentExecution | undefined
   // Closed once, through its lease when it has one: by a stop the engine did
@@ -350,6 +353,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     //    (needed early: workDir feeds into system prompt,
     //     modelInfo feeds into base prompt's model display)
     const config = getConfig()
+    if (options.webhook) stopToolWatch = watchWebhookTools(config.agent, options.webhook.invalidateTools)
     let engineState = loadChatEngineState(environment.spacePath, app.id, runId)
     const legacySessionId = eventResume ? originalRun?.sessionId : trigger.escalation?.sessionId ?? trigger.continue?.sessionId
     if (eventResume && !legacySessionId) throw new Error('The original webhook session is unavailable')
@@ -589,6 +593,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       app.spec.requires?.mcps,
       app.spaceId!
     )
+
+    if (options.webhook) stopConnectionWatch = watchWebhookConnections(requiredMcpServers, app.spaceId!, options.webhook.invalidateTools)
 
     // Starts from the base toolset. Excluded: `halo-apps` — an unattended run
     // does not manage digital humans. Documentation stays: a run has no person
@@ -1064,6 +1070,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     //    The run-detail view detects completion from the app runtime status
     //    (broadcast separately by the service) and reloads the JSONL transcript.
     unregisterActiveRun(runId)
+    stopToolWatch?.()
+    stopConnectionWatch?.()
     try { await execution?.close() }
     catch (error) { console.error(`[Runtime][${runTag}] Execution cleanup failed`, error) }
     if (runSenderKey) closeRunSender(runSenderKey)

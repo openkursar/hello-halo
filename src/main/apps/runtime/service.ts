@@ -123,7 +123,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
   const activeExecutions = new Map<string, {
     controller: AbortController
     startedAt: number
-    webhook?: { objectId: string; authority: string; detached: boolean }
+    webhook?: { objectId: string; authority: string; acceptsUpdates: boolean }
   }>()
   const executionSettlements = new Map<string, Set<Promise<unknown>>>()
   const failedWorkspaceCleanup = new Map<string, Set<() => Promise<void>>>()
@@ -201,7 +201,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
   function detachAfterHumanInput(runId: string): void {
     const webhook = activeExecutions.get(runId)?.webhook
     if (!webhook) return
-    webhook.detached = true
+    webhook.acceptsUpdates = false
     store.detachWebhookRun(runId)
   }
 
@@ -212,7 +212,8 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       const runs = listActiveRuns(appId)
       if (runs.length !== 1) return undefined
       const webhook = activeExecutions.get(runs[0].runId)?.webhook
-      return webhook?.detached ? undefined : webhook?.objectId ?? 'owner'
+      if (!webhook) return 'owner'
+      return webhook.acceptsUpdates ? webhook.objectId : undefined
     },
     mergeJobs: jobs => jobs.flat(),
     deliverMidTurn: (appId, triggers) => {
@@ -744,7 +745,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     try {
       const original = webhook && store.webhookRun(webhook.route.objectId, app.id)
       existingRunId = original?.runId ?? existingRunId
-      const target = webhook && { objectId: webhook.route.objectId, authority: webhookAuthority(app), detached: false }
+      const target = webhook && { objectId: webhook.route.objectId, authority: webhookAuthority(app), acceptsUpdates: true }
       if (existingRunId) store.reopenRun(existingRunId, webhook ? Date.now() : undefined)
       const result = await executeRun({
         app,
@@ -759,8 +760,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
           canSend: () => {
             const current = appManager.getApp(app.id)
             return !!current && activations.has(app.id) && webhook.route.current(current) && !abortController.signal.aborted &&
-              target.authority === webhookAuthority(current) && !store.hasPendingSoloEscalation(app.id) && !store.hasQueuedSoloContinuation(app.id)
+              target.acceptsUpdates && target.authority === webhookAuthority(current) &&
+              !store.hasPendingSoloEscalation(app.id) && !store.hasQueuedSoloContinuation(app.id)
           },
+          invalidateTools: () => { target.acceptsUpdates = false },
           accepted: runId => store.acceptWebhooks(runId, webhook.route.objectId, webhook.deliveries),
         } : undefined,
         recordedInputs: options?.recordedInputs,

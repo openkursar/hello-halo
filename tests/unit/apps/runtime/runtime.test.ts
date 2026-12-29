@@ -1797,6 +1797,37 @@ describe('AppRuntimeService', () => {
     }
   })
 
+  it('delivers once to each anonymous subscription whether its id is empty or absent', async () => {
+    const secret = randomUUID()
+    const source = { type: 'webhook' as const, config: { path: 'inbox', secret, correlation_key: 'body.ticket_id' } }
+    const app = { id: randomUUID(), status: 'active', spaceId: 'space-001', userOverrides: {}, userConfig: {},
+      spec: createTestSpec({ subscriptions: [{ source }, { id: '', source }] }) }
+    mockAppManager.getApp.mockReturnValue(app)
+    persistMockApp(app.id)
+    const service = createService()
+    await service.activate(app.id)
+    const starts: string[] = []
+    let finish!: () => void
+    const run: typeof executeRun = async opts => {
+      const runId = randomUUID()
+      starts.push(runId)
+      store.insertRun({ runId, appId: app.id, sessionKey: runId, status: 'running', triggerType: 'event', startedAt: 1 })
+      opts.webhook!.accepted(runId)
+      await new Promise<void>(resolve => { finish = resolve })
+      store.completeRun(runId, { status: 'ok', finishedAt: 2, durationMs: 1 })
+      return { appId: app.id, runId, sessionKey: runId, outcome: 'useful', startedAt: 1, finishedAt: 2, durationMs: 1 }
+    }
+    vi.mocked(executeRun).mockImplementationOnce(run).mockImplementationOnce(run)
+    for (const [, handler] of mockEventRouter.on.mock.calls) {
+      await handler({ type: 'webhook.received', payload: { path: 'inbox', body: { ticket_id: 4 } }, webhook: { verifiedFor: () => true } })
+    }
+    finish()
+    await vi.waitFor(() => expect(starts).toHaveLength(2))
+    finish()
+    await vi.waitFor(() => expect(service.getAppState(app.id).runningCount).toBe(0))
+    await service.deactivateAll()
+  })
+
   it('isolates signed updates, remembers accepted deliveries and detaches a human follow-up', async () => {
     const secret = randomUUID()
     const second = randomUUID()
@@ -1837,7 +1868,7 @@ describe('AppRuntimeService', () => {
       return { appId: app.id, runId, sessionKey: runId, outcome: 'useful', startedAt: 1, finishedAt: 2, durationMs: 1 }
     }
     vi.mocked(executeRun).mockRejectedValueOnce(new Error('Session unavailable before first send'))
-    for (let i = 0; i < 6; i++) vi.mocked(executeRun).mockImplementationOnce(run)
+    for (let i = 0; i < 7; i++) vi.mocked(executeRun).mockImplementationOnce(run)
     await deliver('one', 1, 5, randomUUID())
     await deliver('one', 1, null)
     await deliver('one')
@@ -1875,12 +1906,19 @@ describe('AppRuntimeService', () => {
     finish()
     await vi.waitFor(() => expect(starts).toHaveLength(5))
     expect(starts[4]).toBe(starts[0])
-    await service.injectIntoRun(app.id, starts[4], 'Private follow-up')
+    vi.mocked(executeRun).mock.calls.at(-1)![0].webhook!.invalidateTools()
+    await deliver('tools changed')
+    await deliver('tools changed')
+    expect(send).toHaveBeenCalledTimes(1)
+    finish()
+    await vi.waitFor(() => expect(starts).toHaveLength(6))
+    expect(starts[5]).toBe(starts[0])
+    await service.injectIntoRun(app.id, starts[5], 'Private follow-up')
     await deliver('four')
     expect(send).toHaveBeenCalledTimes(2)
     finish()
-    await vi.waitFor(() => expect(starts).toHaveLength(6))
-    expect(starts[5]).not.toBe(starts[0])
+    await vi.waitFor(() => expect(starts).toHaveLength(7))
+    expect(starts[6]).not.toBe(starts[0])
     finish()
     await vi.waitFor(() => expect(service.getAppState(app.id).runningCount).toBe(0))
     await service.deactivateAll()
