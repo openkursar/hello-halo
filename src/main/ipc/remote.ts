@@ -81,7 +81,7 @@ export function registerRemoteHandlers(): void {
     // channel directly.
     enableTunnel: async () => {
       const manual = isManualRelayMode()
-      if (isTunnelSafe() && !manual) {
+      if (isTunnelSafe()) {
         console.warn('[Settings] remote:tunnel:enable - Blocked by security policy')
         return {
           success: false,

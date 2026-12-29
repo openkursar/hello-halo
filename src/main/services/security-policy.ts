@@ -79,27 +79,8 @@ export interface SecurityPolicy {
    */
   credentialAtRestSafe?: boolean
 
-  /**
-   * When true, the Cloudflare Quick Tunnel feature is disabled at every
-   * layer:
-   *   - Service: `startTunnel()` short-circuits and never spawns
-   *     `cloudflared`.
-   *   - IPC: `remote:tunnel:enable` / `remote:tunnel:disable` reject
-   *     before touching the service.
-   *   - UI: the "Internet Access" subsection in Remote Access settings
-   *     and the Cloudflared row in System Diagnostics do not render.
-   *
-   * Rationale: a managed enterprise deployment may forbid outbound HTTPS
-   * tunnels that expose the workstation's HTTP server to the public
-   * internet without going through the corporate proxy / IdP.
-   *
-   * Consumers live under `src/main/services/remote/` (`tunnel.ts`,
-   * `service.ts`), `src/main/ipc/remote.ts`, and the renderer hook
-   * `useSecurityPolicy`.
-   */
+  /** Block all tunnel providers. Cleanup and LAN access remain available. */
   tunnelSafe?: boolean
-  /** Allow only a manually configured Halo relay, never a public tunnel. */
-  allowConfiguredRelay?: boolean
 
   /**
    * Command-level blacklist for stdio-transport MCP servers. Each entry is
@@ -164,20 +145,18 @@ export function isRemoteMcpSafe(): boolean {
   return getSecurityPolicy().remoteMcpSafe === true
 }
 
-/**
- * Public tunnels stay disabled in manual mode, even for inconsistent policies.
- *
- * Any non-boolean truthy value is treated as false to prevent accidental
- * enablement via config typos (matches the convention used by every
- * other `<surface>Safe` predicate).
- */
 export function isTunnelSafe(): boolean {
-  const policy = getSecurityPolicy()
-  return policy.tunnelSafe === true || policy.allowConfiguredRelay === true
+  return getSecurityPolicy().tunnelSafe === true
 }
 
-export function isManualRelayMode(): boolean {
-  return getSecurityPolicy().allowConfiguredRelay === true
+export function isManualRelayMode(product = loadProductConfig()): boolean {
+  return product.security?.tunnelSafe !== true && product.tunnelProvider === 'halo' && product.relayTrust === undefined
+}
+
+export function tunnelProviderName(product = loadProductConfig()) {
+  return product.tunnelProvider === undefined
+    ? (product.relayTrust ? 'halo' : 'cloudflare')
+    : product.tunnelProvider
 }
 
 /**

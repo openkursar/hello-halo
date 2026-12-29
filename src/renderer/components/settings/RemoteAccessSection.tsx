@@ -96,10 +96,8 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
 
   const securityPolicy = useSecurityPolicy()
   const [remoteStatus, setRemoteStatus] = useState<RemoteAccessStatus | null>(null)
-  // Manual mode is authoritative even when the cached policy is unavailable.
-  const tunnelDisabledByPolicy = remoteStatus?.configuredRelay !== undefined
-    ? !remoteStatus.configuredRelay || remoteStatus.tunnel.mode !== 'relay'
-    : !securityPolicy || securityPolicy.tunnelSafe === true
+  const tunnelDisabledByPolicy = !securityPolicy || securityPolicy.tunnelSafe === true ||
+    (remoteStatus?.configuredRelay !== undefined && (!remoteStatus.configuredRelay || remoteStatus.tunnel.mode !== 'relay'))
   const [isEnablingRemote, setIsEnablingRemote] = useState(false)
   const [isEnablingTunnel, setIsEnablingTunnel] = useState(false)
   const [qrCode, setQrCode] = useState<string | null>(null)

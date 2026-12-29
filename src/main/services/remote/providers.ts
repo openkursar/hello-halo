@@ -1,6 +1,6 @@
 import { loadProductConfig } from '../../foundation/product-config'
 import { getDeviceIdentity } from '../../foundation/device-identity'
-import { isManualRelayMode } from '../security-policy'
+import { isManualRelayMode, tunnelProviderName } from '../security-policy'
 import { manualEndpoints, type ManualEndpoints } from './manual-relay'
 import { getConfig, saveConfig } from '../../foundation/config.service'
 import { issueNamedTunnel, revokeNamedTunnel, TunnelIssueError, type NamedTunnelGrant } from './issuer-client'
@@ -46,7 +46,7 @@ const halo: TunnelProvider = {
     signal.throwIfAborted()
     const { relay } = readTunnelConfig()
     const product = loadProductConfig()
-    if (isManualRelayMode()) {
+    if (isManualRelayMode(product)) {
       const current = manualEndpoints(product, relay)
       if (!current || current.serverUrl !== manual?.serverUrl || current.browserUrl !== manual.browserUrl) {
         throw Error('Manual relay configuration changed')
@@ -173,14 +173,8 @@ const cloudflare: TunnelProvider = {
 }
 
 export function configuredProvider(): TunnelProvider {
-  const product = loadProductConfig()
-  const policy = product.tunnelProvider
+  const policy = tunnelProviderName()
   if (policy === 'halo') return halo
   if (policy === 'cloudflare') return cloudflare
-  if (policy !== undefined) throw Error('Unknown tunnel provider')
-  // Community default is the Cloudflare provider. The relay is only picked
-  // when the distribution supplies its trust anchor; a user-entered URL
-  // alone no longer changes the backend, and an explicitly pinned relay
-  // never falls back to Cloudflare.
-  return product.relayTrust ? halo : cloudflare
+  throw Error('Unknown tunnel provider')
 }

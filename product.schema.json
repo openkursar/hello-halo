@@ -27,7 +27,7 @@
     "tunnelProvider": {
       "type": "string",
       "enum": ["halo", "cloudflare"],
-      "description": "Pins the remote-access tunnel backend. 'halo' uses the Halo Relay and never falls back to Cloudflare; a missing relay endpoint then surfaces an error instead of a fallback. 'cloudflare' keeps the existing Cloudflare tunnel behavior. Omit for the community default: Cloudflare, unless relayTrust is present (a distribution that ships its relay trust anchor runs the relay)."
+      "description": "Pins the remote-access tunnel backend. 'halo' uses the Halo Relay and never falls back to Cloudflare; with relayTrust it uses the bundled endpoint, otherwise controls stay hidden until the user supplies HTTPS serverUrl and browserUrl in the local relay profile. First use requires explicit activation. 'cloudflare' keeps the existing Cloudflare tunnel behavior. Omit for the community default: Cloudflare, unless relayTrust is present (a distribution that ships its relay trust anchor runs the relay)."
     },
     "relayTrust": {
       "type": "object",
@@ -386,13 +386,9 @@
           "type": "boolean",
           "description": "When true, the stored remote-access credential is encrypted at rest with SM4-CBC plus HMAC-SM3 (encrypt-then-MAC) under a KEK derived via HKDF-SHA-256 from a persisted random master key (userData/cred.key, generated on first run). The master key is stable across restarts, network changes, and hardware reconfiguration; a legacy hostname+MAC-derived seed is retained only to decrypt ciphertext from older builds and is migrated to the master key on next save. When omitted/false (open-source default), the credential is stored as plain text. The plaintext value is held in memory in both modes so the UI can keep displaying the current PIN; login validation uses crypto.timingSafeEqual against the in-memory value."
         },
-        "allowConfiguredRelay": {
-          "type": "boolean",
-          "description": "Manual relay only. Requires tunnelSafe=true, tunnelProvider=halo, no relayTrust, and local HTTPS serverUrl and browserUrl. Public tunnels remain blocked."
-        },
         "tunnelSafe": {
           "type": "boolean",
-          "description": "When true, the Cloudflare Quick Tunnel feature is disabled at every layer: the service refuses to spawn cloudflared, the remote:tunnel:enable IPC short-circuits before reaching the service, and the renderer hides the 'Internet Access' subsection plus the Cloudflared row in System Diagnostics. Use this when policy forbids outbound HTTPS tunnels that bypass the corporate proxy."
+          "description": "When true, block all tunnels including fixed and manual Halo relays, regardless of tunnelProvider or relayTrust. LAN access remains available."
         },
         "mcpCommandBlacklist": {
           "type": "array",

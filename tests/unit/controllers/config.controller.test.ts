@@ -18,7 +18,7 @@ vi.mock('../../../src/main/foundation/config.service', () => ({
 
 vi.mock('../../../src/main/foundation/product-config', () => ({
   getProductFederationGatewayUrl: vi.fn(),
-  loadProductConfig: () => ({ security: { allowConfiguredRelay: true } }),
+  loadProductConfig: () => ({ tunnelProvider: 'halo', security: { tunnelSafe: false } }),
 }))
 
 vi.mock('../../../src/main/services/api-validator.service', () => ({

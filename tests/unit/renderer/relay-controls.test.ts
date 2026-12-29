@@ -27,6 +27,8 @@ beforeEach(() => {
 it('shows a manual entry only for an approved Halo profile', () => {
   api.tunnelSafe = true
   expect(render('stopped', 'relay').buttons.has('Turn On')).toBe(false)
+  expect(render('stopped', 'relay', false, true).buttons.has('Turn On')).toBe(false)
+  api.tunnelSafe = false
   expect(render('stopped', 'relay', false, false).buttons.has('Turn On')).toBe(false)
   expect(render('stopped', 'named', false, true).buttons.has('Turn On')).toBe(false)
   expect(render('stopped', 'relay', false, true).buttons.has('Turn On')).toBe(true)

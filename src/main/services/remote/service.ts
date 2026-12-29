@@ -288,11 +288,12 @@ function persistTunnelEnabled(enabled: boolean, manual?: ManualEndpoints): void 
  * underlying start functions reject as well.
  */
 export async function enableTunnel(source: 'user' | 'restore' = 'user'): Promise<string | null> {
-  const manual = isManualRelayMode()
-    ? manualEndpoints(loadProductConfig(), readTunnelConfig().relay, source === 'restore')
-    : undefined
-  if (isTunnelSafe() && !manual) {
-    throw new TunnelDisabledByPolicyError()
+  if (isTunnelSafe()) throw new TunnelDisabledByPolicyError()
+  const product = loadProductConfig()
+  let manual: ManualEndpoints | undefined
+  if (isManualRelayMode(product)) {
+    manual = manualEndpoints(product, readTunnelConfig().relay, source === 'restore')
+    if (!manual) throw new TunnelDisabledByPolicyError()
   }
 
   const serverInfo = host.getServerInfo()

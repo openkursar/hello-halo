@@ -1,5 +1,6 @@
 import type { getConfig } from '../../foundation/config.service'
 import type { ProductConfig } from '../../foundation/product-config'
+import { isManualRelayMode } from '../security-policy'
 
 type Profile = ReturnType<typeof getConfig>['relay']
 export interface ManualEndpoints { serverUrl: string; browserUrl: string }
@@ -16,8 +17,7 @@ function httpsUrl(value: unknown): string | undefined {
 
 // The profile chooses destinations, never the provider or certificate roots.
 export function manualEndpoints(product: ProductConfig, profile: Profile, restore = false): ManualEndpoints | undefined {
-  if (product.security?.allowConfiguredRelay !== true || product.security.tunnelSafe !== true) return
-  if (product.tunnelProvider !== 'halo' || product.relayTrust !== undefined) return
+  if (!isManualRelayMode(product)) return
   const serverUrl = httpsUrl(profile?.serverUrl)
   const browserUrl = httpsUrl(profile?.browserUrl)
   if (!profile || !serverUrl || !browserUrl) return
