@@ -7,6 +7,29 @@ description: Halo's product design principles. Halo is a performance-sensitive E
 
 ## Philosophy
 
+**Think like a product owner.** Help more people get work done sooner with the
+models, tools and devices they already use. Weigh what people gain or lose in
+capability, time and effort against delivery time and long-term cost.
+
+Avoid engineering perfectionism. Redundant permission checks, defensive code for
+unlikely failures and rigid protocol validation can cost more yet serve fewer people.
+**Blocking work that could have succeeded is a product failure, even when the
+code works exactly as designed.** Within current permissions, prefer trying and
+recovering when failure is cheap. Protect privacy, permissions and data integrity
+at the action that puts them at risk.
+
+| Engineering reflex | Product judgment |
+|---|---|
+| Freeze chat while awaiting approval. | Hold only the action. Let people ask questions or change their minds. |
+| Stop a task because MCP settings changed. | Try the tool. If it fails, let the AI diagnose and adapt. |
+| Reject a model response that competitors handle despite a harmless protocol difference. | Accept it when the meaning is clear so people can keep using their model. |
+| Add a step for everyone to prevent a rare, reversible error. | Help the few who encounter it recover. |
+
+Before changing defaults, timing, recovery or compatibility, surface what existing
+users would lose, even if no test covers it. For major capabilities, verify how
+people do the same job in mature alternatives. *If a simpler, less polished
+solution helps more people succeed sooner, why would they choose ours?*
+
 Halo is a **partner, not a tool**: **quiet**, **simple like a smile**,
 **carries the complexity**, **reliable**. These judge every rule below and every
 case no rule covers; a design that fails one question is unfinished, however
@@ -43,22 +66,6 @@ Example — editing an AI provider account in settings. Wrong: an editor that
 replaces the list or pops up; the list is covered, the title does not say which
 account, a rename interrupts like a decision. Right: the account's own card
 opens in place, header visible, nothing above it moves.
-
-**Protect existing users.** What would someone who has used Halo for six months
-lose after upgrading? People rely on timing, defaults, recovery and compatibility
-with real models, tools and protocols, even where the docs and tests are silent.
-Surface trade-offs before changing those behaviors; don't decide them in a refactor.
-
-Protect privacy, permissions and data integrity at the action that needs protection.
-For example, while waiting for approval, hold the action, not the conversation:
-the user can still ask questions without granting permission. Weigh likelihood,
-severity and recovery cost. Don't impose a certain cost on everyone to guard
-against a speculative, easily reversible failure.
-
-**Compare real workflows.** For a major capability, check how people accomplish
-the same task in mature alternatives. Compare steps, wait time, learning effort,
-freedom and results using verifiable evidence. Use that to understand expectations,
-not to copy a feature list. Routine fixes need no competitive study.
 
 Below: §1–§4 Quiet · §5, §7 the partner · §6 Simple, Carry the complexity.
 
