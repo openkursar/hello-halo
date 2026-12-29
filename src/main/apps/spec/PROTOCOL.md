@@ -174,6 +174,9 @@ source:
 |---|---|---|
 | `path` | string | Webhook path, mounted under `/hooks/{path}`. Triggers on POST requests to this path. When omitted, all paths are accepted. |
 | `secret` | string | HMAC-SHA256 signing secret. When provided, the `x-hub-signature-256` or `x-webhook-signature` request header is verified. Returns 401 if verification fails. |
+| `correlation_key` | string | Optional signed JSON field, e.g. `body.ticket_id` or `body.pull_request.id`. Requires `path` and `secret`. Use a stable, unique subscription `id` and an identifier unique within its repository or source. |
+
+With correlation enabled, send a nonblank string or safe integer. For repository-local numbers include `repository.id` or `repository.full_name`. Missing or invalid keys are ignored. An update joins the same object's automatic work or continues its successful run. After human input, a stop, closure or transcript removal, new updates start separately. Paused or decision-blocked work cannot be resumed by an event. Each distinct update needs a distinct `body.dedupKey` if supplied; otherwise the JSON body identifies retries. Receipts expire with the run record.
 
 > **Runtime behavior**: `WebhookSource` registers its POST route on the webhook ingress router
 > (mounted at `/hooks` by the HTTP server ahead of auth middleware and frontend fallbacks) and

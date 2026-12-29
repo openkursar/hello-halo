@@ -24,6 +24,9 @@ promises:
   live-input:
     en: A message sent during an active execution reaches its next processing step and remains in that run's history.
     zh: 执行中发送的补充消息到达下一处理步骤，并保留在该任务历史中。
+  correlation:
+    en: Signed updates can continue the same object's automatic work without mixing tasks or treating an event as a person's instruction.
+    zh: 已验签的更新可以继续同一对象的自动任务，不混入其他任务，也不视为人工指令。
   recovery:
     en: A failed or stopped run remains distinguishable from successful completion.
     zh: 失败或停止的任务与成功完成可以区分。
@@ -180,6 +183,21 @@ scenarios:
     notes:
       en: Stopping and provider failure are separate required variants. A recoverable tool error alone does not establish failed-run recovery.
       zh: 主动停止与供应商失败是两个独立必测变体。单个可恢复工具错误不构成任务失败恢复证据。
+  - id: automation.runs.correlated-webhook
+    title: Follow one object across live input, completion and restart
+    verifies: [correlation]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - An isolated digital human has a signed webhook subscription with a correlation key.
+    steps:
+      - During a real tool call send updates for the same object and a different repository. Restart after completion, send another update and repeat it.
+    expected:
+      - The first update arrives at the next model step. Only the original task retains its prior finding and shows one new result after restart. The other repository has its own process.
   - id: automation.runs.live-input
     title:
       en: Add an instruction while a tool is running

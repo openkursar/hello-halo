@@ -552,7 +552,7 @@ describe('executeRun — environment preparation', () => {
     expect(openSessionWriter).not.toHaveBeenCalled()
   })
 
-  it.each(['continue_followup', 'escalation_followup'] as const)('%s recovers through the current installed person while retaining the original run and native session', async type => {
+  it.each(['continue_followup', 'escalation_followup', 'event'] as const)('%s recovers through the current installed person while retaining the original run and native session', async type => {
     const current = makeApp({ spaceId: 'current-space' })
     const manager = { getApp: vi.fn(() => current), getAppWorkDir: vi.fn(() => '/current-memory') }
     vi.mocked(getAppManager).mockReturnValueOnce(manager as never)
@@ -567,7 +567,8 @@ describe('executeRun — environment preparation', () => {
     vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
     const store = makeStore()
     store.getRun.mockReturnValue({ environment: previous, sessionId: 'original-native' })
-    const trigger = type === 'continue_followup'
+    const trigger = type === 'event' ? { type, description: 'External update', eventPayload: { body: { ticket_id: 1 } } }
+      : type === 'continue_followup'
       ? { type, description: 'Continue', continue: { sessionId: 'original-native' } }
       : { type, description: 'Answer', escalation: { sessionId: 'original-native', originalQuestion: 'Proceed?', userResponse: { ts: 1, text: 'yes' } } }
     const result = await executeRun({ app: makeApp({ spaceId: 'stale-default-space' }), trigger, store, memory: makeMemory(), existingRunId: 'original-run', existingSessionKey: 'original-thread' })

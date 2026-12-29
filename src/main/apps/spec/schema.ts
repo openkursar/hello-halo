@@ -157,7 +157,10 @@ export const WebhookSourceConfigSchema = z.object({
   /** Webhook path (under /hooks/), e.g. "github" */
   path: z.string().optional(),
   /** Secret for HMAC verification */
-  secret: z.string().optional()
+  secret: z.string().optional(),
+  correlation_key: z.string().regex(/^body(?:\.[^.\s]+)+$/, 'Use a field such as body.ticket_id').optional()
+}).refine(config => !config.correlation_key || (!!config.path?.replaceAll('/', '').trim() && !!config.secret?.trim()), {
+  message: 'Webhook correlation requires a path and a signing secret'
 })
 
 export const WebpageSourceConfigSchema = z.object({

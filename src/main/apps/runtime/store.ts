@@ -358,6 +358,32 @@ export class ActivityStore {
     )
   }
 
+  webhookRun(objectId: string, appId: string): AutomationRun | null {
+    const row = this.db.prepare(`SELECT r.* FROM webhook_runs w JOIN automation_runs r ON r.run_id = w.run_id
+      WHERE w.object_id = ? AND r.app_id = ? AND r.trigger_type = 'event' AND r.status = 'ok'
+        AND r.stopped_at IS NULL AND r.transcript_cleared_at IS NULL AND r.session_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM runtime_closed_runs c WHERE c.run_id = r.run_id)`)
+      .get(objectId, appId) as RunRow | undefined
+    return row && row.session_id && !this.hasUnfinishedRunDecision(row.run_id) ? rowToRun(row) : null
+  }
+
+  receivedWebhook(deliveryId: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM webhook_receipts WHERE delivery_id = ?').get(deliveryId)
+  }
+
+  acceptWebhooks(runId: string, objectId: string, deliveries: string[]): void {
+    this.db.transaction(() => {
+      this.db.prepare(`INSERT INTO webhook_runs(object_id, run_id) VALUES (?, ?)
+        ON CONFLICT(object_id) DO UPDATE SET run_id = excluded.run_id`).run(objectId, runId)
+      const receipt = this.db.prepare('INSERT INTO webhook_receipts(delivery_id, run_id) VALUES (?, ?)')
+      for (const delivery of deliveries) receipt.run(delivery, runId)
+    })()
+  }
+
+  detachWebhookRun(runId: string): void {
+    this.db.prepare('DELETE FROM webhook_runs WHERE run_id = ?').run(runId)
+  }
+
   /** Get a run by ID */
   getRun(runId: string): AutomationRun | null {
     const row = this.stmtGetRun.get(runId) as RunRow | undefined
@@ -443,14 +469,13 @@ export class ActivityStore {
     this.stmtUpdateRunSessionId.run(sessionId, runId)
   }
 
-  /**
-   * Reopen a failed or waiting run back to running state.
-   *
-   * Used by user-initiated continue (error → running) and
-   * escalation follow-up (waiting_user → running). Only transitions
-   * from 'error' or 'waiting_user'; other statuses are no-ops.
-   */
-  reopenRun(runId: string): void {
+  /** A new automatic attempt must be visible as the latest run and survive transcript retention. */
+  reopenRun(runId: string, webhookStart?: number): void {
+    if (webhookStart !== undefined) {
+      this.db.prepare('UPDATE automation_runs SET started_at = ? WHERE run_id = ?').run(webhookStart, runId)
+    } else {
+      this.detachWebhookRun(runId)
+    }
     this.stmtReopenRun.run(runId)
   }
 

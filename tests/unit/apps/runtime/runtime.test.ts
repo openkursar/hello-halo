@@ -457,6 +457,26 @@ describe('ActivityStore', () => {
     setupAppRecord(testAppId)
   })
 
+  it.each(['stopped', 'closed', 'cleared', 'human', 'error'] as const)('retains receipts but never automatically resumes a %s task', state => {
+    const runId = randomUUID()
+    store.insertRun({ runId, appId: testAppId, sessionKey: runId, status: 'ok', triggerType: 'event', startedAt: 1 })
+    store.updateRunSessionId(runId, randomUUID())
+    store.acceptWebhooks(runId, 'object', ['delivery'])
+    expect(store.webhookRun('object', testAppId)?.runId).toBe(runId)
+    if (state === 'stopped') store.markRunStopped(runId)
+    if (state === 'closed') store.closeRun(runId)
+    if (state === 'cleared') store.markTranscriptCleared(runId)
+    if (state === 'error') store.updateRunStatus(runId, 'error')
+    if (state === 'human') {
+      store.reopenRun(runId)
+      store.completeRun(runId, { status: 'ok', finishedAt: 2, durationMs: 1 })
+    }
+    expect(store.webhookRun('object', testAppId)).toBeNull()
+    expect(store.receivedWebhook('delivery')).toBe(true)
+    store.pruneOldData()
+    expect(store.receivedWebhook('delivery')).toBe(false)
+  })
+
   it('closes only the archived task decisions without inventing a user response', () => {
     for (const epochId of ['task-a', 'task-b']) store.insertEntry(createTestEntry({
       id: epochId, appId: testAppId, type: 'escalation',
@@ -1775,6 +1795,95 @@ describe('AppRuntimeService', () => {
       registerKeepAliveReason: vi.fn().mockReturnValue(() => {}),
       shouldKeepAlive: vi.fn().mockReturnValue(false),
     }
+  })
+
+  it('isolates signed updates, remembers accepted deliveries and detaches a human follow-up', async () => {
+    const secret = randomUUID()
+    const second = randomUUID()
+    const subscriptions = [secret, second].map(key => ({ source: { type: 'webhook' as const, config: {
+      path: 'review', secret: key, correlation_key: 'body.pull_request.number',
+    } } }))
+    const app = { id: randomUUID(), status: 'active', spaceId: 'space-001', userOverrides: {}, userConfig: {},
+      permissions: { granted: ['email'], denied: [] as string[] }, spec: createTestSpec({ subscriptions }) }
+    mockAppManager.getApp.mockReturnValue(app)
+    persistMockApp(app.id)
+    let service = createService()
+    await service.activate(app.id)
+    const deliver = (revision: string, repository = 1, number: unknown = 5, signer = secret) => {
+      const index = app.spec.subscriptions!.findIndex(sub => sub.source.type === 'webhook' && sub.source.config.secret === signer)
+      return mockEventRouter.on.mock.calls.at(Math.max(index, 0) - 2)[1]({ type: 'webhook.received',
+        payload: { path: 'review', body: { repository: { id: repository }, pull_request: { number }, revision } },
+        webhook: { verifiedFor: (key: string) => signer === key } })
+    }
+    const starts: string[] = []
+    const send = vi.fn(() => true)
+    let finish!: () => void
+    const run: typeof executeRun = async opts => {
+      const runId = opts.existingRunId ?? randomUUID()
+      starts.push(runId)
+      if (!opts.existingRunId) {
+        store.insertRun({ runId, appId: app.id, sessionKey: runId, status: 'running', triggerType: 'event', startedAt: Date.now() })
+        store.updateRunSessionId(runId, randomUUID())
+      }
+      opts.onRunStarted?.({ runId, sessionKey: runId, startedAt: 1, isResuming: !!opts.existingRunId })
+      expect(opts.webhook?.canSend()).toBe(true)
+      opts.webhook?.accepted(runId)
+      registerActiveRun({ runId, appId: app.id, spaceId: app.spaceId, triggerType: 'event', startedAt: 1,
+        session: { send, sendIntoLiveTurn: send } })
+      notifyActiveRunReady(runId)
+      await new Promise<void>(resolve => { finish = resolve })
+      unregisterActiveRun(runId)
+      store.completeRun(runId, { status: 'ok', finishedAt: Date.now(), durationMs: 1 })
+      return { appId: app.id, runId, sessionKey: runId, outcome: 'useful', startedAt: 1, finishedAt: 2, durationMs: 1 }
+    }
+    vi.mocked(executeRun).mockRejectedValueOnce(new Error('Session unavailable before first send'))
+    for (let i = 0; i < 6; i++) vi.mocked(executeRun).mockImplementationOnce(run)
+    await deliver('one', 1, 5, randomUUID())
+    await deliver('one', 1, null)
+    await deliver('one')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(starts).toHaveLength(0)
+    await deliver('one')
+    await deliver('two')
+    await deliver('two')
+    await deliver('other', 2)
+    await deliver('one', 1, 5, second)
+    app.spec.subscriptions!.reverse()
+    service.syncAppSubscriptions(app.id)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(starts).toHaveLength(1)
+    finish()
+    await vi.waitFor(() => expect(starts).toHaveLength(2))
+    expect(starts[1]).not.toBe(starts[0])
+    finish()
+    await vi.waitFor(() => expect(starts).toHaveLength(3))
+    expect(new Set(starts).size).toBe(3)
+    finish()
+    await vi.waitFor(() => expect(service.getAppState(app.id).runningCount).toBe(0))
+    await service.deactivateAll()
+    service = createService()
+    await service.activate(app.id)
+    await deliver('one')
+    await deliver('two')
+    await deliver('one', 1, 5, second)
+    expect(starts).toHaveLength(3)
+    await deliver('three')
+    expect(starts[3]).toBe(starts[0])
+    app.permissions.denied.push('email')
+    await deliver('revoked')
+    expect(send).toHaveBeenCalledTimes(1)
+    finish()
+    await vi.waitFor(() => expect(starts).toHaveLength(5))
+    expect(starts[4]).toBe(starts[0])
+    await service.injectIntoRun(app.id, starts[4], 'Private follow-up')
+    await deliver('four')
+    expect(send).toHaveBeenCalledTimes(2)
+    finish()
+    await vi.waitFor(() => expect(starts).toHaveLength(6))
+    expect(starts[5]).not.toBe(starts[0])
+    finish()
+    await vi.waitFor(() => expect(service.getAppState(app.id).runningCount).toBe(0))
+    await service.deactivateAll()
   })
 
   describe('inputs received during an automation run', () => {

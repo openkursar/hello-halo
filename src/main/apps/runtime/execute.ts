@@ -125,6 +125,8 @@ export interface ExecuteRunOptions {
   existingRunId?: string
   /** Existing session key matching the run record (required when existingRunId is set). */
   existingSessionKey?: string
+  /** Session setup is asynchronous; the subscription or its grants may have changed. */
+  webhook?: { canSend: () => boolean; accepted: (runId: string) => void }
   /** Original inputs retained as separate transcript rows when one turn receives a batch. */
   recordedInputs?: RunSupplement[]
   /** Accepted additions still pending when a safety cut closes the engine remain unprocessed. */
@@ -228,9 +230,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
   }
   const appSpec = app.spec
 
-  // For continue_followup and escalation_followup (with existingRunId), reuse the
-  // existing run record. For all other triggers, generate a new run ID and insert fresh.
-  const isResuming = trigger.type === 'continue_followup' ||
+  const eventResume = trigger.type === 'event' && !!existingRunId
+  const isResuming = eventResume || trigger.type === 'continue_followup' ||
     (trigger.type === 'escalation_followup' && !!existingRunId)
   const runId = existingRunId ?? randomUUID()
   const sessionKey = existingSessionKey ?? `${SESSION_KEY_PREFIX}-${runId.slice(0, 8)}`
@@ -350,7 +351,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     //     modelInfo feeds into base prompt's model display)
     const config = getConfig()
     let engineState = loadChatEngineState(environment.spacePath, app.id, runId)
-    const legacySessionId = trigger.escalation?.sessionId ?? trigger.continue?.sessionId
+    const legacySessionId = eventResume ? originalRun?.sessionId : trigger.escalation?.sessionId ?? trigger.continue?.sessionId
+    if (eventResume && !legacySessionId) throw new Error('The original webhook session is unavailable')
     const engineId = await resolveAppSessionEngine({
       engineId: app.userOverrides?.engineId,
       conversationId: sessionKey,
@@ -507,11 +509,13 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
             spaceTopics,
           })
 
-    console.log(
-      `[Runtime][${runTag}] ── INITIAL MESSAGE ────────────────────────\n` +
-      initialMessage +
-      `\n[Runtime][${runTag}] ── END INITIAL MESSAGE ────────────────────`
-    )
+    if (!options.webhook) {
+      console.log(
+        `[Runtime][${runTag}] ── INITIAL MESSAGE ────────────────────────\n` +
+        initialMessage +
+        `\n[Runtime][${runTag}] ── END INITIAL MESSAGE ────────────────────`
+      )
+    }
 
     // ── 3b. Create scoped browser context for this run ────
     //    Scoped context isolates activeViewId from user's interactive browser
@@ -659,12 +663,6 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     )
     console.debug(`[Runtime][${runTag}] SDK options: model=${sdkOptions.model}, allowedTools=${(sdkOptions.allowedTools || []).length}, disallowedTools=${(sdkOptions.disallowedTools || []).length}, effort=${sdkOptions.reasoningEffort}, maxThinkingTokens=${sdkOptions.maxThinkingTokens}`)
 
-    // Session creation strategy:
-    //   escalation_followup / continue_followup → restore existing session via
-    //     acquireV2Session to recover full conversation context.
-    //   All other triggers → create a fresh session.
-    const escalationResumeId = trigger.escalation?.sessionId
-    const continueResumeId = trigger.continue?.sessionId
     const sessionPlan = prepareAppEngineSession({ engineId, explicitEngine: Boolean(app.userOverrides?.engineId), state: engineState, legacySessionId, spacePath: environment.spacePath, appId: app.id, runId, conversationId: sessionKey })
     if (engineId === 'anthropic' && sessionPlan.resumeSessionId && engineState.useCurrentInstructions) {
       sdkOptions.systemPromptSnapshot = false
@@ -678,18 +676,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     // stream). workDir is the 5th positional arg — passing it as displayModel
     // would silently spawn a consumer.
     abortSignal?.throwIfAborted()
-    if (trigger.type === 'escalation_followup' && escalationResumeId) {
-      console.log(`[Runtime][${runTag}] Restoring session for escalation followup: ${escalationResumeId}`)
-      sessionLease = await acquireV2Session(
-        app.spaceId!,
-        sessionKey,
-        sdkOptions,
-        sessionPlan.resumeSessionId,
-        workDir,
-        undefined, undefined, undefined, undefined, resumeGates
-      )
-    } else if (trigger.type === 'continue_followup' && continueResumeId) {
-      console.log(`[Runtime][${runTag}] Restoring session for user-initiated continue: ${continueResumeId}`)
+    if (isResuming && legacySessionId) {
       sessionLease = await acquireV2Session(
         app.spaceId!,
         sessionKey,
@@ -707,6 +694,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       registerActiveSession(sessionKey, createSessionState(app.spaceId!, sessionKey, abortController))
       managedSessionActive = true
     }
+    if (options.webhook && !options.webhook.canSend()) throw new Error('Webhook authorization changed during session setup')
     console.log(`[Runtime][${runTag}] V2 session created, sending initial message`)
 
     // ── 5b. Open session writer for "View process" ────────
@@ -771,6 +759,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       }
     }
     const orgReminder = prepareOrgReminder(orgConversationKey(app.spaceId, sessionKey), initialMessage, true)
+    let onInputAccepted = options.webhook?.accepted
     const turnContext = {
       execution: agentExecution,
       abortController,
@@ -786,6 +775,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       onSessionId: persistEngineSession,
       reportSaved: () => reportedAt === agentExecution.inputRevision,
       onSent: () => {
+        onInputAccepted?.(runId)
+        onInputAccepted = undefined
         orgReminder.delivered()
         if (!opensWithSlashCommand(initialMessage)) workspaceNotice.delivered()
       },

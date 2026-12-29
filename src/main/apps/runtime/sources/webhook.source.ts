@@ -59,7 +59,7 @@ import type { EventSourceAdapter, AutomationEventInput } from '../event-types'
  * subscription configs (WebhookSourceConfig.secret) where
  * WebhookSourceConfig.path matches the incoming hookPath.
  */
-export type WebhookSecretResolver = (hookPath: string) => string | null | undefined
+export type WebhookSecretResolver = (hookPath: string) => string | { first: string; secrets: Set<string> } | null | undefined
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -170,6 +170,7 @@ export class WebhookSource implements EventSourceAdapter {
       : typeof rawParam === 'string' ? rawParam : ''
 
     // ── HMAC signature verification ──────────────────────────
+    let webhook: AutomationEventInput['webhook']
     if (this.secretResolver) {
       const secret = this.secretResolver(hookPath)
       if (secret) {
@@ -181,7 +182,13 @@ export class WebhookSource implements EventSourceAdapter {
           return
         }
 
-        if (!verifySignature(rawBody, secret, req.headers)) {
+        const first = typeof secret === 'string' ? secret : secret.first
+        const legacy = verifySignature(rawBody, first, req.headers)
+        if (typeof secret !== 'string' && Buffer.isBuffer((req as Request & { rawBody?: Buffer }).rawBody)) {
+          const verified = legacy ? first : [...secret.secrets].find(key => key !== first && verifySignature(rawBody, key, req.headers))
+          if (verified) webhook = { legacy, verifiedFor: key => key === verified }
+        }
+        if (!legacy && !webhook) {
           console.warn(`[WebhookSource] Rejecting ${hookPath}: HMAC signature verification failed`)
           res.status(401).json({ error: 'Invalid webhook signature' })
           return
@@ -226,7 +233,8 @@ export class WebhookSource implements EventSourceAdapter {
         method: req.method,
         ip: req.ip || req.socket?.remoteAddress || 'unknown'
       },
-      dedupKey
+      dedupKey,
+      ...(webhook && { webhook })
     })
 
     // Respond immediately (webhook callers expect fast acknowledgment)

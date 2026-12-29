@@ -365,18 +365,20 @@ async function initializeAppRuntime(deps: InitAppRuntimeDeps): Promise<AppRuntim
   // subscription configs for per-hook signature verification.
   const webhookSecretResolver: WebhookSecretResolver = (hookPath: string) => {
     const apps = deps.appManager.listApps({ status: 'active', type: 'automation' })
+    const secrets = new Set<string>()
+    let first: string | undefined
+    const path = normalizeWebhookPath(hookPath)
     for (const app of apps) {
       if (app.spec.type !== 'automation') continue
       for (const sub of app.spec.subscriptions ?? []) {
         if (sub.source.type !== 'webhook') continue
         const config = sub.source.config
-        // Match if the subscription's configured path matches the incoming hook path
-        if (config.path && normalizeWebhookPath(config.path) === normalizeWebhookPath(hookPath)) {
-          if (config.secret) return config.secret
-        }
+        if (!config.path || !config.secret || normalizeWebhookPath(config.path) !== path) continue
+        first ??= config.secret
+        if (config.correlation_key && config.path.replace(/^\/+|\/+$/g, '') === hookPath) secrets.add(config.secret)
       }
     }
-    return null
+    return first && secrets.size ? { first, secrets } : first
   }
   const webhookSource = new WebhookSource(getWebhookIngressRouter(), webhookSecretResolver)
   eventRouter.registerSource(webhookSource)

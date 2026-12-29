@@ -30,7 +30,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { createHmac } from 'crypto'
+import { createHmac, randomUUID } from 'crypto'
+import { createEventRouter } from '../../../../src/main/apps/runtime/event-router'
 import { createServer, type Server } from 'http'
 import type { AddressInfo } from 'net'
 import express, { type Express, type Request, type Response, type NextFunction, type Router } from 'express'
@@ -115,6 +116,28 @@ describe('WebhookSource', () => {
       servers.map((server) => new Promise((resolve) => server.close(resolve)))
     )
     servers = []
+  })
+
+  it('isolates a second signing secret from legacy listeners and their retry cache', async () => {
+    const ingress = express.Router()
+    const first = randomUUID()
+    const second = randomUUID()
+    const router = createEventRouter()
+    router.registerSource(new WebhookSource(ingress, () => ({ first, secrets: new Set([first, second]) })))
+    const seen: string[] = []
+    router.on({}, () => { seen.push('legacy') })
+    router.on({ correlatedWebhook: true }, event => {
+      if (event.webhook?.verifiedFor(second)) seen.push('second')
+      if (event.webhook?.verifiedFor(first)) seen.push('first')
+    })
+    router.start()
+    await startApp(createServerLikeApp(ingress))
+    const body = '{ "ticket": 12 }'
+    const deliver = (key: string) => post('/hooks/work', body, { 'x-hub-signature-256': sign(body, key) })
+    expect((await deliver(randomUUID())).status).toBe(401)
+    for (const key of [second, first, first]) expect((await deliver(key)).ok).toBe(true)
+    expect(seen).toEqual(['second', 'legacy', 'first', 'first'])
+    router.stop()
   })
 
   async function startApp(app: Express): Promise<void> {

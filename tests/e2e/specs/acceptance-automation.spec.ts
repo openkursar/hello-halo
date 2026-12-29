@@ -1,3 +1,6 @@
+import { createHmac, randomUUID } from 'node:crypto'
+import { createServer } from 'node:net'
+import type { HaloAPI } from '../../../src/preload'
 import type { Page } from '@playwright/test'
 import {
   test, expect, acceptance, providerFailure, createAutomationToolGate, openAutomation,
@@ -132,6 +135,75 @@ shutdownTest('a message added during a real automation tool reaches its next mod
     await expect(reopened.locator('.message-assistant [data-message-content]').filter({ hasText: summary })).toBeVisible()
     expect(await readAutomationTranscript(reopened, automation.appId, run.runId)).toEqual(persisted)
     await testInfo.attach('automation-live-input', { body: JSON.stringify({ runId: run.runId, observed, persisted }, null, 2), contentType: 'application/json' })
+  } finally { gate.release() }
+})
+
+shutdownTest('signed updates return to the right process after restart', acceptance('automation.runs.correlated-webhook'), async ({ model, automation, window }) => {
+  const { appId, session } = automation
+  const gate = createAutomationToolGate(session.profile, 'webhook-review')
+  const path = randomUUID()
+  const secret = randomUUID()
+  const [first, live, other, next, finding] = Array.from({ length: 5 }, () => randomUUID())
+  const observed: string[] = []
+  model.respond(request => {
+    if (request.text.includes(next)) {
+      if (!request.toolResults.some(result => result.id === 'recheck')) observed.push(request.text.includes(finding) && !request.text.includes(other) ? 'resumed' : 'wrong context')
+      return report(request, 'recheck', 'The original finding is resolved.')
+    }
+    if (request.text.includes(other)) {
+      if (!request.toolResults.some(result => result.id === 'separate')) observed.push(request.text.includes(first) ? 'mixed' : 'separate')
+      return report(request, 'separate', 'Independent review complete.')
+    }
+    if (!request.toolResults.some(result => result.id === 'review-wait')) return { tools: [modelTool(request, 'Bash', { command: gate.command, timeout: 60000, run_in_background: false }, 'review-wait')] }
+    if (!request.toolResults.some(result => result.id === 'review')) observed.push(request.text.includes(live) ? 'live' : 'missing')
+    return report(request, 'review', `Blocked on ${finding}`)
+  })
+  const port = await new Promise<number>((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const value = (server.address() as { port: number }).port
+      server.close(error => error ? reject(error) : resolve(value))
+    })
+  })
+  const post = async (revision: string, repository = 1) => {
+    const body = JSON.stringify({ repository: { id: repository }, pull_request: { number: 7 }, revision })
+    const signature = createHmac('sha256', secret).update(body).digest('hex')
+    const response = await fetch(`http://127.0.0.1:${port}/hooks/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-signature-256': signature }, body })
+    expect(response.ok).toBe(true)
+  }
+  try {
+    await openAutomation(window, automation)
+    await window.evaluate(async ({ appId, path, secret, port }) => {
+      const api = (globalThis as unknown as { halo: HaloAPI }).halo
+      const updated = await api.appUpdateSpec({ appId, specPatch: { subscriptions: [{ id: 'review', source: { type: 'webhook', config: { path, secret, correlation_key: 'body.pull_request.number' } } }] } })
+      if (!updated.success) throw new Error(String(updated.error))
+      const enabled = await api.enableRemoteAccess(port)
+      if (!enabled.success) throw new Error(String(enabled.error))
+    }, { appId, path, secret, port })
+    await post(first)
+    await expect.poll(gate.started, { timeout: 30000 }).toBe(true)
+    const [{ runId }] = await readAutomationRuns(window, appId)
+    await post(live)
+    await post(other, 2)
+    gate.release()
+    await expect.poll(async () => (await readAutomationRuns(window, appId)).filter(run => run.status === 'ok').length, { timeout: 45000 }).toBe(2)
+    const reopened = await session.restart()
+    await openAutomation(reopened, automation)
+    await reopened.evaluate(async port => {
+      const api = (globalThis as unknown as { halo: HaloAPI }).halo
+      const status = await api.getRemoteStatus()
+      if (!(status.data as { server?: { running?: boolean } })?.server?.running) await api.enableRemoteAccess(port)
+    }, port)
+    await post(next)
+    await post(next)
+    await expect.poll(() => observed, { timeout: 30000 }).toEqual(['live', 'separate', 'resumed'])
+    await waitForAutomationResult(reopened, appId, runId, 'ok')
+    expect(await readAutomationRuns(reopened, appId)).toHaveLength(2)
+    const transcript = await readAutomationTranscript(reopened, appId, runId)
+    expect(transcript.filter(row => row.role === 'user' && row.content.includes(next))).toHaveLength(1)
+    await openAutomationProcess(reopened, appId, runId)
+    await expect(reopened.locator('.message-assistant [data-message-content]').filter({ hasText: 'The original finding is resolved.' })).toBeVisible()
   } finally { gate.release() }
 })
 

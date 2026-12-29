@@ -299,5 +299,22 @@ export const migrations: Migration[] = [
       `)
     },
   },
+  {
+    version: 10,
+    description: 'Associate signed webhook updates and delivery receipts with retained runs',
+    up(db) {
+      db.exec(`
+        CREATE TABLE webhook_runs (
+          object_id TEXT PRIMARY KEY,
+          run_id TEXT UNIQUE NOT NULL REFERENCES automation_runs(run_id) ON DELETE CASCADE
+        );
+        CREATE TABLE webhook_receipts (
+          delivery_id TEXT PRIMARY KEY,
+          run_id TEXT NOT NULL REFERENCES automation_runs(run_id) ON DELETE CASCADE
+        );
+        CREATE INDEX idx_webhook_receipts_run ON webhook_receipts(run_id);
+      `)
+    },
+  },
 
 ]
