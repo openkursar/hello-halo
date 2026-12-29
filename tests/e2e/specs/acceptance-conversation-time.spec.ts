@@ -13,7 +13,7 @@ function localTime(daysAgo: number, hour: number, minute: number): string {
   return day.toISOString()
 }
 
-test('a saved conversation shows when each stretch of it began, and only there', managementAcceptance('conversations.read.time'), async ({ managementApp, window }, info) => {
+test('a saved conversation shows group times and individual message times on hover', managementAcceptance('conversations.read.time'), async ({ managementApp, window }, info) => {
   const turns = [
     { role: 'user', at: localTime(3, 15, 20) },
     { role: 'assistant', at: localTime(3, 15, 21) },
@@ -65,6 +65,14 @@ test('a saved conversation shows when each stretch of it began, and only there',
   expect(found[3].text).toMatch(/^Today /)
 
   await scroller.screenshot({ path: info.outputPath('conversation-time-dark-desktop.png') })
+  for (const index of [2, 5]) {
+    const bubble = scroller.locator(`[data-message-id="${seeded.messages[index].id}"] .message-${turns[index].role}`)
+    await bubble.locator('[data-message-content]').hover()
+    const localTime = await reopened.evaluate(at => new Date(at).toLocaleString('en'), turns[index].at)
+    await expect(bubble).toHaveAttribute('title', localTime)
+    await reopened.mouse.move(0, 0)
+    await expect(bubble).not.toHaveAttribute('title')
+  }
   await reopened.setViewportSize({ width: 390, height: 800 })
   await settleReadingLayout(reopened)
   await expect(labels).toHaveCount(labelled.length)
