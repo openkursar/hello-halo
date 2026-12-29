@@ -89,7 +89,8 @@ export function watchWebhookConnections(servers: Record<string, unknown>, spaceI
     if (space !== null && space !== spaceId) return
     if (!change) return invalidate()
     if (change.action === 'context' || !mounted.has(change.specId)) return
-    if (change.action === 'tools' && mounted.get(change.specId) !== change.appId) return
+    // A space installation can shadow a global one, never the reverse.
+    if ((space === null || change.action === 'tools') && mounted.get(change.specId) !== change.appId) return
     invalidate()
   })
 }

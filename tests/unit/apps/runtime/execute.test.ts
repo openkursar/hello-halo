@@ -1310,6 +1310,7 @@ describe('executeRun — MCP wiring', () => {
     const stopAgent = vi.fn()
     const stopMcp = vi.fn()
     const invalidateTools = vi.fn()
+    let unrelatedChanges = -1
     let changed!: McpAppsChangeHandler
     vi.mocked(onAgentConfigChange).mockReturnValueOnce(stopAgent)
     registerAppBridge({ getAppManager: () => null, createHaloAppsMcpServer: () => null,
@@ -1322,13 +1323,16 @@ describe('executeRun — MCP wiring', () => {
           const settings = vi.mocked(onAgentConfigChange).mock.calls.at(-1)![0]
           settings({ maxTurns: 30 })
           changed(null, { action: 'tools', appId: 'other', specId: 'weather' })
+          changed(null, { action: 'paused', appId: 'other', specId: 'weather' })
           changed('space-1', { action: 'context', appId: 'mounted', specId: 'weather' })
-          expect(invalidateTools).not.toHaveBeenCalled()
+          unrelatedChanges = invalidateTools.mock.calls.length
           settings({ maxTurns: 30, disabledTools: ['Task', 'spawn_agent'] })
           changed('space-1', { action: 'tools', appId: 'mounted', specId: 'weather' })
           changed(null, { action: 'paused', appId: 'mounted', specId: 'weather' })
+          changed('space-1', { action: 'installed', appId: 'override', specId: 'weather' })
         } } })
-      expect(invalidateTools).toHaveBeenCalledTimes(3)
+      expect(unrelatedChanges).toBe(0)
+      expect(invalidateTools).toHaveBeenCalledTimes(4)
       expect(stopAgent).toHaveBeenCalledOnce()
       expect(stopMcp).toHaveBeenCalledOnce()
     } finally { useWorkHost(undefined) }
