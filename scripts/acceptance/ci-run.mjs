@@ -12,8 +12,8 @@ const directory = path.join(root, 'tests/acceptance/output/ci')
 const cli = path.join(root, 'scripts/acceptance/cli.mjs')
 const stageTimeoutMs = 30 * 60 * 1000
 // The stage outlives its run budget so a timed-out run can record and report its partial results.
-const executionTimeoutMs = 55 * 60 * 1000
-const executionStageTimeoutMs = 60 * 60 * 1000
+const executionTimeoutMs = 80 * 60 * 1000
+const executionStageTimeoutMs = 90 * 60 * 1000
 const stages = []
 const environment = browserEnvironment(process.env)
 for (const name of Object.keys(process.env)) if (!Object.hasOwn(environment, name)) environment[name] = undefined

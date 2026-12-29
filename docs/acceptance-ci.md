@@ -189,8 +189,14 @@ node scripts/acceptance/cli.mjs report --run tests/acceptance/output/run --outpu
 
 `plan` accepts repeated `--module` and `--case` arguments, `--platform`, and
 `--base`/`--head` commit SHAs. No base means a full selection for that profile.
-`run --timeout-ms` bounds execution; the CI helper gives a run 55 minutes and its stage 60 minutes so an exhausted run can still record and report partial results. Live-model and
-external execution require `--allow-live` and `--allow-external` respectively at planning time plus their declared prerequisites
+The CI helper sets `run --timeout-ms` to 80 minutes across all batches. The
+execution stage allows 90 minutes so a timed-out run can record partial results.
+The workflow template allows 120 minutes for the entire acceptance job, including
+setup, reporting and archival. Update the job timeout in existing controller
+workflows when adopting these limits.
+
+Live-model and external execution require `--allow-live` and `--allow-external`
+respectively at planning time plus their declared prerequisites
 and a separately agreed budget. The standard nightly template provides neither
 live credentials nor an implicit live allowance.
 
