@@ -42,6 +42,10 @@ for (const entry of ['digital-human', 'im-owner', 'im-guest'] as const) {
       const loaded = await page.evaluate(id => (globalThis as unknown as { halo: HaloAPI }).halo.appGet(id), appId)
       expect(loaded.success).toBe(true)
       const connection = loaded.data as InstalledApp
+      const preferred = await page.evaluate(appId => (globalThis as unknown as { halo: HaloAPI }).halo.appUpdateOverrides({
+        appId, overrides: { mcpContext: { loading: 'deferred' } },
+      }), appId)
+      expect(preferred.success).toBe(true)
       if (entry === 'digital-human') {
         const created = await page.evaluate(appId => (globalThis as unknown as { halo: HaloAPI }).halo.appSessionCreate({ appId }), guestApp.appId)
         expect(created.success).toBe(true)

@@ -32,6 +32,10 @@ async function installService(page: Page, spaceId: string | null, url: string): 
   expect(installed.success).toBe(true)
   const loaded = await page.evaluate(id => (globalThis as unknown as { halo: HaloAPI }).halo.appGet(id), (installed.data as { appId: string }).appId)
   expect(loaded.success).toBe(true)
+  const preferred = await page.evaluate(appId => (globalThis as unknown as { halo: HaloAPI }).halo.appUpdateOverrides({
+    appId, overrides: { mcpContext: { loading: 'deferred' } },
+  }), (loaded.data as InstalledApp).id)
+  expect(preferred.success).toBe(true)
   return loaded.data as InstalledApp
 }
 
