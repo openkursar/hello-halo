@@ -18,6 +18,7 @@ import {
 import { maskConfigFields, unmaskSentinels } from '../foundation/config-encryption'
 import { getProductFederationGatewayUrl } from '../foundation/product-config'
 import { validateApiConnection } from '../services/api-validator.service'
+import { isManualRelayMode } from '../services/security-policy'
 import { changeImageSettings as saveImageChange, fetchModelList, noteModelListRead, withBackendMarks } from '../services/ai-sources'
 import { ModelFetchError } from '../../shared/model-fetch-error'
 import { CONFIG_RELOAD_REQUIRED_CODE, CONFIG_UNREADABLE_CODE, type ConfigReadMetadata } from '../../shared/rpc/contracts/config.contract'
@@ -217,6 +218,13 @@ export function updateConfig(updates: Record<string, unknown>, snapshotEpoch?: n
         preferences.legacySdkEngine = getDefaultEngine()
       }
       updates.agent = preferences
+    }
+    // Only local file edits and the dedicated desktop controls own these fields.
+    // A stale settings snapshot must not retarget a paired device or arm restore.
+    if ((Object.hasOwn(updates, 'relay') || Object.hasOwn(updates, 'remoteAccess')) && isManualRelayMode()) {
+      updates = { ...updates }
+      delete updates.relay
+      delete updates.remoteAccess
     }
     unmaskSentinels(updates, existing)
     preserveManagedSources(updates, existing)

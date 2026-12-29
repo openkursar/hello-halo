@@ -19,13 +19,14 @@ import { registerProcess, unregisterProcess, getCurrentInstanceId } from '../hea
 import type { NamedTunnelGrant } from './issuer-client'
 import {
   isTunnelSafe,
+  tunnelProviderName,
   TUNNEL_DISABLED_BY_POLICY,
   TUNNEL_DISABLED_BY_POLICY_MESSAGE,
 } from '../security-policy'
 
 /**
  * Error thrown by tunnel start functions when the tunnel feature is disabled
- * by `security.tunnelSafe`. Carries the stable {@link TUNNEL_DISABLED_BY_POLICY}
+ * by product policy. Carries the stable {@link TUNNEL_DISABLED_BY_POLICY}
  * code so callers / IPC handlers can map it to a localized message
  * without string matching.
  */
@@ -160,8 +161,8 @@ function writeNamedTunnelFiles(grant: NamedTunnelGrant, localPort: number): stri
  * so the caller can re-issue and retry.
  */
 export async function startNamedTunnel(localPort: number, grant: NamedTunnelGrant): Promise<string> {
-  if (isTunnelSafe()) {
-    console.warn('[Tunnel] startNamedTunnel blocked by security policy (tunnelSafe=true)')
+  if (isTunnelSafe() || tunnelProviderName() !== 'cloudflare') {
+    console.warn('[Tunnel] startNamedTunnel blocked by product policy')
     throw new TunnelDisabledByPolicyError()
   }
 
@@ -276,13 +277,11 @@ export async function startNamedTunnel(localPort: number, grant: NamedTunnelGran
  * Start Cloudflare Quick Tunnel (random trycloudflare.com URL, no account).
  * Fallback path when no named-tunnel grant is available.
  *
- * Throws {@link TunnelDisabledByPolicyError} when `security.tunnelSafe`
- * is on. The check happens before any state mutation or cloudflared
- * spawn so a policy-disabled build pays zero runtime cost.
+ * Enforce provider selection even for callers outside the remote service.
  */
 export async function startTunnel(localPort: number): Promise<string> {
-  if (isTunnelSafe()) {
-    console.warn('[Tunnel] startTunnel blocked by security policy (tunnelSafe=true)')
+  if (isTunnelSafe() || tunnelProviderName() !== 'cloudflare') {
+    console.warn('[Tunnel] startTunnel blocked by product policy')
     throw new TunnelDisabledByPolicyError()
   }
 

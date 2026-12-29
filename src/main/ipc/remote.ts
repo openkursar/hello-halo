@@ -19,6 +19,7 @@ import {
 } from '../services/remote'
 import { getMainWindow, onMainWindowChange } from '../foundation/window.service'
 import {
+  isManualRelayMode,
   isTunnelSafe,
   TUNNEL_DISABLED_BY_POLICY,
   TUNNEL_DISABLED_BY_POLICY_MESSAGE,
@@ -79,6 +80,7 @@ export function registerRemoteHandlers(): void {
     // still applies in case a stale renderer or remote client tries the
     // channel directly.
     enableTunnel: async () => {
+      const manual = isManualRelayMode()
       if (isTunnelSafe()) {
         console.warn('[Settings] remote:tunnel:enable - Blocked by security policy')
         return {
@@ -90,11 +92,15 @@ export function registerRemoteHandlers(): void {
       console.log('[Settings] remote:tunnel:enable - Enabling tunnel')
       try {
         const url = await enableTunnel()
-        console.log('[Settings] remote:tunnel:enable - Enabled, url:', url)
+        if (manual) console.log('[Settings] remote:tunnel:enable - Enabled')
+        else console.log('[Settings] remote:tunnel:enable - Enabled, url:', url)
         return { success: true, data: { url } }
       } catch (error: unknown) {
         const err = error as Error
-        console.error('[Settings] remote:tunnel:enable - Failed:', err.message)
+        if ((err as NodeJS.ErrnoException).code === TUNNEL_DISABLED_BY_POLICY) {
+          return { success: false, error: TUNNEL_DISABLED_BY_POLICY_MESSAGE, code: TUNNEL_DISABLED_BY_POLICY }
+        }
+        console.error('[Settings] remote:tunnel:enable - Failed:', manual ? 'Relay unavailable' : err.message)
         return { success: false, error: err.message }
       }
     },

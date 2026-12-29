@@ -3274,6 +3274,8 @@
   "Resume work": "Arbeit fortsetzen",
   "Resuming…": "Wird fortgesetzt…",
   "Retained work may use": "Beibehaltene Arbeit kann verwenden",
+  "Relay stopped, but the setting was not saved. It may reconnect on restart. Retry saving to keep it off.": "Das Relay wurde gestoppt, aber die Einstellung wurde nicht gespeichert. Beim Neustart kann die Verbindung wiederhergestellt werden. Versuchen Sie erneut, die Einstellung zu speichern.",
+  "LAN access and the relay stopped, but the settings were not saved. Both may restart with the app. Retry saving to keep them off.": "LAN-Zugriff und Relay wurden gestoppt, aber die Einstellungen wurden nicht gespeichert. Beim Neustart können beide wieder aktiv werden. Versuchen Sie erneut zu speichern.",
   "Retry": "Wiederholen",
   "Retry {{label}}": "{{label}} erneut versuchen",
   "Retry continuing": "Fortsetzung erneut versuchen",

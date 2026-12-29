@@ -3274,6 +3274,8 @@
   "Resume work": "作業を再開",
   "Resuming…": "再開中…",
   "Retained work may use": "保持された作業は使用する可能性があります",
+  "Relay stopped, but the setting was not saved. It may reconnect on restart. Retry saving to keep it off.": "リレーは停止しましたが、設定を保存できませんでした。次回起動時に再接続する可能性があります。停止状態を維持するには、保存を再試行してください。",
+  "LAN access and the relay stopped, but the settings were not saved. Both may restart with the app. Retry saving to keep them off.": "LAN アクセスとリレーは停止しましたが、設定を保存できませんでした。次回起動時に両方とも再開する可能性があります。停止状態を維持するには保存を再試行してください。",
   "Retry": "再試行",
   "Retry {{label}}": "{{label}}を再試行",
   "Retry continuing": "続行を再試行",

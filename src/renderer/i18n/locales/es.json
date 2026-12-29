@@ -3441,6 +3441,8 @@
   "Resume work": "Reanudar trabajo",
   "Resuming…": "Reanudando…",
   "Retained work may use": "El trabajo conservado puede usar",
+  "Relay stopped, but the setting was not saved. It may reconnect on restart. Retry saving to keep it off.": "El relé se ha detenido, pero no se ha guardado el ajuste. Podría volver a conectarse al reiniciar. Vuelve a guardar el ajuste para mantenerlo desactivado.",
+  "LAN access and the relay stopped, but the settings were not saved. Both may restart with the app. Retry saving to keep them off.": "El acceso por LAN y el relé se han detenido, pero no se han guardado los ajustes. Ambos podrían reactivarse al reiniciar. Vuelve a guardar los ajustes para mantenerlos desactivados.",
   "Retry": "Reintentar",
   "Retry {{label}}": "Reintentar {{label}}",
   "Retry continuing": "Reintentar continuar",

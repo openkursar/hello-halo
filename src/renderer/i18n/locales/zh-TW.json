@@ -3274,6 +3274,8 @@
   "Resume work": "恢復工作",
   "Resuming…": "恢復中…",
   "Retained work may use": "保留的工作可能會使用",
+  "Relay stopped, but the setting was not saved. It may reconnect on restart. Retry saving to keep it off.": "中繼已停止，但關閉設定未能儲存，下次啟動時可能重新連線。請重試儲存關閉設定。",
+  "LAN access and the relay stopped, but the settings were not saved. Both may restart with the app. Retry saving to keep them off.": "區域網路存取和中繼已停止，但關閉設定未能儲存。下次啟動時兩者都可能重新開啟。請重試儲存關閉設定。",
   "Retry": "重試",
   "Retry {{label}}": "重試 {{label}}",
   "Retry continuing": "重試繼續",

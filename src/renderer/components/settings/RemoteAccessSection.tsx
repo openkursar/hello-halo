@@ -94,14 +94,10 @@ function describePolicyFailure(codes: PasswordPolicyCode[], t: TranslateFn): str
 export function RemoteAccessSection({ children }: { children?: React.ReactNode }) {
   const { t } = useTranslation()
 
-  // Build-time security policy. While `null` (first fetch in flight)
-  // we keep the permissive default — the backend still enforces every
-  // gate, this hook only controls UI visibility.
   const securityPolicy = useSecurityPolicy()
-  const tunnelDisabledByPolicy = securityPolicy?.tunnelSafe === true
-
-  // Remote access state
   const [remoteStatus, setRemoteStatus] = useState<RemoteAccessStatus | null>(null)
+  const tunnelDisabledByPolicy = !securityPolicy || securityPolicy.tunnelSafe === true ||
+    (remoteStatus?.configuredRelay !== undefined && (!remoteStatus.configuredRelay || remoteStatus.tunnel.mode !== 'relay'))
   const [isEnablingRemote, setIsEnablingRemote] = useState(false)
   const [isEnablingTunnel, setIsEnablingTunnel] = useState(false)
   const [qrCode, setQrCode] = useState<string | null>(null)
@@ -284,7 +280,7 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
               {t('Allow access to Halo from other devices')}
             </p>
           </div>
-          <Switch checked={remoteStatus?.enabled || false} onCheckedChange={() => handleToggleRemote()} disabled={isEnablingRemote} />
+          <Switch checked={remoteStatus?.enabled || false} onCheckedChange={() => handleToggleRemote()} disabled={isEnablingRemote || remoteStatus?.relayStopUnsaved === 'all'} />
         </div>
 
         {enableError && (
@@ -294,6 +290,20 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
         )}
 
         {/* Remote Access Details */}
+        {remoteStatus?.relayStopUnsaved && (
+          <div role="alert" className="flex items-center justify-between gap-3 rounded-lg bg-destructive/10 p-3 text-sm text-destructive">
+            <span>{remoteStatus.relayStopUnsaved === 'all'
+              ? t('LAN access and the relay stopped, but the settings were not saved. Both may restart with the app. Retry saving to keep them off.')
+              : t('Relay stopped, but the setting was not saved. It may reconnect on restart. Retry saving to keep it off.')}</span>
+            <button
+              className="shrink-0 rounded-lg px-3 py-2 hover:bg-destructive/10"
+              onClick={() => remoteStatus.relayStopUnsaved === 'all' ? api.disableRemoteAccess() : api.disableTunnel()}
+            >
+              {t('Retry')}
+            </button>
+          </div>
+        )}
+
         {remoteStatus?.enabled && (
           <>
             {/* Local Access */}
@@ -424,10 +434,7 @@ export function RemoteAccessSection({ children }: { children?: React.ReactNode }
 
             {remoteStatus.clients > 0 && <ConnectionDetails refresh={loadRemoteStatus} />}
 
-            {/* Tunnel Section — hidden entirely under security.tunnelSafe.
-                Showing a permanently-off toggle would be dead UI and would
-                misleadingly imply the user could turn the feature on. */}
-            {!tunnelDisabledByPolicy && (
+            {!remoteStatus.relayStopUnsaved && !tunnelDisabledByPolicy && (
               <div className="pt-4 border-t border-border space-y-3">
                 <div className="flex items-center justify-between">
                   <div>

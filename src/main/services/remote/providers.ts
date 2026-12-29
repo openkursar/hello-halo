@@ -1,5 +1,7 @@
 import { loadProductConfig } from '../../foundation/product-config'
 import { getDeviceIdentity } from '../../foundation/device-identity'
+import { isManualRelayMode, tunnelProviderName } from '../security-policy'
+import { manualEndpoints, type ManualEndpoints } from './manual-relay'
 import { getConfig, saveConfig } from '../../foundation/config.service'
 import { issueNamedTunnel, revokeNamedTunnel, TunnelIssueError, type NamedTunnelGrant } from './issuer-client'
 import { getTunnelStatus, NamedTunnelAuthError, onTunnelStatusChange, startNamedTunnel, startTunnel, stopTunnel } from './tunnel'
@@ -9,7 +11,7 @@ export type TunnelFallbackReason = 'issuer_unreachable' | 'issuer_rate_limited' 
 type Snapshot = Pick<ReturnType<typeof getTunnelStatus>, 'status' | 'mode' | 'url' | 'error'> & { fallbackReason: TunnelFallbackReason | null }
 type Listener = () => void
 export interface TunnelProvider {
-  start(input: { localPort: number; signal: AbortSignal }): string | null | Promise<string | null>
+  start(input: { localPort: number; signal: AbortSignal; manual?: ManualEndpoints }): string | null | Promise<string | null>
   resetAddress?(): Promise<void>
   invalidateSessions?(): void
   relayDetails?(): { relay: typeof relayState; relayPairing: ReturnType<typeof getRelayPairingState> }
@@ -40,13 +42,21 @@ let browserEntry: string | null = null
 const halo: TunnelProvider = {
   invalidateSessions: revokeRelayBrowsers,
   relayDetails: () => ({ relay: { ...relayState }, relayPairing: getRelayPairingState() }),
-  start({ localPort, signal }) {
+  start({ localPort, signal, manual }) {
     signal.throwIfAborted()
     const { relay } = readTunnelConfig()
     const product = loadProductConfig()
-    if (!relay?.serverUrl?.trim() && !product.relayTrust) throw Error('Missing Halo tunnel endpoint')
-    browserEntry = browserEntryUrl(product.relayTrust, relay?.serverUrl)
-    startRelayClient(localPort, product.relayDisplayName?.trim() || product.name, relay, signal, product.relayTrust)
+    if (isManualRelayMode(product)) {
+      const current = manualEndpoints(product, relay)
+      if (!current || current.serverUrl !== manual?.serverUrl || current.browserUrl !== manual.browserUrl) {
+        throw Error('Manual relay configuration changed')
+      }
+    }
+    // Only normalized URLs cross this boundary; never accept a profile CA.
+    const trust = manual ?? product.relayTrust
+    if (!relay?.serverUrl?.trim() && !trust) throw Error('Missing Halo tunnel endpoint')
+    browserEntry = browserEntryUrl(trust, relay?.serverUrl)
+    startRelayClient(localPort, product.relayDisplayName?.trim() || product.name, relay, signal, trust)
     return browserEntry
   },
   async stop() { stopRelayClient() },
@@ -163,14 +173,8 @@ const cloudflare: TunnelProvider = {
 }
 
 export function configuredProvider(): TunnelProvider {
-  const product = loadProductConfig()
-  const policy = product.tunnelProvider
+  const policy = tunnelProviderName()
   if (policy === 'halo') return halo
   if (policy === 'cloudflare') return cloudflare
-  if (policy !== undefined) throw Error('Unknown tunnel provider')
-  // Community default is the Cloudflare provider. The relay is only picked
-  // when the distribution supplies its trust anchor; a user-entered URL
-  // alone no longer changes the backend, and an explicitly pinned relay
-  // never falls back to Cloudflare.
-  return product.relayTrust ? halo : cloudflare
+  throw Error('Unknown tunnel provider')
 }
