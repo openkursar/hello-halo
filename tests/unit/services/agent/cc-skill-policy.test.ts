@@ -26,7 +26,7 @@ function fixture() {
   return { cwd, policy, source }
 }
 
-function createCatalogSession(cwd: string, commands: Array<{ name: string; aliases?: string[] }>) {
+function createCatalogSession(cwd: string, commands: Array<{ name: string; aliases?: string[] }>, plugins: object[] = []) {
   const entry = join(cwd, 'runtime.cjs')
   writeFileSync(entry, `
 const readline = require('node:readline');
@@ -37,7 +37,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
   if (frame.type === 'control_request') {
     write({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response: { commands, agents: ['native'] } } });
   } else if (frame.type === 'user') {
-    write({ type: 'system', subtype: 'init', session_id: 'catalog-session', agents: ['native'],
+    write({ type: 'system', subtype: 'init', session_id: 'catalog-session', agents: ['native'], plugins: ${JSON.stringify(plugins)},
       ...(commands.length ? { slash_commands: [...commands.map(command => command.name), 'spend'], skills: commands.slice(1).map(command => command.name) } : {}) });
     write({ type: 'assistant', message: { content: [{ type: 'text', text: 'done' }] } });
     write({ type: 'result', subtype: 'success', session_id: 'catalog-session', result: 'done' });
@@ -45,7 +45,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 });
 `)
   const session = new CcSession({ cwd, settingSources: ['project'], env: process.env }, {
-    command: process.execPath, argsPrefix: [entry], env: { ELECTRON_RUN_AS_NODE: '1' }, path: entry, kind: 'javascript', version: '2.1.89',
+    command: process.execPath, argsPrefix: [entry], env: { ELECTRON_RUN_AS_NODE: '1', CLAUDE_CONFIG_DIR: join(cwd, '.claude') }, path: entry, kind: 'javascript', version: '2.1.89',
   })
   sessions.push(session)
   return session
@@ -56,6 +56,124 @@ describe('CC native skill policy', () => {
     const { policy } = fixture()
     expect(() => policy.checkInput(text)).not.toThrow()
     expect(() => policy.checkInput({ message: { content: [{ type: 'text', text }] } })).not.toThrow()
+  })
+
+  it('keeps later command queries in sync with the process after it reports its plugin directory', async () => {
+    const { cwd, source } = fixture()
+    const config = join(cwd, '.claude')
+    const path = join(config, 'plugins/marketplaces/store/sample')
+    source('plugins/marketplaces/store/sample/skills/brief/SKILL.md')
+    mkdirSync(join(path, '.claude-plugin'))
+    writeFileSync(join(path, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'sample' }))
+    writeFileSync(join(config, 'settings.json'), JSON.stringify({ enabledPlugins: { 'sample@store': true } }))
+    const commands = [{ name: 'cost' }, { name: 'sample:brief' }]
+    const session = createCatalogSession(cwd, commands, [{ name: 'sample', source: 'sample@store', path }])
+    expect(await session.query.supportedCommands()).toEqual(commands.slice(0, 1))
+    await expect(session.send('/sample:brief notes')).rejects.toThrow('regular message')
+    await session.send('start')
+    for await (const frame of session.stream()) {
+      if (frame.subtype === 'init') expect(frame).toMatchObject({ slash_commands: ['cost', 'sample:brief'], skills: ['sample:brief'] })
+    }
+    expect(await session.query.supportedCommands()).toEqual(commands)
+    await expect(session.send('/sample:brief notes')).resolves.toBeUndefined()
+  })
+
+  it('uses the loaded plugin version for menus, slash input and Skill calls, then rechecks the selected source', async () => {
+    const { cwd, source } = fixture()
+    const config = join(cwd, '.claude')
+    const policy = createNativeSkillPolicy({ env: { CLAUDE_CONFIG_DIR: config } })
+    const name = 'sample:brief'
+    const call = () => policy.hook.hooks[0]({ tool_input: { skill: name } })
+    const direct = () => policy.checkInput(`/${name} notes`)
+    const plugin = (version: string, fork: boolean) => {
+      const root = `plugins/cache/store/sample/${version}`
+      source(`${root}/skills/brief/SKILL.md`, fork)
+      const path = join(config, root)
+      mkdirSync(join(path, '.claude-plugin'))
+      writeFileSync(join(path, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'sample' }))
+      return { name: 'sample', source: 'sample@store', path }
+    }
+    const first = plugin('1', false)
+    const next = plugin('2', true)
+    const settings = (enabled: boolean) => writeFileSync(join(config, 'settings.json'), JSON.stringify({ enabledPlugins: { 'sample@store': enabled } }))
+    settings(true)
+    source('skills/brief/SKILL.md')
+    policy.setCommands([{ name }])
+    expect(policy.filterCommands([name])).toEqual([])
+    expect(direct).toThrow('regular message')
+    source('skills/brief/SKILL.md', true)
+    const init = (plugins: typeof first[]) => policy.filterInit({ plugins, slash_commands: [name], skills: [name] })
+    init([first])
+    expect(policy.filterCommands([name])).toEqual([name])
+    expect(direct).not.toThrow()
+    expect(await call()).toEqual({})
+    source('commands/sample/report.md')
+    const frame = { plugins: [first], slash_commands: [name, 'sample:report'], skills: [name] }
+    policy.filterInit(frame)
+    expect(frame.slash_commands).toEqual([name, 'sample:report'])
+    expect(() => policy.checkInput('/sample:report')).not.toThrow()
+    expect(await policy.hook.hooks[0]({ tool_input: { skill: 'sample:report' } })).toEqual({})
+    const restricted = createNativeSkillPolicy({ env: { CLAUDE_CONFIG_DIR: config }, omitClaudePluginSkills: true })
+    restricted.filterInit(frame)
+    expect(frame.slash_commands).toEqual(['sample:report'])
+    expect(() => restricted.checkInput('/sample:report')).not.toThrow()
+    expect(() => restricted.checkInput('/sample:brief')).toThrow()
+    settings(false)
+    expect(() => policy.checkInput('/sample:report')).not.toThrow()
+    expect(await policy.hook.hooks[0]({ tool_input: { skill: 'sample:report' } })).toEqual({})
+    expect(direct).toThrow('could not be verified')
+    init([first])
+    expect(policy.filterCommands([name])).toEqual([])
+    expect(await call()).toHaveProperty('hookSpecificOutput.permissionDecision', 'deny')
+    settings(true)
+    init([next])
+    expect(policy.filterCommands([name])).toEqual([])
+    expect(direct).toThrow('native fork')
+    init([first, { ...next, source: 'sample@other' }])
+    expect(direct).toThrow()
+    init([first])
+    source('plugins/cache/store/sample/1/commands/brief.md')
+    expect(direct).toThrow('More than one source')
+    expect(await call()).toHaveProperty('hookSpecificOutput.permissionDecision', 'deny')
+  })
+
+  it('checks plugin execution fields as YAML keys, not words in descriptions or instructions', () => {
+    const { cwd, source } = fixture()
+    const path = join(cwd, '.claude/sample')
+    source('sample/skills/brief/SKILL.md')
+    mkdirSync(join(path, '.claude-plugin'))
+    writeFileSync(join(path, '.claude-plugin/plugin.json'), JSON.stringify({ name: 'sample' }))
+    const policy = createNativeSkillPolicy({ cwd, settingSources: [], plugins: [{ type: 'local', path }] })
+    const direct = () => policy.checkInput('/sample:brief')
+    const header = (fields: string) => writeFileSync(join(path, 'skills/brief/SKILL.md'), `---\n${fields}\n---\nInstructions\nagent: label`)
+    for (const fields of ['"hooks": {}', '{agent: example}', 'context: []']) {
+      header(fields)
+      expect(direct).toThrow('could not be verified')
+    }
+    header('description: |\n  agent: example')
+    expect(direct).not.toThrow()
+  })
+
+  it('distinguishes unexplained warm-up duplicates from two inspectable ordinary commands', async () => {
+    const { cwd, source } = fixture()
+    const config = join(cwd, 'user')
+    const name = 'sample:brief'
+    const commands = [{ name }, { name }]
+    source('commands/sample/brief.md')
+    const options = { cwd, env: { CLAUDE_CONFIG_DIR: config }, additionalDirectories: [cwd] }
+    const ambiguous = createNativeSkillPolicy(options)
+    ambiguous.setCommands(commands)
+    expect(ambiguous.filterCommands(commands)).toEqual([])
+    expect(() => ambiguous.checkInput('/sample:brief')).toThrow('name conflict')
+    expect(await ambiguous.hook.hooks[0]({ tool_input: { skill: name } })).toHaveProperty('hookSpecificOutput.permissionDecision', 'deny')
+
+    mkdirSync(join(config, 'commands/sample'), { recursive: true })
+    writeFileSync(join(config, 'commands/sample/brief.md'), 'Ordinary user command')
+    const ordinary = createNativeSkillPolicy(options)
+    ordinary.setCommands(commands)
+    expect(ordinary.filterCommands(commands)).toEqual(commands)
+    expect(() => ordinary.checkInput('/sample:brief')).not.toThrow()
+    expect(await ordinary.hook.hooks[0]({ tool_input: { skill: name } })).toEqual({})
   })
 
   it('accepts nested command namespaces through direct input and the Skill hook', async () => {
