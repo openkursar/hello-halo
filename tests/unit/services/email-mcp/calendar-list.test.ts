@@ -30,6 +30,34 @@ it('reads XML carriage returns and orders Windows time zones by instant without 
   expect(page.incomplete).toBe(false)
 })
 
+function fixedZone(name: string, offset: string) {
+  return `BEGIN:VTIMEZONE\nTZID:${name}\nBEGIN:STANDARD\nDTSTART:19700101T000000\nTZOFFSETFROM:${offset}\nTZOFFSETTO:${offset}\nEND:STANDARD\nEND:VTIMEZONE`
+}
+
+it.each(['Singapore Standard Time', 'Local/Fixed8'])('uses the supplied offset for %s before limiting', async name => {
+  const xml = `<c:calendar-data>BEGIN:VCALENDAR\n${fixedZone(name, '+0800')}
+BEGIN:VEVENT\nUID:local\nDTSTART;TZID="${name}":20270104T120000\nDTEND;TZID="${name}":20270104T130000\nEND:VEVENT
+BEGIN:VEVENT\nUID:utc\nDTSTART:20270104T080000Z\nEND:VEVENT\nEND:VCALENDAR</c:calendar-data>`
+  vi.stubGlobal('fetch', async () => new Response(xml.replace(/\n/g, '\r\n'), { status: 207 }))
+  const page = await calendar.listEvents('2027-01-04', '2027-01-04', 1)
+  expect(page).toMatchObject({ hasMore: true, incomplete: false,
+    events: [{ uid: 'local', start: '2027-01-04 12:00', end: '2027-01-04 13:00' }] })
+})
+
+it('isolates calendar-local offsets and refuses ambiguous or changing definitions', async () => {
+  const east = fixedZone('Local/Test', '+0800')
+  const west = fixedZone('Local/Test', '-0530')
+  const calendars = [east, west, '', `${east}\n${west}`, east.replace('END:STANDARD', 'RRULE:FREQ=YEARLY\nEND:STANDARD'),
+    east.replace('TZOFFSETFROM:+0800', 'TZOFFSETFROM:+0700')]
+  const xml = calendars.map((zones, index) => `BEGIN:VCALENDAR\n${zones}\nBEGIN:VEVENT\nUID:${index}\nDTSTART;TZID=Local/Test:20270103T230000\nEND:VEVENT\nEND:VCALENDAR`).join('\n')
+  vi.stubGlobal('fetch', async () => new Response(`<c:calendar-data>${xml}</c:calendar-data>`, { status: 207 }))
+  const page = await calendar.listEvents('2027-01-04', '2027-01-04')
+  expect(page.events.map(event => event.uid)).toEqual(['1'])
+  const bothDays = await calendar.listEvents('2027-01-03', '2027-01-04')
+  expect(bothDays.events.map(event => event.uid)).toEqual(['0', '1'])
+  expect(bothDays.incomplete).toBe(true)
+})
+
 it('orders Tokyo and India meetings before limiting a UTC day', async () => {
   report('utc\nDTSTART:20270104T080000Z', 'india\nDTSTART;TZID=India Standard Time:20270104T120000',
     'tokyo\nDTSTART;TZID=Tokyo Standard Time:20270104T120000')

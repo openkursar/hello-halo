@@ -1,7 +1,11 @@
 import { RRuleTemporal } from 'rrule-temporal'
 import type { CalendarEvent } from './caldav-client'
 
-type Component = { body: string; event: Omit<CalendarEvent, 'start' | 'end'> }
+type Component = {
+  body: string
+  event: Omit<CalendarEvent, 'start' | 'end'>
+  zones?: ReadonlyMap<string, string | undefined>
+}
 type Instant = ReturnType<RRuleTemporal['options']>['dtstart']
 type Occurrence = { time: number; slot: number; event: CalendarEvent }
 
@@ -19,18 +23,20 @@ const windowsZones = new Map([
   ['pacific standard time', 'America/Los_Angeles'],
 ])
 
-function normalizeTime(line: string): string {
+function normalizeTime(line: string, zones?: Component['zones']): string {
   return line
     .replace(/;TZID="?([^";:]+)"?(?=[;:])/i, (parameter, name: string) => {
       const zone = windowsZones.get(name.toLowerCase())
-      return zone ? `;TZID=${zone}` : parameter
+      if (zone) return `;TZID=${zone}`
+      const offset = zones?.get(name)
+      return offset ? `;TZID=${offset}` : parameter
     })
     .replace(/\d{8}T\d{4}(?=Z?(?:,|$))/gi, '$&00')
 }
 
 // Use the same timezone parser for detached dates and the series they override.
-function dateFromLine(line: string): Instant {
-  const start = normalizeTime(line).replace(/^[^;:]+/, 'DTSTART')
+function dateFromLine(line: string, zones?: Component['zones']): Instant {
+  const start = normalizeTime(line, zones).replace(/^[^;:]+/, 'DTSTART')
   return new RRuleTemporal({ rruleString: `${start}\nRRULE:FREQ=DAILY;COUNT=1` }).options().dtstart
 }
 
@@ -39,14 +45,14 @@ function display(date: Instant, allDay: boolean): string {
   return allDay ? local.slice(0, 10).replace(/-/g, '') : local.slice(0, 16).replace('T', ' ')
 }
 
-function* occurrences({ body, event }: Component, from: number, until: number, overrides?: Overrides, slot?: number): Candidates {
+function* occurrences({ body, event, zones }: Component, from: number, until: number, overrides?: Overrides, slot?: number): Candidates {
   const startLine = body.match(/^DTSTART[;:].+$/mi)?.[0]
   if (!startLine || !event.uid) throw new Error('Missing event identity or start')
   // Detached instances describe one original slot, even if a server repeats the master rule.
   const lines: string[] = slot === undefined ? body.match(/^(?:RRULE|RDATE|EXDATE)[;:].+$/gmi) ?? [] : []
   if (!lines.some(line => /^RRULE:/i.test(line))) lines.push('RRULE:FREQ=DAILY;COUNT=1')
   const rule = new RRuleTemporal({
-    rruleString: [startLine, ...lines].map(normalizeTime).join('\n'),
+    rruleString: [startLine, ...lines].map(line => normalizeTime(line, zones)).join('\n'),
     maxIterations: 4096,
     maxCandidateEvaluations: 10000,
   })
@@ -54,7 +60,7 @@ function* occurrences({ body, event }: Component, from: number, until: number, o
   const allDay = /:\d{8}$/.test(startLine)
   const endLine = body.match(/^DTEND[;:].+$/mi)?.[0]
   const duration = body.match(/^DURATION:(.+)$/mi)?.[1] ?? (allDay ? 'P1D' : 'PT0S')
-  const end = endLine ? dateFromLine(endLine) : start.add(duration)
+  const end = endLine ? dateFromLine(endLine, zones) : start.add(duration)
   const length = end.epochMilliseconds - start.epochMilliseconds
   if (length < 0) throw new Error('Negative event duration')
 
@@ -109,7 +115,7 @@ export async function listOccurrences(components: Iterable<Component>, from: num
     let slot: number | undefined
     if (id) {
       try {
-        slot = dateFromLine(id).epochMilliseconds
+        slot = dateFromLine(id, component.zones).epochMilliseconds
         const changes = overrides.get(event.uid) ?? { slots: new Set<number>(), until }
         changes.slots.add(slot)
         if (/;RANGE="?THISANDFUTURE"?(?=[;:])/i.test(id)) {
@@ -126,7 +132,7 @@ export async function listOccurrences(components: Iterable<Component>, from: num
     // PERIOD has its own end; treating it as a plain RDATE would invent a duration.
     const supported = body.replace(/^RDATE;[^:\r\n]*VALUE="?PERIOD"?[^\r\n]*$/gmi, '')
     if (supported !== body) unresolved++
-    sources.push({ component: { body: supported, event }, slot })
+    sources.push({ component: { ...component, body: supported }, slot })
   }
 
   // Keep one candidate per series. Only the winner needs another lookup.

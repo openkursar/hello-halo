@@ -236,11 +236,50 @@ function* parseCalDavResponse(xmlResponse: string) {
   for (const [, block] of xmlResponse.matchAll(data)) {
     const text = block.trim()
     const ics = text.startsWith('<![CDATA[') ? text.slice(9, -3) : decodeXmlEntities(text)
-    for (const [, component] of unfoldICalLine(ics).matchAll(/^BEGIN:VEVENT\r?\n([\s\S]*?)^END:VEVENT/gim)) {
-      const body = component.replace(/^BEGIN:VALARM[\s\S]*?^END:VALARM/gim, '')
-      yield { body, event: parseVEvent(body) }
+    const unfolded = unfoldICalLine(ics)
+    // A response may also contain bare VEVENTs. Only a VCALENDAR scopes zone definitions.
+    const calendars = /^BEGIN:VCALENDAR\r?\n([\s\S]*?)^END:VCALENDAR|(^BEGIN:VEVENT\r?\n[\s\S]*?^END:VEVENT)/gim
+    for (const [, wrapped, bare] of unfolded.matchAll(calendars)) {
+      const calendar = wrapped ?? bare
+      const zones = wrapped && /^BEGIN:VTIMEZONE/mi.test(wrapped) ? fixedOffsets(wrapped) : undefined
+      for (const [, component] of calendar.matchAll(/^BEGIN:VEVENT\r?\n([\s\S]*?)^END:VEVENT/gim)) {
+        const body = component.replace(/^BEGIN:VALARM[\s\S]*?^END:VALARM/gim, '')
+        yield { body, event: parseVEvent(body), zones }
+      }
     }
   }
+}
+
+function fixedOffsets(calendar: string) {
+  const offsets = new Map<string, string | undefined>()
+  for (const [, zone] of calendar.matchAll(/^BEGIN:VTIMEZONE\r?\n([\s\S]*?)^END:VTIMEZONE/gim)) {
+    const name = extractICalProp(zone, 'TZID')
+    if (!name) continue
+    const offset = standardOffset(zone)
+    // A conflicting or dynamic definition invalidates the fallback regardless of order.
+    offsets.set(name, offsets.has(name) && offsets.get(name) !== offset ? undefined : offset)
+  }
+  for (const [name, offset] of offsets) {
+    if (!offset) continue
+    try {
+      // Never substitute a snapshot for the host's time zone and its DST history.
+      new Intl.DateTimeFormat('en', { timeZone: name })
+      offsets.delete(name)
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error
+    }
+  }
+  return offsets
+}
+
+function standardOffset(zone: string): string | undefined {
+  if (zone.match(/^TZID[;:]/gmi)?.length !== 1 || zone.match(/^BEGIN:/gmi)?.length !== 1) return
+  if (/^(?:RRULE|RDATE|EXDATE|EXRULE)[;:]/mi.test(zone)) return
+  const standard = zone.match(/^BEGIN:STANDARD\r?\n([\s\S]*?)^END:STANDARD/mi)?.[1]
+  if (!standard || standard.match(/^TZOFFSET(?:FROM|TO):/gmi)?.length !== 2) return
+  const from = extractICalProp(standard, 'TZOFFSETFROM')
+  const to = extractICalProp(standard, 'TZOFFSETTO')
+  if (from && from === to && /^[+-](?:[01]\d|2[0-3])[0-5]\d(?:00)?$/.test(from)) return from.slice(0, 5)
 }
 
 function parseVEvent(vevent: string): Omit<CalendarEvent, 'start' | 'end'> {
