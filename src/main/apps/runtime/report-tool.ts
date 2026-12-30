@@ -302,7 +302,6 @@ export function createReportToolServer(
         }
       }
       if (team && safeType === 'escalation') {
-        const reportText = input.data ? `${input.message}\n\n${input.data}` : input.message
         // Tag the escalation entry so the team view aggregates it. The origin
         // rides along because the continuation that answers this may run in a
         // fresh process, where nothing else remembers whose request this was.
@@ -312,10 +311,6 @@ export function createReportToolServer(
           ...(team.taskId ? { taskId: team.taskId } : {}),
           ...(team.origin ? { origin: team.origin } : {}),
         }
-        getActiveTeamRuntime()?.captureReport(team.correlationId, {
-          kind: 'escalation',
-          content: reportText,
-        })
       }
       // Non-escalation reports in a team turn fall through to the normal path:
       // they write an ordinary (audit) activity entry and do NOT affect the team
@@ -338,21 +333,27 @@ export function createReportToolServer(
           // so a failure here is a real delivery failure — surface it.
           emitEntry(entry)
         } else {
-          // Chat/team path: this is an audit copy only, delivered via the turn's
-          // final message / team capture / desktop notification below. Never
-          // abort the turn on a persistence error here (previously left a stuck
-          // member believing escalation was broken).
           store.insertEntry(entry)
         }
       } catch (err) {
         persisted = false
-        console.error('[Runtime] Failed to insert activity entry:', err)
+        console.error(`[Runtime] Failed to insert ${safeType} entry ${entryId} for app ${runContext.appId}:`, err)
+        // Unlike an audit copy, the question needs a saved entry for the person to answer.
+        if (team && safeType === 'escalation') {
+          return textResult('Could not save or send this question. You can retry or continue work that does not need the decision. This is not approval.', true)
+        }
         if (emitEntry) {
           return textResult(`Failed to save report: ${err instanceof Error ? err.message : String(err)}`, true)
         }
       }
 
       if (persisted) {
+        if (team && safeType === 'escalation') {
+          getActiveTeamRuntime()?.captureReport(team.correlationId, {
+            kind: 'escalation',
+            content: input.data ? `${input.message}\n\n${input.data}` : input.message,
+          })
+        }
         runContext.onReported?.()
         // The escalation IS the question a person must answer. A turn's final
         // reply is a separate message and is counted where it is delivered.

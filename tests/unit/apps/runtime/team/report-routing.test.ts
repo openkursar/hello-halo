@@ -65,8 +65,8 @@ function makeStore() {
 }
 
 /** Build the server and return the single report tool's handler. */
-function getReportHandler(ctx: ReportToolContext, store: any, emitEntry?: (e: ActivityEntry) => void) {
-  createReportToolServer(store, ctx, undefined, emitEntry)
+function getReportHandler(ctx: ReportToolContext, store: any, emitEntry?: (e: ActivityEntry) => void, onEscalation?: (id: string) => void) {
+  createReportToolServer(store, ctx, onEscalation, emitEntry)
   const lastCall = toolMock.mock.calls[toolMock.mock.calls.length - 1]
   return lastCall[3] as (input: any) => Promise<any>
 }
@@ -321,15 +321,33 @@ describe('report routing (§5.3)', () => {
     expect(onReported).toHaveBeenCalledTimes(3)
   })
 
-  it('does not claim a task record when the escalation could not be persisted', async () => {
-    const { store } = makeStore()
-    store.insertEntry.mockImplementation(() => { throw new Error('write failed') })
+  it('only announces and ends the turn for a saved question, even across a retry and a later failure', async () => {
+    const { store, entries } = makeStore()
+    const onEscalation = vi.fn()
     const handler = getReportHandler({
       appId: 'app-lead', appName: 'Lead', runId: 'chat', sessionKey: 'session', teamContext: TRIGGER, taskTitle: 'Review',
-    }, store)
-    const reply = await handler({ type: 'escalation', message: 'Approve?' })
+    }, store, undefined, onEscalation)
+    const failWrite = () => { throw new Error('write failed') }
+    store.insertEntry.mockImplementationOnce(failWrite)
+    const question = { type: 'escalation', message: 'Approve?' }
+    const reply = await handler(question)
+    expect(reply.isError).toBe(true)
+    expect(reply.content[0].text).toMatch(/retry/i)
     expect(reply.content[0].text).not.toContain('Recorded under')
+    expect(capture).not.toHaveBeenCalled()
+    expect(onEscalation).not.toHaveBeenCalled()
     expect(postActivity).not.toHaveBeenCalled()
+    expect(notifyAppEvent).not.toHaveBeenCalled()
+    expect(broadcastToAll).not.toHaveBeenCalled()
+    expect(sendToRenderer).not.toHaveBeenCalled()
+
+    await handler(question)
+    store.insertEntry.mockImplementationOnce(failWrite)
+    expect((await handler({ type: 'escalation', message: 'Also publish?' })).isError).toBe(true)
+    expect(capture).toHaveBeenCalledTimes(1)
+    expect(capture).toHaveBeenCalledWith(TRIGGER.correlationId, { kind: 'escalation', content: 'Approve?' })
+    expect(onEscalation).toHaveBeenCalledTimes(1)
+    expect(onEscalation).toHaveBeenCalledWith(entries[0].id)
   })
 
   it('a failed report write never satisfies the run completion signal', async () => {
