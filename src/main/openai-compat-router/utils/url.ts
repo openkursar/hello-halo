@@ -64,7 +64,16 @@ export function normalizeApiUrl(
   apiUrl: string,
   provider: 'anthropic' | 'anthropic_passthrough' | 'openai' | 'responses'
 ): string {
-  let normalized = trimPastedValue(apiUrl).replace(/\s/g, '').replace(/\/+$/, '')
+  const cleaned = trimPastedValue(apiUrl).replace(/\s/g, '')
+  if (provider === 'responses') {
+    const url = new URL(cleaned)
+    const path = url.pathname.replace(/\/+$/, '')
+    const base = path.replace(/\/chat(?:\/completions)?$/, '')
+    url.pathname = path.endsWith('/responses') ? path : `${base || '/v1'}/responses`
+    return url.href
+  }
+
+  let normalized = cleaned.replace(/\/+$/, '')
 
   if (provider === 'anthropic') {
     // Anthropic: just trim trailing slashes
@@ -76,19 +85,6 @@ export function normalizeApiUrl(
       return normalized
     }
     return `${normalized}/v1/messages`
-  }
-
-  if (provider === 'responses') {
-    if (normalized.endsWith('/responses')) return normalized
-    if (normalized.endsWith('/chat/completions')) {
-      normalized = normalized.slice(0, -'/chat/completions'.length)
-    } else if (normalized.endsWith('/chat')) {
-      normalized = normalized.slice(0, -'/chat'.length)
-    }
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]+$/.test(normalized)) {
-      normalized = `${normalized}/v1`
-    }
-    return `${normalized}/responses`
   }
 
   // OpenAI compatible: ensure URL ends with valid endpoint

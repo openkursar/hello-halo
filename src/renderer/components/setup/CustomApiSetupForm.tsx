@@ -340,16 +340,6 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
         <p className="mt-1 text-xs text-muted-foreground">
           {t('Auto-filled when you pick a provider; editable for a custom proxy')}
         </p>
-        {builtin?.website && (
-          <button
-            type="button"
-            onClick={() => { void api.openExternal(builtin.website!) }}
-            className="mt-2 inline-flex items-center gap-1 text-xs text-primary hover:underline"
-          >
-            <ExternalLink className="w-3 h-3" />
-            {t('Get API Key')}
-          </button>
-        )}
       </div>
 
       {/* Protocol entries have no vendor catalog — let the user name a model.
