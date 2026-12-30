@@ -118,8 +118,9 @@ export function ImageViewer({ images, initialIndex = 0, onClose }: ImageViewerPr
       <button
         onClick={handleClose}
         className={`absolute top-4 right-4 z-10 p-2 rounded-full
-          bg-white/10 hover:bg-white/20 text-white/80 hover:text-white
-          transition-colors duration-150 ${hasWindowsCaption ? 'no-drag' : ''}`}
+          transition-colors duration-150 ${hasWindowsCaption
+            ? 'no-drag bg-background/80 text-foreground hover:bg-background'
+            : 'bg-white/10 hover:bg-white/20 text-white/80 hover:text-white'}`}
         style={hasWindowsCaption ? {
           // The drag strip scales with the page, but the native caption buttons do not.
           top: `calc(1rem + max(${APP_HEADER_HEIGHT}px, ${APP_HEADER_HEIGHT}px / var(--display-scale, 1)))`,
