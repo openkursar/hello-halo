@@ -202,7 +202,7 @@ export function AppContactsList({ appId, instanceId, selectedKey, onSelect, onSe
               role="button"
               tabIndex={0}
               onClick={() => { if (!isEditing) onSelect(session) }}
-              onKeyDown={(e) => { if (e.key === 'Enter' && !isEditing) onSelect(session) }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget && !isEditing) onSelect(session) }}
               className={`group/contact flex flex-col gap-2 p-2.5 rounded-lg cursor-pointer transition-colors ${
                 // Same quiet selection as the conversation list: a fill, no accent edge.
                 isSelected ? 'bg-secondary' : 'hover:bg-secondary/60'

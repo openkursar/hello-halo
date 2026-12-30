@@ -12,7 +12,11 @@ references:
   - .agents/skills/halo-dev/ARCHITECTURE.md
   - src/main/apps/runtime/dispatch-inbound.ts
   - src/shared/types/im-channel.ts
+  - src/renderer/components/apps/AppBotSessionsView.tsx
 promises:
+  browse:
+    en: From IM / Remote or a bound bot in settings, I can read one contact’s messages at a time and return to the list on a narrow screen. Wider screens keep both panes.
+    zh: 从 IM / 远程或设置中已绑定的机器人进入，窄屏下可以单独阅读联系人消息并返回列表，宽屏保留双栏。
   route:
     en: Sender, channel instance and chat identity determine the conversation and reply destination.
     zh: 发送者、渠道实例和聊天身份决定对话及回复目的地。
@@ -23,6 +27,22 @@ promises:
     en: Rapid or repeated inbound messages are handled once with their intended order and permissions.
     zh: 快速或重复入站消息按预期顺序和权限处理，不重复执行。
 scenarios:
+  - id: channels.conversations.browse
+    title:
+      en: Switch between bot conversations without mixing messages
+      zh: 在机器人会话之间切换且不串消息
+    verifies: [browse]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    steps:
+      - en: At 390px, open IM / Remote. Press Enter on More to open and close the menu without leaving the list, then Enter on a contact to read the conversation. Return and choose another contact. Repeat from the bound bot in settings.
+        zh: 在 390px 下打开 IM / 远程。在“更多”上按回车开关菜单且不离开列表，再在联系人行按回车阅读会话，返回并换人。从设置中已绑定的机器人重复操作。
+    expected:
+      - en: Below 640px the list appears first and gives way to only the chosen conversation. At 640px and above the first contact opens by default and a manual selection persists alongside the list.
+        zh: 小于 640px 时先展示列表，选择后只显示所选会话。640px 及以上默认打开首位联系人，手选后列表与所选会话并排显示。
   - id: channels.conversations.routes
     title:
       en: Route direct and group messages from two instances
