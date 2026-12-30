@@ -5,7 +5,11 @@ const chunkBytes = 4 * 1024 * 1024
 const maximumBytes = 256 * 1024 * 1024
 
 export function evidenceChunks(value, root, environment = process.env) {
-  const bytes = Buffer.from(redact(JSON.stringify(value), root, environment))
+  return serializedEvidenceChunks(JSON.stringify(value), root, environment)
+}
+
+export function serializedEvidenceChunks(json, root, environment = process.env) {
+  const bytes = Buffer.from(redact(json, root, environment))
   if (bytes.length > maximumBytes) throw new Error('Structured evidence exceeds the bounded 256 MiB export budget')
   const count = Math.max(1, Math.ceil(bytes.length / chunkBytes))
   const sha256 = createHash('sha256').update(bytes).digest('hex')
