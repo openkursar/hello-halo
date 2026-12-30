@@ -1019,6 +1019,35 @@ test.describe('Task workbench interaction', () => {
       if (kind === 'im') {
         await expect(taskPanel.getByRole('button', { name: 'Open conversation', exact: true })).toHaveCount(0)
         await expect(taskPanel.getByText('Reply in IM', { exact: true }).filter({ visible: true })).toHaveCount(1)
+        const target = { teamId: 'render-team', epochId: 'epoch-0', appId: 'research' }
+        const conversationId = buildTeamSessionKey(target.appId, target.teamId, target.epochId)
+        await electronApp.evaluate(({ ipcMain, BrowserWindow }, id) => {
+          const stops: unknown[] = []
+          ;(globalThis as any).imMemberStops = stops
+          ipcMain.removeHandler('team:stop-member')
+          ipcMain.handle('team:stop-member', (_event, input) => {
+            stops.push(input)
+            return stops.length === 1 ? { success: true, data: { ok: false, stopped: false } }
+              : { success: true, data: { ok: true, stopped: true } }
+          })
+          ipcMain.removeHandler('app:chat-session-state')
+          ipcMain.handle('app:chat-session-state', (_event, _appId, key) => ({
+            success: true, data: { isActive: key === id && stops.length < 2, thoughts: [] },
+          }))
+          for (const view of BrowserWindow.getAllWindows()) view.webContents.send('agent:turn-start', { spaceId: 'halo-temp', conversationId: id })
+        }, conversationId)
+        await taskPanel.getByRole('region', { name: 'Team scene' }).getByRole('button', { name: /^Research · / }).click()
+        await taskPanel.getByRole('button', { name: 'Execution record', exact: true }).click()
+        await expect(taskPanel.locator('textarea')).toHaveCount(0)
+        await expect(taskPanel.getByRole('button', { name: 'End task', exact: true })).toHaveCount(0)
+        const stop = taskPanel.getByRole('button', { name: 'Stop generation', exact: true })
+        await stop.click()
+        await expect(taskPanel.getByRole('alert').filter({ hasText: 'Could not stop this execution. Please try again.' })).toBeVisible()
+        await expect(taskPanel.getByRole('heading', { name: 'Current execution' })).toBeVisible()
+        await stop.click()
+        await expect(stop).toHaveCount(0)
+        await expect(taskPanel.getByRole('heading', { name: 'Current execution' })).toHaveCount(0)
+        expect(await electronApp.evaluate(() => (globalThis as any).imMemberStops)).toEqual([target, target])
       } else {
         await taskPanel.getByRole('button', { name: 'Open conversation', exact: true }).click()
         const room = window.getByRole('region', { name: 'Conversation', exact: true })

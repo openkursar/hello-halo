@@ -618,14 +618,16 @@ scenarios:
       - en: Seed an IM conversation or two scheduled runs with different reports. Use the production UI with fixture IPC handlers.
         zh: 预置一段 IM 对话或两次报告内容不同的定时运行。使用真实界面，替换 IPC 处理程序。
     steps:
-      - en: Inspect the task and its collaboration record. For a run, open yesterday’s conversation and send one follow-up.
-        zh: 查看任务详情和协作记录。对于定时运行，打开昨天的对话并追问一次。
+      - en: Inspect the task and its collaboration record. On the desktop that owns the IM receiver, open a working member’s execution record and stop generation. Retry after the first request is refused. For a run, open yesterday’s conversation and send one follow-up.
+        zh: 查看任务详情和协作记录。在拥有 IM 接待数字人的桌面端，打开工作中成员的执行过程并停止生成，首次请求被拒后重试。对于定时运行，打开昨天的对话并追问一次。
     expected:
       - en: Neither details nor the record offers a composer. IM history directs replies to the original channel and cannot open an editable conversation. The selected run opens yesterday’s report, not today’s. One follow-up targets that same run without creating a conversation, restarting the schedule or repeating completed actions.
         zh: 详情和记录中都没有输入框。IM 历史提示返回原渠道回复，不能打开可编辑对话。打开选定运行时显示昨天而非今天的报告。追问只发给同一次运行，不新建对话、不重启定时任务、不重复已完成的操作。
+      - en: In IM history, a refused stop keeps the member’s current execution visible with an error. Both requests target only that member and task. Confirmation clears the running indicator without offering to end the task.
+        zh: 在 IM 历史里，停止请求被拒时显示错误并保留当前执行。两次请求只针对所选任务和成员，确认停止后运行提示消失，不提供结束整个任务的入口。
     notes:
-      en: UI evidence covers navigation and the outgoing send request only. Scheduler and tool execution are outside this fixture.
-      zh: 界面证据仅覆盖导航和发送请求，不覆盖调度器及工具执行。
+      en: UI evidence covers navigation, outgoing requests and the response to a refused stop. It does not verify actual cancellation, IM delivery, scheduler or tool execution.
+      zh: 界面证据覆盖导航、请求目标和停止被拒时的反馈，不验证实际中断、IM 收发、调度器或工具执行。
     variants:
       kind:
         - im

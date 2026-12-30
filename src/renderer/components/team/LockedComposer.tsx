@@ -2,6 +2,14 @@ import type { ReactNode } from 'react'
 import { LockKeyhole } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 
+export function StopGenerationButton({ onStop, disabled }: { onStop: () => void; disabled?: boolean }) {
+  const { t } = useTranslation()
+  return <button type="button" disabled={disabled} onClick={onStop} title={t('Stop generation')} aria-label={t('Stop generation')}
+    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-sm bg-destructive/10 text-destructive transition-colors hover:bg-destructive/20 active:bg-destructive/30 disabled:opacity-50">
+    <span className="h-3 w-3 rounded-sm border-2 border-current" />
+  </button>
+}
+
 interface LockedComposerProps {
   reason: string
   roomy: boolean
@@ -22,10 +30,7 @@ export function LockedComposer({ reason, roomy, onStop, action }: LockedComposer
       </div>
       <div className="mt-1.5 flex min-h-[34px] items-center justify-end gap-1">
         {action && <div className="mr-auto min-w-0">{action}</div>}
-        {onStop && <button type="button" onClick={onStop} title={t('Stop generation')} aria-label={t('Stop generation')}
-          className="flex h-8 w-8 items-center justify-center rounded-sm bg-destructive/10 text-destructive transition-colors hover:bg-destructive/20 active:bg-destructive/30">
-          <span className="h-3 w-3 rounded-sm border-2 border-current" />
-        </button>}
+        {onStop && <StopGenerationButton onStop={onStop} />}
         <button type="button" disabled aria-label={t('Send message')} className="flex h-[34px] w-[34px] cursor-not-allowed items-center justify-center rounded-full bg-muted/50 text-muted-foreground/40">
           <svg aria-hidden="true" className="h-[17px] w-[17px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 10.5L12 3m0 0l7.5 7.5M12 3v18" /></svg>
         </button>
