@@ -278,13 +278,13 @@ function parseVEvent(vevent: string): Omit<CalendarEvent, 'start' | 'end'> {
 
 function extractICalProp(vevent: string, prop: string): string | null {
   // Match property with possible parameters (e.g., DTSTART;TZID=...)
-  const regex = new RegExp(`^${prop}(?:;[^:]*)?:(.*)$`, 'm')
+  const regex = new RegExp(`^${prop}(?:;[^:]*)?:(.*)$`, 'mi')
   const match = vevent.match(regex)
   return match ? unfoldICalLine(match[1].replace(/\r/g, '').trim()) : null
 }
 
 function extractICalLine(vevent: string, prop: string): string | null {
-  const regex = new RegExp(`^${prop}(?:;[^:]*)?:(.*)$`, 'm')
+  const regex = new RegExp(`^${prop}(?:;[^:]*)?:(.*)$`, 'mi')
   const match = vevent.match(regex)
   return match ? match[1].replace(/\r/g, '').trim() : null
 }
@@ -384,7 +384,8 @@ function unfoldICalLine(line: string): string {
 
 function decodeXmlEntities(text: string): string {
   return text
-    .replace(/&#13;/g, '')     // strip XML-encoded \r (carriage return)
+    .replace(/&#(?:0*13|x0*d);/gi, '\r')
+    .replace(/&#(?:0*10|x0*a);/gi, '\n')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&')

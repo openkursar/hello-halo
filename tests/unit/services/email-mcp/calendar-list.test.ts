@@ -14,6 +14,34 @@ function report(...components: string[]) {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(xml.replace(/\n/g, '\r\n'), { status: 207 })))
 }
 
+it('reads XML carriage returns and orders Windows time zones by instant without decoding CDATA', async () => {
+  const xml = `<c:calendar-data>BEGIN:VEVENT&#xD;\nUID:east&#xD;\nDTSTART;TZID=Eastern Standard Time:20270701T090000&#xD;\nEND:VEVENT</c:calendar-data>
+    <c:calendar-data><![CDATA[BEGIN:VEVENT\nUID:china\nSUMMARY:A &amp; B\nDTSTART;TZID="China Standard Time":20270701T090000\nEND:VEVENT
+    ]]></c:calendar-data>
+    <c:calendar-data>BEGIN:VEVENT\nUID:utc\nDTSTART:20270701T133000Z\nEND:VEVENT</c:calendar-data>`
+  vi.stubGlobal('fetch', async () => new Response(xml, { status: 207 }))
+  const page = await calendar.listEvents('2027-07-01', '2027-07-01')
+  expect(page.events.map(event => event.uid)).toEqual(['china', 'east', 'utc'])
+  expect(page.events[0].summary).toBe('A &amp; B')
+  expect(page.incomplete).toBe(false)
+})
+
+it('stops the original schedule at a range cancellation but keeps independent changes', async () => {
+  report('a\nDTSTART:20270101T090000Z\nRRULE:FREQ=DAILY',
+    'a\nRECURRENCE-ID;RANGE=THISANDFUTURE:20270102T090000Z\nstatus:CANCELLED',
+    'a\nRECURRENCE-ID:20270103T090000Z\nDTSTART:20270104T150000Z')
+  const page = await calendar.listEvents('2027-01-01', '2027-01-07', 2)
+  expect(page.events.map(event => event.start)).toEqual(['2027-01-01 09:00', '2027-01-04 15:00'])
+  expect(page).toMatchObject({ hasMore: false, incomplete: false })
+})
+
+it('does not assign a master duration to an unsupported period', async () => {
+  report('a\nDTSTART:20261229T090000Z\nRRULE:FREQ=DAILY\nRDATE;VALUE=PERIOD:20261229T230000Z/20261230T020000Z')
+  const page = await calendar.listEvents('2026-12-29', '2026-12-30')
+  expect(page.events.map(event => event.start)).toEqual(['2026-12-29 09:00', '2026-12-30 09:00'])
+  expect(page.incomplete).toBe(true)
+})
+
 it('sorts actual occurrences with single meetings before applying the limit', async () => {
   report(...[1, 2, 3, 4, 5].map(day => `series-${day}\nDTSTART:2023120${day}T090000Z\nDTEND:2023120${day}T100000Z\nRRULE:FREQ=WEEKLY`),
     'single\nDTSTART:20270104T0800Z')

@@ -5,8 +5,15 @@ type Component = { body: string; event: Omit<CalendarEvent, 'start' | 'end'> }
 type Instant = ReturnType<RRuleTemporal['options']>['dtstart']
 type Occurrence = { time: number; slot: number; event: CalendarEvent }
 
+type Overrides = { slots: Set<number>; until: number }
+type Candidates = Generator<Occurrence | null>
+
 function normalizeTime(line: string): string {
-  return line.replace(/\d{8}T\d{4}(?=Z?(?:,|$))/gi, '$&00')
+  // CLDR world defaults for Windows TZIDs, not fixed offsets (Eastern observes DST).
+  return line
+    .replace(/;TZID="?China Standard Time"?(?=[;:])/i, ';TZID=Asia/Shanghai')
+    .replace(/;TZID="?Eastern Standard Time"?(?=[;:])/i, ';TZID=America/New_York')
+    .replace(/\d{8}T\d{4}(?=Z?(?:,|$))/gi, '$&00')
 }
 
 // Use the same timezone parser for detached dates and the series they override.
@@ -20,7 +27,7 @@ function display(date: Instant, allDay: boolean): string {
   return allDay ? local.slice(0, 10).replace(/-/g, '') : local.slice(0, 16).replace('T', ' ')
 }
 
-function* occurrences({ body, event }: Component, from: number, until: number, overrides?: Set<number>, slot?: number): Generator<Occurrence> {
+function* occurrences({ body, event }: Component, from: number, until: number, overrides?: Overrides, slot?: number): Candidates {
   const startLine = body.match(/^DTSTART[;:].+$/mi)?.[0]
   if (!startLine || !event.uid) throw new Error('Missing event identity or start')
   // Detached instances describe one original slot, even if a server repeats the master rule.
@@ -43,10 +50,14 @@ function* occurrences({ body, event }: Component, from: number, until: number, o
   const lower = !endLine && /[DW]/i.test(duration)
     ? start.add({ milliseconds: from - start.epochMilliseconds }).subtract(duration).epochMilliseconds
     : from - length
+  const stop = slot === undefined && overrides ? overrides.until : until
   let current = rule.next(new Date(lower), length === 0)
-  while (current && current.epochMilliseconds < until) {
+  while (current && current.epochMilliseconds < stop) {
     const time = current.epochMilliseconds
-    if (slot !== undefined || !overrides?.has(time)) {
+    if (slot === undefined && overrides?.slots.has(time)) {
+      // Even a skipped slot can require a costly COUNT lookup. Return control to the time slice.
+      yield null
+    } else {
       const finish = endLine ? current.add({ milliseconds: length }).withTimeZone(end.timeZoneId) : current.add(duration)
       if (time >= from || finish.epochMilliseconds > from) {
         yield {
@@ -67,7 +78,7 @@ function* occurrences({ body, event }: Component, from: number, until: number, o
 }
 
 export async function listOccurrences(components: Iterable<Component>, from: number, until: number, limit: number) {
-  const overrides = new Map<string, Set<number>>()
+  const overrides = new Map<string, Overrides>()
   const sources: { component: Component; slot?: number }[] = []
   let unresolved = 0
   let resumeAt = performance.now() + 8
@@ -87,30 +98,43 @@ export async function listOccurrences(components: Iterable<Component>, from: num
     if (id) {
       try {
         slot = dateFromLine(id).epochMilliseconds
-        const slots = overrides.get(event.uid) ?? new Set<number>()
-        slots.add(slot)
-        overrides.set(event.uid, slots)
-        if (/;RANGE=THISANDFUTURE/i.test(id)) unresolved++
+        const changes = overrides.get(event.uid) ?? { slots: new Set<number>(), until }
+        changes.slots.add(slot)
+        if (/;RANGE="?THISANDFUTURE"?(?=[;:])/i.test(id)) {
+          changes.until = Math.min(changes.until, slot)
+          if (event.status !== 'cancelled') unresolved++
+        }
+        overrides.set(event.uid, changes)
       } catch {
         unresolved++
       }
     }
-    if (event.status !== 'cancelled') sources.push({ component, slot })
+    if (event.status === 'cancelled') continue
+    // PERIOD has its own end; treating it as a plain RDATE would invent a duration.
+    const supported = body.replace(/^RDATE;[^:\r\n]*VALUE="?PERIOD"?[^\r\n]*$/gmi, '')
+    if (supported !== body) unresolved++
+    sources.push({ component: { body: supported, event }, slot })
   }
 
   // Keep one candidate per series. Only the winner needs another lookup.
-  const heads: { iterator: Generator<Occurrence>; value: Occurrence }[] = []
-  function advance(iterator: Generator<Occurrence>) {
+  const heads: { iterator: Candidates; value: Occurrence }[] = []
+  async function advance(iterator: Candidates) {
     try {
-      const result = iterator.next()
-      if (!result.done) heads.push({ iterator, value: result.value })
+      for (;;) {
+        if (performance.now() >= resumeAt) await yieldTurn()
+        const result = iterator.next()
+        if (result.done) return
+        if (result.value) {
+          heads.push({ iterator, value: result.value })
+          return
+        }
+      }
     } catch {
       unresolved++
     }
   }
   for (const { component, slot } of sources) {
-    if (performance.now() >= resumeAt) await yieldTurn()
-    advance(occurrences(component, from, until, overrides.get(component.event.uid), slot))
+    await advance(occurrences(component, from, until, overrides.get(component.event.uid), slot))
   }
 
   const events: CalendarEvent[] = []
@@ -128,7 +152,7 @@ export async function listOccurrences(components: Iterable<Component>, from: num
       events.push(value.event)
       if (events.length > limit) break
     }
-    advance(iterator)
+    await advance(iterator)
   }
   if (unresolved) console.warn(`[EmailMCP][CalDAV] Incomplete event list: ${unresolved} invalid, unsupported or over-budget calendar entries`)
   return { events: events.slice(0, limit), hasMore: events.length > limit, incomplete: unresolved > 0 }
