@@ -50,17 +50,20 @@ vi.mock('../../../src/renderer/stores/app.store', () => ({
     getState: () => ({ config: env.config, updateConfig: (update: any) => { env.config = { ...env.config, ...update } } }),
   }),
 }))
-vi.mock('../../../src/renderer/stores/app-chat-pins.store', () => ({ useAppChatPinsStore: (select: any) => select({ toggleAppChatPin: vi.fn() }) }))
 // The real preference store, read the way its hook reads it.
 vi.mock('../../../src/renderer/stores/conversation-list-prefs.store', async original => {
   const actual = await original<typeof import('../../../src/renderer/stores/conversation-list-prefs.store')>()
   const store = actual.useConversationListPrefs
   return { ...actual, useConversationListPrefs: Object.assign((select: any) => select(store.getState()), store) }
 })
+vi.mock('../../../src/renderer/hooks/useSidebarCandidates', async original => ({
+  ...await original<typeof import('../../../src/renderer/hooks/useSidebarCandidates')>(),
+  useSourceCandidates: () => ({ loading: false }),
+}))
 vi.mock('../../../src/renderer/hooks/useAppChatConversationRows', () => ({ useAppChatConversationRows: () => [] }))
 vi.mock('../../../src/renderer/hooks/useTeamConversationRows', async original => ({
   ...await original<typeof import('../../../src/renderer/hooks/useTeamConversationRows')>(),
-  useTeamConversationRows: () => ({ tasks: [], teams: [], pins: [], hidden: {}, error: false }),
+  useTeamConversationRows: () => ({ tasks: [], teams: [], sources: [], byTeam: new Map(), failedSources: new Set(), pins: [], hidden: {}, error: false }),
 }))
 vi.mock('../../../src/renderer/stores/team-chat-seen.store', async original => ({ ...await original<typeof import('../../../src/renderer/stores/team-chat-seen.store')>(), useTeamChatSeenStore: (select: any) => select({ seen: {}, since: 0, markSeen: () => {} }) }))
 vi.mock('../../../src/renderer/stores/apps-page.store', () => ({ useAppsPageStore: { getState: () => ({ setShowInstallDialog: () => {} }) } }))

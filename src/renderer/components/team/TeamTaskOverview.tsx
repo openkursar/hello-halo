@@ -6,15 +6,14 @@ import { useTranslation } from '../../i18n'
 import { useTeamStore } from '../../stores/team.store'
 import { openPersonTeam } from '../../utils/people-navigation'
 import { AutomationAvatar } from '../apps/AutomationAvatar'
-import type { HeldDecisions } from './detail/DecisionCard'
 import { TaskBody, type TaskOverview } from './detail/TaskBody'
 import { useEndTask } from './detail/useEndTask'
 import { progressMemberName } from './workbench/progress-labels'
 import type { TaskActivityData } from './workbench/useTaskActivity'
 
 /** The overview a team task opens on beside its chat: the team as context, then the task as the team page shows it. */
-export function TeamTaskOverview({ detail, task, taskSpaceId, data, overview, held, open, setOpen, onTalkTo, onOpenExchange, onGo }: {
-  detail: TeamDetail; task: TeamConversation; taskSpaceId: string; data: TaskActivityData; overview: TaskOverview; held: HeldDecisions
+export function TeamTaskOverview({ detail, task, taskSpaceId, data, overview, open, setOpen, onTalkTo, onOpenExchange, onGo }: {
+  detail: TeamDetail; task: TeamConversation; taskSpaceId: string; data: TaskActivityData; overview: TaskOverview
   open: Readonly<Record<string, boolean>>
   setOpen: Dispatch<SetStateAction<Record<string, boolean>>>
   /** Switches the chat beside to a member. */
@@ -49,7 +48,7 @@ export function TeamTaskOverview({ detail, task, taskSpaceId, data, overview, he
       {endTask.button}
     </div>
     {endTask.dialog}
-    <TaskBody detail={detail} task={task} taskSpaceId={taskSpaceId} data={data} overview={overview} held={held} open={open} setOpen={setOpen}
+    <TaskBody detail={detail} task={task} taskSpaceId={taskSpaceId} data={data} overview={overview} open={open} setOpen={setOpen}
       onOpenMember={onTalkTo} onOpenAll={() => onGo('history')} onOpenExchange={onOpenExchange} />
   </>
 }

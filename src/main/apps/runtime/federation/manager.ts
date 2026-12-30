@@ -28,13 +28,13 @@ import { LanMeshLink, type WsSender } from './lan-mesh-provider'
 import { WsFederationClient, type FederationAuthProof } from './ws-federation-client'
 import { createStreamReplay, type StreamReplay } from './relay'
 import { createStreamRecipients, createStreamWatch, fanOutStream, type StreamRecipients, type StreamRoute, type StreamWatch } from './stream-subscriptions'
-import type { NodeBoundMember, WakeReceiptSink } from './coordinator'
+import type { FederationCoordinatorDeps, NodeBoundMember, WakeReceiptSink } from './coordinator'
 import { createTurnReceipts, RELAY_WAKE_TIMEOUT_MS, type ReceiptSubscription } from './turn-receipts'
 import { GatewayAttachClient } from './gateway-attach'
 import { createRemoteBusyOverlay } from './remote-busy-overlay'
 import type { FederationStore, OfficeCredentialLike } from './deps'
-import type { TeamStore, BlackboardTask, ModelCheck } from '../../team'
-import { createModelCheckLink } from './model-check'
+import type { TeamStore, BlackboardTask } from '../../team'
+import { rejectRemoteModelCheck } from './model-check'
 import { createOfficeAuthority, type OfficeAuthority, type OfficeAuthorityDeps } from './authority/office-authority'
 import { createScopeGate } from './authority/scope-gate'
 import type { ReadMemberHistory } from './authority/history-fetch'
@@ -49,6 +49,7 @@ import {
   type ArtifactRef,
   type BlackboardWriteFrame,
   type M2Frame,
+  type ModelCheckFrame,
   type StreamSubscribeFrame,
   type OfficeStateOp,
   type SerializedHistoryMessage,
@@ -187,7 +188,6 @@ export interface FederationManagerDeps {
   verifyCredential: (token: string) => OfficeCredentialLike | null
   /** Stable local node id; bootstrap passes () => getLocalIdentity().id. */
   getLocalNodeId: () => string
-  serveModelCheck?: (item: ModelCheck, localOnly: boolean) => Promise<boolean>
   /**
    * Build the signed device-key proof answering a host's auth challenge (the
    * joiner leg of the node-identity handshake). Injected by bootstrap from
@@ -253,13 +253,7 @@ export interface FederationManagerDeps {
    * `team:presence` event. Applied to every office. Absent → no UI signal.
    */
   onPresenceChange?: (officeId: string, snap: PresenceSnapshot) => void
-  /**
-   * The office roster changed (host: a node joined; joiner: a roster snapshot
-   * was materialized). Bootstrap maps this to a `team:updated` UI event so the
-   * renderer re-fetches roster + relationship graph. Applied to host + joined
-   * offices. Absent → no UI signal.
-   */
-  onRosterChanged?: (officeId: string) => void
+  onRosterChanged?: FederationCoordinatorDeps['onRosterChanged']
   /** A join actually added members to an office this node hosts. */
   onMembershipChanged?: (officeId: string, appIds: readonly string[]) => void
   /**
@@ -483,7 +477,6 @@ export type WithdrawOutcome =
   | 'not-joined'
 
 export interface FederationManager {
-  checkRemoteModel(item: ModelCheck, owner: string): Promise<boolean>
   /** Create (or return) the host-role coordinator for an office this node authorities. */
   hostOffice(officeId: string): Federation
   /** Route an inbound host-side federation frame to the office's host coordinator. */
@@ -857,19 +850,13 @@ interface JoinedOffice {
 export function createFederationManager(deps: FederationManagerDeps): FederationManager {
   const hosted = new Map<string, HostedOffice>()
   const joined = new Map<string, JoinedOffice>()
-  const modelChecks = createModelCheckLink({
-    self: () => deps.getLocalNodeId(),
-    authority: office => servedFederation(office) ? null : believedAuthorityNode(office),
-    serves: (office, from) => !!servedFederation(office) && !!getOfficeAuthority(office)?.canWriteForNode(from),
-    serve: (item, localOnly) => deps.serveModelCheck?.(item, localOnly) ?? Promise.resolve(false),
-    send(office, peer, frame) {
+  function refuseModelCheck(office: string, from: string, frame: ModelCheckFrame) {
+    rejectRemoteModelCheck(office, from, frame, deps.getLocalNodeId(), reply => {
       const room = getOffice(office)
-      const join = joined.get(office)
-      if (!room || !peer || peer === deps.getLocalNodeId() || !isOnline(office, peer) || getOfficeAuthority(office)?.isPaused() ||
-          (join && (join.refusal || !join.client.getHealth().connected))) throw new Error('Office unavailable')
-      room.link.send(peer, frame)
-    },
-  })
+      if (!room) throw new Error('Office unavailable')
+      room.link.send(from, reply)
+    })
+  }
   // Remote member appId → spaceId, cached at join for later wake addressing.
   const remoteMemberSpaceIds = new Map<string, string>()
   const wakeScope = createScopeGate({ store: deps.teamStore })
@@ -1828,10 +1815,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       onTurnComplete: (correlationId, outcome, from) => dispatchTurnComplete(correlationId, outcome, from, officeId),
       // Host role: a joiner left → drop the members it brought and re-converge.
       onMemberLeave: (from, appIds) => handleMemberLeaveOnHost(officeId, from, appIds),
-      // Host: a join changed the roster → refresh the authority's renderer.
-      onRosterChanged: deps.onRosterChanged
-        ? () => deps.onRosterChanged!(officeId)
-        : undefined,
+      onRosterChanged: deps.onRosterChanged,
       onMembershipChanged: deps.onMembershipChanged,
       // HOST office: stream-frames from a joiner → replay so the authority's
       // renderer/WS see the remote member, then re-broadcast to the office's
@@ -1847,7 +1831,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
           handleStreamSubscription(entry.streamRecipients, officeId, from, frame)
           return
         }
-        if (frame.kind === 'model-check' || frame.kind === 'model-result') return modelChecks.receive(officeId, from, frame)
+        if (frame.kind === 'model-check' || frame.kind === 'model-result') return refuseModelCheck(officeId, from, frame)
         authority?.handle(from, frame)
       },
       // Feed planes: route inbound feed-sync frames to this office's session or
@@ -2914,7 +2898,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
             rosterEntry.rosterVersion = version ?? null
             rosterEntry.rosterRequested = false
           }
-          const { dutiesRestored } = deps.teamStore.materializeJoinedOffice({
+          const { dutiesRestored, rosterChanged } = deps.teamStore.materializeJoinedOffice({
             hostNodeId: snapshot.team.hostNodeId,
             selfNodeId: selfContext.selfNodeId,
             snapshot,
@@ -2995,12 +2979,10 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
             }
             authority.termState.setAuthority(host, authority.termState.getTerm())
           }
-          deps.onRosterChanged?.(officeId)
+          deps.onRosterChanged?.(officeId, rosterChanged ? 'members' : 'work')
         },
         onMemberStatus: (frame) => applyMemberStatus(officeId, frame),
-        onRosterChanged: deps.onRosterChanged
-          ? () => deps.onRosterChanged!(officeId)
-          : undefined,
+        onRosterChanged: deps.onRosterChanged,
         onMembershipChanged: deps.onMembershipChanged,
         // M2: route authority/replication/artifact/history frames + presence +
         // grant extras. Governance egress (member-removed / office-dissolved) is a
@@ -3012,7 +2994,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
             if (live?.authority?.isAuthoritySelf()) handleStreamSubscription(live.streamRecipients, officeId, from, frame)
             return
           }
-          if (frame.kind === 'model-check' || frame.kind === 'model-result') return modelChecks.receive(officeId, from, frame)
+          if (frame.kind === 'model-check' || frame.kind === 'model-result') return refuseModelCheck(officeId, from, frame)
           handleJoinerM2Frame(officeId, authority, from, frame)
         },
         // Feed planes: route inbound feed-sync frames to this office's session
@@ -3108,7 +3090,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
   // persisted re-join record. Used by the re-join replace and full shutdown,
   // where the node still intends to stay in the office across the restart/replace.
   function teardownOffice(officeId: string): void {
-    modelChecks.close(officeId)
     receipts.close(officeId, REMOTE_WAIT_ABANDONED_REASON)
     const pendingRefresh = rosterRefreshTimers.get(officeId)
     if (pendingRefresh) {
@@ -3373,7 +3354,7 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
       members: frame.members,
     })
     entry.rosterVersion = frame.version
-    deps.onRosterChanged?.(officeId)
+    deps.onRosterChanged?.(officeId, 'work')
   }
 
   /**
@@ -4068,7 +4049,6 @@ export function createFederationManager(deps: FederationManagerDeps): Federation
     relaySink,
     routeAuthorityWrite,
     sendMemberWrite,
-    checkRemoteModel: modelChecks.request,
     routeEpochWrite,
     routeOfficeStateWrite,
     getOfficeAuthority,

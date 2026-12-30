@@ -20,7 +20,12 @@ export { TEAM_CIRCUIT_DEFAULTS, TEAM_ACTIVITY_SUBJECT_MAX, toActivitySubject, SE
 
 import type { TaskStatus, BlackboardTask, BlackboardFinding, TeamActivity as ProtocolActivity, TeamActivityKind, TeamActivityStatus } from '@hello-halo/agent-sdk/collaboration'
 export type { TaskStatus, BlackboardTask, BlackboardFinding, TeamActivityKind, TeamActivityStatus } from '@hello-halo/agent-sdk/collaboration'
-export interface TeamActivity extends ProtocolActivity { teamTurnTimeoutMs?: number }
+export interface TeamActivity extends ProtocolActivity {
+  teamTurnTimeoutMs?: number
+  /** Derived on read; the shared decision travels as a separate record. */
+  failureIgnored?: boolean
+  executionRecovered?: boolean
+}
 
 /** Older peers may still send execution markers or unsent turn text as board activity. */
 export function isLegacyActivity(row: TeamActivity): boolean {
@@ -464,6 +469,8 @@ export interface TeamConversation {
   sourceConversation?: { spaceId: string; conversationId: string }
   /** Human label: title, IM chat name, or the member's name. */
   label: string
+  /** Distinguishes a saved run title from the team name used as a fallback. */
+  hasRunTitle?: boolean
   /** True when Halo can only watch (IM chats are answered in the IM app). */
   readonly: boolean
   /** For kind='member': the teammate this thread belongs to. */
@@ -483,11 +490,19 @@ export interface TeamConversation {
   waitingMemberAppIds?: string[]
   /** The newest failure still holding up unfinished work, read from the task's whole record. */
   failure?: TeamMemberFailure
+  /** Local permission for this specific failure, not for the entire task. */
+  canIgnoreFailure?: boolean
   /**
    * A member still serving this unfinished task whose live status reads failed:
    * its failure is not on the record yet, so lists would otherwise read it as running.
    */
   stuckMemberAppId?: string
+}
+
+export interface TeamIgnoreFailureInput {
+  teamId: string
+  epochId: string
+  activityId: string
 }
 
 export interface TeamModelCheckInput {
@@ -1270,6 +1285,10 @@ export function isLegacyCoordinatorTeam(team: Pick<Team, 'ephemeral' | 'leadAppI
   return team.ephemeral !== true && !!team.leadAppId && !!parseSpaceCoordinatorAppId(team.leadAppId)
 }
 
+export function isImTeamConversation(epoch: Pick<TeamEpoch, 'chatKey' | 'lifecycle'>): boolean {
+  return epoch.lifecycle !== 'run' && !!epoch.chatKey && !!parseTeamChatKey(epoch.chatKey)
+}
+
 /** A retained source task is history even when its conversation was never sealed. */
 export function isReadonlyCollaboration(
   team: Pick<Team, 'ephemeral'>,
@@ -1404,8 +1423,35 @@ export const TEAM_EVENTS = {
   memberHistory: 'team:member-history',
 } as const
 
+export interface TeamTaskSource {
+  teamId: string
+  source: 'im' | 'schedule'
+}
+
+export interface TeamTaskSourceSummary extends TeamTaskSource {
+  count: number
+  lastActivityAt: number
+  state: 'waiting' | 'error' | 'completed-unseen' | 'generating' | 'waiting-others' | 'idle'
+}
+
 export interface TeamListNativeTasksInput {
   spaceId: string
+  /** Separate IM and scheduled work from the ordinary conversation page. */
+  sidebar?: true
+  source?: TeamTaskSource
+  /** Page IM and scheduled candidates across visible teams independently of expanded groups. */
+  sidebarCandidates?: true
+  /** Epoch IDs already represented elsewhere or hidden, applied only to source groups. */
+  sidebarExclude?: string[]
+  /** Omit the current owner's filed, pinned and hidden tasks from source groups. */
+  sidebarExcludeOrganized?: true
+  /** Read times keyed by epoch ID, and the viewer's initial read baseline. */
+  sidebarSeen?: Record<string, number>
+  sidebarSince?: number
+  /** Limit heading updates to these teams without changing the ordinary page's scope. */
+  sidebarTeamIds?: string[]
+  /** Refresh headings without reading ordinary conversations. */
+  sidebarSourcesOnly?: true
   limit?: number
   cursor?: string
   /** Resolve at most 100 nonempty IDs within the same scope; incompatible with cursor. */
@@ -1432,6 +1478,8 @@ export interface NativeTaskElsewhere {
 }
 
 export interface TeamNativeTaskPage {
+  /** Nonempty groups on the first ordinary sidebar page. */
+  sources?: TeamTaskSourceSummary[]
   /** Server time before the first attention page, exclusive of simultaneous writes. */
   attentionThrough?: number
   items: (TeamConversation & {
@@ -1476,6 +1524,7 @@ export const TEAM_IPC = {
   leaveOffice: 'team:leave-office',
   sendToMember: 'team:send-to-member',
   stopMember: 'team:stop-member',
+  ignoreFailure: 'team:ignore-failure',
   listConversations: 'team:list-conversations',
   openConversation: 'team:open-conversation',
   renameConversation: 'team:rename-conversation',

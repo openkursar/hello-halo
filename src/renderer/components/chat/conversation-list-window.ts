@@ -34,6 +34,7 @@ export const ROW_ESTIMATE_PX: Record<string, number> = {
   item: 33.5, 'dh-item': 33.5, 'team-item': 33.5,
   'dh-header': 34, 'team-header': 34, 'category-header': 34,
   'category-more': 26, 'category-empty': 26, 'source-location': 26, 'chat-empty': 26, 'team-load-more': 26,
+  'source-item': 33.5, 'source-actions': 26,
   more: 26, 'team-empty': 26, 'team-hidden': 26, 'team-retry': 33.5,
 }
 const DEFAULT_ESTIMATE_PX = 33.5
@@ -111,7 +112,11 @@ export function windowRows<T extends { key: string }>(
 /** Heights of rows seen mounted, by key, for the gaps they leave once they scroll away. */
 export function useRowHeights() {
   const heights = useRef(new Map<string, number>())
-  const heightOf = (row: { key: string; type: string }) => heights.current.get(row.key) ?? ROW_ESTIMATE_PX[row.type] ?? DEFAULT_ESTIMATE_PX
+  const heightOf = (row: { key: string; type: string; first?: boolean; last?: boolean; expanded?: boolean }) => {
+    if (row.type === 'source-location') return ROW_ESTIMATE_PX[row.type] + (row.first ? 10 : 0) + (row.last ? 12 : row.expanded ? 2 : 4)
+    if (row.type === 'source-actions') return ROW_ESTIMATE_PX[row.type] + (row.last ? 12 : 10)
+    return heights.current.get(row.key) ?? ROW_ESTIMATE_PX[row.type] ?? DEFAULT_ESTIMATE_PX
+  }
   /** Records the mounted rows of `column` (elements carrying `data-row-key`). */
   const measure = (column: HTMLElement | null) => {
     if (!column || typeof column.querySelectorAll !== 'function') return

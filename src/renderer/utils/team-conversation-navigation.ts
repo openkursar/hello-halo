@@ -10,7 +10,6 @@ import { isAppChatKey, nativeChatAppId } from '../../shared/apps/im-keys'
 import { useChatStore, type TeamChatTarget } from '../stores/chat.store'
 import { useNotificationStore } from '../stores/notification.store'
 import { useSpaceStore } from '../stores/space.store'
-import { useTeamChatHiddenStore } from '../stores/team-chat-hidden.store'
 import { teamTaskKey } from '../stores/team-chat-pins.store'
 import { requestCategoryReveal } from '../stores/conversation-categories.store'
 import type { TeamDetail } from '../../shared/apps/team-types'
@@ -33,7 +32,6 @@ function tryOpenTeamConversation(spaceId: string, target: TeamChatTarget): boole
     console.warn('[TeamNavigation] Local space unavailable', { spaceId, teamId: target.teamId })
     return false
   }
-  if (target.epochId) useTeamChatHiddenStore.getState().restore(spaceId, teamTaskKey(target.teamId, target.epochId))
   revealConversation(spaceId)
   useChatStore.getState().selectTeamConversation(spaceId, target)
   spaces.setCurrentSpace(space)
@@ -117,9 +115,9 @@ export async function openTeamWork(target: TeamWorkTarget, loaded?: TeamDetail):
  * that conversation, on the member who asked or reported, at their question when
  * there is one. False when that conversation is not on this computer.
  */
-export function openCollabWork(detail: TeamDetail, target: TeamWorkTarget): boolean {
-  const conversationId = detail.team.coordinatorConversationId
-  const spaceId = detail.team.owningSpaceId
+export function openCollabWork(detail: TeamDetail, target: TeamWorkTarget, source?: { conversationId: string; spaceId: string } | null): boolean {
+  const conversationId = source?.conversationId ?? detail.team.coordinatorConversationId
+  const spaceId = source?.spaceId ?? detail.team.owningSpaceId
   if (!conversationId || !spaceId) return false
   const spaces = useSpaceStore.getState()
   if (spaces.currentSpace?.id !== spaceId && spaces.haloSpace?.id !== spaceId && !spaces.spaces.some(space => space.id === spaceId)) return false

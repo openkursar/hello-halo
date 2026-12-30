@@ -3,46 +3,38 @@ import { createPortal } from 'react-dom'
 import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors, type Active, type Over } from '@dnd-kit/core'
 import { hasSortableData, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { Bot, Check, GripVertical, MessageSquare, Pencil, Plus, Trash2, Users, X } from 'lucide-react'
+import { Check, GripVertical, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { cn } from '../../lib/utils'
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { CATEGORY_SEARCH_THRESHOLD, CategoryChoices, CategorySearch, type CategoryGroups } from './CategoryMenu'
 
+import type { SidebarCandidate as CategoryItem } from '../../stores/sidebar-candidates.store'
+import { MAX_ORGANIZATION_MOVES, type Category as Group } from '../../../shared/types/conversation-categories'
+
+export type CategorySelection = { item: CategoryItem; revision?: string }
 export type CategoryDialogMode =
   | { kind: 'manage' }
-  | { kind: 'create'; keys: string[] }
-  | { kind: 'hidden'; teamId: string }
-
-interface CategoryItem {
-  key: string
-  title: string
-  source: string
-  appId?: string
-  teamId?: string
-  categoryId?: string
-  pinned: boolean
-  hidden: boolean
-}
+  | { kind: 'create'; selection: CategorySelection[]; revision?: string }
 
 interface CategoryDialogProps {
   mode: CategoryDialogMode
-  groups: CategoryGroups
-  counts: ReadonlyMap<string, number>
+  groups: readonly Group[]
+  revision?: string
   items: readonly CategoryItem[]
   hasMore: boolean
   loading: boolean
   onLoadMore: () => void
+  onBulk: () => void
+  onQuery?: (query: string, selected: ReadonlySet<string>) => void
   onClose: () => void
-  onRestore: (keys: string[]) => void
-  onMove: (keys: string[], id: string | null) => boolean
-  onCreate: (name: string, keys: string[]) => boolean
-  onRename: (id: string, name: string) => boolean
-  onDelete: (id: string) => boolean
-  onOrder: (id: string, targetId: string) => boolean
+  onMove: (selection: CategorySelection[], id: string | null, revision?: string) => Promise<boolean>
+  onCreate: (name: string, selection: CategorySelection[], revision?: string) => Promise<boolean>
+  onRename: (id: string, expectedName: string, name: string, revision?: string) => Promise<boolean>
+  onDelete: (id: string, expectedName: string, expectedCount: number, revision?: string) => Promise<boolean>
+  onOrder: (id: string, targetId: string, revision?: string) => Promise<boolean>
 }
 
-type Group = CategoryGroups[number]
 type EditorTarget = Group | 'new'
 type Page = CategoryDialogMode | { kind: 'bulk' | 'destination' }
 
@@ -73,16 +65,27 @@ function categoryNameError(value: string, groups: CategoryGroups, t: (key: strin
   if (groups.some(group => group.id !== except && normalize(group.name) === key)) return t('A category with this name already exists.')
 }
 
-function CategoryNameEditor({ original, groups, onSave, onFinish }: {
+function CategoryNameEditor({ original, groups, revision, onSave, onFinish }: {
   original?: Group
   groups: CategoryGroups
-  onSave: (value: string) => boolean
+  revision?: string
+  onSave: (value: string, revision?: string, expectedName?: string) => Promise<boolean>
   onFinish: () => void
 }) {
   const { t } = useTranslation()
   const input = useRef<HTMLInputElement>(null)
   const errorId = useId()
   const [name, setName] = useState(original?.name ?? '')
+  const [baseline, setBaseline] = useState({ revision, name: original?.name })
+  const [review, setReview] = useState(false)
+  const current = original && groups.find(group => group.id === original.id)
+  useLayoutEffect(() => {
+    if (!review) return
+    setBaseline({ revision, name: current?.name })
+    setReview(false)
+  }, [review, revision, current])
+  const notice = original && !current ? t('This category was deleted. Your draft is still here.')
+    : current && current.name !== original?.name ? t('Current name: {{name}}.', { name: current.name }) : ''
   const [error, setError] = useState('')
   const row = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -92,13 +95,15 @@ function CategoryNameEditor({ original, groups, onSave, onFinish }: {
   useLayoutEffect(() => {
     if (!original || error) row.current?.scrollIntoView({ block: 'nearest' })
   }, [original, error])
-  const save = () => {
+  const save = async () => {
     const value = name.trim()
     const problem = categoryNameError(value, groups, t, original?.id)
     if (problem) setError(problem)
-    else if (original && groups.find(group => group.id === original.id)?.name !== original.name) setError(t('This category changed. Go back and try again.'))
-    else if (value !== original?.name && !onSave(value)) setError(t('Could not save the change. Please try again.'))
-    else return onFinish()
+    else if (original && !current) return
+    else if (value !== current?.name && !await onSave(value, baseline.revision, baseline.name)) {
+      setReview(true)
+      setError(t('Could not save the change. Please try again.'))
+    } else return onFinish()
     input.current?.focus({ preventScroll: true })
   }
   return <div ref={row} className="flex min-w-0 flex-1 items-start">
@@ -109,9 +114,9 @@ function CategoryNameEditor({ original, groups, onSave, onFinish }: {
         value={name} onChange={event => { setName(event.target.value); setError('') }} onKeyDown={event => {
           if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); save() }
         }} />
-      {error && <p id={errorId} role="alert" className="mt-1 text-xs text-foreground">{error}</p>}
+      {(error || notice) && <p id={errorId} role="alert" className="mt-1 break-words text-xs text-foreground">{[notice, error].filter(Boolean).join(' ')}</p>}
     </div>
-    <button type="button" className={cn(rowAction, 'text-primary')} title={t('Save')} aria-label={t('Save')} onClick={save}><Check aria-hidden className="h-4 w-4" /></button>
+    <button type="button" disabled={!!original && !current} className={cn(rowAction, 'text-primary')} title={t('Save')} aria-label={t('Save')} onClick={save}><Check aria-hidden className="h-4 w-4" /></button>
     <button type="button" className={rowAction} title={t('Cancel')} aria-label={t('Cancel')} onClick={onFinish}><X aria-hidden className="h-4 w-4" /></button>
   </div>
 }
@@ -149,7 +154,7 @@ function SortableCategory({ group, selected, disabled, onEdit, onDelete, childre
   </div>
 }
 
-interface CategoryManagerProps extends Pick<CategoryDialogProps, 'groups' | 'onOrder' | 'onRename' | 'onClose' | 'onCreate'> {
+interface CategoryManagerProps extends Pick<CategoryDialogProps, 'groups' | 'revision' | 'onOrder' | 'onRename' | 'onClose' | 'onCreate'> {
   highlight?: EditorTarget
   editing?: EditorTarget
   onEdit: (target: EditorTarget) => void
@@ -158,14 +163,18 @@ interface CategoryManagerProps extends Pick<CategoryDialogProps, 'groups' | 'onO
   onDelete: (group: Group) => void
 }
 
-function CategoryManager({ groups, highlight, editing, onOrder, onEdit, onRename, onFinish, onDelete, onBulk, onCreate, onClose }: CategoryManagerProps) {
+function CategoryManager({ groups, revision, highlight, editing, onOrder, onEdit, onRename, onFinish, onDelete, onBulk, onCreate, onClose }: CategoryManagerProps) {
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
   const [failed, setFailed] = useState(false)
   const query = search.trim().toLowerCase()
   const creating = editing === 'new'
   const renaming = creating ? undefined : editing
-  const filtered = useMemo(() => query ? groups.filter(group => group.id === renaming?.id || group.name.toLowerCase().includes(query)) : groups, [groups, query, renaming?.id])
+  const dragRevision = useRef<string>()
+  const filtered = useMemo(() => {
+    const matches = query ? groups.filter(group => group.id === renaming?.id || group.name.toLowerCase().includes(query)) : groups
+    return renaming && !matches.some(group => group.id === renaming.id) ? [...matches, renaming] : matches
+  }, [groups, query, renaming])
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -193,19 +202,20 @@ function CategoryManager({ groups, highlight, editing, onOrder, onEdit, onRename
             onDragCancel: () => t('Cancelled'),
           },
         }}
-        onDragEnd={({ active, over }) => {
-          if (!query && over && active.id !== over.id) setFailed(!onOrder(String(active.id), String(over.id)))
+        onDragStart={() => { dragRevision.current = revision }}
+        onDragEnd={async ({ active, over }) => {
+          if (!query && over && active.id !== over.id) setFailed(!await onOrder(String(active.id), String(over.id), dragRevision.current))
         }}>
         <SortableContext items={ids} strategy={verticalListSortingStrategy}>
           {filtered.map(group => <SortableCategory key={group.id} group={group}
             selected={highlight !== 'new' && group.id === highlight?.id} disabled={!!editing || !!query || groups.length < 2} onEdit={onEdit} onDelete={onDelete}>
-            {group.id === renaming?.id ? <CategoryNameEditor original={renaming} groups={groups} onSave={value => onRename(group.id, value)} onFinish={onFinish} /> : null}
+            {group.id === renaming?.id ? <CategoryNameEditor original={renaming} groups={groups} revision={revision} onSave={(value, base, expected) => onRename(group.id, expected ?? group.name, value, base)} onFinish={onFinish} /> : null}
           </SortableCategory>)}
         </SortableContext>
       </DndContext>
       {creating && <div className="flex items-start rounded-lg bg-secondary py-1 pr-1">
         <span aria-hidden className={cn(rowAction, 'mr-1')}><Plus className="h-4 w-4" /></span>
-        <CategoryNameEditor groups={groups} onSave={value => onCreate(value, [])} onFinish={onFinish} />
+        <CategoryNameEditor groups={groups} revision={revision} onSave={(value, base) => onCreate(value, [], base)} onFinish={onFinish} />
       </div>}
       {!creating && !filtered.length && <p className={empty}>{query ? t('No matching categories') : t('No categories yet. Create one or select conversations to organize together.')}</p>}
     </div>
@@ -220,14 +230,17 @@ function CategoryManager({ groups, highlight, editing, onOrder, onEdit, onRename
   </>
 }
 
-function ConversationResults({ rows, names, query, onQuery, selected, onToggle, onChoose, hasMore, loading, onLoadMore }: Pick<CategoryDialogProps, 'loading' | 'hasMore' | 'onLoadMore'> & {
+function canMove(item: CategoryItem) {
+  return !item.hidden && !item.uninstalled
+}
+
+function ConversationResults({ rows, names, query, onQuery, selected, onToggle, hasMore, loading, onLoadMore }: Pick<CategoryDialogProps, 'loading' | 'hasMore' | 'onLoadMore'> & {
   rows: readonly CategoryItem[]
   names: ReadonlyMap<string, string>
   query: string
   onQuery: (query: string) => void
-  selected: ReadonlySet<string>
-  onToggle?: (rows: readonly CategoryItem[], checked: boolean) => void
-  onChoose: (key: string) => void
+  selected: ReadonlyMap<string, CategorySelection>
+  onToggle: (rows: readonly CategoryItem[], checked: boolean) => void
 }) {
   const { t } = useTranslation()
   const [limit, setLimit] = useState(80)
@@ -239,73 +252,58 @@ function ConversationResults({ rows, names, query, onQuery, selected, onToggle, 
   const all = !!matches.length && matches.every(row => selected.has(row.key))
   return <>
     <CategorySearch label={t('Search by title, source or category')} value={query} onChange={value => { setLimit(80); onQuery(value) }} />
-    {onToggle && <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2">
+    <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-2">
       <span className="text-xs tabular-nums text-muted-foreground" aria-live="polite">{t('{{selected}} selected · {{matches}} matches', { selected: selected.size, matches: matches.length })}</span>
       <button type="button" disabled={!matches.length} onClick={() => onToggle(matches, !all)} className={quiet}>
         {all ? t('Deselect results') : t('Select all results')}
       </button>
-    </div>}
+    </div>
     <div key={query} className={results}>
       {matches.slice(0, limit).map(row => {
-        const Icon = row.teamId ? Users : row.appId ? Bot : MessageSquare
         const description = [row.source, row.pinned && t('Pinned'), row.categoryId && names.get(row.categoryId)].filter(Boolean).join(' · ')
-        const copy = <>
-          <Icon aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
+        return <label key={row.key} className={cn('flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-2 text-left hover:bg-secondary focus-within:bg-secondary', selected.has(row.key) && 'bg-primary/10')}>
+          <input type="checkbox" aria-label={t('Select: {{title}}', { title: row.title })} checked={selected.has(row.key)}
+            className="h-4 w-4 shrink-0 accent-primary" onChange={event => onToggle([row], event.target.checked)} />
           <span className="min-w-0 flex-1">
             <span className="block truncate" title={row.title}>{row.title}</span>
             <span className="block truncate text-xs text-muted-foreground" title={description}>{description}</span>
           </span>
-        </>
-        const rowStyle = 'flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-2 text-left hover:bg-secondary focus-within:bg-secondary'
-        return onToggle ? <label key={row.key} className={cn(rowStyle, selected.has(row.key) && 'bg-primary/10')}>
-          <input type="checkbox" aria-label={t('Select: {{title}}', { title: row.title })} checked={selected.has(row.key)}
-            className="h-4 w-4 shrink-0 accent-primary" onChange={event => onToggle([row], event.target.checked)} />
-          {copy}
-        </label> : <button key={row.key} type="button" className={rowStyle} onClick={() => onChoose(row.key)}>
-          {copy}
-          <span className="shrink-0 text-xs font-medium">{t('Restore')}</span>
-        </button>
+        </label>
       })}
       {!matches.length && <p className={empty}>{loading ? t('Loading…') : t('No matching conversations')}</p>}
       {matches.length > limit && <button type="button" className={cn(quiet, 'w-full')} onClick={() => setLimit(limit + 80)}>{t('Show more')}</button>}
     </div>
     {hasMore && <button type="button" disabled={loading} className={cn(quiet, 'shrink-0 self-center')} onClick={onLoadMore}>
-      {loading ? t('Loading…') : t('Load more team tasks')}
+      {loading ? t('Loading…') : t('Load more')}
     </button>}
   </>
 }
 
 export function CategoryDialog(props: CategoryDialogProps) {
-  const { mode, groups, items, counts, onClose, onCreate, onRename, onMove, onDelete, onRestore } = props
+  const { mode, groups, items, revision, onClose, onCreate, onRename, onMove, onDelete } = props
   const { t } = useTranslation()
   const dialog = useRef<HTMLDialogElement>(null)
   const errorId = useId()
   const [page, setPage] = useState<Page>(mode)
   const [highlight, setHighlight] = useState<EditorTarget>()
   const [editing, setEditing] = useState<EditorTarget>()
-  const [deleting, setDeleting] = useState<Group>()
+  const [deleting, setDeleting] = useState<Group & { revision?: string }>()
   const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState<Set<string>>(() => new Set())
+  const [selected, setSelected] = useState<Map<string, CategorySelection>>(() => new Map())
+  const [review, setReview] = useState<'move' | 'delete'>()
+  const [changed, setChanged] = useState<CategoryItem[]>([])
+  const [unavailable, setUnavailable] = useState<CategoryItem[]>([])
   const [name, setName] = useState('')
   const [error, setError] = useState('')
   const names = useMemo(() => new Map(groups.map(group => [group.id, group.name])), [groups])
   const bulk = page.kind === 'bulk'
-  const hidden = page.kind === 'hidden'
-  const listing = bulk || hidden
-  const rows = useMemo(() => {
-    if (page.kind === 'hidden') return items.filter(row => row.hidden && row.teamId === page.teamId)
-    if (page.kind === 'bulk') return items.filter(row => !row.hidden)
-    return []
-  }, [items, page])
+  const rows = useMemo(() => bulk ? items.filter(canMove) : [], [items, bulk])
 
   useLayoutEffect(() => {
     const element = dialog.current!
     element.showModal()
     return () => element.close()
   }, [])
-  useLayoutEffect(() => {
-    if (editing && editing !== 'new' && !names.has(editing.id)) setEditing(undefined)
-  }, [editing, names])
   useLayoutEffect(() => {
     if (editing) return
     const element = dialog.current!
@@ -315,7 +313,7 @@ export function CategoryDialog(props: CategoryDialogProps) {
       initial.scrollIntoView({ block: 'nearest' })
       if (initial instanceof HTMLInputElement && initial.type === 'text') initial.select()
     } else element.focus()
-  }, [page, editing])
+  }, [page.kind, editing])
 
   const show = (next: Page) => {
     setError('')
@@ -334,52 +332,85 @@ export function CategoryDialog(props: CategoryDialogProps) {
   const toggle = (matches: readonly CategoryItem[], checked: boolean) => {
     setError('')
     setSelected(previous => {
-      const next = new Set(previous)
-      for (const row of matches) checked ? next.add(row.key) : next.delete(row.key)
+      const next = new Map(previous)
+      for (const item of matches) {
+        if (!checked) next.delete(item.key)
+        else if (!next.has(item.key)) next.set(item.key, { item, revision })
+      }
       return next
     })
   }
-  const failed = () => setError(t('Could not save the change. Please try again.'))
-  const validateSelection = (keys: string[]) => {
-    const available = new Set(items.filter(item => !item.hidden).map(item => item.key))
-    if (keys.every(key => available.has(key))) return true
-    if (mode.kind === 'manage') {
-      show({ kind: 'bulk' })
-      setSelected(new Set(keys.filter(key => available.has(key))))
+  const selection = useMemo(() => page.kind === 'create' ? page.selection : page.kind === 'destination' ? Array.from(selected.values()) : [], [page, selected])
+  // Freeze the refreshed facts once for a deliberate retry, not on later notifications.
+  useLayoutEffect(() => {
+    if (!review || (review === 'move' && props.loading)) return
+    setReview(undefined)
+    if (review === 'delete') {
+      const current = groups.find(group => group.id === deleting?.id)
+      if (current) setDeleting({ ...current, revision })
+      else { setDeleting(undefined); setError(t('This category is no longer available.')) }
+      return
     }
-    setError(t('Some conversations are no longer available. Nothing was moved. Review the refreshed list and try again.'))
-    return false
+    const available = new Map(items.filter(canMove).map(item => [item.key, item]))
+    const changes: CategoryItem[] = []
+    const refreshed = selection.map(entry => {
+      const item = available.get(entry.item.key)
+      if (!item) return entry
+      if (item.categoryId !== entry.item.categoryId) changes.push(item)
+      return { item, revision }
+    })
+    setUnavailable(selection.filter(({ item }) => !available.has(item.key)).map(({ item }) => item))
+    setChanged(changes)
+    setSelected(new Map(refreshed.map(entry => [entry.item.key, entry])))
+    if (page.kind === 'create') setPage({ ...page, selection: refreshed, revision })
+  }, [review, revision, items, groups, deleting, selection, page, props.loading])
+  const moveFailed = () => {
+    setReview('move')
+    setError(t('Could not move the selected conversations. Review the selection and try again.'))
   }
-  const save = () => {
+  const save = async () => {
     if (page.kind !== 'create') return
     const value = name.trim()
     const problem = categoryNameError(value, groups, t)
     if (problem) return setError(problem)
-    const { keys } = page
-    if (keys.length && !validateSelection(keys)) return
-    if (!onCreate(value, keys)) return failed()
+    if (!await onCreate(value, selection, page.revision)) return moveFailed()
     onClose()
   }
-  const move = (id: string | null) => {
-    const keys = Array.from(selected)
-    if (!validateSelection(keys)) return
+  const move = async (id: string | null) => {
     if (id !== null && !names.has(id)) return setError(t('This category changed. Go back and try again.'))
-    if (onMove(keys, id)) onClose()
-    else failed()
+    if (await onMove(selection, id, revision)) onClose()
+    else moveFailed()
   }
-  const restore = (keys: string[]) => {
-    onRestore(keys)
-    onClose()
-  }
-  const selection = page.kind === 'destination' ? items.filter(item => selected.has(item.key)) : []
-  const current = selection[0]?.categoryId
-  const moving = page.kind === 'create' && page.keys.length > 0
+  const current = selection[0]?.item.categoryId
+  const moving = page.kind === 'create' && selection.length > 0
   const title = page.kind === 'manage' ? t('Manage categories')
     : page.kind === 'create' ? moving ? t('Create a category and move') : t('New category')
     : page.kind === 'destination' ? t('Move to category')
-    : bulk ? t('Organize conversations in bulk')
-    : t('Hidden team tasks')
-  const feedback = error && <p id={errorId} role="alert" className="text-xs text-destructive">{error}</p>
+    : t('Organize conversations in bulk')
+  const missing = unavailable.filter(item => selected.get(item.key)?.item === item)
+  const deselectUnavailable = () => {
+    const keys = new Set(missing.map(item => item.key))
+    toggle(missing, false)
+    if (page.kind === 'create') {
+      setPage({ ...page, selection: selection.filter(entry => !keys.has(entry.item.key)) })
+    } else if (page.kind === 'destination' && missing.length === selected.size) {
+      show({ kind: 'bulk' })
+    }
+    setUnavailable([])
+  }
+  const feedback = <>
+    {!!missing.length && <div className="space-y-1 text-xs">
+      <p>{t('Unavailable conversations ({{count}})', { count: missing.length })}</p>
+      <ul className="max-h-24 overflow-y-auto break-words text-muted-foreground">
+        {missing.map(item => <li key={item.key}>{item.title}</li>)}
+      </ul>
+      <button type="button" className={cn(quiet, 'text-primary')} onClick={deselectUnavailable}>{t('Deselect unavailable conversations')}</button>
+    </div>}
+    {error && <p id={errorId} role="alert" className="text-xs text-destructive">{error}</p>}
+    {!!changed.length && !!selection.length && <div className="max-h-32 overflow-y-auto break-words text-xs text-muted-foreground">
+      {changed.map(item => selected.has(item.key) && <p key={item.key}>{t('{{title}} is now in {{category}}.', { title: item.title, category: item.categoryId ? names.get(item.categoryId) : t('Uncategorized') })}</p>)}
+    </div>}
+  </>
 
   return createPortal(<dialog ref={dialog} data-category-layer="" aria-label={title}
     onCancel={event => { event.preventDefault(); back() }}
@@ -396,39 +427,36 @@ export function CategoryDialog(props: CategoryDialogProps) {
     }}
     onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) back() }}
     className={cn('no-drag m-auto w-[calc(100%-1.5rem)] rounded-2xl border border-border bg-popover p-0 text-sm text-popover-foreground shadow-pop backdrop:bg-foreground/20 theme-dark:backdrop:bg-background/65',
-      listing || page.kind === 'manage' ? 'max-w-xl' : 'max-w-sm',
+      bulk || page.kind === 'manage' ? 'max-w-xl' : 'max-w-sm',
       deleting && '[&_[role=alertdialog]]:max-w-[min(24rem,calc(100vw-3.5rem))] [&_[role=alertdialog]]:[overflow-wrap:anywhere]')}>
     <div className="flex max-h-[min(42rem,calc(100dvh-2rem))] flex-col gap-3 overflow-y-auto p-4 sm:gap-4 sm:p-5">
-      {page.kind === 'manage' && <CategoryManager groups={groups} highlight={highlight} onOrder={props.onOrder} onClose={onClose}
+      {page.kind === 'manage' && <CategoryManager groups={groups} revision={revision} highlight={highlight} onOrder={props.onOrder} onClose={onClose}
         editing={editing} onEdit={target => { setHighlight(target); setEditing(target) }} onRename={onRename} onFinish={back}
-        onDelete={setDeleting} onCreate={onCreate}
-        onBulk={() => { setQuery(''); setSelected(new Set()); show({ kind: 'bulk' }) }} />}
-      {listing && <>
-        <DialogHeading title={title} hint={bulk ? t('Pinned conversations stay pinned when you move them.') : t('Restored tasks return to their category or team.')} />
-        <ConversationResults rows={rows} names={names} query={query} onQuery={setQuery} selected={selected}
-          onToggle={bulk ? toggle : undefined} onChoose={key => restore([key])} loading={props.loading}
-          hasMore={bulk && props.hasMore} onLoadMore={props.onLoadMore} />
+        onDelete={group => { setError(''); setDeleting({ ...group, revision }) }} onCreate={onCreate}
+        onBulk={() => { props.onBulk(); setQuery(''); setSelected(new Map()); setChanged([]); setUnavailable([]); show({ kind: 'bulk' }) }} />}
+      {page.kind === 'manage' && !deleting && feedback}
+      {bulk && <>
+        <DialogHeading title={title} hint={t('Pinned conversations stay pinned when you move them.')} />
+        <ConversationResults rows={rows} names={names} query={query} onQuery={value => { setQuery(value); props.onQuery?.(value, new Set(selected.keys())) }} selected={selected}
+          onToggle={toggle} loading={props.loading} hasMore={props.hasMore} onLoadMore={props.onLoadMore} />
         {feedback}
         <footer className={actions}>
-          <button type="button" className={secondary} onClick={back}>{bulk ? t('Cancel') : t('Close')}</button>
-          {bulk && <button type="button" className={primary} disabled={!selected.size} onClick={() => {
-            const keys = Array.from(selected)
-            if (validateSelection(keys)) show(groups.length ? { kind: 'destination' } : { kind: 'create', keys })
-          }}>{t('Move to category')}</button>}
-          {hidden && !!rows.length && <button type="button" className={primary} disabled={props.loading} onClick={() => restore(rows.map(row => row.key))}>
-            {t('Restore all ({{count}})', { count: rows.length })}
-          </button>}
+          <button type="button" className={secondary} onClick={back}>{t('Cancel')}</button>
+          <button type="button" className={primary} disabled={!selected.size} onClick={() => {
+            if (selected.size > MAX_ORGANIZATION_MOVES) return setError(t('Select up to {{count}} conversations at a time.', { count: MAX_ORGANIZATION_MOVES }))
+            show(groups.length ? { kind: 'destination' } : { kind: 'create', selection: Array.from(selected.values()), revision })
+          }}>{t('Move to category')}</button>
         </footer>
       </>}
       {page.kind === 'destination' && <>
         <DialogHeading title={title} hint={t('Choose where to move the selected conversations ({{count}}).', { count: selected.size })} />
-        <CategoryChoices groups={groups} current={selection.every(item => item.categoryId === current) ? current : undefined}
-          allowRemove={selection.some(item => !!item.categoryId)} onMove={move} onCreate={() => show({ kind: 'create', keys: Array.from(selected) })} />
+        <CategoryChoices groups={groups} current={selection.every(({ item }) => item.categoryId === current) ? current : undefined}
+          allowRemove={selection.some(({ item }) => !!item.categoryId)} onMove={move} onCreate={() => show({ kind: 'create', selection, revision })} />
         {feedback}
         <footer className={actions}><button type="button" className={secondary} onClick={back}>{t('Back')}</button></footer>
       </>}
       {page.kind === 'create' && <>
-        <DialogHeading title={title} hint={moving ? t('Conversations to move: {{count}}. Only your sidebar changes.', { count: page.keys.length }) : undefined} />
+        <DialogHeading title={title} hint={moving ? t('Conversations to move: {{count}}. Only your sidebar changes.', { count: selection.length }) : undefined} />
         <input type="text" aria-label={t('Category name')} placeholder={t('Category name')} aria-invalid={!!error} aria-describedby={error ? errorId : undefined}
           className="h-10 w-full shrink-0 rounded-lg border border-border bg-input px-3 text-base focus:border-primary focus:outline-none sm:h-9 sm:text-sm"
           value={name} onChange={event => { setName(event.target.value); setError('') }} onKeyDown={event => {
@@ -443,13 +471,15 @@ export function CategoryDialog(props: CategoryDialogProps) {
     </div>
     {deleting && <ConfirmDialog
       title={t('Delete “{{name}}”?', { name: deleting.name })}
-      message={t('Only the category will be deleted. All linked conversations ({{count}}) will be kept.', { count: counts.get(deleting.id) ?? 0 })}
-      details={feedback}
+      message={t('Only the category will be deleted. All linked conversations ({{count}}) will be kept.', { count: deleting.count ?? 0 })}
+      details={error ? feedback : undefined}
       cancelLabel={t('Cancel')} confirmLabel={t('Delete category')} confirmOnEnter={false}
-      onCancel={back} onConfirm={() => {
-        if (names.get(deleting.id) !== deleting.name) return setError(t('This category changed. Go back and try again.'))
-        if (onDelete(deleting.id)) back()
-        else failed()
+      onCancel={back} onConfirm={async () => {
+        if (await onDelete(deleting.id, deleting.name, deleting.count ?? 0, deleting.revision)) back()
+        else {
+          setReview('delete')
+          setError(t('Could not confirm deletion. Review the category before trying again.'))
+        }
       }} />}
   </dialog>, document.body)
 }

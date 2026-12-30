@@ -32,7 +32,10 @@ vi.mock('react', async original => ({
   useLayoutEffect: (run: any, deps?: unknown[]) => env.mount.effect(run, deps),
 }))
 vi.mock('zustand/react/shallow', () => ({ useShallow: (select: any) => select }))
-vi.mock('../../../src/renderer/api', () => ({ api: {} }))
+vi.mock('../../../src/renderer/api', () => ({ api: {
+  getConversationCategories: async () => ({ success: true, data: { context: 'session', preferenceKey: 'local', revision: 'r1', groups: [], byRow: {} } }),
+  saveConversationCategories: async (spaceId: string, _account: string, previousRevision: string, delta: unknown) => ({ success: true, data: { spaceId, previousRevision, revision: `${previousRevision}+`, delta } }),
+} }))
 vi.mock('../../../src/renderer/utils/team-conversation-navigation', () => ({ openTeamConversation: vi.fn() }))
 vi.mock('../../../src/renderer/i18n', () => ({ useTranslation: () => ({ t: (text: string) => text }) }))
 vi.mock('../../../src/renderer/stores/team-chat-seen.store', async original => ({ ...await original<typeof import('../../../src/renderer/stores/team-chat-seen.store')>(), useTeamChatSeenStore: (select: any) => select({ seen: {}, since: 1000, markSeen: () => {} }) }))
@@ -44,17 +47,20 @@ vi.mock('../../../src/renderer/stores/chat.store', () => ({
 vi.mock('../../../src/renderer/stores/apps.store', () => ({ useAppsStore: (select: any) => select({ appStates: {} }) }))
 vi.mock('../../../src/renderer/stores/space.store', () => ({ useSpaceStore: { getState: () => ({ currentSpace: { id: env.chat.currentSpaceId } }) } }))
 vi.mock('../../../src/renderer/stores/app.store', () => ({ useAppStore: Object.assign((select: any) => select({ config: null }), { getState: () => ({ config: null }) }) }))
-vi.mock('../../../src/renderer/stores/app-chat-pins.store', () => ({ useAppChatPinsStore: (select: any) => select({ toggleAppChatPin: vi.fn() }) }))
 // The real preference store, read the way its hook reads it.
 vi.mock('../../../src/renderer/stores/conversation-list-prefs.store', async original => {
   const actual = await original<typeof import('../../../src/renderer/stores/conversation-list-prefs.store')>()
   const store = actual.useConversationListPrefs
   return { ...actual, useConversationListPrefs: Object.assign((select: any) => select(store.getState()), store) }
 })
+vi.mock('../../../src/renderer/hooks/useSidebarCandidates', async original => ({
+  ...await original<typeof import('../../../src/renderer/hooks/useSidebarCandidates')>(),
+  useSourceCandidates: () => ({ loading: false }),
+}))
 vi.mock('../../../src/renderer/hooks/useAppChatConversationRows', () => ({ useAppChatConversationRows: () => env.rows }))
 vi.mock('../../../src/renderer/hooks/useTeamConversationRows', async original => ({
   ...await original<typeof import('../../../src/renderer/hooks/useTeamConversationRows')>(),
-  useTeamConversationRows: () => ({ tasks: env.team.tasks, pageKeys: new Set(env.team.tasks.map(t => `team:${t.teamId}:${t.epochId}`)), teams: env.team.teams, pins: [], hidden: {}, error: false, cursor: null, loadMore: () => {}, refresh: () => {} }),
+  useTeamConversationRows: () => ({ tasks: env.team.tasks, sources: [], byTeam: new Map(), failedSources: new Set(), pageKeys: new Set(env.team.tasks.map(t => `team:${t.teamId}:${t.epochId}`)), teams: env.team.teams, pins: [], hidden: {}, error: false, cursor: null, loadMore: () => {}, refresh: () => {} }),
 }))
 vi.mock('../../../src/renderer/components/apps/AutomationAvatar', () => ({ AutomationAvatar: () => null }))
 vi.mock('../../../src/renderer/services/home-telemetry', () => ({ markEntry: vi.fn(), trackHome: vi.fn(), trackNavigate: vi.fn() }))
@@ -64,8 +70,9 @@ vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonActi
 import { ConversationList } from '../../../src/renderer/components/chat/ConversationList'
 import { planReveal, STICKY_HEADING_PX } from '../../../src/renderer/components/chat/conversation-list-reveal'
 import { useConversationListPrefs } from '../../../src/renderer/stores/conversation-list-prefs.store'
-import { getCategories, requestCategoryReveal, saveCategories, setCategoryScope } from '../../../src/renderer/stores/conversation-categories.store'
-import { planMove } from '../../../src/renderer/components/chat/conversation-category-model'
+import { getCategories, loadCategories, requestCategoryReveal, saveCategories, categoryScope, setCategoryScope } from '../../../src/renderer/stores/conversation-categories.store'
+import { saveCategoryView } from '../../../src/renderer/stores/conversation-categories.store'
+import { planMove } from '../../../src/renderer/stores/category-changes'
 
 /** One mounted list: its hook state lives here, and its effects run after each render. */
 class Mount {
@@ -201,15 +208,18 @@ afterEach(() => { vi.unstubAllGlobals() })
 describe('revealing a category', () => {
   afterEach(() => setCategoryScope(''))
 
-  it('keeps an open conversation folded after a move and reveals it again on each explicit jump', () => {
+  it('keeps an open conversation folded after a move and reveals it again on each explicit jump', async () => {
     setCategoryScope('folded')
+    await loadCategories('s1')
     const mount = new Mount()
     attach(mount.settle(), 160)
     mount.settle()
-    const initial = getCategories('s1')
-    const groups = Array.from({ length: 7 }, (_, i) => ({ id: `g${i}`, name: `Group ${i}` }))
-    const move = planMove({ ...initial, groups, open: { g6: false } }, [{ kind: 'chat', conversationId: 'c00' }], 'g6')!
-    expect(saveCategories('s1', initial, move.next)).toBe(true)
+    for (let i = 0; i < 7; i++) {
+      await saveCategories('s1', categoryScope(), { edit: { type: 'create', group: { id: `g${i}`, name: `Group ${i}` } } }, getCategories('s1').revision)
+    }
+    const move = planMove(getCategories('s1'), [{ kind: 'chat', conversationId: 'c00' }], 'g6')
+    await saveCategories('s1', categoryScope(), move.patch, getCategories('s1').revision)
+    saveCategoryView('s1', { ...getCategories('s1'), open: { g6: false } })
     expect(drawnKeys(mount.settle())).not.toContain('c00')
     for (let i = 0; i < 2; i++) {
       const section = nodes(mount.settle()).find(node => node.props?.section === 'categories')
@@ -227,11 +237,13 @@ describe('revealing a category', () => {
     }
   })
 
-  it('waits for a restored task without switching chats or overwriting a saved fold', () => {
+  it('waits for a restored task without switching chats or overwriting a saved fold', async () => {
     setCategoryScope('restore')
+    await loadCategories('s1')
     const initial = getCategories('s1')
     const move = planMove(initial, [{ kind: 'team', teamId: 'crew', epochId: 'late' }], 'g', 'Release')!
-    expect(saveCategories('s1', initial, { ...move.next, open: { g: false } })).toBe(true)
+    await saveCategories('s1', categoryScope(), move.patch, initial.revision)
+    saveCategoryView('s1', { ...getCategories('s1'), open: { g: false } })
     const mount = new Mount()
     attach(mount.settle(), 190)
     requestCategoryReveal('s1', 'team:crew:late')
@@ -356,6 +368,22 @@ describe('the open conversation in the list', () => {
     expect(drawnKeys(tree)).toContain('app-chat:dh1:local:direct:c2')
     expect(useConversationListPrefs.getState().appGroupOpen).toEqual({ s1: { dh1: false } })
     expect(useConversationListPrefs.getState().sectionOpen).toEqual({})
+  })
+
+  it('keeps a team open between turns but respects a manual fold when work resumes', () => {
+    const task = { epochId: 'e', teamId: 'relay', spaceId: 's1', teamName: 'Relay', kind: 'native', label: 'Task', readonly: false, startedAt: 1, lastActivityAt: 1 }
+    env.team.teams = [{ id: 'relay', name: 'Relay' }]
+    env.team.tasks = [{ ...task, active: true }]
+    const list = new Mount()
+    expect(drawnKeys(list.settle())).toContain('team:relay:e')
+    env.team.tasks = [task]
+    const idle = list.settle()
+    expect(drawnKeys(idle)).toContain('team:relay:e')
+    expect(useConversationListPrefs.getState().appGroupOpen).toEqual({})
+    const header = nodes(idle).find(node => node.props?.row?.key === 'team:relay')
+    header.props.onToggle('relay', true)
+    env.team.tasks = [{ ...task, active: true }]
+    expect(drawnKeys(list.settle())).not.toContain('team:relay:e')
   })
 
   it('reaches a team task opened from a notification, opening its folded group for the moment', () => {

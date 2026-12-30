@@ -66,11 +66,13 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
     if (readonlyKind === 'im') Object.assign(tasks[0], { kind: 'im', readonly: true, memberAppId: 'lead' })
     if (readonlyKind === 'run') {
       const yesterday = now - 86_400_000
-      for (const task of tasks) Object.assign(task, { kind: 'run', triggerType: 'schedule', memberAppId: 'lead' })
+      for (const task of tasks) Object.assign(task, { kind: 'run', triggerType: 'schedule', memberAppId: 'lead', label: team.name })
+      Object.assign(tasks[0], { summary: 'Product research' })
       Object.assign(tasks[0], { startedAt: yesterday, lastActivityAt: yesterday + 30000, completed: true, finishedAt: yesterday + 30000, subtasks: { done: 2, open: 0 } })
     }
     if (stoppedModels) {
       const stop = (label: string, appId: string, reason: string, index: number) => ({ ...tasks[1], epochId: `stopped-${index}`, workItemId: `stopped-${index}`, label, lastActivityAt: now - index * 60_000,
+        canIgnoreFailure: roster.some(member => member.appId === appId && member.sameMachine),
         failure: { appId, activityId: `failed-${index}`, reason } })
       const owners = stoppedModels.members
       tasks.push(
@@ -78,6 +80,7 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
         stop('Price the competitors', owners[1 % owners.length], 'model_not_found: gpt-4o', 2),
         stop('Run the regression pass', owners[2 % owners.length], 'model_not_found: gpt-4o', 3),
         stop('Write the weekly report', 'research', 'Tool crashed while writing output/report.md', 4),
+        stop('Review partner notes', 'remote', 'Partner review failed', 5),
       )
     }
     if (endable) {
@@ -136,7 +139,9 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
         Object.assign(tasks[0], { failure: { appId: 'research', activityId: 'quota', reason: '429 rate limit' } })
         if (temporaryParticipants) {
           const quota = activities[activities.length - 1]
-          activities.push({ ...quota, id: 'remote-quota', actorAppId: 'remote' },
+          activities.push(
+            { ...quota, id: 'lead-service', actorAppId: 'lead', targetAppId: 'research', subject: '503 service unavailable', body: '503 service unavailable' },
+            { ...quota, id: 'remote-quota', actorAppId: 'remote' },
             { ...quota, id: 'temporary-quota', actorAppId: 'temporary-remote' })
         }
       } else {
@@ -180,22 +185,73 @@ export async function openTeamWorkbench(app: ElectronApplication, page: Page, op
     }
     bind('team:list', () => ({ success: true, data: [{ ...team, memberCount: roster.length, hasWaitingUser: false, updatedAt: now, localMembers: roster.filter(member => member.sameMachine), roster }] }))
     bind('team:get-detail', () => ({ success: true, data: provenanceMessages ? { ...detail, viewerNodeId: 'viewer' } : detail }))
+    const dismissFailure = (activityId: string, subject: string) => {
+      const failure = activities.find(row => row.id === activityId && row.status === 'error')
+      if (!failure) throw new Error('Unexpected failure target')
+      const { teamId, epochId } = failure
+      Object.assign(failure, { failureIgnored: true })
+      const next = activities.find(row => row.epochId === epochId && row.status === 'error' && !('failureIgnored' in row))
+      Object.assign(tasks[0], { failure: next && { appId: next.actorAppId, activityId: next.id, reason: next.subject } })
+      const activity = {
+        id: `ignored-${activityId}`, teamId, epochId, actorAppId: failure.actorAppId, targetAppId: null,
+        kind: 'decision', status: null, subject, body: null, refId: activityId, correlationId: `failure-ignored:${activityId}`, createdAt: now + 20000,
+      }
+      for (const win of BrowserWindow.getAllWindows()) win.webContents.send('team:blackboard', { teamId, epochId, kind: 'activity', activity })
+    }
+    if (failedTurn === 'model') bind('team:ignore-failure', ({ teamId, epochId, activityId }) => {
+      if (teamId !== team.id || epochId !== 'epoch-0' || activityId !== 'quota') throw new Error('Unexpected failure target')
+      return new Promise(resolve => {
+        ;(globalThis as any).completeIgnore = (success: boolean) => {
+          delete (globalThis as any).completeIgnore
+          if (success) dismissFailure(activityId, '')
+          resolve({ success })
+        }
+      })
+    })
+    if (stoppedModels) {
+      Object.assign(tasks[0], { waitingUser: true, waitingForMe: true })
+      let rejectOnce = true
+      bind('team:ignore-failure', ({ teamId, epochId, activityId }) => {
+        const task = tasks.find(row => row.epochId === epochId && row.teamId === teamId)
+        if (!task || (task as any).failure?.activityId !== activityId) throw new Error('Unexpected failure target')
+        if (activityId === 'failed-3' && rejectOnce) {
+          rejectOnce = false
+          return { success: false }
+        }
+        const failure = activityId === 'failed-2' ? { appId: 'lead', activityId: 'new-error', reason: 'New connection error' } : undefined
+        Object.assign(task, { failure })
+        const activity = { teamId, epochId, kind: 'decision', status: null, refId: activityId, correlationId: `failure-ignored:${activityId}` }
+        for (const win of BrowserWindow.getAllWindows()) win.webContents.send('team:blackboard', { teamId, epochId, kind: 'activity', activity })
+        return { success: true }
+      })
+    }
     const modelChecks: string[][] = (globalThis as any).modelChecks = []
-    if (failedTurn === 'model') bind('team:check-models', ({ epochId, activityIds }) => {
-      if (epochId !== 'epoch-0') throw new Error('Unexpected model check')
+    if (failedTurn === 'model') bind('team:check-models', ({ teamId, epochId, activityIds }) => {
+      if (teamId !== team.id || epochId !== 'epoch-0') throw new Error('Unexpected model check')
       modelChecks.push([...activityIds].sort())
       return new Promise(resolve => {
-        ;(globalThis as any).completeModelCheck = (success: boolean) => {
+        ;(globalThis as any).completeModelCheck = (verified: string[]) => {
           delete (globalThis as any).completeModelCheck
-          resolve({ success: true, data: success })
+          for (const id of activityIds) if (verified.includes(id)) dismissFailure(id, 'Model connection verified')
+          resolve({ success: true, data: activityIds.every((id: string) => verified.includes(id)) })
         }
       })
     })
     bind('team:list-conversations', (_teamId, query) => ({ success: true, data: query?.epochIds ? tasks.filter(task => query.epochIds.includes(task.epochId)) : tasks }))
-    bind('team:list-native-tasks', () => ({ success: true, data: {
-      items: tasks.filter(task => task.kind === 'native').map(task => ({ ...task, teamName: team.name, spaceId: team.owningSpaceId })),
-      nextCursor: null,
-    } }))
+    bind('team:list-native-tasks', (input = {}) => {
+      const sourceOf = (kind: string) => kind === 'im' ? 'im' : kind === 'run' ? 'schedule' : undefined
+      const available = tasks.filter(task => !input.sidebarExclude?.includes(task.epochId))
+      const sources = ['schedule', 'im'].flatMap(source => {
+        const count = available.filter(task => sourceOf(task.kind) === source).length
+        return count ? [{ teamId: team.id, source, count, lastActivityAt: now, state: decision ? 'waiting' : 'idle' }] : []
+      })
+      const rows = input.epochIds ? tasks.filter(task => input.epochIds.includes(task.epochId))
+        : input.sidebarCandidates ? available : available.filter(task => sourceOf(task.kind) === input.source?.source)
+      return { success: true, data: {
+        items: rows.map(task => ({ ...task, teamName: team.name, spaceId: team.owningSpaceId })),
+        sources: input.sidebar && !input.source ? sources : undefined, nextCursor: null,
+      } }
+    })
     bind('team:list-epochs', () => ({ success: true, data: [] }))
     const reads = { board: 0, roster: 0 }
     ;(globalThis as any).workbenchReads = reads

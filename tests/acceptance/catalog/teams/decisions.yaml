@@ -220,6 +220,25 @@ scenarios:
     expected:
       - en: All records remain readable; invalid dates show unknown time without crashing the conversation.
         zh: 记录均可读，无效日期显示未知时间，不导致对话崩溃。
+  - id: teams.decisions.task-reply
+    title:
+      en: Answer from task details and progress in the task conversation only
+      zh: 从任务详情和进度进入对话，统一在对话中回答
+    verifies: [owner]
+    platforms: *a3
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    preconditions:
+      - en: A team task has a pending question from its lead.
+        zh: 团队任务中有负责人提出的待回答问题。
+    steps:
+      - en: Follow the reply link in task details, then open team progress and follow the link at phone width.
+        zh: 从任务详情点击回复，再打开团队进度，在手机宽度点击回复。
+    expected:
+      - en: Neither panel has an answer form. Both links focus the same question in the conversation and the phone panel no longer covers it.
+        zh: 两个面板都没有回复表单。两个入口都聚焦对话中同一问题，手机上的面板不再遮挡对话。
   - id: teams.decisions.answer-location
     title:
       en: Return from activity to the decision’s answer location

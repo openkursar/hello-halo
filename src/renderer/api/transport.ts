@@ -595,6 +595,7 @@ export function onEvent<T = unknown>(channel: string, callback: (data: T) => voi
       'remote:status-change': 'onRemoteStatusChange',
       'credential:decrypt-failed': 'onCredentialDecryptFailed',
       'ai-sources:catalog-changed': 'onModelCatalogChanged',
+      'conversation:categories-changed': 'onConversationCategoriesChanged',
       [ENTERPRISE_IDENTITY_CHANGED_EVENT]: 'onEnterpriseIdentityChanged',
       [CLI_TOOLS_CHANGED_EVENT]: 'onCliToolsChanged',
       'subagent-models:changed': 'onSubagentModelsChanged',

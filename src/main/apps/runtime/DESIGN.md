@@ -844,6 +844,18 @@ sessions, modeled as a new `'local'` session **source** in the existing
 session (`app-chat:{appId}`, runId `chat`) is untouched and remains the
 default; extra sessions are keyed `app-chat:{appId}:local:direct:{uuid}`.
 
+`inspectOrganizationSources` checks the application ID embedded in the native
+key, the installation's current space and the exact registry entry. It reads no
+transcript. Team references use the team store's exact sidebar projection and
+unanswered local decisions. `listOrganizationTaskWindows` uses that same access
+check to count visible category, source and hidden rows. It returns the union of
+those windows, pins, pending decisions and filed failure or completion candidates;
+only the client knows which completions it already read.
+`pendingOrganizationTasks` supplies candidates only:
+recheck each organizing space before restoring a hidden task. Register
+`watchOrganizationSources` before the manager prunes old installations, and
+dispose it at shutdown. A source becoming inaccessible is not proof of deletion.
+
 **Why reuse the IM session plumbing**:
 - The app-chat send path (`sendAppChatMessage`) already accepts an arbitrary
   `conversationId`; IM sessions proved the multi-conversation model in

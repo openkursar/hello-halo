@@ -14,9 +14,10 @@ interface EscalationCardProps {
   appId: string
   onResolved?: (entry: ActivityEntry) => void
   compactResolved?: boolean
+  readOnly?: boolean
 }
 
-export function EscalationCard({ entry, appId, onResolved, compactResolved = false }: EscalationCardProps) {
+export function EscalationCard({ entry, appId, onResolved, compactResolved = false, readOnly = false }: EscalationCardProps) {
   const { t } = useTranslation()
   const cached = useAppsStore(state => state.activityEntries[appId]?.find(item => item.id === entry.id))
   const current = cached ?? entry
@@ -79,6 +80,12 @@ export function EscalationCard({ entry, appId, onResolved, compactResolved = fal
       setError(true)
     } finally { setSubmitting(false) }
   }
+  if (readOnly) return <div className="space-y-2 rounded-xl bg-secondary/40 p-3 text-sm">
+    <MarkdownRenderer content={current.content.summary} className="text-sm" />
+    {questions.filter(item => item.question !== current.content.summary).map((item, index) => <MarkdownRenderer key={index} content={item.question} className="text-sm" />)}
+    {data && <MarkdownRenderer content={data} className="text-sm" />}
+    {resolved && <p className="whitespace-pre-wrap break-words">{resolution ? resolutionText() : formatEscalationAnswer(questions, response!)}</p>}
+  </div>
   if (resolved) return <div className="space-y-3">
     <details open={compactResolved ? undefined : true} className="group/decision rounded-xl border border-border bg-secondary/20">
       <summary className="cursor-pointer list-none rounded-xl p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><span className="flex items-center gap-2 text-xs text-muted-foreground"><CheckCircle2 size={15} className={resolution ? 'text-muted-foreground' : 'text-halo-success'} /><span>{resolution ? resolution.reason === 'expired' ? t('Expired') : t('Closed') : t('Answered')}</span><span className="ml-auto">{new Date(response?.ts ?? resolution!.ts).toLocaleString()}</span><ChevronDown size={14} /></span>

@@ -58,6 +58,10 @@ export function taskProgress(input: TaskProgressInput): TaskProgress {
   const busy = new Set(input.roster.filter(member => member.busy?.some(row => row.epochId === input.epochId)).map(member => member.appId))
   const failures = input.completed ? undefined : openMemberFailures(input.activities, busy)
   const waiting = new Set(input.waitingAppIds)
+  // The task summary can outlive the local decision card while the list refreshes.
+  for (const member of input.roster) {
+    if (member.sameMachine !== false && !member.owner) waiting.delete(member.appId)
+  }
   const members = input.roster
     .filter(member => input.participants.has(member.appId) || member.appId === input.leadAppId)
     .map((member): MemberProgress => {

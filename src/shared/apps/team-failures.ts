@@ -1,5 +1,17 @@
 import { isLegacyActivity, type TeamActivity, type TeamMemberFailure } from './team-types'
 
+export const FAILURE_IGNORE_PREFIX = 'failure-ignored:'
+export const EXECUTION_RECOVERY_PREFIX = 'execution-recovered:'
+
+export function failureIgnoreKey(activityId: string): string {
+  return FAILURE_IGNORE_PREFIX + activityId
+}
+
+export function isFailureIgnoredRecord(row: Partial<TeamActivity>): boolean {
+  return row.kind === 'decision' && row.status == null && !!row.refId &&
+    (row.correlationId === failureIgnoreKey(row.refId) || row.correlationId === EXECUTION_RECOVERY_PREFIX + row.refId)
+}
+
 export type FailureCause = 'model' | 'account' | 'quota' | 'service' | 'network' | 'timeout'
 
 const CAUSES: readonly [Exclude<FailureCause, 'timeout'>, RegExp][] = [
@@ -38,6 +50,10 @@ export function isFailedActivity(activity: Pick<TeamActivity, 'status'>): boolea
   return activity.status === 'undelivered' || activity.status === 'error' || activity.status === 'timeout'
 }
 
+export function isFailureUpdate(activity: TeamActivity): boolean {
+  return isFailedActivity(activity) || isFailureIgnoredRecord(activity)
+}
+
 function timeOf(value: unknown): number {
   if (typeof value !== 'number' && typeof value !== 'string') return 0
   if (typeof value === 'string' && !value.trim()) return 0
@@ -55,8 +71,12 @@ const TURN_FAILED_PREFIX = /^The (?:member|teammate)['’]s turn failed:\s*/
  */
 export function openMemberFailures(activities: readonly TeamActivity[], busyAppIds: ReadonlySet<string>): Map<string, TeamMemberFailure> {
   const receipts = new Map<string, number>()
+  const recovered = new Map<string, number>()
   const exchange = (recipient: string, sender: string, id: string) => JSON.stringify([recipient, sender, id])
   for (const activity of activities) {
+    if (activity.executionRecovered) {
+      recovered.set(activity.actorAppId, Math.max(timeOf(activity.createdAt), recovered.get(activity.actorAppId) ?? 0))
+    }
     if (activity.kind !== 'reply' || activity.status !== 'ok' || isLegacyActivity(activity)) continue
     const at = timeOf(activity.createdAt)
     const { actorAppId, targetAppId, correlationId } = activity
@@ -73,6 +93,7 @@ export function openMemberFailures(activities: readonly TeamActivity[], busyAppI
     const appId = lost ? lost.recipientAppId : activity.kind === 'reply' ? activity.actorAppId : null
     if (!appId || busyAppIds.has(appId)) continue
     const at = timeOf(activity.createdAt)
+    if (!lost && (activity.executionRecovered || at < (recovered.get(appId) ?? 0))) continue
     if (at < (latest.get(appId)?.at ?? -1)) continue
     const sender = lost?.senderAppId
     const resolvedAt = sender && activity.correlationId ? receipts.get(exchange(appId, sender, activity.correlationId)) : undefined
@@ -83,6 +104,7 @@ export function openMemberFailures(activities: readonly TeamActivity[], busyAppI
     else failure.reason = activity.subject.replace(TURN_FAILED_PREFIX, '').trim() || undefined
     latest.set(appId, { at, index, failure })
   }
-  const candidates = [...latest.values()].sort((a, b) => b.at - a.at || b.index - a.index)
+  // Rank first so dismissing the alert cannot revive its predecessors.
+  const candidates = [...latest.values()].filter(({ index }) => !activities[index].failureIgnored).sort((a, b) => b.at - a.at || b.index - a.index)
   return new Map(candidates.map(({ failure }) => [failure.appId, failure]))
 }

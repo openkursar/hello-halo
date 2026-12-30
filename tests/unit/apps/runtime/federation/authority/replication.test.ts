@@ -1076,6 +1076,36 @@ describe('replication — snapshot scoped to open epochs', () => {
     auth.dbManager.closeAll()
   })
 
+  it('carries dismissals outside the recent window without duplicating a failure still inside it', () => {
+    const auth = makeStores()
+    const { teamStore } = auth
+    teamStore.upsertEpoch({ id: 'open', teamId: OFFICE, startedAt: 1, endedAt: null, endReason: null, summary: null, lifecycle: 'conversation' } as never)
+    function dismiss(actorAppId: string, at: number) {
+      const failure = { ...act(actorAppId, 'open', at), actorAppId, kind: 'reply' as const, status: 'error' as const }
+      teamStore.insertActivity(failure)
+      teamStore.insertActivity({ ...failure, id: `dismiss-${actorAppId}`, createdAt: at + 1, kind: 'decision', status: null,
+        refId: actorAppId, correlationId: `failure-ignored:${actorAppId}`, subject: 'Ignored a failure alert' })
+    }
+    dismiss('older', 1)
+    for (let i = 0; i < 500; i++) teamStore.insertActivity(act(`recent-${i}`, 'open', i + 3) as never)
+    dismiss('newer', 600)
+    const authority = createReplication({
+      officeId: OFFICE, selfNodeId: AUTHORITY, authorityStore: auth.authorityStore, replicaStore: teamStore,
+      send: () => {}, broadcast: () => {}, getTerm: () => 1, getCommittedSeq: () => 0, setCommittedSeq: () => {},
+      getOnlineStandbys: () => [], getHeir: () => null, getKnownStandbyCount: () => 0, getAuthorityNodeId: () => AUTHORITY,
+    })
+    for (let i = 1; i <= 3; i++) {
+      authority.captureLocalWrite({ teamId: OFFICE, epochId: 'open', op: 'post_task', payload: makeTaskPayload(`t${i}`), taskId: `t${i}` })
+    }
+    auth.authorityStore.pruneLogBefore(OFFICE, 2)
+    const scoped = authority.buildCatchup(0)
+    if (scoped.mode !== 'snapshot') throw new Error('expected a snapshot')
+    const ids = scoped.snapshot.activities.map(row => row.id)
+    expect(ids).toEqual(expect.arrayContaining(['older', 'newer', 'dismiss-older', 'dismiss-newer']))
+    expect(new Set(ids).size).toBe(ids.length)
+    auth.dbManager.closeAll()
+  })
+
   it('applying a snapshot keeps the older record the standby already holds', () => {
     const sb = makeStores()
     sb.teamStore.insertActivity(act('old-record', 'closed', 1) as never)

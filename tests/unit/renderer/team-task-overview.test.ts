@@ -13,7 +13,6 @@ vi.mock('../../../src/renderer/components/apps/EscalationCard', () => ({ Escalat
 vi.mock('../../../src/renderer/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: ({ content }: { content: string }) => content }))
 vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonModelSettings: vi.fn() }))
 import { TeamTaskOverview } from '../../../src/renderer/components/team/TeamTaskOverview'
-import { ReplyInConversationContext } from '../../../src/renderer/components/team/team-page-host'
 import type { TaskOverview } from '../../../src/renderer/components/team/detail/TaskBody'
 import type { TaskOutput } from '../../../src/renderer/components/team/workbench/task-record'
 import type { TaskActivityData } from '../../../src/renderer/components/team/workbench/useTaskActivity'
@@ -21,9 +20,9 @@ import type { TaskActivityData } from '../../../src/renderer/components/team/wor
 const subtask = (id: string, status: BlackboardTask['status']) => ({ id, title: `task ${id}`, status, assigneeAppId: 'a', createdByAppId: 'lead', createdAt: 1, updatedAt: 2 } as BlackboardTask)
 const output = (name: string): TaskOutput => ({ entry: { name, path: `/out/${name}`, ref: name, epochId: 'e' }, at: null })
 
-function render({ tasks, outputs = [], status = 'ready', finished = true, task = {}, roster = [], open = {}, finals = new Map(), decisions = [], onTalkTo = vi.fn(), replyHere = false, members = [], stateKey }: {
+function render({ tasks, outputs = [], status = 'ready', finished = true, task = {}, roster = [], open = {}, finals = new Map(), decisions = [], onTalkTo = vi.fn(), members = [], stateKey }: {
   tasks: BlackboardTask[]; outputs?: TaskOutput[]; status?: 'loading' | 'ready' | 'failed'; finished?: boolean; task?: Partial<TeamConversation>; roster?: unknown[]; open?: Record<string, boolean>
-  finals?: Map<string, string>; decisions?: TeamPendingEscalation[]; onTalkTo?: (appId: string) => void; replyHere?: boolean
+  finals?: Map<string, string>; decisions?: TeamPendingEscalation[]; onTalkTo?: (appId: string) => void
   members?: TaskOverview['progress']['members']; stateKey?: TaskOverview['stateKey']
 }) {
   const data = {
@@ -39,12 +38,12 @@ function render({ tasks, outputs = [], status = 'ready', finished = true, task =
     lastActs: new Map(),
     outputs,
   }
-  return renderToStaticMarkup(createElement(ReplyInConversationContext.Provider, { value: !replyHere }, createElement(TeamTaskOverview, {
-    detail: { team: { id: 't', name: 'Team', leadAppId: 'lead' }, roster } as unknown as TeamDetail,
+  return renderToStaticMarkup(createElement(TeamTaskOverview, {
+    detail: { team: { id: 't', name: 'Team', leadAppId: 'lead' }, roster, members: roster } as unknown as TeamDetail,
     task: { epochId: 'e', label: 'Work', startedAt: 1, kind: 'run', ...task } as TeamConversation,
-    taskSpaceId: 's', data, overview, held: { decisions, answeringId: null, setAnswering: vi.fn() }, open, setOpen: vi.fn(),
+    taskSpaceId: 's', data, overview, open, setOpen: vi.fn(),
     onTalkTo, onOpenExchange: vi.fn(), onGo: vi.fn(),
-  })))
+  }))
 }
 
 describe('team task overview', () => {
@@ -59,15 +58,13 @@ describe('team task overview', () => {
       expect(html.indexOf('aria-label="Outputs"')).toBeGreaterThan(html.indexOf('aria-label="Subtasks"'))
     }
   })
-  it('sends a waiting question to its conversation, and answers it in place where leaving is turned off', () => {
+  it.each([false, true])('links to a single answer outside the task (finished: %s)', finished => {
     const decision = { entryId: 'q1', appId: 'a', memberName: 'Ann', question: 'Which region?', epochId: 'e', entry: { ts: 1 } } as unknown as TeamPendingEscalation
-    const html = render({ tasks: [subtask('1', 'in_progress')], finished: false, decisions: [decision] })
+    const html = render({ tasks: [subtask('1', 'in_progress')], finished, decisions: [decision] })
     expect(html).toContain('Which region?')
     expect(html).toContain('Reply in conversation')
     expect(html).not.toContain('>Reply</button>')
-    const inPlace = render({ tasks: [subtask('1', 'in_progress')], finished: false, decisions: [decision], replyHere: true })
-    expect(inPlace).toContain('>Reply</button>')
-    expect(inPlace).not.toContain('Reply in conversation')
+    expect(html).not.toContain('data-escalation')
   })
   it('keeps the team scene on every task, worked on or not, IM chats included', () => {
     expect(render({ tasks: [subtask('1', 'in_progress')], finished: false, roster: [{ appId: 'a', memberName: 'Ann' }] })).toContain('aria-label="Team scene"')
@@ -134,6 +131,17 @@ describe('team task overview', () => {
     expect(brief).toMatch(/<div role="row" data-link-app="a" class="attention-row"><span role="cell" class="attention-member"><button[^>]*><span data-avatar="Ann"><\/span><b[^>]*>Ann<\/b><\/button><\/span>/)
     expect(brief).toMatch(/<span role="cell" class="attention-state"><span[^>]*>Errored<\/span><\/span>/)
     expect(brief).toMatch(/<span[^>]*class="min-w-0 truncate">task 1<\/span>/)
+  })
+  it('offers team dismissal for an identified failure, never for blocked work or a read-only task', () => {
+    const input = { tasks: [subtask('1', 'blocked')], finished: false, roster: [{ appId: 'a', memberName: 'Ann' }] }
+    const members = [{ appId: 'a', state: 'failed' as const, timedOut: true, activityId: 'timed-out' }]
+    const writable = render({ ...input, members })
+    expect(writable).toContain('>Ignore</button>')
+    expect(writable).toContain('whole team')
+    expect(render(input)).not.toContain('>Ignore</button>')
+    const remote = render({ ...input, members, roster: [{ appId: 'a', memberName: 'Ann', sameMachine: false }] })
+    expect(remote).not.toContain('>Ignore</button>')
+    expect(render({ ...input, members, task: { kind: 'im', readonly: true } })).not.toContain('>Ignore</button>')
   })
   it('says in words who has to act on each line, with no column heads', () => {
     const roster = [{ appId: 'lead', memberName: 'Lin', isLead: true }, { appId: 'a', memberName: 'Ann' }]

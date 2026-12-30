@@ -14,6 +14,7 @@ import { getTeamStore } from '../apps/team'
 import { parseTeamSessionKey } from '../../shared/apps/im-keys'
 import { shouldDeliverAgentEvent } from '../../shared/agent-event-visibility'
 import { clearDetailConversations, setDetailConversations } from '../services/conversation-detail'
+import { categoryContext } from '../services/conversation-categories.service'
 import { isServerMode } from '../foundation/runtime-mode'
 
 // The credential a client authenticated with. Drives per-credential event
@@ -54,6 +55,7 @@ interface WebSocketClient {
   id: string
   ws: WebSocket
   authenticated: boolean
+  categoryViews?: { context: string; spaces: Set<string> }
   browserAttachments?: Map<string, { viewerId: string; detach?: () => void }>
   /** Socket address captured at upgrade time — feeds the auth lockout counters */
   ip: string
@@ -472,6 +474,18 @@ function handleClientMessage(
       break
     }
 
+    case 'category-views': {
+      const { spaces } = message.payload ?? {}
+      if (!client.authenticated || client.credential?.type !== 'remote-control' ||
+          !Array.isArray(spaces) || spaces.length > 100 || !spaces.every(id => typeof id === 'string' && id.length <= 1024)) {
+        console.warn('[WS] Refused invalid or unauthorized category subscription', client.id)
+        break
+      }
+      const context = categoryContext()
+      client.categoryViews = context ? { context, spaces: new Set(spaces) } : undefined
+      sendToClient(client, { type: 'event', channel: 'conversation:categories-changed', data: { spaceId: '', revision: '', context } })
+      break
+    }
     case 'subscribe':
       // Subscribe to conversation events (requires authentication)
       if (!client.authenticated) {
@@ -731,6 +745,23 @@ function recordClientDetail(client: WebSocketClient): void {
 function sendToClient(client: WebSocketClient, message: object): void {
   if (client.ws.readyState === WebSocket.OPEN) {
     client.ws.send(JSON.stringify(message))
+  }
+}
+
+export function broadcastCategoryChange(event: import('../../shared/types/conversation-categories').CategoryEvent) {
+  let frame: string | undefined
+  for (const client of clients.values()) {
+    if (!client.authenticated || client.credential?.type !== 'remote-control') continue
+    const view = client.categoryViews
+    if (event.reset) client.categoryViews = undefined
+    else if (!view?.spaces.has(event.spaceId) || view.context !== event.context) continue
+    if (client.ws.readyState !== WebSocket.OPEN) continue
+    frame ??= JSON.stringify({ type: 'event', channel: 'conversation:categories-changed', data: event })
+    client.ws.send(frame, error => {
+      if (!error) return
+      console.warn('[WS] Category delivery failed; reconnect required')
+      client.ws.terminate()
+    })
   }
 }
 

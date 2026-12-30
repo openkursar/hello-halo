@@ -7,6 +7,7 @@
 import type { AppChatConversationRow } from '../../hooks/useAppChatConversationRows'
 import type { NativeTeamTask } from '../../hooks/useTeamConversationRows'
 import type { TaskStatus } from '../../types'
+import { teamTaskTitle } from '../../utils/team-task-title'
 import { teamTaskStateKey, type TeamTaskStateKey } from '../../../shared/apps/team-task-state'
 
 export interface RowHoverCard {
@@ -87,7 +88,7 @@ export function teamTaskHoverCard(task: NativeTeamTask, t: (s: string, opts?: Re
     : undefined
   return {
     ...(elsewhere ? { elsewhere } : {}),
-    label: task.label || t('New task'),
+    label: teamTaskTitle(task, task.teamName, t),
     note: task.startedBy ? t('Started by {{name}}', { name: task.startedBy }) : undefined,
     ...(task.checkCount ? { checks: t('Periodic checks: {{n}}', { n: task.checkCount }) } : {}),
     time: formatRowTime(task.lastActivityAt, t),

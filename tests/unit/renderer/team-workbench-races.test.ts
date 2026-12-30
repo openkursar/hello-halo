@@ -188,6 +188,26 @@ it('accepts a detail without optional activities without a render loop', async (
 })
 
 
+it.each([['failure-ignored', 'failureIgnored'], ['execution-recovered', 'executionRecovered']])('keeps %s received during a history read without inserting it into the record', async (prefix, flag) => {
+  prepare()
+  const detail: any = { team: { id: 'team' }, activities: [], tasks: [], findings: [] }
+  const snapshot = deferred<unknown>()
+  env.api.teamEpochBoard = vi.fn().mockReturnValue(snapshot.promise)
+  const runner = mount(() => useTaskBoard(detail, 'task'))
+  const failure = { epochId: 'task', id: 'original', kind: 'reply', status: 'error', subject: '429 rate limit' }
+  const other = { ...failure, id: 'another' }
+  const marker = { epochId: 'task', id: 'marker', kind: 'decision', status: null, refId: failure.id, correlationId: `${prefix}:original` }
+  detail.activities = [marker, { ...marker, epochId: 'elsewhere', refId: other.id, correlationId: 'failure-ignored:another' }]
+  runner.render()
+  snapshot.resolve({ success: true, data: { activities: [failure, other], tasks: [], findings: [] } })
+  await runner.settle()
+  expect(runner.result.activities).toEqual([{ ...failure, [flag]: true }, other])
+  detail.activities = [failure]
+  runner.render()
+  expect(runner.result.activities).toEqual([{ ...failure, [flag]: true }, other])
+  expect(env.api.teamEpochBoard).toHaveBeenCalledTimes(1)
+})
+
 it('coalesces scoped member status refreshes without reloading activity history', async () => {
   prepare(); vi.useFakeTimers()
   const detail: any = { team: { id: 't' }, activities: [], tasks: [], findings: [] }

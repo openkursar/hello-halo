@@ -7,26 +7,25 @@ const actions = vi.hoisted(() => ({
 vi.mock('../../../src/renderer/utils/conversation-navigation', () => ({ navigateToAppChat: actions.app, navigateToConversation: actions.chat }))
 vi.mock('../../../src/renderer/utils/team-conversation-navigation', () => ({ openTeamConversation: actions.team }))
 vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonActivity: actions.person }))
-vi.mock('../../../src/renderer/stores/conversation-categories.store', () => ({ requestCategoryReveal: actions.reveal }))
-vi.mock('../../../src/renderer/stores/team-chat-hidden.store', () => ({ useTeamChatHiddenStore: { getState: () => actions } }))
+vi.mock('../../../src/renderer/stores/conversation-categories.store', () => ({ requestCategoryReveal: actions.reveal, saveOrganizationAction: actions.restore }))
 
 const base = { title: 'Review', meta: 'Ship', key: 'hit', spaceId: 'work', searchTerms: ['Review'] }
 const team = {
   ...base, target: 'team', type: 'task', teamId: 'crew', epochId: '51', teamName: 'Crew',
-  rowKey: 'team:crew:51', listSpaceId: 'home', hidden: true,
+  rowKey: 'team:crew:51', hidden: true,
 } as const
 
 beforeEach(() => { vi.clearAllMocks() })
 
 describe('quick jump conversation navigation', () => {
-  it('reveals a hidden result where it opens, restoring the originating list only after successful navigation', () => {
+  it('opens a hidden result without restoring it and reveals only successful navigation', () => {
     actions.team.mockReturnValueOnce(false).mockReturnValueOnce(true)
     expect(openQuickJumpConversation(team)).toBe(false)
     expect(actions.restore).not.toHaveBeenCalled()
     expect(actions.reveal).not.toHaveBeenCalled()
     expect(openQuickJumpConversation(team)).toBe(true)
     expect(actions.team).toHaveBeenCalledWith('work', { teamId: 'crew', epochId: '51', teamName: 'Crew', label: 'Review' })
-    expect(actions.restore).toHaveBeenCalledWith('home', 'team:crew:51')
+    expect(actions.restore).not.toHaveBeenCalled()
     expect(actions.reveal).toHaveBeenCalledWith('work', 'team:crew:51')
     expect(actions.chat).not.toHaveBeenCalled()
   })

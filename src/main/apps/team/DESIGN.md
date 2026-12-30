@@ -26,7 +26,24 @@ an optional `cursor` (`<lastActivityAt>:<epochId>` of the last row) pages it new
 first for callers that do not need the whole list at once. The response stays a bare
 array.
 
-The homepage reads `listNativeTasks({ spaceId, limit, cursor })`: a bounded,
+With `sidebar: true`, `listNativeTasks` groups IM and scheduled runs separately,
+including schedules a person continued. Only the first ordinary page includes
+per-team counts and heading states. Each `source` has its own attention-ranked
+cursor, with the same space and `mine` rules. `sidebarExcludeOrganized` filters
+both source queries against the current owner's assignments, pins and hidden
+rows via the read-only `conversation-organization/queries` projections in the
+same app database. Explicit exclusions and read markers still travel in the
+owner-only POST body, not in a URL. SQLite aggregates metadata
+using partial indexes (v34); only requested rows receive full projection. Exact
+sidebar IDs also resolve those sources, independently of exclusions.
+Quick jump and bulk filing use `sidebarCandidates` to page both sources by
+recency under `mine`, without expanding groups or recomputing headings.
+`sidebarTeamIds` narrows heading updates within the same visible teams, never
+ordinary rows. `sidebarSourcesOnly` skips ordinary rows for work pulses and
+read or filing changes. An updated team's open groups refresh even when its
+counts are unchanged; unrelated teams keep their pages and in-flight reads.
+
+Without grouping, `listNativeTasks({ spaceId, limit, cursor })` returns a bounded,
 recency-ordered page of native conversation metadata for persistent teams. A run
 joins it once a person has written into it: the first human turn stamps the epoch's
 `first_human_turn_at` (schema v27), publishes the epoch row so replicas carry the
@@ -38,9 +55,18 @@ activity plus epoch id. Page projection reads only selected-epoch statistics,
 without transcripts or artifact counts. This is separate from the workbench's
 complete per-team list. IPC and remote HTTP expose the same service contract.
 
+`inspectNativeTasks` checks explicit team and epoch pairs against the same
+workspace and source predicates, without the recent-participation window or
+work projection. It counts only local pending decisions for current members.
+`onTeamDissolved` confirms deletion; `onJoinedOfficePurged` only signals that
+the local copy disappeared, since leaving an office has the same effect.
+
 Only an explicit connection test requests `team:check-models`. The member's
 machine checks its saved model with fixed input and no tools. Concurrent checks
-share a request; results never change execution history, task state or the board.
+share a request. On writable tasks, a successful check clears execution alerts
+through the verified failure, just like a clean retry. Neither confirms delivery
+of earlier messages. A failed check leaves the alert open. The check never
+restarts work or changes the original execution result.
 
 For the task panel, `attentionSince` narrows `mine` to candidates before paging:
 local questions, busy work, failures and newly updated or finished tasks. Sparse
@@ -106,6 +132,13 @@ both are absent, it refuses before execution. It returns `{ epochId }` so caller
 follow the work they created instead of guessing from `currentEpochId` or recency.
 Manual work can overlap; automatic triggers retain their existing overlap guard.
 
+Only the failed member's owner may dismiss a task alert. The list projects
+`canIgnoreFailure` for that owner; the service resolves the failure and current
+membership again on write, including temporary members of that task. An
+undelivered message belongs to its intended recipient. Model checks require a
+local standing member and validate the entire selection before probing anyone.
+Only the resulting recovery decision is shared, not the check itself.
+
 ## 2. Table Ownership
 
 All team tables live in the shared app-level database (`halo.db`), versioned
@@ -119,7 +152,7 @@ under the isolated migration namespace `app_team`.
 | `team_edges` | (team_id, from, to) | long-lived definition (structured mode only) |
 | `blackboard_tasks` | one row per task | per-epoch; retained after seal for history |
 | `blackboard_findings` | append-only | per-epoch; retained after seal for history |
-| `team_activity` | append-only | per-epoch; retained after seal (it IS the history) |
+| `team_activity` | append-only | Per epoch; retained after seal. A shared `decision` with null status references the failed activity by `refId`. Manual dismissal (`failure-ignored:<refId>`) retires that member’s alerts through the referenced failure, not through click time. A successful model check or clean retry (`execution-recovered:<refId>`) retires only execution errors and timeouts through that failure. History keeps the failure, excludes the control row, and never treats it as an answer or a successful execution. |
 | `team_epochs` | one row per run OR conversation, including business task metadata | retained for history; resource teardown does not imply business completion |
 | `team_epoch_arrivals` | latest local arrival per replicated task | local-only; removed with the epoch or team |
 | `team_triggers` | one row per trigger | long-lived definition |

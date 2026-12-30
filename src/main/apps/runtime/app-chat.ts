@@ -1840,13 +1840,14 @@ async function runAppChatTurn(
     // Member status is derived from the ledger registered above, so the pulse
     // must follow that write — an earlier one re-reads the member as idle.
     const startedTeamSession = parseTeamSessionKey(conversationId)
+    let recoverExecution: (() => void) | undefined
     if (startedTeamSession) {
       const runtime = getActiveTeamRuntime()
       runtime?.noteMemberStatusChanged(startedTeamSession.teamId, startedTeamSession.appId)
       // Opens the window this turn's board writes and messages are counted in,
       // so the report at the other end can say the member filed nothing without
       // guessing (see apps/runtime/team/turn-report.ts).
-      runtime?.noteMemberTurnStarted({ ...startedTeamSession, correlationId: teamContext?.correlationId })
+      recoverExecution = runtime?.noteMemberTurnStarted({ ...startedTeamSession, correlationId: teamContext?.correlationId })
     }
 
     // Set thinking tokens dynamically
@@ -1988,6 +1989,7 @@ async function runAppChatTurn(
     }
 
     await round.done
+    if (round.succeeded && sessionLease.isCurrent && !turnContext.start.cancelled && !turnContext.start.stoppedBy) recoverExecution?.()
     while (hasPendingSessionInput(conversationId)) await sink.observeLiveTurn({}).done
 
     // A reply the person receives in Halo. IM replies are counted when the

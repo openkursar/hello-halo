@@ -24,6 +24,7 @@ export interface AttentionRow {
   noteTitle?: string
   /** At the note's end, on the same line: the way to deal with it. */
   action?: ReactNode
+  /** At the row's far right, right-aligned and apart from the note: a secondary action, unlike the one that follows the words. */
   trailing?: ReactNode
   /** Under the note, the width of the note column: the way to answer a question in place. */
   below?: ReactNode
@@ -68,9 +69,8 @@ function KindChip({ kind }: { kind: AttentionKind }) {
  * it says, failures first. Every line reads the same way across, so four lines of
  * trouble compare at a glance instead of reading as four sentences.
  */
-export function AttentionCard({ title, rows, headerAction, footer, onOpenMember, className = '' }: {
+export function AttentionCard({ title, rows, footer, onOpenMember, className = '' }: {
   title: string
-  headerAction?: ReactNode
   rows: readonly AttentionRow[]
   footer?: ReactNode
   /** Turns to a member in this task; absent for a name that is not on the roster. */
@@ -85,7 +85,6 @@ export function AttentionCard({ title, rows, headerAction, footer, onOpenMember,
       <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${DOT[lead]}`} />
       <h3 className={`min-w-0 truncate font-medium ${surface.title}`}>{title}</h3>
       <span className="shrink-0 tabular-nums text-faint-foreground">{rows.length}</span>
-      {headerAction && <span className="ml-auto text-right">{headerAction}</span>}
     </div>
     {/* No column heads: each cell says what it is ("Needs Ann to handle it"), so a heading row would only repeat it. */}
     <div role="table" aria-label={title} className="attention-table">
@@ -101,11 +100,11 @@ export function AttentionCard({ title, rows, headerAction, footer, onOpenMember,
           <span role="cell" className="attention-state"><KindChip kind={row.kind} /></span>
           <span role="cell" title={typeof row.on === 'string' ? row.on : undefined} className="attention-on truncate text-subtle-foreground">{row.on}</span>
           <div role="cell" className="attention-note min-w-0">
-            {(row.note || row.action || row.trailing) && <p className={`flex min-w-0 items-baseline gap-1.5 text-[12.5px] text-subtle-foreground ${row.trailing ? 'flex-wrap' : 'whitespace-nowrap'}`}>
+            {(row.note || row.action || row.trailing) && <p className={`flex min-w-0 items-baseline gap-1.5 text-[12.5px] text-subtle-foreground ${row.trailing ? 'attention-with-actions' : 'whitespace-nowrap'}`}>
               {row.note && <span title={row.noteTitle ?? (typeof row.note === 'string' ? markdownPreview(row.note) : undefined)} className="min-w-0 truncate">{typeof row.note === 'string' ? plainLine(row.note) : row.note}</span>}
               {row.note && row.action && <AttentionDot />}
               {row.action && <span className="shrink-0">{row.action}</span>}
-              {row.trailing && <span className="ml-auto max-w-full text-right">{row.trailing}</span>}
+              {row.trailing && <span className="ml-auto inline-flex max-w-full flex-wrap items-baseline justify-end gap-x-1 gap-y-1.5 text-right">{row.trailing}</span>}
             </p>}
             {row.below}
           </div>

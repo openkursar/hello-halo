@@ -99,6 +99,7 @@ vi.mock('../../../../src/main/http/routes/_shared', () => {
 interface MockEpoch {
   id: string
   teamId: string
+  lifecycle?: 'conversation' | 'run'
   endedAt?: number | null
   chatKey?: string | null
 }
@@ -206,8 +207,9 @@ describe('team sessions over the remote HTTP path', () => {
     }, 'another-app')
   })
 
-  it.each(['legacy', 'completed collaboration', 'repaired unsealed collaboration'] as const)('keeps %s history and controls accessible while refusing new sends', async kind => {
-    if (kind === 'legacy') getTeamById.mockReturnValue({ leadAppId: spaceCoordinatorAppId('source-chat'), ephemeral: false })
+  it.each(['IM', 'legacy', 'completed collaboration', 'repaired unsealed collaboration'] as const)('keeps %s history and controls accessible while refusing new sends', async kind => {
+    if (kind === 'IM') getEpochById.mockReturnValue({ id: EPOCH_ID, teamId: TEAM_ID, lifecycle: 'conversation', chatKey: 'bot:group:room' })
+    else if (kind === 'legacy') getTeamById.mockReturnValue({ leadAppId: spaceCoordinatorAppId('source-chat'), ephemeral: false })
     else {
       getEpochById.mockReturnValue({ id: EPOCH_ID, teamId: TEAM_ID, endedAt: kind === 'completed collaboration' ? Date.now() : null, chatKey: spaceCollabChatKey('source-chat') })
       getTeamById.mockReturnValue({ leadAppId: 'ordinary-lead', ephemeral: kind === 'completed collaboration' })
@@ -221,6 +223,8 @@ describe('team sessions over the remote HTTP path', () => {
       }
       const stop = await post(base, `/api/apps/${LEAD_APP}/chat/stop`, { conversationId: TEAM_KEY })
       expect(stop.status).toBe(200)
+      expect(stopAppChatConversation).toHaveBeenCalledWith(TEAM_KEY)
+      expect(stopAppChat).not.toHaveBeenCalled()
       const sent = await post(base, `/api/apps/${LEAD_APP}/chat/send`, { spaceId: 'space-a', message: 'More work', conversationId: TEAM_KEY })
       expect(sent.status).toBe(kind === 'legacy' ? 409 : 400)
       const injected = await post(base, `/api/apps/${LEAD_APP}/chat/inject`, { message: 'More work', conversationId: TEAM_KEY })

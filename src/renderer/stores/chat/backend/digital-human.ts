@@ -8,7 +8,6 @@
  * is instant and a finished turn settles where it streamed.
  */
 import { api, createEmptySessionState } from '../internal'
-import { categoryStorageKey, forgetCategoryRow } from '../../conversation-categories.store'
 import { forgetReturnedInputs } from '../../returned-inputs.store'
 import type { Conversation, Message, Thought } from '../internal'
 import type { AppChatTranscriptPage } from '../../../../shared/apps/app-types'
@@ -419,7 +418,6 @@ async function clear(ctx: BackendContext, ref: ConversationRef): Promise<boolean
  * The default session cannot be deleted — clearing it is the equivalent.
  */
 export async function deleteAppChatSession(ctx: BackendContext, ref: ConversationRef & { appId: string }): Promise<boolean> {
-  const categoryKey = categoryStorageKey(ref.spaceId)
   try {
     const response = await api.appSessionDelete(ref.appId, ref.spaceId, ref.conversationId)
     if (!response.success) return false
@@ -428,7 +426,6 @@ export async function deleteAppChatSession(ctx: BackendContext, ref: Conversatio
     return false
   }
   ctx.get().forgetConversation(ref.conversationId)
-  if (categoryKey === categoryStorageKey(ref.spaceId)) forgetCategoryRow(ref.spaceId, ref.conversationId)
   return true
 }
 

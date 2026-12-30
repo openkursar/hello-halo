@@ -24,10 +24,14 @@ import type {
   TriggerType,
 } from './types'
 import type { AppStatus } from '../manager'
+import { Emitter } from '../../platform/event'
 import { BLOCKED_STATUSES, blockedReason } from './app-state'
 import { EscalationAnswerValidationError } from './errors'
 import type { EscalationAnswer, EscalationAnswerPayload, RunTokenUsage, WorkspaceNoticeKind } from '../../../shared/apps/app-types'
 import { addRunTokenUsage, getEscalationAnswers, getEscalationQuestions } from '../../../shared/apps/app-types'
+
+const teamDecisionAdded = new Emitter<{ teamId: string; epochId: string }>()
+export const onTeamDecisionAdded = teamDecisionAdded.event
 
 // ============================================
 // Internal Row Types (flat DB shape)
@@ -545,6 +549,9 @@ export class ActivityStore {
       JSON.stringify(entry.content),
       entry.userResponse ? JSON.stringify(entry.userResponse) : null
     )
+    if (entry.type === 'escalation' && team?.teamId && team.epochId && !entry.userResponse && !entry.content.resolution) {
+      teamDecisionAdded.fire({ teamId: team.teamId, epochId: team.epochId })
+    }
   }
 
   /** Get a single entry by ID */
@@ -711,6 +718,13 @@ export class ActivityStore {
       AND user_response_json IS NULL AND json_extract(content_json, '$.resolution') IS NULL ${cursor}
       ORDER BY ts, id LIMIT ?`).all(...values) as EntryRow[]
     return rows.map(row => this.withContinuation(rowToEntry(row)))
+  }
+
+  pendingTeamTasks() {
+    return this.db.prepare(`SELECT DISTINCT app_id AS appId, json_extract(content_json, '$.teamContext.teamId') AS teamId,
+        json_extract(content_json, '$.teamContext.epochId') AS epochId FROM activity_entries
+      WHERE type = 'escalation' AND user_response_json IS NULL AND json_extract(content_json, '$.resolution') IS NULL
+        AND teamId IS NOT NULL AND epochId IS NOT NULL`).all() as { appId: string; teamId: string; epochId: string }[]
   }
 
   getAllPendingEscalations(): ActivityEntry[] {

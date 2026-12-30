@@ -14,12 +14,13 @@ interface LockedComposerProps {
   reason: string
   roomy: boolean
   onStop?: () => void
+  stopControl?: ReactNode
   /** Where to go instead, at the start of the action row. */
   action?: ReactNode
 }
 
 /** The composer's frame, locked: it stays in place so the user sees where they would type, with the reason written inside. */
-export function LockedComposer({ reason, roomy, onStop, action }: LockedComposerProps) {
+export function LockedComposer({ reason, roomy, onStop, stopControl, action }: LockedComposerProps) {
   const { t } = useTranslation()
   return <div className={roomy ? 'shrink-0 px-6 pb-[18px] pt-3' : 'shrink-0 p-3'}>
     <div className={`${roomy ? 'mx-auto max-w-chat ' : ''}flex flex-col rounded-[18px] border border-border bg-secondary/40 px-4 pb-2 pt-3`}>
@@ -30,7 +31,7 @@ export function LockedComposer({ reason, roomy, onStop, action }: LockedComposer
       </div>
       <div className="mt-1.5 flex min-h-[34px] items-center justify-end gap-1">
         {action && <div className="mr-auto min-w-0">{action}</div>}
-        {onStop && <StopGenerationButton onStop={onStop} />}
+        {onStop ? <StopGenerationButton onStop={onStop} /> : stopControl}
         <button type="button" disabled aria-label={t('Send message')} className="flex h-[34px] w-[34px] cursor-not-allowed items-center justify-center rounded-full bg-muted/50 text-muted-foreground/40">
           <svg aria-hidden="true" className="h-[17px] w-[17px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}><path strokeLinecap="round" strokeLinejoin="round" d="M4.5 10.5L12 3m0 0l7.5 7.5M12 3v18" /></svg>
         </button>

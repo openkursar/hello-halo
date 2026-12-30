@@ -638,5 +638,18 @@ export const migrations: Migration[] = [
             AND end_reason IS NOT 'ended' AND end_reason IS NOT 'cleared';
       `)
     }
+  },
+  {
+    version: 34,
+    description: 'Index grouped team conversations and outstanding decision lookups',
+    up(db) {
+      db.exec(`
+        CREATE INDEX idx_epochs_sidebar_sources ON team_epochs(team_id, lifecycle, COALESCE(last_activity_at, started_at) DESC, id DESC)
+          WHERE (lifecycle = 'run' AND trigger_type = 'schedule') OR (lifecycle = 'conversation' AND chat_key NOT GLOB 'native:*'
+            AND chat_key NOT GLOB 'direct:*' AND chat_key NOT GLOB 'space:*');
+        CREATE INDEX idx_activity_decisions ON team_activity(team_id, status, epoch_id, ref_id, actor_app_id)
+          WHERE kind = 'decision';
+      `)
+    }
   }
 ]

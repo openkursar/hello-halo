@@ -8,6 +8,7 @@ const { session } = vi.hoisted(() => ({ session: {
   isThinking: false, textBlockVersion: 1, liveInputs: [] as any[], pendingQuestion: undefined as any,
 } }))
 const input = vi.hoisted(() => ({
+  isRemoteMode: vi.fn(() => false),
   appChatInject: vi.fn(), appChatSend: vi.fn(), onAppChatReceipt: vi.fn((_receive: (receipt: unknown) => void) => () => {}),
   setSessionError: vi.fn(), composer: vi.fn(), restore: vi.fn(() => true),
 }))
@@ -54,6 +55,8 @@ vi.mock('../../../src/renderer/components/chat/StreamingSection', async () => {
 })
 
 import { TeamSessionChat } from '../../../src/renderer/components/team/TeamSessionChat'
+import { canStopImTurn, ImTurnStop } from '../../../src/renderer/components/team/ImTurnStop'
+import type { TeamConversation, TeamDetail } from '../../../src/shared/apps/team-types'
 import { useNotificationStore } from '../../../src/renderer/stores/notification.store'
 
 const render = (background = true) => renderToStaticMarkup(createElement(TeamSessionChat, {
@@ -156,6 +159,24 @@ describe('team input during background work', () => {
     }))
     expect(html).toContain('MEMBER_NAVIGATION')
     expect(html).not.toContain('EDITABLE_COMPOSER')
+  })
+
+  it.each([
+    ['receiver', false, true], ['worker', false, true], ['lead', false, false], ['observer', false, false], ['worker', true, false],
+  ] as const)('keeps IM history locked and scopes the stop to its receiver or worker owner (%s, web=%s)', (owner, web, allowed) => {
+    input.isRemoteMode.mockReturnValueOnce(web)
+    const task: TeamConversation = { teamId: 'team', epochId: 'epoch', kind: 'im', memberAppId: 'receiver', readonly: true, label: 'IM', startedAt: 1, lastActivityAt: 1 }
+    const roster = ['worker', 'receiver', 'lead'].map(appId => ({
+      appId, memberName: appId, role: appId, isLead: appId === 'lead', status: 'working' as const,
+      sameMachine: appId === owner, spaceId: appId === owner ? 'space' : null,
+    }))
+    const detail = { team: { id: 'team' }, roster } as TeamDetail
+    const html = renderToStaticMarkup(createElement(TeamSessionChat, {
+      appId: 'worker', spaceId: 'space', teamId: 'team', epochId: 'epoch', isRemote: owner !== 'worker', readonly: true,
+      renderReadonlyStop: turnId => canStopImTurn(detail, task, roster[0]) && createElement(ImTurnStop, { task, appId: 'worker', turnId }),
+    }))
+    expect(html).not.toContain('EDITABLE_COMPOSER')
+    expect(html.match(/aria-label="Stop generation"/g) ?? []).toHaveLength(allowed ? 1 : 0)
   })
 
   it('does not expose answer controls for a read-only background decision', () => {

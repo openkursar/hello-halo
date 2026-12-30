@@ -23,7 +23,7 @@
 
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Search, Loader2, MessageSquare, CornerDownRight, ChevronDown, Check,
+  Search, Loader2, MessageSquare, CornerDownRight, ChevronDown, Check, RotateCw,
   SquarePen, Bot, FolderKanban, BookOpen, Settings, SquareCheckBig
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -38,7 +38,7 @@ import { useTranslation } from '@/i18n'
 import { openSearchResultConversation } from '@/utils/conversation-navigation'
 import { requestCategoryReveal } from '../../stores/conversation-categories.store'
 import { useSidebarCandidatesStore, type SidebarSnapshot } from '../../stores/sidebar-candidates.store'
-import { useSearchSidebarSnapshot } from '../../hooks/useSidebarCandidates'
+import { useSearchSidebarSnapshot, useSourceCandidates } from '../../hooks/useSidebarCandidates'
 import type { SearchResult as SearchResultItem } from '../../../shared/types/search'
 import { matchQuickJumps, useQuickJumpCandidates, type QuickJumpItem, type QuickJumpType } from './useQuickJumpCandidates'
 import { openQuickJumpConversation } from './quick-jump-navigation'
@@ -121,7 +121,8 @@ function OpenSearchPanel({ onClose }: Pick<SearchPanelProps, 'onClose'>) {
   const mode = showDeepSearch ? 'none' : query.trim() ? 'all' : 'recent'
   const sidebar = useSidebarCandidatesStore(state => mode === 'all' && currentSpaceId ? state.get(currentSpaceId) : undefined)
   const [fallback, setFallback] = useState<SidebarSnapshot>()
-  const snapshot = sidebar ?? (fallback?.spaceId === currentSpaceId ? fallback : undefined)
+  const base = sidebar ?? (fallback?.spaceId === currentSpaceId ? fallback : undefined)
+  const { snapshot, loading, retry } = useSourceCandidates(mode === 'all' ? base : undefined, query)
   const candidates = useQuickJumpCandidates(snapshot, mode)
 
   useEffect(() => {
@@ -322,9 +323,12 @@ function OpenSearchPanel({ onClose }: Pick<SearchPanelProps, 'onClose'>) {
   }
 
   // Keep message search first when nothing matches, even with more tasks to load.
-  const more = snapshot?.more
+  const sourceActions: { icon: typeof Search; title: string; meta?: string; run: () => void }[] = []
+  if (retry) sourceActions.push({ icon: RotateCw, title: t('Retry'), meta: t('Some work records could not be loaded.'), run: retry })
+  if (snapshot?.more) sourceActions.push({ icon: ChevronDown, title: t('Load more'), run: snapshot.more })
+  const loadingCandidates = loading || (!!currentSpaceId && !base)
   const rowCount = showDeepSearch ? 0 : mode === 'recent' ? quickActions.length + recentConversations.length
-    : quickHits.length + 1 + (more ? 1 : 0)
+    : quickHits.length + 1 + sourceActions.length
   const activateSelection = () => {
     if (mode === 'recent') {
       const action = quickActions[selectedIndex]
@@ -336,7 +340,7 @@ function OpenSearchPanel({ onClose }: Pick<SearchPanelProps, 'onClose'>) {
     } else if (selectedIndex === quickHits.length) {
       return activateSearchMessages(selectedIndex + 1)
     } else {
-      more?.()
+      sourceActions[selectedIndex - quickHits.length - 1]?.run()
     }
   }
 
@@ -532,8 +536,8 @@ function OpenSearchPanel({ onClose }: Pick<SearchPanelProps, 'onClose'>) {
           ) : (
             <>
               {quickHits.length === 0 ? (
-                <div className="text-center py-8 text-sm text-muted-foreground">
-                  {t('No quick-jump matches — try searching message content below')}
+                (loadingCandidates || !sourceActions.length) && <div role="status" className="text-center py-8 text-sm text-muted-foreground">
+                  {loadingCandidates ? t('Loading…') : t('No quick-jump matches — try searching message content below')}
                 </div>
               ) : (
                 groups.map(({ type, items: group, offset }) => {
@@ -552,7 +556,7 @@ function OpenSearchPanel({ onClose }: Pick<SearchPanelProps, 'onClose'>) {
                       </div>
                       {group.map((item, i) => {
                         const idx = offset + i
-                        const note = item.target === 'team' && item.hidden ? t('Hidden · Open to restore')
+                        const note = item.target === 'team' && item.hidden ? t('Hidden')
                           : item.target === 'app' && item.uninstalled ? t('Uninstalled') : null
                         return (
                           <CmdkRow
@@ -579,15 +583,17 @@ function OpenSearchPanel({ onClose }: Pick<SearchPanelProps, 'onClose'>) {
                   onClick={() => activateSearchMessages(quickHits.length + 1)}
                   onMouseMove={() => setSelectedIndex(quickHits.length)}
                 />
-                {more && (
+                {sourceActions.map(({ icon, title, meta, run }, i) => (
                   <CmdkRow
-                    icon={ChevronDown}
-                    title={t('Load more team tasks')}
-                    selected={quickHits.length + 1 === selectedIndex}
-                    onClick={() => { more(); inputRef.current?.focus() }}
-                    onMouseMove={() => setSelectedIndex(quickHits.length + 1)}
+                    key={title}
+                    icon={icon}
+                    title={title}
+                    meta={meta}
+                    selected={quickHits.length + 1 + i === selectedIndex}
+                    onClick={() => { run(); inputRef.current?.focus() }}
+                    onMouseMove={() => setSelectedIndex(quickHits.length + 1 + i)}
                   />
-                )}
+                ))}
               </div>
             </>
           )}

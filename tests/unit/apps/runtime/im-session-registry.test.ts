@@ -41,6 +41,19 @@ describe('ImSessionRegistry — channel source classification', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
+  it('projects only the requested digital humans’ local and default activity without previews', () => {
+    const reg = new ImSessionRegistry(file)
+    reg.createLocalSession('other', 'hidden')
+    reg.register('bot', 'http', 'external', 'direct', '')
+    reg.register('bot', 'wecom-bot', 'remote', 'direct', 'instance')
+    reg.register('bot', 'native', 'default', 'direct', '', { lastMessage: 'private' })
+    reg.createLocalSession('bot', 'local-chat')
+    expect([...reg.nativeActivity(new Set(['bot']))]).toEqual([
+      { appId: 'bot', channel: 'native', chatId: 'default', lastActiveAt: expect.any(Number) },
+      { appId: 'bot', channel: 'local', chatId: 'local-chat', lastActiveAt: expect.any(Number) }
+    ])
+  })
+
   it('marks IM channel registrations as source=im', () => {
     const reg = new ImSessionRegistry(file)
     reg.register('app1', 'wecom-bot', 'chat-1', 'direct', 'inst-1')
@@ -643,7 +656,11 @@ describe('ImSessionRegistry — persistence', () => {
     expect(reg.listAll()).toHaveLength(0)
 
     reg.createLocalSession('app1', 'fresh')
-    await vi.waitFor(() => expect(JSON.parse(readFileSync(file, 'utf8'))).toHaveLength(1))
+    await vi.waitFor(() => {
+      const sessions = JSON.parse(readFileSync(file, 'utf8'))
+      expect(sessions).toHaveLength(1)
+      expect(sessions[0].chatId).toBe('fresh')
+    })
 
     const aside = readdirSync(dir).filter(name => name.startsWith('sessions.json.unreadable-'))
     expect(aside).toHaveLength(1)
@@ -703,9 +720,9 @@ describe('ImSessionRegistry — a push to a chat', () => {
     reg.setTeamContext('app1', 'wecom-bot', 'boss', undefined)
     expect(reg.findSession('app1', 'wecom-bot', 'boss')).toEqual({ ...before, teamContext: undefined })
     await vi.waitFor(() => {
-      const session = new ImSessionRegistry(file).findSession('app1', 'wecom-bot', 'boss')
-      expect(session).toBeDefined()
-      expect(session?.teamContext).toBeUndefined()
+      const restored = new ImSessionRegistry(file).findSession('app1', 'wecom-bot', 'boss')
+      expect(restored).toBeDefined()
+      expect(restored?.teamContext).toBeUndefined()
     })
   })
 
@@ -745,7 +762,8 @@ describe('ImSessionRegistry — a Halo chat\'s title', () => {
     reg.register('app1', 'local', 'uuid-1', 'direct', '', { lastMessage: 'Now the budget', ownerTitle: () => 'Now the budget' })
 
     expect(reg.findSession('app1', 'local', 'uuid-1')).toMatchObject({ title: 'Plan the launch', lastMessage: 'Now the budget', messageCount: 2 })
-    await vi.waitFor(() => expect(new ImSessionRegistry(file).findSession('app1', 'local', 'uuid-1')?.title).toBe('Plan the launch'))
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(file, 'utf8'))[0]).toMatchObject({ title: 'Plan the launch', messageCount: 2 }))
+    expect(new ImSessionRegistry(file).findSession('app1', 'local', 'uuid-1')?.title).toBe('Plan the launch')
   })
 
   it('titles the default chat on its first send', () => {
@@ -820,7 +838,7 @@ describe('ImSessionRegistry — a Halo chat\'s title', () => {
     reg.createLocalSession('app1', 'uuid-1')
     reg.register('app1', 'local', 'uuid-1', 'direct', '', { lastMessage: 'From a colleague AI' })
     expect(reg.findSession('app1', 'local', 'uuid-1')).toMatchObject({ title: '', lastMessage: 'From a colleague AI' })
-    await vi.waitFor(() => expect(JSON.parse(readFileSync(file, 'utf8'))[0].lastMessage).toBe('From a colleague AI'))
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(file, 'utf8'))[0]).toMatchObject({ title: '', lastMessage: 'From a colleague AI' }))
 
     const reopened = new ImSessionRegistry(file)
     reopened.register('app1', 'local', 'uuid-1', 'direct', '', { lastMessage: 'My own question', ownerTitle: () => 'My own question' })

@@ -164,6 +164,22 @@ export const injectIntoAppChatWhenLive: typeof injectWhenLive = (id, text, prove
     (teamId, epochId) => getActiveTeamRuntime()?.noteLiveHumanInput(teamId, epochId))
 export type { AppChatAdditionResult } from './app-chat-live-turn'
 export { createDigitalHumanConversationSource } from './conversation-source'
+// Activity metadata for the current space's native digital-human chats only.
+export { getOrganizationAppChats } from './organization-chat-index'
+// Resolve only requested rows; callers must recheck pending candidates in each organizing space.
+export { watchOrganizationSources } from './organization-sources'
+import { inspectSources, pendingTasks, taskWindows } from './organization-sources'
+import type { CategoryRef } from '../../../shared/types/conversation-categories'
+export function inspectOrganizationSources(spaceId: string, refs: CategoryRef[]) {
+  return inspectSources(spaceId, refs, activityStoreRef)
+}
+/** Visible task counts and the union of requested category, source and hidden windows. */
+export function listOrganizationTaskWindows(spaceId: string, ownerId: string, limits: Record<string, number>, since?: number) {
+  return taskWindows(spaceId, ownerId, limits, activityStoreRef, since)
+}
+export function pendingOrganizationTasks() {
+  return pendingTasks(activityStoreRef)
+}
 export { createRunConversationSource } from './run-conversation-source'
 export { deliverRunCollaborationSource } from './team/run-work'
 export { beginWorkspaceRecovery, setWorkspaceInitialization } from './workspace-admission'

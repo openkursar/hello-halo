@@ -19,11 +19,14 @@ import { Plus } from '../icons/ToolIcons'
 import { Copy, EllipsisVertical, Pin, Pencil, Trash2, ChevronRight, Timer } from 'lucide-react'
 import { useNotificationStore } from '../../stores/notification.store'
 import { copyToClipboard } from '../../utils/clipboard'
-import { useCategories, useCategoryScope, useCategoryReveal, requestCategoryReveal, clearCategoryReveal } from '../../stores/conversation-categories.store'
+import { saveOrganizationAction, useCategories, useCategoryScope, useCategoryReveal, requestCategoryReveal, clearCategoryReveal } from '../../stores/conversation-categories.store'
 import { publishSidebarCandidates } from '../../stores/sidebar-candidates.store'
 import { buildSidebarIndex } from '../../hooks/useSidebarCandidates'
-import { categoryLines, splitCategories, type CategoryLine, type MemberRow, type SourceConversations } from './conversation-category-model'
-import { CategoryHeader, ManageCategories, CategoryDragArea, DraggableConversation, SourceLocationRow } from './CategoryRows'
+import { useCategoryWindow, useCategoryLookups } from '../../hooks/useCategoryWindow'
+import type { CategoryRef } from '../../../shared/types/conversation-categories'
+import { categoryLines, splitCategories, type CategoryLine, type MemberRow } from './conversation-category-model'
+import { CategoryHeader, ManageCategories, CategoryDragArea, DraggableConversation } from './CategoryRows'
+import { SourceRow, useSourcePages, type SourceLine } from './SourceRows'
 import { CategoryMenu } from './CategoryMenu'
 import { useCategoryActions } from './useCategoryActions'
 import { useRowMenu } from './useRowMenu'
@@ -32,7 +35,7 @@ import { useChatStore, useAllConversationStatuses } from '../../stores/chat.stor
 import { useSpaceStore } from '../../stores/space.store'
 import { useAppStore } from '../../stores/app.store'
 import { useAppsStore } from '../../stores/apps.store'
-import { useAppChatPinsStore } from '../../stores/app-chat-pins.store'
+import type { OrganizationAction } from '../../../shared/types/conversation-categories'
 import {
   useConversationListPrefs, isSectionOpen, isListFolded, type ConversationSection, type ConversationListLayout,
 } from '../../stores/conversation-list-prefs.store'
@@ -53,6 +56,7 @@ import { openDigitalHumanChat } from '../../utils/conversation-navigation'
 import { openPersonActivity } from '../../utils/people-navigation'
 import { buildTeamGroups, useTeamConversationRows, type TeamListRow } from '../../hooks/useTeamConversationRows'
 import { teamTaskKey } from '../../stores/team-chat-pins.store'
+import { sourceKey, taskSourceGroup } from '../../hooks/useTeamTaskSources'
 import { teamTaskStatus, useTeamChatSeenStore } from '../../stores/team-chat-seen.store'
 import { TeamConversationRow } from './TeamConversationRow'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
@@ -120,7 +124,7 @@ function hoverCardFor(
 type ConversationRow =
   | TeamListRow
   | CategoryLine
-  | { type: 'source-location'; key: string; conversations: SourceConversations }
+  | SourceLine
   | { type: 'chat-empty'; key: string }
   | { type: 'team-load-more'; key: string }
   /** `status`: shown after the name — what is most urgent inside while folded, else whether it works anywhere. */
@@ -165,6 +169,14 @@ const ROW_ACTIONS = 'absolute inset-y-0 right-1.5 flex items-center gap-0.5 pl-5
 // A row of the scrolling column. Only rows near the viewport are mounted (see
 // conversation-list-window), so there is no per-row containment to pay for.
 const LIST_ROW = 'flow-root px-2 pb-0.5'
+
+function markSourceBounds(rows: ConversationRow[], start: number) {
+  const first = rows[start]
+  if (first?.type !== 'source-location') return
+  first.first = true
+  const last = rows[rows.length - 1]
+  if (last.type === 'source-location' || last.type === 'source-actions') last.last = true
+}
 const SOURCE_AVATAR_SIZE = 14
 // A dot of the folded strip: 24px tall, 2px apart (the strip's gap-0.5).
 const STRIP_DOT_PX = 26
@@ -429,7 +441,8 @@ const ConversationItemRow = memo(function ConversationItemRow({ conversation, st
  * than disappearing; its avatar still leads to the person's page. Reinstalling
  * the app restores the row automatically since it's derived live from the apps list.
  */
-const AppChatItemRow = memo(function AppChatItemRow({ row, standalone, status, active, menuOpen, edit, onSelect, onTogglePin, onOpenMenu, onHover, onHoverEnd }: RowHandlers & {
+const AppChatItemRow = memo(function AppChatItemRow({ row, standalone, status, active, menuOpen, edit, onSelect, onTogglePin, onOpenMenu, onHover, onHoverEnd, sourceTime }: RowHandlers & {
+  sourceTime?: string
   row: AppChatConversationRow
   standalone: boolean
   status: TaskStatus
@@ -493,6 +506,7 @@ const AppChatItemRow = memo(function AppChatItemRow({ row, standalone, status, a
           {standalone && row.isDefault ? row.digitalHumanName : sessionLabel}
         </span>
       )}
+      {!edit && sourceTime && <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground [@media(hover:hover)]:group-hover:opacity-0 [@media(hover:hover)]:group-data-[menu-open]:opacity-0">{sourceTime}</span>}
       {/* A static mark, as on a team task: this conversation has reminders standing in it. */}
       {!edit && reminders > 0 && <span role="img" aria-label={t('Reminders: {{n}}', { n: reminders })} className="shrink-0 text-faint-foreground transition-opacity group-hover:opacity-0 group-data-[menu-open]:opacity-0"><Timer className="h-3 w-3" strokeWidth={1.8} aria-hidden="true" /></span>}
 
@@ -570,7 +584,7 @@ export const ConversationList = memo(function ConversationList({
 
   // Self-subscribe to data from stores (precise selectors)
   const currentSpaceId = useChatStore(state => state.currentSpaceId)
-  const conversations = useChatStore(state => {
+  const chatIndex = useChatStore(state => {
     const spaceState = state.spaceStates.get(state.currentSpaceId ?? '')
     return spaceState?.conversations ?? []
   })
@@ -587,20 +601,38 @@ export const ConversationList = memo(function ConversationList({
   const selectedTeamChat = useChatStore(state => state.spaceStates.get(state.currentSpaceId ?? '')?.selectedTeamChat)
   const spaceKey = currentSpaceId ?? ''
   const categoryScope = useCategoryScope()
-  const categories = useCategories(spaceKey)
+  const organization = useCategories(spaceKey)
   const request = useCategoryReveal(spaceKey)
   const [located, setLocated] = useState<typeof request>(null)
   const location = request ?? (located?.space === spaceKey ? located : null)
   const restoreTask = location?.team
   const requested = useMemo(() => {
-    const refs = Object.values(categories.byRow).flatMap(({ ref }) => ref.kind === 'team' ? [ref] : [])
+    const refs = Object.values(organization.byRow).flatMap(({ ref }) => ref.kind === 'team' ? [ref] : [])
     const { teamId, epochId } = selectedTeamChat ?? {}
     if (restoreTask) refs.unshift({ kind: 'team', ...restoreTask })
     return teamId && epochId ? [{ teamId, epochId }, ...refs] : refs
-  }, [categories.byRow, restoreTask, selectedTeamChat?.teamId, selectedTeamChat?.epochId])
-  const teamList = useTeamConversationRows(currentSpaceId, true, requested)
-  const allAppChatRows = useAppChatConversationRows(currentSpaceId)
-  const toggleAppChatPin = useAppChatPinsStore(s => s.toggleAppChatPin)
+  }, [organization.byRow, restoreTask, selectedTeamChat?.teamId, selectedTeamChat?.epochId])
+  const sources = useSourcePages(spaceKey, categoryScope, organization.window?.counts)
+  const teamSeen = useTeamChatSeenStore(s => s.seen)
+  const teamSeenSince = useTeamChatSeenStore(s => s.since)
+  const teamList = useTeamConversationRows(currentSpaceId, true, requested, {
+    pages: sources.pages, categories: organization.byRow, seen: teamSeen, since: teamSeenSince,
+    organizationRevision: organization.window ? organization.revision : undefined,
+  })
+  const conversationStatuses = useAllConversationStatuses()
+  const appIndex = useAppChatConversationRows(currentSpaceId, { states: organization.states })
+  const targets = useMemo(() => {
+    const refs: CategoryRef[] = []
+    if (!organization.window) return refs
+    for (const chat of chatIndex) if (chat.id === currentConversationId || chat.id === location?.key || conversationStatuses.has(chat.id)) refs.push({ kind: 'chat', conversationId: chat.id })
+    for (const row of appIndex) if (row.id === selectedAppChat?.conversationId || row.id === location?.key || conversationStatuses.has(row.id)) refs.push({ kind: 'app', appId: row.appId, conversationId: row.id })
+    return refs
+  }, [organization.window, chatIndex, appIndex, currentConversationId, selectedAppChat, location, conversationStatuses])
+  const { known, categories } = useCategoryLookups(spaceKey, teamList.categories ?? organization, targets)
+  const conversations = useMemo(() => known ? chatIndex.filter(chat => chat.starred || known.has(chat.id)) : chatIndex, [chatIndex, known])
+  const allAppChatRows = useMemo(() => known ? appIndex.filter(row => row.uninstalled || known.has(row.id)) : appIndex, [appIndex, known])
+  const saveOrganization = useCallback((action: OrganizationAction) =>
+    saveOrganizationAction(spaceKey, categories, action), [spaceKey, categories])
   const candidateIndex = useMemo(() => buildSidebarIndex(conversations, allAppChatRows, teamList, categories, t),
     [conversations, allAppChatRows, teamList.tasks, teamList.pins, teamList.hidden, teamList.pageKeys, categories.groups, categories.byRow, t])
   const candidates = useMemo(() => [...candidateIndex.values()], [candidateIndex])
@@ -628,8 +660,6 @@ export const ConversationList = memo(function ConversationList({
   const appGroupChoices = useConversationListPrefs(s => s.appGroupOpen[spaceKey]) ?? EMPTY_GROUP_CHOICES
   const setAppGroupOpen = useConversationListPrefs(s => s.setAppGroupOpen)
   const setSectionOpen = useConversationListPrefs(s => s.setSectionOpen)
-  // Single batch subscription for all conversation statuses (replaces N individual hooks)
-  const conversationStatuses = useAllConversationStatuses()
   const appsRunningTasks = useAppsStore(useShallow(s => Object.keys(s.appStates).filter(appId => s.appStates[appId].status === 'running')))
   const workingApps = useMemo(() => digitalHumansAtWork(conversationStatuses, appsRunningTasks), [conversationStatuses, appsRunningTasks])
 
@@ -776,20 +806,13 @@ export const ConversationList = memo(function ConversationList({
   /** Hovered row's identity card. Which row is hovered lives in the card, not
    * here, so moving the pointer between rows renders the card alone. */
   const hoverCardHandle = useRef<ConversationHoverCardHandle>(null)
-  const sourceMenuOpen = useRef(false)
-  const onSourceMenuChange = useCallback((open: boolean) => {
-    sourceMenuOpen.current = open
-    if (open) hoverCardHandle.current?.hide()
-  }, [])
+  const { append: appendSource, change: changeSource, expanded: sourceExpanded, pages: sourcePages } = sources
   const showHoverCard = useStableHandler((el: HTMLElement, card: RowHoverCard) => {
-    if (sourceMenuOpen.current) return
     hoverCardHandle.current?.show(el, card)
   })
   const hideHoverCard = useCallback(() => hoverCardHandle.current?.hide(), [])
 
   // ── What each row needs from the person ──
-  const teamSeen = useTeamChatSeenStore(s => s.seen)
-  const teamSeenSince = useTeamChatSeenStore(s => s.since)
   const teamStatuses = useMemo(() => {
     const statuses = new Map<string, TaskStatus>()
     for (const task of teamList.tasks) {
@@ -846,6 +869,8 @@ export const ConversationList = memo(function ConversationList({
     updateAutoOpen(prev => ({ sections: new Set(prev.sections).add('teams'), apps: new Set(prev.apps).add(`team:${selectedTeamChat.teamId}`) }))
   }, [selectedTeamChat?.teamId, selectedTeamChat?.epochId, selectedTeamChat?.entryId, selectedTeamChat?.revealSeq, selectedTeamPinned, assigned, selectedKey, updateAutoOpen, spaceKey])
   const [autoCategory, setAutoCategory] = useState<string>()
+  useCategoryWindow(spaceKey, organization, shownChoices, sources.pages, teamSeenSince, autoCategory,
+    `${chatIndex.length}:${chatIndex[0]?.updatedAt}:${appIndex.length}:${appIndex[0]?.updatedAt}`)
   useLayoutEffect(() => { setAutoCategory(undefined); setLocated(null) }, [spaceKey, categoryScope])
   useEffect(() => { setLocated(null) }, [selectedKey])
   useEffect(() => {
@@ -862,40 +887,73 @@ export const ConversationList = memo(function ConversationList({
     return { type: 'team-item' as const, key, task, standalone: true, starred: true, avatar: group.avatar, status: statusOf(key) }
   })), [teamGroups, statusOf])
   const pinnedRows = useMemo(() => buildPinnedRows(conversations, allAppChatRows, teamPinnedRows), [conversations, allAppChatRows, teamPinnedRows])
+  const sourceMembers = useMemo(() => {
+    if (!sourceExpanded) return
+    const members = new Map<string, MemberRow>()
+    for (const row of pinnedRows) if (row.type !== 'item') members.set(row.key, row)
+    for (const rows of split.members.values()) for (const row of rows) if (row.type !== 'item') members.set(row.key, row)
+    return members
+  }, [sourceExpanded, pinnedRows, split.members])
 
-  // A team opens on its own while something in it needs the person or is under
-  // way, or holds the open task; a fold the person chose wins.
-  const teamRows = useMemo<ConversationRow[]>(() => {
+  const { teamRows, openedTeams } = useMemo(() => {
     const arranged = teamGroups.map(group => {
       const keyOf = (task: (typeof group.tasks)[number]) => teamTaskKey(group.teamId, task.epochId)
-      const rows = attentionFirst(group.tasks, task => rankOf(keyOf(task)))
-      const ranks = group.tasks.map(task => rankOf(keyOf(task))).filter((rank): rank is number => rank !== undefined)
-      return { group, rows, keyOf, rank: ranks.length ? Math.min(...ranks) : undefined, heading: headingStatus(group.tasks.map(task => statusOf(keyOf(task)))) }
+      const rows = attentionFirst(group.tasks.filter(task => !taskSourceGroup(task)), task => rankOf(keyOf(task)))
+      const summaries = teamList.byTeam.get(group.teamId) ?? []
+      const states = [...rows.map(task => statusOf(keyOf(task))), ...summaries.map(item => item.state)]
+      const ranks = [...rows.map(task => rankOf(keyOf(task))), ...summaries.map(item => attentionRank(item.state))].filter((rank): rank is number => rank !== undefined)
+      return { group, rows, summaries, keyOf, rank: ranks.length ? Math.min(...ranks) : undefined, heading: headingStatus(states) }
     })
     const ordered = attentionFirst(arranged, entry => entry.rank)
     const groups = peek(ordered, shownChoices.teams, entry => entry.group.teamId === sourceTeamId)
     const out: ConversationRow[] = []
-    for (const { group, rows, keyOf, heading } of groups.visible) {
+    const openedTeams: string[] = []
+    for (const { group, rows, summaries, keyOf, heading } of groups.visible) {
       const choice = appGroupChoices[group.key]
-      const open = auto.apps.has(group.key) || (choice ?? (heading !== undefined || sourceTeamId === group.teamId))
+      const kept = auto.apps.has(group.key)
+      const open = kept || (choice ?? (heading !== undefined || sourceTeamId === group.teamId))
+      if (!kept && choice === undefined && heading !== undefined) openedTeams.push(group.key)
       out.push({ type: 'team-header', key: group.key, teamId: group.teamId, name: group.name, collapsed: !open, avatar: group.avatar, ...(heading ? { attention: heading as Exclude<TaskStatus, 'idle'> } : {}) })
       if (!open) continue
+      const appendTask = (task: (typeof group.tasks)[number]) => out.push({ type: 'team-item', key: keyOf(task), task, standalone: false, starred: false, avatar: group.avatar, status: statusOf(keyOf(task)) })
       const shown = peek(rows, shownChoices[group.key], task => keyOf(task) === targetKey)
-      for (const task of shown.visible) out.push({ type: 'team-item', key: keyOf(task), task, standalone: false, starred: false, avatar: group.avatar, status: statusOf(keyOf(task)) })
+      shown.visible.forEach(appendTask)
       out.push(...moreRow(group.key, shown, MORE_STEP.rows, 'rows', true))
+      const firstSource = out.length
+      for (const summary of summaries) {
+        const key = sourceKey(summary)
+        const limit = sourcePages.get(key)
+        out.push({ type: 'source-location', key, group: key, summary, count: summary.count, expanded: !!limit })
+        if (!limit) continue
+        const matching = group.tasks.filter(task => taskSourceGroup(task) === summary.source)
+        const ordered = attentionFirst(matching, task => rankOf(keyOf(task)))
+        peek(ordered, limit, task => keyOf(task) === targetKey).visible.forEach(appendTask)
+        if (teamList.failedSources.has(key)) out.push({ type: 'team-retry', key: `retry:${key}` })
+        out.push({ type: 'source-actions', key: `actions:${key}`, group: key, more: summary.count > limit, loading: !matching.length && !teamList.failedSources.has(key) })
+      }
       const moved = organize.bySource.get(group.key)
-      if (moved) out.push({ type: 'source-location', key: `location:${group.key}`, conversations: moved })
-      else if (!rows.length && !group.hidden && !teamList.loading && !teamList.error) {
+      if (moved) appendSource(out, group.key, moved)
+      else if (!rows.length && !summaries.length && !group.hidden && !teamList.loading && !teamList.error) {
         out.push({ type: 'team-empty', key: `team-empty:${group.teamId}`, teamId: group.teamId, name: group.name, firstTask: group.hasTaskHistory === false })
       }
-      if (group.hidden > 0) out.push({ type: 'team-hidden', key: `team-hidden:${group.teamId}`, teamId: group.teamId, count: group.hidden })
+      const hidden = organize.hiddenByTeam.get(group.teamId)
+      if (hidden) appendSource(out, group.key, hidden)
+      markSourceBounds(out, firstSource)
     }
     out.push(...moreRow('teams', groups, MORE_STEP.groups, 'teams', false))
     if (teamList.error) out.push({ type: 'team-retry', key: 'team:retry' })
     else if (teamList.cursor) out.push({ type: 'team-load-more', key: 'team:load-more' })
-    return out
-  }, [teamGroups, rankOf, statusOf, shownChoices, sourceTeamId, targetKey, appGroupChoices, auto.apps, teamList.loading, teamList.error, teamList.cursor, organize.bySource])
-  const teamsAttention = useMemo(() => headingStatus(teamGroups.flatMap(group => group.tasks.map(task => statusOf(teamTaskKey(group.teamId, task.epochId))))), [teamGroups, statusOf])
+    return { teamRows: out, openedTeams }
+  }, [teamGroups, rankOf, statusOf, shownChoices, sourceTeamId, targetKey, appGroupChoices, auto.apps, teamList.loading, teamList.error, teamList.cursor, teamList.byTeam, teamList.failedSources, sourcePages, organize.bySource, organize.hiddenByTeam, appendSource])
+  // A gap between two members' turns must not fold the group under the pointer.
+  useEffect(() => {
+    if (!openedTeams.length) return
+    updateAutoOpen(prev => ({ ...prev, apps: new Set([...prev.apps, ...openedTeams]) }))
+  }, [openedTeams, updateAutoOpen])
+  const teamsAttention = useMemo(() => headingStatus([
+    ...teamGroups.flatMap(group => group.tasks.map(task => statusOf(teamTaskKey(group.teamId, task.epochId)))),
+    ...teamList.sources.map(summary => summary.state),
+  ]), [teamGroups, statusOf, teamList.sources])
 
   const digitalHumanRows = useMemo<ConversationRow[]>(() => {
     const arranged = groupDigitalHumanSessions(allAppChatRows, assigned).map(({ appId, rows, meta }) => {
@@ -913,25 +971,31 @@ export const ConversationList = memo(function ConversationList({
       if (collapsed) continue
       const source = `dh:${appId}`
       const shown = peek(rows, shownChoices[source], row => row.id === selectedKey)
+      shown.rest = Math.max(shown.rest, (categories.window?.counts[source] ?? 0) - shown.visible.length)
       for (const row of shown.visible) out.push({ type: 'dh-item', key: row.id, row, standalone: false })
       out.push(...moreRow(source, shown, MORE_STEP.rows, 'rows', true))
       const moved = organize.bySource.get(source)
-      if (moved) out.push({ type: 'source-location', key: `location:${source}`, conversations: moved })
+      if (moved) {
+        const firstSource = out.length
+        appendSource(out, source, moved)
+        markSourceBounds(out, firstSource)
+      }
     }
     out.push(...moreRow('digital-humans', groups, MORE_STEP.groups, 'digital-humans', false))
     return out
-  }, [allAppChatRows, assigned, organize.bySource, rankOf, statusOf, shownChoices, selectedAppId, selectedKey, isAppGroupOpen, workingApps])
+  }, [allAppChatRows, assigned, organize.bySource, appendSource, rankOf, statusOf, shownChoices, selectedAppId, selectedKey, isAppGroupOpen, workingApps])
 
   const unstarredChats = useMemo(() => sourceChats.filter(conv => !conv.starred), [sourceChats])
   const conversationRows = useMemo<ConversationRow[]>(() => {
     const rows = attentionFirst(unstarredChats, conv => rankOf(conv.id))
     if (!rows.length && canOrganize) return [{ type: 'chat-empty', key: 'chat-empty' }]
     const shown = peek(rows, shownChoices.conversations, conv => conv.id === selectedKey)
+    shown.rest = Math.max(shown.rest, (categories.window?.counts.conversations ?? 0) - shown.visible.length)
     return [
       ...shown.visible.map(conv => ({ type: 'item' as const, key: conv.id, conversation: conv })),
       ...moreRow('conversations', shown, MORE_STEP.conversations, 'rows', false),
     ]
-  }, [unstarredChats, canOrganize, rankOf, shownChoices.conversations, selectedKey])
+  }, [categories.window, unstarredChats, canOrganize, rankOf, shownChoices.conversations, selectedKey])
   const conversationsAttention = useMemo(() => headingStatus(unstarredChats.map(conv => statusOf(conv.id))), [unstarredChats, statusOf])
 
   const categoryRows = useMemo(() => categoriesOpen ? categoryLines(categories, split, autoCategory, targetKey, statusOf, rankOf) : [],
@@ -952,6 +1016,14 @@ export const ConversationList = memo(function ConversationList({
     const item = organize.byKey.get(key)
     if (item?.hidden || item?.pinned || group) return
     const team = item?.teamId ?? (key === targetKey ? targetTeam : undefined)
+    if (team && location?.key === key) {
+      const task = teamGroups.find(group => group.teamId === team)?.tasks.find(row => teamTaskKey(team, row.epochId) === key)
+      const kind = task && taskSourceGroup(task)
+      if (kind) {
+        const group = sourceKey({ teamId: team, source: kind })
+        if (!sourcePages.has(group)) changeSource(group, 'more')
+      }
+    }
     const source = team ? `team:${team}` : item?.appId
     if (source) updateAutoOpen(prev => prev.apps.has(source) ? prev : { ...prev, apps: new Set(prev.apps).add(source) })
   }
@@ -1081,9 +1153,10 @@ export const ConversationList = memo(function ConversationList({
   }, [reveal.scrollerRef, scrollingKey])
   const sectionCount: Partial<Record<ConversationSection, number>> = {
     categories: categories.groups.length,
-    teams: teamGroups.reduce((sum, group) => sum + group.tasks.length, 0),
-    'digital-humans': sourceApps.length,
-    conversations: unstarredChats.length,
+    teams: teamGroups.reduce((sum, group) => sum + group.tasks.filter(task => !taskSourceGroup(task)).length, 0)
+      + teamList.sources.reduce((sum, item) => sum + item.count, 0),
+    'digital-humans': categories.window ? Object.entries(categories.window.counts).reduce((sum, [key, count]) => key.startsWith('dh:') ? sum + count : sum, 0) + sourceApps.filter(row => row.uninstalled).length : sourceApps.length,
+    conversations: categories.window?.counts.conversations ?? unstarredChats.length,
   }
 
   const showMore = (row: Extract<ConversationRow, { type: 'more' }>) => {
@@ -1270,8 +1343,8 @@ export const ConversationList = memo(function ConversationList({
   const handleTogglePin = (e: React.MouseEvent, conv: ConversationMeta) => {
     e.stopPropagation()
     trackHome('home.conversation.action', { action: conv.starred ? 'unpin' : 'pin', kind: 'normal' })
-    const spaceId = useSpaceStore.getState().currentSpace?.id
-    if (spaceId) void useChatStore.getState().toggleStarConversation(spaceId, conv.id, !conv.starred).then(saved => {
+    const spaceId = conv.spaceId
+    if (spaceId === spaceKey) void useChatStore.getState().toggleStarConversation(spaceId, conv.id, !conv.starred, categories).then(saved => {
       if (saved && conv.starred && useChatStore.getState().currentSpaceId === spaceId) onUnpin(conv.id)
     })
   }
@@ -1289,10 +1362,6 @@ export const ConversationList = memo(function ConversationList({
   }
 
   // ── Digital-human row actions ──
-  // Read the space id fresh at call time (matches handleTogglePin/handleSaveEdit
-  // above) rather than closing over the render-scoped `currentSpaceId` — these
-  // handlers are captured inside a `useCallback` (renderAppChatItem) with a
-  // narrower dep list, so a stale closure would otherwise keep an old space id.
   const handleSelectAppChat = (row: AppChatConversationRow) => {
     const spaceId = useSpaceStore.getState().currentSpace?.id
     if (!spaceId) return
@@ -1311,13 +1380,12 @@ export const ConversationList = memo(function ConversationList({
     void openDigitalHumanChat(appId, spaceId, { newConversation: true })
   }
 
-  const handleToggleAppChatPin = (e: React.MouseEvent, row: AppChatConversationRow) => {
+  const onToggleAppChatPinRow = useCallback(async (e: React.MouseEvent, row: AppChatConversationRow) => {
     e.stopPropagation()
     trackHome('home.conversation.action', { action: row.starred ? 'unpin' : 'pin', kind: 'digital_human' })
-    const spaceId = useSpaceStore.getState().currentSpace?.id
-    if (spaceId) toggleAppChatPin(spaceId, row.id)
-    if (row.starred) onUnpin(row.id)
-  }
+    const saved = await saveOrganization({ type: 'pin', pinned: !row.starred, ref: { kind: 'app', appId: row.appId, conversationId: row.id } })
+    if (saved && row.starred && useChatStore.getState().currentSpaceId === spaceKey) onUnpin(row.id)
+  }, [saveOrganization, spaceKey, onUnpin])
 
   // Two-step confirm inside the same portal menu used for regular
   // conversations — deleting a digital-human session is more consequential
@@ -1350,7 +1418,6 @@ export const ConversationList = memo(function ConversationList({
   const onToggleConversationPin = useStableHandler(handleTogglePin)
   const onOpenMenu = useStableHandler(openMoreMenu)
   const onSelectAppChat = useStableHandler(handleSelectAppChat)
-  const onToggleAppChatPinRow = useStableHandler(handleToggleAppChatPin)
   const onNewAppChat = useStableHandler(handleNewAppChat)
   const onRefreshTeams = useStableHandler(() => teamList.refresh())
   const onToggleTeam = useCallback((id: string, open: boolean) => toggleAppCollapsed(`team:${id}`, open), [toggleAppCollapsed])
@@ -1368,15 +1435,22 @@ export const ConversationList = memo(function ConversationList({
     onSelect={onSelectConversation} onTogglePin={onToggleConversationPin} onOpenMenu={onOpenMenu}
     onHover={showHoverCard} onHoverEnd={hideHoverCard} />
 
-  const renderAppChatItem = (row: AppChatConversationRow, standalone: boolean) => <AppChatItemRow
-    row={row}
+  const openSource = useStableHandler((key: string) => { hideHoverCard(); organize.open(key); if (floating) closeFloatingList() })
+  const [appMenuSource, setAppMenuSource] = useState<string>()
+  const openAppMenu = useStableHandler((event: React.MouseEvent, id: string) => {
+    setAppMenuSource(undefined)
+    onOpenMenu(event, id)
+  })
+  const renderAppChatItem = (row: AppChatConversationRow, standalone: boolean, source?: { key: string; note: string; time?: string }) => <AppChatItemRow
+    row={row} sourceTime={source?.time}
     standalone={standalone}
     status={conversationStatuses.get(row.id) ?? 'idle'}
     active={row.id === selectedAppChat?.conversationId && !selectedTeamChat}
-    menuOpen={menuOpenId === row.id}
-    edit={editingId === row.id ? rowEdit : undefined}
-    onSelect={onSelectAppChat} onTogglePin={onToggleAppChatPinRow} onOpenMenu={onOpenMenu}
-    onHover={showHoverCard} onHoverEnd={hideHoverCard} />
+    menuOpen={menuOpenId === row.id && appMenuSource === source?.key}
+    edit={editingId === row.id && appMenuSource === source?.key ? rowEdit : undefined}
+    onSelect={source ? () => openSource(row.id) : onSelectAppChat} onTogglePin={onToggleAppChatPinRow}
+    onOpenMenu={source ? (event, id) => { setAppMenuSource(source.key); onOpenMenu(event, id) } : openAppMenu}
+    onHover={source ? (element, card) => showHoverCard(element, { ...card, note: source.note }) : showHoverCard} onHoverEnd={hideHoverCard} />
 
   const hoverCardElement = <ConversationHoverCard ref={hoverCardHandle} suppressed={!!editingId || !!menuOpenId || !!dragKey || !!teamAnchor || !!organize.mode} />
 
@@ -1385,12 +1459,11 @@ export const ConversationList = memo(function ConversationList({
     onToggle={toggleAppCollapsed} onNew={onNewAppChat} />
 
   const moveRow = useStableHandler((key: string, id: string | null) => organize.move([key], id))
-  const showHidden = useStableHandler((teamId: string) => organize.setMode({ kind: 'hidden', teamId }))
   const categoryMenu = useCallback((key: string, close: () => void) => canOrganize && <CategoryMenu key={key}
     groups={categories.groups} current={assigned(key)} onClose={close} onMove={id => moveRow(key, id)}
     onCreate={() => organize.setMode({ kind: 'create', keys: [key] })} />, [canOrganize, categories.groups, assigned, moveRow, organize.setMode])
-  const renderTeamRow = (row: TeamListRow, compact = false) => <TeamConversationRow key={`${categoryScope}:${spaceKey}:${row.key}`} row={row} spaceId={spaceKey}
-    categoryMenu={organize.byKey.has(row.key) ? categoryMenu : undefined} onHidden={showHidden} onUnpin={onUnpin} onAnchor={setTeamAnchor}
+  const renderTeamRow = (row: TeamListRow, compact = false, source?: { key: string; note: string; time?: string; open: (key: string) => void }) => <TeamConversationRow key={`${categoryScope}:${spaceKey}:${row.key}`} row={row} spaceId={spaceKey} source={source}
+    onOrganize={saveOrganization} categoryMenu={organize.byKey.has(row.key) ? categoryMenu : undefined} onUnpin={onUnpin} onAnchor={setTeamAnchor}
     onToggle={onToggleTeam} onRefresh={onRefreshTeams} standaloneAvatarSize={SOURCE_AVATAR_SIZE}
     onPick={pickRow} onHover={showHoverCard} onHoverEnd={hideHoverCard} compact={compact} />
   const renderMoreRow = (row: Extract<ConversationRow, { type: 'more' }>) => <button type="button" onClick={() => showMore(row)}
@@ -1433,8 +1506,21 @@ export const ConversationList = memo(function ConversationList({
       if (lookup === 'error') return <button type="button" className={minorAction} onClick={onRefreshTeams}>{t('Retry')}</button>
       return <p className="px-2.5 py-1 text-xs text-faint-foreground">{unresolved ? lookup === 'loading' ? t('Loading...') : t('No visible conversations') : t('No conversations yet')}</p>
     }
-    if (row.type === 'source-location') return <SourceLocationRow key={`${categoryScope}:${spaceKey}:${row.key}`} conversations={row.conversations}
-      onMenuChange={onSourceMenuChange} onOpen={key => { organize.open(key); if (floating) closeFloatingList() }} />
+    if (row.type === 'source-item' && !row.item.hidden) {
+      const { item } = row
+      const member = sourceMembers?.get(item.key)
+      const source = {
+        key: row.key, open: openSource,
+        note: [item.pinned ? t('Pinned') : t('Categorized'), item.categoryName].filter(Boolean).join(' · '),
+        time: item.lastActivityAt ? formatRowTime(item.lastActivityAt, t) : undefined,
+      }
+      if (member?.type === 'team-item') return renderTeamRow({ ...member, standalone: false, status: statusOf(item.key) }, false, source)
+      if (member?.type === 'dh-item') return renderAppChatItem(member.row, false, source)
+    }
+    if (row.type === 'source-location' || row.type === 'source-item' || row.type === 'source-actions') {
+      return <SourceRow row={row} change={changeSource} loading={teamList.loading} onRestore={keys => organize.restore(keys, row.type === 'source-location')}
+        onHover={showHoverCard} onHoverEnd={hideHoverCard} onOpen={openSource} />
+    }
     if (row.type === 'team-load-more') return <button type="button" disabled={teamList.loading} onClick={teamList.loadMore} className={cn(minorAction, 'ml-0.5 w-fit max-w-[calc(100%-2px)] px-2')}>{t('Load more tasks')}</button>
     if (row.type === 'more') return renderMoreRow(row)
     if (row.type === 'team-header' || row.type === 'team-item' || row.type === 'team-retry' || row.type === 'team-hidden' || row.type === 'team-empty') return renderTeamRow(row)
@@ -1544,18 +1630,25 @@ export const ConversationList = memo(function ConversationList({
   }
   /** Running offset of the scrolling column's content while its sections are laid out below. */
   let contentY = 0
-  const manageSection = categories.groups.length ? 'categories' : 'conversations'
   const renderLine = (row: ConversationRow, section: ConversationSection) => {
     const nested = section === 'categories' && row.type !== 'category-header' && !(row.type === 'category-more' && !row.groupId)
-    const className = nested ? 'flow-root pl-6 pr-2 pb-0.5' : LIST_ROW
+    const sourceTask = row.type === 'source-item' || (section === 'teams' && row.type === 'team-item' && taskSourceGroup(row.task))
+    const className = nested ? 'flow-root pl-6 pr-2 pb-0.5'
+      : row.type === 'source-location' ? cn('flow-root px-2', row.first && 'pt-2.5', row.last ? 'pb-3.5' : row.expanded ? 'pb-1' : 'pb-1.5')
+      : row.type === 'source-actions' ? cn('flow-root pl-5 pr-2', row.last ? 'pb-3.5' : 'pb-3')
+      : sourceTask ? 'flow-root pl-5 pr-2 pb-0.5' : LIST_ROW
     return categories.groups.length && (row.type === 'item' || row.type === 'dh-item' || (row.type === 'team-item' && organize.byKey.has(row.key)))
       ? <DraggableConversation key={row.key} rowKey={row.key} className={className}>{renderListRow(row)}</DraggableConversation>
       : <div key={row.key} data-row-key={row.key} className={className}>{renderListRow(row)}</div>
   }
   return (
     <>
-    {organize.mode && <Suspense fallback={null}><CategoryDialog key={`${categoryScope}:${spaceKey}`} mode={organize.mode} groups={categories.groups} counts={split.counts}
-      items={candidates} hasMore={!!teamList.cursor} loading={teamList.loading} onLoadMore={teamList.loadMore} {...organize.dialog} /></Suspense>}
+    {organize.mode && <Suspense fallback={null}><CategoryDialog key={`${categoryScope}:${spaceKey}`} mode={organize.mode} groups={categories.groups}
+      items={organize.sources.snapshot?.items ?? candidates} hasMore={!!teamList.cursor || !!organize.sources.snapshot?.more}
+      loading={teamList.loading || organize.sources.loading} onLoadMore={() => {
+        if (teamList.cursor) teamList.loadMore()
+        organize.sources.snapshot?.more?.()
+      }} {...organize.dialog} /></Suspense>}
     {floating && <div aria-hidden="true" className="w-14 shrink-0" />}
     <div
       ref={containerRef}
@@ -1584,7 +1677,7 @@ export const ConversationList = memo(function ConversationList({
         </button>
       </div>
 
-      <CategoryDragArea enabled={dragEnabled} onMove={organize.move} onDrag={setDragKey}>
+      <CategoryDragArea enabled={dragEnabled} onMove={organize.drop} onDrag={key => { organize.drag(key); setDragKey(key) }}>
       <div ref={listColumnRef} className="flex-1 min-h-0 flex flex-col">
       {/* Pinned stays put: a pane of its own at the top, scrolling inside past its height. */}
       {pinnedRows.length > 0 && (
@@ -1609,7 +1702,7 @@ export const ConversationList = memo(function ConversationList({
         {scrollingSections.flatMap((section, index, all) => {
           const { rows, open } = panes[section]
           const { label, attention, hint } = headings[section]
-          const showManager = section === manageSection && canOrganize
+          const showManager = section === 'categories' && canOrganize
           contentY += STICKY_HEADING_PX
           const items = open ? windowRows<ConversationRow>(rows, contentY, rowHeights.heightOf, view, keepMounted) : []
           if (open) for (const row of rows) contentY += rowHeights.heightOf(row)

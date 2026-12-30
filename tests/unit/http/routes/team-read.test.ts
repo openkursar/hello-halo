@@ -52,6 +52,7 @@ const sendToMember = vi.fn<[unknown], Promise<unknown>>()
 const stopMember = vi.fn<[unknown], Promise<unknown>>()
 const listConversations = vi.fn<[string], unknown[]>()
 const archiveConversation = vi.fn()
+const ignoreFailure = vi.fn()
 const openArtifact = vi.fn()
 const listArtifacts = vi.fn<[string, string?], Promise<unknown[]>>()
 const listOutputs = vi.fn<[string, { offset?: number; limit?: number; producers?: string[] }?], unknown>()
@@ -72,6 +73,7 @@ vi.mock('../../../../src/main/apps/team', async () => ({
     stopMember: (input: unknown) => stopMember(input),
     listConversations: (teamId: string) => listConversations(teamId),
     archiveConversation,
+    ignoreFailure,
     openArtifact,
     listArtifacts: (teamId: string, epochId?: string) => listArtifacts(teamId, epochId),
     listOutputs: (teamId: string, page?: { offset?: number; limit?: number; producers?: string[] }) => listOutputs(teamId, page),
@@ -124,7 +126,7 @@ vi.mock('../../../../src/main/services/agent', async () => ({
 import { registerTeamRoutes } from '../../../../src/main/http/routes/team.routes'
 import { redeemDownloadTicket } from '../../../../src/main/http/auth/download-ticket'
 import { fileURLToPath } from 'url'
-import { isTeamOutputSearch, parseTeamOutputSearch } from '../../../../src/main/http/team-search-body'
+import { isTeamOutputSearch, isTeamTaskList, parseTeamOutputSearch } from '../../../../src/main/http/team-search-body'
 
 // ── Test server ──────────────────────────────────────────────────────────────
 
@@ -137,7 +139,7 @@ import { isTeamOutputSearch, parseTeamOutputSearch } from '../../../../src/main/
 function buildApp(officeId: string | null, identity = 'id-reader', assistant = false): Express {
   const app = express()
   const json = express.json()
-  app.use((req, res, next) => isTeamOutputSearch(req.method, req.path) ? next() : json(req, res, next))
+  app.use((req, res, next) => isTeamOutputSearch(req.method, req.path) || isTeamTaskList(req.method, req.path) ? next() : json(req, res, next))
   app.use(parseTeamOutputSearch)
   app.use((req, _res, next) => {
     if (officeId) {
@@ -172,6 +174,22 @@ it('binds the test listener to the IPv4 address used by its client', async () =>
   await withServer(app, async base => {
     const response = await fetch(`${base}/listener`)
     expect(await response.json()).toEqual({ address: '127.0.0.1', family: 'IPv4' })
+  })
+})
+
+it('lets only the remote owner ignore one specific failure and reports a rejected write', async () => {
+  const ignore = (base: string, activityId: unknown) => fetch(`${base}/api/teams/X/epochs/task/ignore-failure`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ activityId }),
+  })
+  await withServer(buildApp('X'), async base => { expect((await ignore(base, 'failure')).status).toBe(403) })
+  await withServer(buildApp(null, 'id-reader', true), async base => { expect((await ignore(base, 'failure')).status).toBe(404) })
+  await withServer(buildApp(null), async base => {
+    expect((await ignore(base, ['failure'])).status).toBe(400)
+    expect(ignoreFailure).not.toHaveBeenCalled()
+    expect(await (await ignore(base, 'failure')).json()).toEqual({ success: true })
+    expect(ignoreFailure).toHaveBeenCalledWith('X', 'task', 'failure')
+    ignoreFailure.mockRejectedValueOnce(new Error('write refused'))
+    expect(await (await ignore(base, 'another')).json()).toMatchObject({ success: false })
   })
 })
 
@@ -296,6 +314,46 @@ async function expectConversationRequired(res: Response, listed: boolean): Promi
     expect(body).not.toHaveProperty('candidates')
   }
 }
+
+describe('POST /api/teams/native-tasks', () => {
+  it('accepts complete large filters for owners only and keeps the default limit elsewhere', async () => {
+    const ids = Array.from({ length: 3000 }, (_, i) => `epoch-${String(i).padStart(36, '0')}`)
+    const input = { spaceId: 's', sidebar: true, sidebarSeen: Object.fromEntries(ids.map(id => [id, 42])), sidebarExclude: ids }
+    const post = (base: string, body: string, path = 'native-tasks') => fetch(`${base}/api/teams/${path}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+    })
+    const large = JSON.stringify(input)
+    const oversized = JSON.stringify({ ...input, sidebarExclude: ['x'.repeat(4 * 1024 * 1024)] })
+    await withServer(buildApp('X'), async base => {
+      expect((await post(base, oversized)).status).toBe(403)
+    })
+    await withServer(buildApp(null), async base => {
+      expect((await post(base, large, 'other')).status).toBe(413)
+      expect((await post(base, oversized)).status).toBe(413)
+      expect((await post(base, '{')).status).toBe(400)
+      expect(listNativeTasks).not.toHaveBeenCalled()
+      expect((await post(base, large)).status).toBe(200)
+      expect(listNativeTasks).toHaveBeenCalledWith(input)
+    })
+  })
+
+  it('accepts sidebar read markers only from the owner', async () => {
+    const input = { spaceId: 'space-1', sidebar: true, sidebarSeen: { task: 42 }, sidebarExclude: ['hidden'] }
+    const request = (base: string) => fetch(`${base}/api/teams/native-tasks`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    })
+    await withServer(buildApp('X'), async base => {
+      expect((await request(base)).status).toBe(403)
+    })
+    expect(listNativeTasks).not.toHaveBeenCalled()
+    const page = { items: [], sources: [], nextCursor: null }
+    listNativeTasks.mockReturnValueOnce(page)
+    await withServer(buildApp(null), async base => {
+      expect(await (await request(base)).json()).toEqual({ success: true, data: page })
+    })
+    expect(listNativeTasks).toHaveBeenCalledWith(input)
+  })
+})
 
 describe('GET /api/teams/native-tasks', () => {
   it('delegates the bounded space query without resolving a team ID', async () => {

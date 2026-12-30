@@ -41,7 +41,9 @@ export type {
 } from './types'
 
 export type { TeamService, TeamServiceDeps } from './service'
-export type { ModelCheck } from './model-check'
+// Only dissolution proves deletion; leaving a joined office also purges its local replica.
+export { onTeamDissolved } from './service'
+export { onJoinedOfficePurged } from './store'
 export type { TeamParticipants, ParticipantExecution } from './participants'
 export type { ParticipantService, ParticipantSource, CollaborationCaller, ParticipantMaintenance, ParticipantMaintenanceScope } from './participant-service'
 export { participantName } from './participant-names'
@@ -161,8 +163,8 @@ interface InitTeamServiceDeps {
   getPendingEscalations?: TeamServiceDeps['getPendingEscalations']
   describeChatKey?: TeamServiceDeps['describeChatKey']
   getViewerIdentity?: TeamServiceDeps['getViewerIdentity']
+  getOrganizationOwner?: TeamServiceDeps['getOrganizationOwner']
   checkLocalModel?: TeamServiceDeps['checkLocalModel']
-  checkRemoteModel?: TeamServiceDeps['checkRemoteModel']
   getConversationMember?: TeamServiceDeps['getConversationMember']
   isConversationBusy?: TeamServiceDeps['isConversationBusy']
 }
@@ -194,8 +196,8 @@ export function initTeamService(deps: InitTeamServiceDeps): TeamService {
     getPendingEscalations: deps.getPendingEscalations,
     describeChatKey: deps.describeChatKey,
     getViewerIdentity: deps.getViewerIdentity,
+    getOrganizationOwner: deps.getOrganizationOwner,
     checkLocalModel: deps.checkLocalModel,
-    checkRemoteModel: deps.checkRemoteModel,
     getConversationMember: deps.getConversationMember,
     isConversationBusy: deps.isConversationBusy,
   })

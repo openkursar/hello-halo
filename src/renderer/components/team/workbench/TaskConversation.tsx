@@ -181,7 +181,7 @@ export const TaskConversation = memo(function TaskConversation({ messages, activ
   }
   const decisionCard = (decision: ActivityEntry) => <article key={decision.id} id={`decision-${decision.id}`} tabIndex={-1} className="scroll-m-4 rounded-xl focus:outline-none">
         <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground"><AutomationAvatar name={name(decision.appId)} size={22} /><span>{name(decision.appId)}</span><TaskTimestamp value={decision.ts} recordId={decision.id} format="datetime" className="ml-auto text-[11px] tabular-nums" /></div>
-        <EscalationCard compactResolved entry={decision} appId={decision.appId} onResolved={onAnswered} />
+        <EscalationCard compactResolved readOnly={!onAnswered} entry={decision} appId={decision.appId} onResolved={onAnswered} />
       </article>
   const sharedDecisionCard = (decision: SharedTaskDecision) => {
     const member = detail.roster.find(item => item.appId === decision.appId)

@@ -39,6 +39,7 @@ export const teamApi = {
       await ensureExtendedServicesReady()
       return window.halo.teamListNativeTasks(input)
     }
+    if (input.sidebar) return httpRequest('POST', '/api/teams/native-tasks', { ...input })
     const query = new URLSearchParams({ spaceId: input.spaceId })
     if (input.limit !== undefined) query.set('limit', String(input.limit))
     if (input.cursor !== undefined) query.set('cursor', input.cursor)
@@ -194,6 +195,11 @@ export const teamApi = {
   teamListEpochs: async (teamId: string): Promise<ApiResponse> => {
     if (isElectron()) return window.halo.teamListEpochs(teamId)
     return httpRequest('GET', `/api/teams/${teamId}/epochs`)
+  },
+
+  teamIgnoreFailure: async (teamId: string, epochId: string, activityId: string): Promise<ApiResponse> => {
+    if (isElectron()) return window.halo.teamIgnoreFailure({ teamId, epochId, activityId })
+    return httpRequest('POST', `/api/teams/${encodeURIComponent(teamId)}/epochs/${encodeURIComponent(epochId)}/ignore-failure`, { activityId })
   },
 
   teamCheckModels: async (teamId: string, epochId: string, activityIds: string[]): Promise<ApiResponse<boolean>> => {
