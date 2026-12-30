@@ -79,6 +79,13 @@ export {
   type AssessOptions,
   type TopicConflict,
 } from './consolidation'
+export {
+  createLongMemoryProvider,
+  type LongMemoryProvider,
+  type LongMemoryOptions,
+  type LongMemoryIngestInput,
+  type LongMemoryRecallInput,
+} from './longmemory.provider'
 
 // ============================================================================
 // MemoryService Implementation

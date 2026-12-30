@@ -242,7 +242,8 @@
     "@vscode/ripgrep-darwin-x64": "1.18.0",
     "@vscode/ripgrep-linux-arm64": "1.18.0",
     "@vscode/ripgrep-linux-x64": "1.18.0",
-    "@vscode/ripgrep-win32-x64": "1.18.0"
+    "@vscode/ripgrep-win32-x64": "1.18.0",
+    "longmemory": "2.1.6"
   },
   "build": {
     "npmRebuild": false,
