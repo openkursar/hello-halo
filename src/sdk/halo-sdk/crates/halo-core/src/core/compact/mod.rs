@@ -69,13 +69,17 @@ pub fn is_context_exceeded(error: &Error) -> bool {
         return false;
     }
     let message = error.message.to_lowercase();
+    contains_context_error(&message) || mentions_context_limit(&message)
+}
+fn mentions_context_limit(message: &str) -> bool {
+    message.contains("maximum context length") || message.contains("context window")
+}
+fn contains_context_error(message: &str) -> bool {
     [
         "prompt is too long",
         "context_window_exceeded",
         "context_length_exceeded",
         "prompt_too_long",
-        "maximum context length",
-        "context window",
         "exceeds the available context size",
     ]
     .iter()

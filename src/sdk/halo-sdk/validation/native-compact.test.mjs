@@ -144,6 +144,76 @@ for (const { automatic = false, corrected = false, thinking = { type: 'disabled'
   });
 }
 
+test('manual compaction segments a rejected shorter handover and resumes without repeating work', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'halo-compact-retry-'));
+  const summaries = [];
+  const work = [];
+  const provider = {
+    id: 'fixture', name: 'Fixture',
+    capabilities: () => ({ streaming: true, toolCalling: true, thinking: false, caching: false, systemPromptStyle: 'top_level' }),
+    async createMessage({ messages }) {
+      summaries.push(messages);
+      if (summaries.length === 1) return response('Unnecessarily long handover. '.repeat(8000));
+      if (summaries.length <= 3) {
+        const error = new Error('Your input exceeds the context window of this model. Please adjust your input and try again.');
+        if (summaries.length === 2) error.status = 400;
+        throw error;
+      }
+      return response(`Handover ${summaries.length}: report pending; no more writes.`);
+    },
+    async *createMessageStream({ messages }) {
+      work.push(messages);
+      const block = work.length === 1
+        ? { type: 'tool_use', id: 'record', name: 'Bash', input: { command: 'echo recorded >> effects.txt' } }
+        : { type: 'text', text: 'Done.' };
+      yield { type: 'message_start', id: `work-${work.length}`, model: 'fixture', usage: { input_tokens: 10, output_tokens: 2 } };
+      yield { type: 'content_block_start', index: 0, content_block: block };
+      yield { type: 'content_block_stop', index: 0 };
+      yield { type: 'message_delta', stopReason: block.type === 'tool_use' ? 'tool_use' : 'end_turn' };
+      yield { type: 'message_stop' };
+    },
+  };
+  const options = { provider, model: 'fixture', cwd, env: { HOME: cwd, CLAUDE_CONFIG_DIR: join(cwd, 'state') },
+    tools: ['Bash'], permissionMode: 'bypassPermissions', settingSources: [], collaboration: false, persistSession: true,
+    contextWindow: 100000, maxOutputTokens: 4000, thinking: { type: 'disabled' }, turnEndChecks: { openWork: false, completion: false } };
+  let session;
+  async function send(text) {
+    await session.send(text);
+    const events = [];
+    for await (const event of session.stream()) events.push(event);
+    assert.equal(events.findLast(event => event.type === 'result').is_error, false);
+    return events;
+  }
+  try {
+    session = await createSession(options);
+    for (let i = 0; i < 4; i++) await send(`Evidence-${i} ${'verified detail '.repeat(1800)}`);
+    await send('Latest constraint: report only.');
+    const events = await send('/compact Preserve unresolved findings');
+    assert.equal(events.filter(event => event.subtype === 'compact_boundary').length, 1);
+    assert.equal(summaries.length, 6);
+    assert.match(summaries[1].at(-1).content, /must reduce the record size/);
+    for (const segment of summaries.slice(3, 5)) {
+      assert.ok(segment.length < summaries[2].length);
+      assert.match(JSON.stringify(segment), /Preserve unresolved findings/);
+      const blocks = segment.flatMap(message => Array.isArray(message.content) ? message.content : []);
+      assert.equal(blocks.some(block => block.id === 'record'), blocks.some(block => block.tool_use_id === 'record'));
+    }
+    assert.match(JSON.stringify(summaries[3]), /tool_result/);
+    assert.match(JSON.stringify(summaries[5]), /Handover 4.*Handover 5/);
+    const id = session.sessionId;
+    await send('Continue.');
+    await session[Symbol.asyncDispose]();
+    session = await createSession({ ...options, resume: id, strictResume: true });
+    await send('Continue after restart.');
+    for (const messages of work.slice(-2)) {
+      assert.match(JSON.stringify(messages), /Handover 6/);
+      assert.match(JSON.stringify(messages), /Latest constraint: report only/);
+    }
+    assert.equal(summaries.length, 6);
+    assert.equal(await readFile(join(cwd, 'effects.txt'), 'utf8'), 'recorded\n');
+  } finally { await session?.[Symbol.asyncDispose](); await rm(cwd, { recursive: true, force: true }); }
+});
+
 test('compaction retains exact history, attachment and arrival objects in every direction', async () => {
   for (const direction of ['full', 'up_to', 'from']) {
     const source = history();
