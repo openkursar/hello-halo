@@ -32,7 +32,9 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'fs'
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, realpathSync, renameSync } from 'fs'
+import { createLocalTeamFileResolver } from '../../../../../src/main/apps/runtime/team/local-team-file'
+import type { ExecutionEnvironment } from '../../../../../src/shared/apps/app-types'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -141,6 +143,40 @@ describe('artifact-read', () => {
       updatedAt: now,
     })
   }
+
+  it('keeps reply-only files in the pinned workspace and never borrows another publisher’s output', async () => {
+    const ref = 'report.md'
+    const pinned = join(workDir, 'pinned')
+    mkdirSync(pinned)
+    writeFileSync(join(pinned, ref), 'own')
+    writeFileSync(join(workDir, ref), 'other')
+    publishFinding(ref, REMOTE_APP)
+    const lookup = createLocalTeamFileResolver({ store, getWorkDirForApp: () => workDir,
+      getEnvironment: () => ({ workDir: pinned, spacePath: pinned, memoryDir: pinned, spaceId: 'space-a' } as ExecutionEnvironment) })
+    const input = { teamId: TEAM_ID, epochId: EPOCH_ID, appId: LOCAL_APP, ref, source: 'reply' as const }
+    expect(await lookup(input)).toMatchObject({ path: realpathSync(join(pinned, ref)) })
+    expect(await lookup({ ...input, source: 'output' })).toBe('unavailable')
+    expect(await lookup({ ...input, appId: REMOTE_APP })).toBe('unavailable')
+    expect(await lookup({ ...input, ref: '../report.md' })).toBe('unavailable')
+    mkdirSync(join(pinned, '.halo'))
+    writeFileSync(join(pinned, '.halo', ref), 'internal')
+    expect(await lookup({ ...input, ref: '.halo/report.md' })).toBe('unavailable')
+  })
+
+  it('recognizes task outputs and detects moves and replacements while a menu is open', async () => {
+    const ref = 'run.command'
+    deliverAsResultRef(ref)
+    const path = join(workDir, ref)
+    writeFileSync(path, 'first')
+    const lookup = createLocalTeamFileResolver({ store, getWorkDirForApp: () => workDir, getEnvironment: () => undefined })
+    const input = { teamId: TEAM_ID, epochId: EPOCH_ID, appId: LOCAL_APP, ref, source: 'output' as const }
+    const before = await lookup(input)
+    expect(before).toMatchObject({ revealOnly: true })
+    renameSync(path, path + '.old')
+    expect(await lookup(input)).toBe('missing')
+    writeFileSync(path, 'second')
+    expect(await lookup(input)).not.toEqual(before)
+  })
 
   function makeReader(overrides?: Partial<Parameters<typeof createTeamArtifactReader>[0]>) {
     const readLocalBytes = createLocalArtifactResolver({

@@ -941,6 +941,21 @@ export interface TeamArtifactGroup {
  */
 export type TeamArtifactOpenFailure = 'not-found' | 'ambiguous' | 'unreachable' | 'unavailable' | 'too-large' | 'error'
 
+export interface TeamFileReference {
+  teamId: string
+  epochId: string
+  appId: string
+  ref: string
+  source: 'reply' | 'output'
+}
+
+export type TeamFileRequest = TeamFileReference & (
+  | { action: 'inspect' }
+  | { action: 'reveal' | 'choose'; identity: string }
+)
+
+export type TeamFileResult = 'unavailable' | 'missing' | 'done' | { identity: string; canChoose: boolean }
+
 /** Outcome of opening a shared file, whichever machine produced it. */
 export interface TeamArtifactOpenResult {
   ok: boolean
@@ -1292,6 +1307,7 @@ export const TEAM_IPC = {
   getDetail: 'team:get-detail',
   listArtifacts: 'team:list-artifacts',
   openArtifact: 'team:open-artifact',
+  localFile: 'team:local-file',
   listTriggers: 'team:list-triggers',
   setTrigger: 'team:set-trigger',
   removeTrigger: 'team:remove-trigger',

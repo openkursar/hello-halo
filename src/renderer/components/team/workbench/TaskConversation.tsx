@@ -15,6 +15,7 @@ import { TaskTimestamp } from './TaskTimestamp'
 import { taskTime } from './time'
 import { activityLevel, conversationMessages, decisionMessageId, COLLABORATION_PREVIEW_LIMIT, taskConversationRows, undeliveredParties, type SharedTaskDecision } from './model'
 import { UndeliveredNote } from './UndeliveredNote'
+import { useTeamFileMenu } from './useTeamFileMenu'
 
 export function TaskConversation({ messages, activities, epochId, appId, detail, showEmpty, onActivity, decisions = [], onAnswered, focusDecision, onDecisionFocused, emptyActions, onHumanConversation, taskCompleted = false, endingShownBelow }: {
   messages: Message[]; activities: TeamActivity[]; epochId: string | null; appId?: string; detail: TeamDetail; showEmpty: boolean; onActivity: (id?: string) => void
@@ -26,6 +27,7 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
   endingShownBelow?: string
 }) {
   const { t } = useTranslation()
+  const files = useTeamFileMenu(detail.team.id, epochId, appId)
   const hasHumanConversation = conversationMessages(messages).some(message => message.role === 'user')
   useEffect(() => { if (hasHumanConversation && appId) onHumanConversation?.(appId) }, [hasHumanConversation, appId, onHumanConversation])
   const attached = useMemo(() => new Map(decisions.map(decision => [decision.id, decisionMessageId(decision, messages)])), [decisions, messages])
@@ -85,7 +87,8 @@ export function TaskConversation({ messages, activities, epochId, appId, detail,
       </div>
     </article>
   }
-  return <div className="min-w-0 space-y-3">
+  return <div className="min-w-0 space-y-3" onContextMenu={files.reply}>
+    {files.menu}
     {showEmpty && !hasHumanConversation && <div className="rounded-xl border border-dashed border-border p-4"><p className="text-sm leading-6 text-muted-foreground">{t('You have not talked to this digital human in this task yet.')}</p>{emptyActions}</div>}
     {rows.length > 50 && <nav className="flex items-center justify-between text-xs text-primary"><button disabled={end <= 50} onClick={() => setOlderPage(value => value + 1)} className="min-h-9 disabled:opacity-40">{t('Older messages')}</button><button disabled={olderPage === 0} onClick={() => setOlderPage(value => Math.max(0, value - 1))} className="min-h-9 disabled:opacity-40">{t('Newer messages')}</button></nav>}
     {visibleRows.map(row => {

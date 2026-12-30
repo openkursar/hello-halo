@@ -99,7 +99,7 @@ import { SELF_NODE_ID, TEAM_EVENTS, buildTeamSessionKey } from '../../shared/app
 import type { BlackboardTask, BlackboardFinding, TaskStatus, TeamActivity, TeamUpdatedEvent, TeamEpoch, TeamCheck, TeamOfficeStatusKind, TeamVersionMismatch } from '../../shared/apps/team-types'
 import { parseTeamSessionKey, parseTeamChatKey, nativeChatAppId, isSpaceConversationId } from '../../shared/apps/im-keys'
 import { bindConversationLifecycle } from '../services/agent'
-import { disposeJoinedOfficeWork, createTeamRuntime, setActiveTeamRuntime, getActiveTeamRuntime, releaseTeamMailOnTurnStart, createTeamTriggerScheduler, createDefaultSessionDeps, createTeamArtifactReader, createTeamMemberRecordReader, createTeamArtifactOpener, createLocalArtifactResolver, createLocalArtifactPathResolver, createMemberWorkDirResolver, RemoteArtifactError, pruneSharedFileCopies, defaultSharedCopyRoot, teamFolderDir, deliverOwnedCollaborationSource, observeOwnedCollaborationSources, createConversationWorkHost } from '../apps/runtime/team'
+import { disposeJoinedOfficeWork, createTeamRuntime, setActiveTeamRuntime, getActiveTeamRuntime, releaseTeamMailOnTurnStart, createTeamTriggerScheduler, createDefaultSessionDeps, createTeamArtifactReader, createTeamMemberRecordReader, createTeamArtifactOpener, createLocalArtifactResolver, createLocalArtifactPathResolver, createLocalTeamFileResolver, createMemberWorkDirResolver, RemoteArtifactError, pruneSharedFileCopies, defaultSharedCopyRoot, teamFolderDir, deliverOwnedCollaborationSource, observeOwnedCollaborationSources, createConversationWorkHost } from '../apps/runtime/team'
 import { readTeamMemberMessages, isAppChatConversationGenerating, sendAppChatMessage } from '../apps/runtime/app-chat'
 import type { TeamTriggerScheduler } from '../apps/runtime/team'
 import { getSpace, getSpaceDir } from '../services/space.service'
@@ -1296,6 +1296,10 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       },
       listArtifacts: (spaceId) => listArtifacts(spaceId),
       openArtifact: openTeamArtifact,
+      resolveLocalFile: createLocalTeamFileResolver({
+        store: teamStore, getWorkDirForApp: resolveMemberWorkDir, getTeamFolderDir,
+        getEnvironment: key => getActivityStore()?.getSessionEnvironment(key),
+      }),
       // Decisions waiting on the user (survive a run seal, P0-5) + IM chat naming
       // for the conversation list — share the same reads as the runtime.
       getPendingEscalations: () => readPendingEscalations(),

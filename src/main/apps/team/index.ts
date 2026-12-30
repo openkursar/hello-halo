@@ -139,6 +139,7 @@ interface InitTeamServiceDeps {
   spaces: TeamServiceDeps['spaces']
   listArtifacts: TeamServiceDeps['listArtifacts']
   openArtifact?: TeamServiceDeps['openArtifact']
+  resolveLocalFile?: TeamServiceDeps['resolveLocalFile']
   proposeMembersFromGoal?: TeamServiceDeps['proposeMembersFromGoal']
   getTriggerSync?: TeamServiceDeps['getTriggerSync']
   reportRoster?: TeamServiceDeps['reportRoster']
@@ -173,6 +174,7 @@ export function initTeamService(deps: InitTeamServiceDeps): TeamService {
     spaces: deps.spaces,
     listArtifacts: deps.listArtifacts,
     openArtifact: deps.openArtifact,
+    resolveLocalFile: deps.resolveLocalFile,
     proposeMembersFromGoal: deps.proposeMembersFromGoal ?? proposeMembersViaSdk,
     getTriggerSync: deps.getTriggerSync,
     reportRoster: deps.reportRoster,

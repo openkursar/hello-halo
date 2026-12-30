@@ -1424,6 +1424,15 @@ export class TeamStore implements ITeamStore {
     return (this.db.prepare('SELECT * FROM blackboard_findings WHERE team_id = ?').all(teamId) as BlackboardFindingRow[]).map(rowToFinding)
   }
 
+  /** Same ownership as the board reader, without materializing task and finding bodies. */
+  hasPublication(teamId: string, epochId: string, appId: string, ref: string): boolean {
+    return !!this.db.prepare(`
+      SELECT 1 FROM blackboard_findings WHERE team_id = ? AND epoch_id = ? AND author_app_id = ? AND ref = ?
+      UNION ALL SELECT 1 FROM blackboard_tasks WHERE team_id = ? AND epoch_id = ? AND assignee_app_id = ? AND result_ref = ?
+      LIMIT 1
+    `).get(teamId, epochId, appId, ref, teamId, epochId, appId, ref)
+  }
+
   listFindingsByEpoch(teamId: string, epochId: string): BlackboardFinding[] {
     return (this.stmtListFindingsByEpoch.all(teamId, epochId) as BlackboardFindingRow[]).map(rowToFinding)
   }
