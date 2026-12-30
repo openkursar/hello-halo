@@ -12,7 +12,7 @@ import type {
 import { setRemoteOrgSignIn } from './enterprise-identity.api'
 import type { ModelOption, ModelRefreshSummary } from '../../shared/types'
 import type { CatalogModelCapability, ModelCapabilityOverride } from '../../shared/types/model-capabilities'
-import { CONFIG_RELOAD_REQUIRED_CODE, CONFIG_UNREADABLE_CODE, type ConfigReadMetadata } from '../../shared/rpc/contracts/config.contract'
+import { CONFIG_RELOAD_REQUIRED_CODE, CONFIG_UNREADABLE_CODE, type ApiValidationProtocol, type ConfigReadMetadata } from '../../shared/rpc/contracts/config.contract'
 
 /**
  * Window event raised when a settings write came back unsaved: config.json
@@ -98,7 +98,7 @@ export const configApi = {
   validateApi: async (
     apiKey: string,
     apiUrl: string,
-    provider: string,
+    provider: ApiValidationProtocol,
     model?: string
   ): Promise<ApiResponse<ValidateApiResult>> => {
     if (isElectron()) {

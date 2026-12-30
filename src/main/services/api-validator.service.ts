@@ -21,6 +21,7 @@ import { DEFAULT_MODEL } from '../../shared/types/ai-sources'
 import { getHeadlessElectronPath } from './agent/helpers'
 import { normalizeApiKey } from '../../shared/api-key'
 import { redactApiKey } from '../../shared/gateway-error-text'
+import type { ApiValidationProtocol } from '../../shared/rpc/contracts/config.contract'
 import {
   EngineFailure,
   describeConnectionFailure,
@@ -36,7 +37,7 @@ export { normalizeApiUrl } from '../openai-compat-router'
 export interface ValidateApiParams {
   apiKey: string
   apiUrl: string
-  provider: 'anthropic' | 'openai'
+  provider: ApiValidationProtocol
   model?: string
 }
 
@@ -108,13 +109,14 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
   let anthropicBaseUrl: string
   let anthropicApiKey: string
 
-  if (provider === 'openai') {
+  if (provider !== 'anthropic') {
     // Route through OpenAI compat router
     const routerInfo = await ensureOpenAICompatRouter({ debug: false })
 
     const backendConfig: BackendConfig = {
       url: normalizedUrl,
-      key: apiKey
+      key: apiKey,
+      ...(provider === 'responses' && { apiType: 'responses' })
     }
 
     anthropicBaseUrl = routerInfo.baseUrl
@@ -131,7 +133,7 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
   // Do NOT fall back to a Claude model name for OpenAI-compat providers — providers like Gemini
   // will reject unknown model IDs such as 'claude-sonnet-4-20250514' with a 404/400 error.
   // For Anthropic: use model from config or the default Claude Sonnet.
-  if (provider === 'openai' && !model) {
+  if (provider !== 'anthropic' && !model) {
     return {
       valid: false,
       normalizedUrl,
@@ -179,7 +181,13 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
     const sdkOptions: Record<string, unknown> = {
       engineId: 'halo',
       model: testModel,
-      apiCredentials: { baseUrl: normalizedUrl, apiKey, model: testModel, provider },
+      apiCredentials: {
+        baseUrl: normalizedUrl,
+        apiKey,
+        model: testModel,
+        provider: provider === 'anthropic' ? 'anthropic' : 'openai',
+        ...(provider === 'responses' && { apiType: 'responses' })
+      },
       // Halo's own temp space, never the OS temp dir: on macOS the latter is the
       // shared $TMPDIR that Chromium fills with short-lived `.<bundle-id>.XXXXXX`
       // files, and a CLI subprocess rooted there races their deletion (ENOENT).

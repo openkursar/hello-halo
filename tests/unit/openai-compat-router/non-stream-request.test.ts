@@ -38,6 +38,7 @@ vi.mock('../../../src/main/openai-compat-router/interceptors', () => ({
 }))
 
 import { handleMessagesRequest } from '../../../src/main/openai-compat-router/server/request-handler'
+import { normalizeApiUrl } from '../../../src/main/openai-compat-router/utils/url'
 
 interface CapturedRes {
   statusCode: number
@@ -144,6 +145,33 @@ async function send(req: unknown, config: Record<string, unknown>) {
 
 beforeEach(() => {
   proxyFetch.mockReset()
+})
+
+describe('Responses endpoint validation', () => {
+  it.each([
+    ['https://upstream.example/proxy/v1/responses?api-version=2025-04-01-preview', 'responses'],
+    ['https://upstream.example/proxy/responses?version=2#test', 'responses'],
+    // A Custom OpenAI account can select Responses by the URL suffix alone.
+    ['https://upstream.example/gateway?path=/v1/responses', 'openai'],
+    ['https://upstream.example/gateway?path=/v1/responses', 'responses'],
+  ] as const)('posts once to the complete endpoint %s (%s)', async (url, provider) => {
+    proxyFetch.mockResolvedValue(sseResponse(responsesEvents))
+
+    const res = await send(request(), { ...responsesSource, url: normalizeApiUrl(url, provider) })
+
+    expect(proxyFetch).toHaveBeenCalledTimes(1)
+    const [target, init] = proxyFetch.mock.calls[0]
+    expect(target).toBe(url)
+    expect(init.method).toBe('POST')
+    expect(JSON.parse(init.body).input).toBeDefined()
+    expect(inputTokensOf(nonStreamingClientReading(res))).toBe(1200)
+  })
+
+  it('still rejects an incomplete gateway URL', async () => {
+    const res = await send(request(), { ...responsesSource, url: 'https://upstream.example/gateway?version=2' })
+    expect(proxyFetch).not.toHaveBeenCalled()
+    expect(res.statusCode).toBe(400)
+  })
 })
 
 describe('non-streaming request, streaming upstream', () => {
