@@ -528,7 +528,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     const spec = buildMemberSpec({ ...proposed, memberName }, team.name)
     // The shared AutomationSpec is structurally a validated AppSpec; the cast
     // bridges the renderer-safe contract type to the manager's Zod-inferred one.
-    const appId = await appManager.install(spaceId, spec as AppSpec, {})
+    const appId = await appManager.install(spaceId, spec as AppSpec, {}, 'new-identity')
 
     const member: TeamMember = {
       teamId: team.id,
@@ -592,7 +592,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       goal: team.goal,
       owningSpaceId: team.owningSpaceId,
     })
-    const leadAppId = await appManager.install(req.spaceId, req.spec as AppSpec, req.userConfig)
+    const leadAppId = await appManager.install(req.spaceId, req.spec as AppSpec, req.userConfig, 'new-identity')
     store.updateTeamLeadAppId(team.id, leadAppId)
 
     // Membership supplies the lead's tools and owns cleanup when the team dissolves.
@@ -942,7 +942,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
         const spec = buildMemberSpec({ memberName: member.memberName, role: member.role,
           responsibility: member.duty?.trim() || member.role }, savedName)
         spec.name = freshSpecName(spec.name)
-        const appId = await appManager.install(source.owningSpaceId, spec as AppSpec, {})
+        const appId = await appManager.install(source.owningSpaceId, spec as AppSpec, {}, 'new-identity')
         newApps.add(appId)
         ownedApps.add(appId)
         identities.set(member.appId, appId)
@@ -1010,7 +1010,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     let appId: string | undefined
     try {
       assertLegacyTeamIdle(team)
-      appId = await appManager.install(req.spaceId, req.spec as AppSpec, req.userConfig)
+      appId = await appManager.install(req.spaceId, req.spec as AppSpec, req.userConfig, 'new-identity')
       if (inherited) appManager.updateOverrides(appId, inherited)
       const current = requireTeam(team.id)
       if (current.name !== team.name || current.goal !== team.goal) {

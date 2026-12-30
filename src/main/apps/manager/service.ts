@@ -446,7 +446,8 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     async install(
       spaceId: string | null,
       spec: AppSpec,
-      userConfig?: Record<string, unknown>
+      userConfig?: Record<string, unknown>,
+      mode?: 'new-identity'
     ): Promise<string> {
       if (spaceId && retiringSpaces.has(spaceId)) throw new Error('This workspace is being deleted. Choose another workspace for the installation.')
       // For space-scoped installs, validate space exists
@@ -464,7 +465,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       if (validated.type === 'automation' && spaceId === null) {
         throw new AutomationSpaceRequiredError(validated.name)
       }
-      const installSpec: AppSpec = validated.type === 'skill'
+      let installSpec: AppSpec = validated.type === 'skill'
         ? withUniqueSkillName(validated, spaceId)
         : validated
 
@@ -486,11 +487,19 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         return result.app.id
       }
 
+      let existing: InstalledApp | null = null
+      if (mode === 'new-identity' && installSpec.type === 'automation' && spaceId !== null) {
+        const base = installSpec.name
+        const candidates = [base, `${base} 2`, `${base} 3`, `${base} ${uuidv4().slice(0, 8)}`]
+        const occupied = store.occupiedSpecIds(spaceId, candidates)
+        const name = candidates.find(candidate => !occupied.has(candidate))
+        if (!name) throw new AppAlreadyInstalledError(base, spaceId)
+        if (name !== base) installSpec = { ...installSpec, name }
+      } else {
+        existing = store.getBySpecAndSpace(installSpec.name, spaceId)
+      }
+      const specId = installSpec.name
       const authorSpec = hasUpgradeSource(installSpec) ? installSpec : null
-
-      // Check for duplicate installation
-      const specId = installSpec.name // Use spec name as the canonical spec identifier
-      const existing = store.getBySpecAndSpace(specId, spaceId)
       if (existing) {
         if (existing.spec.type === 'skill') throw new AppAlreadyInstalledError(specId, spaceId)
         // If the existing record is uninstalled, reinstall it with the new spec

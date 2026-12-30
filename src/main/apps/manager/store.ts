@@ -470,6 +470,13 @@ export class AppManagerStore {
     return row ? rowToInstalledApp(row) : null
   }
 
+  occupiedSpecIds(spaceId: string, candidates: readonly string[]): Set<string> {
+    const rows = this.db.prepare(`SELECT DISTINCT spec_id FROM installed_apps
+      WHERE space_id = ? AND spec_id IN (${candidates.map(() => '?').join(', ')})`)
+      .all(spaceId, ...candidates) as Array<{ spec_id: string }>
+    return new Set(rows.map(row => row.spec_id))
+  }
+
   /**
    * List all installed Apps, optionally filtered.
    *
