@@ -65,15 +65,16 @@ export function normalizeApiUrl(
   provider: 'anthropic' | 'anthropic_passthrough' | 'openai' | 'responses'
 ): string {
   const cleaned = trimPastedValue(apiUrl).replace(/\s/g, '')
+  let normalized = cleaned.replace(/\/+$/, '')
   if (provider === 'responses') {
     const url = new URL(cleaned)
+    // Keep complete query-routed URLs just as the inferred OpenAI path does.
+    if (url.search && !url.hash && normalized.endsWith('/responses')) return normalized
     const path = url.pathname.replace(/\/+$/, '')
     const base = path.replace(/\/chat(?:\/completions)?$/, '')
     url.pathname = path.endsWith('/responses') ? path : `${base || '/v1'}/responses`
     return url.href
   }
-
-  let normalized = cleaned.replace(/\/+$/, '')
 
   if (provider === 'anthropic') {
     // Anthropic: just trim trailing slashes

@@ -70,7 +70,11 @@ describe('validateApiConnection captured credentials', () => {
     expect(close).toHaveBeenCalledTimes(1)
   })
 
-  it('validates a Responses account through the Responses endpoint', async () => {
+  it.each([
+    ['https://validation.example/v1/chat/completions', 'https://validation.example/v1/responses'],
+    ['https://validation.example/gateway?path=/v1/responses', 'https://validation.example/gateway?path=/v1/responses'],
+    ['https://validation.example/v1/responses?api-version=2', 'https://validation.example/v1/responses?api-version=2'],
+  ])('validates a saved Responses account at %s', async (apiUrl, expected) => {
     ensureRouterMock.mockResolvedValue({ baseUrl: 'http://127.0.0.1:51234' })
     createSessionMock.mockResolvedValue({
       send: vi.fn(), close: vi.fn(),
@@ -80,26 +84,26 @@ describe('validateApiConnection captured credentials', () => {
     const result = await validateApiConnection({
       provider: 'responses',
       apiKey: 'responses-validation-only',
-      apiUrl: 'https://validation.example/v1/chat/completions',
+      apiUrl,
       model: 'responses-model',
     })
 
     expect(result).toMatchObject({
       valid: true,
       model: 'responses-model',
-      normalizedUrl: 'https://validation.example/v1/responses',
+      normalizedUrl: expected,
     })
     const options = createSessionMock.mock.calls.at(-1)![0]
     expect(options.apiCredentials).toEqual({
       provider: 'openai',
       apiType: 'responses',
       apiKey: 'responses-validation-only',
-      baseUrl: 'https://validation.example/v1/responses',
+      baseUrl: expected,
       model: 'responses-model',
     })
     expect(decodeBackendConfig(options.env.ANTHROPIC_API_KEY)).toMatchObject({
       apiType: 'responses',
-      url: 'https://validation.example/v1/responses',
+      url: expected,
     })
   })
 })

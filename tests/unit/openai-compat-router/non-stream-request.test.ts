@@ -153,6 +153,7 @@ describe('Responses endpoint validation', () => {
     ['https://upstream.example/proxy/responses?version=2#test', 'responses'],
     // A Custom OpenAI account can select Responses by the URL suffix alone.
     ['https://upstream.example/gateway?path=/v1/responses', 'openai'],
+    ['https://upstream.example/gateway?path=/v1/responses', 'responses'],
   ] as const)('posts once to the complete endpoint %s (%s)', async (url, provider) => {
     proxyFetch.mockResolvedValue(sseResponse(responsesEvents))
 

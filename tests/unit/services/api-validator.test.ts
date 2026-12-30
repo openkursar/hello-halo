@@ -98,10 +98,12 @@ describe('normalizeApiUrl — responses', () => {
     ['https://chat', 'https://chat/v1/responses'],
     ['https://responses?tenant=one', 'https://responses/v1/responses?tenant=one'],
     ['https://api.example.com/?next=/chat#x/', 'https://api.example.com/v1/responses?next=/chat#x/'],
-    ['https://api.example.com/team%2Fone/v4/?next=/responses', 'https://api.example.com/team%2Fone/v4/responses?next=/responses'],
+    ['https://api.example.com/team%2Fone/v4/?next=/responses&v=2', 'https://api.example.com/team%2Fone/v4/responses?next=/responses&v=2'],
+    ['https://api.example.com/gateway?path=/v1/responses/', 'https://api.example.com/gateway?path=/v1/responses'],
+    ['https://api.example.com/proxy?next=/responses', 'https://api.example.com/proxy?next=/responses'],
     ['https://api.example.com/proxy/chat/completions/?a=1#test', 'https://api.example.com/proxy/responses?a=1#test'],
     ['https://api.example.com/proxy/responses?version=2#test', 'https://api.example.com/proxy/responses?version=2#test'],
-  ])('normalizes only the endpoint path of %s', (input, expected) => {
+  ])('normalizes the Responses destination %s', (input, expected) => {
     expect(normalizeApiUrl(input, 'responses')).toBe(expected)
   })
 })
