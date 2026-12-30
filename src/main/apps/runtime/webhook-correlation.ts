@@ -21,6 +21,10 @@ function identifier(value: unknown): string | number | undefined {
   if (typeof value === 'number' && Number.isSafeInteger(value)) return value
 }
 
+function isJsonObject(value: unknown): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 function field(value: unknown, path: string): unknown {
   for (const key of path.split('.')) {
     if (!value || typeof value !== 'object' || !Object.prototype.hasOwnProperty.call(value, key)) return
@@ -40,7 +44,7 @@ export function webhookRoute(app: InstalledApp, sub: SubscriptionDef, index: num
   const repo = body.repository
   const repository = identifier(field(repo, 'id')) ?? identifier(field(repo, 'full_name')) ?? identifier(repo)
   const repositoryNumber = key === 'body.pull_request.number' || key === 'body.issue.number' ||
-    (key === 'body.number' && ('pull_request' in body || 'issue' in body))
+    (key === 'body.number' && (isJsonObject(body.pull_request) || isJsonObject(body.issue)))
   if (repository === undefined && ('repository' in body || repositoryNumber)) return
 
   const matches = (entry: SubscriptionDef) => entry.source.type === 'webhook' && (entry.id || '') === (sub.id || '') &&

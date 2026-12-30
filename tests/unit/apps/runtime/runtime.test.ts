@@ -1824,14 +1824,15 @@ describe('AppRuntimeService', () => {
     vi.mocked(executeRun).mockImplementationOnce(run).mockImplementationOnce(run)
     try {
       await deliver(1, { pull_request: { number: 42 } })
-      await deliver(1, { issue: { number: 42 } })
+      await deliver(1, { issue: {} })
       await deliver(1, { repository: {} })
       expect(starts).toEqual([])
       await deliver(1)
       const [order] = store.getRunsForApp(app.id)
       expect(order).toBeDefined()
-      await deliver(2)
-      await deliver(2)
+      const update = { issue: 'late shipment' }
+      await deliver(2, update)
+      await deliver(2, update)
       await vi.waitFor(() => expect(starts).toEqual([undefined, order.runId]))
     } finally { await service.deactivateAll() }
   })
