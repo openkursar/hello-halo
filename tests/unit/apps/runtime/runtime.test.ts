@@ -1797,6 +1797,45 @@ describe('AppRuntimeService', () => {
     }
   })
 
+  it('continues a standalone order number without admitting repository-local numbers missing their scope', async () => {
+    const secret = randomUUID()
+    const source = { type: 'webhook' as const, config: { path: 'orders', secret, correlation_key: 'body.number' } }
+    const app = { id: randomUUID(), status: 'active', spaceId: 'space-001', userOverrides: {}, userConfig: {},
+      spec: createTestSpec({ subscriptions: [{ source }] }) }
+    mockAppManager.getApp.mockReturnValue(app)
+    persistMockApp(app.id)
+    const service = createService()
+    await service.activate(app.id)
+    const handler = mockEventRouter.on.mock.calls[0][1]
+    const deliver = (revision: number, extra = {}) => handler({ type: 'webhook.received',
+      payload: { path: 'orders', body: { number: 42, revision, ...extra } }, webhook: { verifiedFor: (key: string) => key === secret } })
+    const starts: Array<string | undefined> = []
+    const run: typeof executeRun = async opts => {
+      starts.push(opts.existingRunId)
+      const runId = opts.existingRunId ?? randomUUID()
+      if (!opts.existingRunId) {
+        store.insertRun({ runId, appId: app.id, sessionKey: runId, status: 'running', triggerType: 'event', startedAt: 1 })
+        store.updateRunSessionId(runId, randomUUID())
+      }
+      opts.webhook!.accepted(runId)
+      store.completeRun(runId, { status: 'ok', finishedAt: 2, durationMs: 1 })
+      return { appId: app.id, runId, sessionKey: runId, outcome: 'useful', startedAt: 1, finishedAt: 2, durationMs: 1 }
+    }
+    vi.mocked(executeRun).mockImplementationOnce(run).mockImplementationOnce(run)
+    try {
+      await deliver(1, { pull_request: { number: 42 } })
+      await deliver(1, { issue: { number: 42 } })
+      await deliver(1, { repository: {} })
+      expect(starts).toEqual([])
+      await deliver(1)
+      const [order] = store.getRunsForApp(app.id)
+      expect(order).toBeDefined()
+      await deliver(2)
+      await deliver(2)
+      await vi.waitFor(() => expect(starts).toEqual([undefined, order.runId]))
+    } finally { await service.deactivateAll() }
+  })
+
   it('delivers once to each anonymous subscription whether its id is empty or absent', async () => {
     const secret = randomUUID()
     const source = { type: 'webhook' as const, config: { path: 'inbox', secret, correlation_key: 'body.ticket_id' } }

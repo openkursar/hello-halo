@@ -39,7 +39,9 @@ export function webhookRoute(app: InstalledApp, sub: SubscriptionDef, index: num
 
   const repo = body.repository
   const repository = identifier(field(repo, 'id')) ?? identifier(field(repo, 'full_name')) ?? identifier(repo)
-  if (repository === undefined && ('repository' in body || key === 'body.number' || key === 'body.pull_request.number' || key === 'body.issue.number')) return
+  const repositoryNumber = key === 'body.pull_request.number' || key === 'body.issue.number' ||
+    (key === 'body.number' && ('pull_request' in body || 'issue' in body))
+  if (repository === undefined && ('repository' in body || repositoryNumber)) return
 
   const matches = (entry: SubscriptionDef) => entry.source.type === 'webhook' && (entry.id || '') === (sub.id || '') &&
     entry.source.config.path === path && entry.source.config.secret === secret && entry.source.config.correlation_key === key
