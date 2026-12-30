@@ -41,8 +41,8 @@ export function useTeamFileMenu(teamId: string, epochId: string | null, member?:
     event.preventDefault()
     event.stopPropagation()
     // Bare words may be exact output names, but do not warrant probing a workspace.
-    const replyPath = member && (/[./\\:]/.test(ref) || detectFileMention(ref))
-    const target: TeamFileReference = { teamId, epochId, appId, ref, source: replyPath ? 'reply' : 'output' }
+    const source = !member ? 'output' : /[./\\:]/.test(ref) || detectFileMention(ref) ? 'reply' : 'published-reply'
+    const target: TeamFileReference = { teamId, epochId, appId, ref, source }
     const { clientX: x, clientY: y } = event
     pending.current?.abort()
     const controller = new AbortController()

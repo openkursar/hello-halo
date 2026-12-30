@@ -1424,13 +1424,19 @@ export class TeamStore implements ITeamStore {
     return (this.db.prepare('SELECT * FROM blackboard_findings WHERE team_id = ?').all(teamId) as BlackboardFindingRow[]).map(rowToFinding)
   }
 
-  /** Same ownership as the board reader, without materializing task and finding bodies. */
-  hasPublication(teamId: string, epochId: string, appId: string, ref: string): boolean {
-    return !!this.db.prepare(`
-      SELECT 1 FROM blackboard_findings WHERE team_id = ? AND epoch_id = ? AND author_app_id = ? AND ref = ?
-      UNION ALL SELECT 1 FROM blackboard_tasks WHERE team_id = ? AND epoch_id = ? AND assignee_app_id = ? AND result_ref = ?
-      LIMIT 1
-    `).get(teamId, epochId, appId, ref, teamId, epochId, appId, ref)
+  /** Scratch refs retain the publisher's folder at delivery, even after a rename. */
+  matchingPublications(teamId: string, epochId: string, appId: string, ref: string, canonical: string, scratch: string | null): string[] {
+    return this.db.prepare(`
+      WITH publications(name) AS (
+        SELECT ref FROM blackboard_findings WHERE team_id = @teamId AND epoch_id = @epochId AND author_app_id = @appId
+        UNION ALL
+        SELECT result_ref FROM blackboard_tasks WHERE team_id = @teamId AND epoch_id = @epochId AND assignee_app_id = @appId
+      )
+      SELECT DISTINCT name FROM publications
+      WHERE name IN (@ref, @canonical) OR (@scratch IS NOT NULL AND substr(name, 1, 5) = 'team:' AND
+        (substr(name, 6) = @scratch OR (instr(name, '/') > 6 AND substr(name, instr(name, '/') + 1) = @scratch)))
+      LIMIT 2
+    `).pluck().all({ teamId, epochId, appId, ref, canonical, scratch }) as string[]
   }
 
   listFindingsByEpoch(teamId: string, epochId: string): BlackboardFinding[] {

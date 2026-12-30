@@ -1,5 +1,5 @@
 import { stat, realpath } from 'fs/promises'
-import { dirname, isAbsolute, relative, resolve, sep } from 'path'
+import { dirname, isAbsolute, normalize, relative, resolve, sep } from 'path'
 import type { ExecutionEnvironment } from '../../../../shared/apps/app-types'
 import { buildTeamSessionKey, isRemoteMember, isTeamFolderRef, TEAM_FOLDER_REF_PREFIX, type TeamFileReference } from '../../../../shared/apps/team-types'
 import { decideFileAccess } from '../turn-file-access'
@@ -23,25 +23,44 @@ export function createLocalTeamFileResolver(deps: LocalFileDeps) {
     const member = store.getMember(teamId, appId, epochId)
     if (member && isRemoteMember(member)) return 'unavailable' as const
     const teamDir = deps.getTeamFolderDir?.(teamId, epochId)
-    // Publishing converts a scratch path to a team ref. Never fall back to a wider workspace.
-    if (source === 'reply' && teamDir && isAbsolute(ref) && inside(teamDir, ref)) {
-      ref = TEAM_FOLDER_REF_PREFIX + relative(teamDir, ref).split(sep).join('/')
+    // Use lexical aliases: a moved publication still owns its name.
+    let canonical = ref
+    let scratch: string | null = null
+    let publishedRoot: string | null | undefined
+    if (source !== 'output' && !isTeamFolderRef(ref)) {
+      if (!isAbsolute(ref)) {
+        canonical = normalize(ref).split(sep).join('/')
+        if (canonical !== '..' && !canonical.startsWith('../')) scratch = canonical
+      } else if (teamDir && inside(teamDir, ref)) {
+        canonical = TEAM_FOLDER_REF_PREFIX + relative(teamDir, ref).split(sep).join('/')
+      } else {
+        publishedRoot = deps.getWorkDirForApp(appId, teamId, epochId)
+        if (publishedRoot && inside(publishedRoot, ref)) canonical = relative(publishedRoot, ref).split(sep).join('/')
+      }
     }
-    const published = store.hasPublication(teamId, epochId, appId, ref)
+    const matches = store.matchingPublications(teamId, epochId, appId, ref, canonical, scratch)
+    if (matches.length > 1) return 'unavailable' as const
+    const published = matches.length === 1
+    if (published) ref = matches[0]
+    else if (isTeamFolderRef(canonical) || !member || source !== 'reply') return 'unavailable' as const
     const shared = isTeamFolderRef(ref)
-    if (!published && (shared || !member || source !== 'reply')) return 'unavailable' as const
 
     const execution = published ? undefined : store.participants.getExecution(teamId, epochId, appId)
     const environment = published ? undefined : execution?.environment ?? deps.getEnvironment(buildTeamSessionKey(appId, teamId, epochId))
-    const workDir = published ? deps.getWorkDirForApp(appId, teamId, epochId) : environment?.workDir
+    const workDir = published ? publishedRoot ?? deps.getWorkDirForApp(appId, teamId, epochId) : environment?.workDir
     if (!member && !workDir) return 'unavailable' as const
     const root = shared ? teamDir : workDir
     const name = shared ? ref.slice(TEAM_FOLDER_REF_PREFIX.length) : ref
     if (!root || (shared && isAbsolute(name)) || !inside(root, resolve(root, name))) return 'unavailable' as const
+    const absent = published ? 'missing' as const : 'unavailable' as const
     try {
       const canonicalRoot = await realpath(root)
       const path = await realpath(resolve(root, name))
-      if (!inside(canonicalRoot, path) || (shared && !relative(canonicalRoot, path).includes(sep))) return 'unavailable' as const
+      if (!inside(canonicalRoot, path)) return absent
+      if (shared) {
+        const owner = name.split('/')[0]
+        if (!owner || owner === '.' || owner === '..' || !inside(resolve(canonicalRoot, owner), path)) return absent
+      }
       if (!published) {
         if (!environment?.spaceId) return 'unavailable' as const
         const access = appTurnFileAccess({ type: 'app', appId, spaceId: environment.spaceId,
@@ -57,16 +76,17 @@ export function createLocalTeamFileResolver(deps: LocalFileDeps) {
         if (!decideFileAccess(access, 'Read', { file_path: path }, true)?.allow) return 'unavailable' as const
       }
       const file = await stat(path, { bigint: true })
-      if (!file.isFile()) return 'unavailable' as const
+      if (!file.isFile()) return absent
       // Recheck after the menu and native picker, including a replacement at the same path.
       const identity = `${file.dev}:${file.ino}:${file.birthtimeNs}:${path}`
       return { path, identity, revealOnly: isRunnableFileName(path) || isRunnableFileName(ref) }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
+      if (!published && (code === 'ENAMETOOLONG' || code === 'EINVAL' || code === 'ELOOP')) return 'unavailable' as const
       if (code !== 'ENOENT' && code !== 'ENOTDIR') {
         throw new Error(`Team file lookup failed: team=${teamId} epoch=${epochId} member=${appId} code=${code}`)
       }
-      return published ? 'missing' as const : 'unavailable' as const
+      return absent
     }
   }
 }

@@ -946,7 +946,7 @@ export interface TeamFileReference {
   epochId: string
   appId: string
   ref: string
-  source: 'reply' | 'output'
+  source: 'reply' | 'published-reply' | 'output'
 }
 
 export type TeamFileRequest = TeamFileReference & (

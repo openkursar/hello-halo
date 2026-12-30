@@ -32,7 +32,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync, realpathSync, renameSync } from 'fs'
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, realpathSync, renameSync, symlinkSync } from 'fs'
 import { createLocalTeamFileResolver } from '../../../../../src/main/apps/runtime/team/local-team-file'
 import type { ExecutionEnvironment } from '../../../../../src/shared/apps/app-types'
 import { tmpdir } from 'os'
@@ -183,6 +183,50 @@ describe('artifact-read', () => {
     expect(await lookup({ ...input, ref: 'team:local/LICENSE', source: 'output' })).toEqual(await lookup(input))
   })
 
+  it('uses the published scratch folder for both relative spellings and refuses competing deliveries', async () => {
+    const shared = teamFolderDir(join(workDir, 'team-work'), TEAM_ID, EPOCH_ID)
+    const ref = 'reports/week.md'
+    const scratch = join(shared, 'former', ref)
+    const project = join(workDir, ref)
+    mkdirSync(join(shared, 'former', 'reports'), { recursive: true })
+    writeFileSync(scratch, 'delivered')
+    publishFinding('team:former/reports/week.md')
+    const lookup = createLocalTeamFileResolver({ store, getWorkDirForApp: () => workDir, getTeamFolderDir: () => shared,
+      getEnvironment: () => ({ workDir, spacePath: workDir, memoryDir: workDir, spaceId: 'space-a' } as ExecutionEnvironment) })
+    const input = { teamId: TEAM_ID, epochId: EPOCH_ID, appId: LOCAL_APP, ref, source: 'reply' as const }
+    const delivered = { path: realpathSync(scratch) }
+    expect(await lookup(input)).toMatchObject(delivered)
+    expect(await lookup({ ...input, ref: 'former/' + ref })).toMatchObject(delivered)
+    expect(await lookup({ ...input, ref: 'week.md' })).toBe('unavailable')
+    mkdirSync(join(workDir, 'reports'))
+    writeFileSync(project, 'later')
+    expect(await lookup(input)).toMatchObject(delivered)
+    expect(await lookup({ ...input, ref: project })).toMatchObject({ path: realpathSync(project) })
+    deliverAsResultRef(ref)
+    expect(await lookup(input)).toBe('unavailable')
+    expect(await lookup({ ...input, source: 'output' })).toMatchObject({ path: realpathSync(project) })
+    expect(await lookup({ ...input, ref: scratch })).toMatchObject(delivered)
+    renameSync(project, project + '.old')
+    for (const alias of [project, './reports/week.md', 'reports/../reports/week.md']) {
+      expect(await lookup({ ...input, ref: alias, source: 'reply' })).toBe(alias === project ? 'missing' : 'unavailable')
+    }
+    mkdirSync(project)
+    expect(await lookup({ ...input, source: 'output' })).toBe('missing')
+    expect(await lookup({ ...input, ref: 'z'.repeat(300) + '.md' })).toBe('unavailable')
+  })
+
+  it('refuses a published member folder redirected to another member before inspection', async () => {
+    const shared = teamFolderDir(join(workDir, 'team-work'), TEAM_ID, EPOCH_ID)
+    mkdirSync(join(shared, 'B'), { recursive: true })
+    writeFileSync(join(shared, 'B', 'week.md'), 'other member')
+    publishFinding('team:A/week.md')
+    symlinkSync(join(shared, 'B'), join(shared, 'A'), 'junction')
+    const lookup = createLocalTeamFileResolver({ store, getWorkDirForApp: () => workDir, getTeamFolderDir: () => shared, getEnvironment: () => undefined })
+    const input = { teamId: TEAM_ID, epochId: EPOCH_ID, appId: LOCAL_APP, ref: 'week.md', source: 'reply' as const }
+    expect(await lookup(input)).toBe('missing')
+    expect(await lookup({ ...input, ref: 'team:A/week.md', source: 'output' })).toBe('missing')
+  })
+
   it('recognizes task outputs and detects moves and replacements while a menu is open', async () => {
     const ref = 'run.command'
     deliverAsResultRef(ref)
@@ -194,6 +238,9 @@ describe('artifact-read', () => {
     expect(before).toMatchObject({ revealOnly: true })
     renameSync(path, path + '.old')
     expect(await lookup(input)).toBe('missing')
+    for (const alias of ['./run.command', 'reports/../run.command', path]) {
+      expect(await lookup({ ...input, source: 'reply', ref: alias })).toBe('missing')
+    }
     writeFileSync(path, 'second')
     expect(await lookup(input)).not.toEqual(before)
   })
