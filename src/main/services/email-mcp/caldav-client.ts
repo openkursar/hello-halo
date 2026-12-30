@@ -71,7 +71,7 @@ export class CalDavClient {
   /**
    * List calendar events within a date range.
    */
-  async listEvents(startDate: string, endDate: string): Promise<CalendarEvent[]> {
+  async listEvents(startDate: string, endDate: string, limit = 100) {
     const startUTC = toUTCCalendarFormat(startDate)
     const endUTC = toUTCCalendarFormat(endDate, true)
 
@@ -94,7 +94,8 @@ export class CalDavClient {
 
     const target = await this.target()
     const response = await this.request(target, 'REPORT', target.calendarUrl, body, { 'Depth': '1' })
-    return parseCalDavResponse(response)
+    const { listOccurrences } = await import('./calendar-occurrences')
+    return listOccurrences(parseCalDavResponse(response), Date.parse(startDate), Date.parse(endDate) + 86400000, limit)
   }
 
   /**
@@ -230,50 +231,25 @@ function buildICalEvent(uid: string, options: CreateEventOptions, organizerEmail
 // iCalendar Parser (Simple)
 // ============================================
 
-function parseCalDavResponse(xmlResponse: string): CalendarEvent[] {
-  const events: CalendarEvent[] = []
-
-  // Extract all calendar-data CDATA blocks from the XML
-  const calDataRegex = /<c:calendar-data[^>]*>([\s\S]*?)<\/c:calendar-data>/gi
-  let match: RegExpExecArray | null
-
-  while ((match = calDataRegex.exec(xmlResponse)) !== null) {
-    const icsData = decodeXmlEntities(match[1].trim())
-    const event = parseVEvent(icsData)
-    if (event) {
-      events.push(event)
+function* parseCalDavResponse(xmlResponse: string) {
+  const data = /<(?:[\w.-]+:)?calendar-data\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?calendar-data>/gi
+  for (const [, block] of xmlResponse.matchAll(data)) {
+    const text = block.trim()
+    const ics = text.startsWith('<![CDATA[') ? text.slice(9, -3) : decodeXmlEntities(text)
+    for (const [, component] of unfoldICalLine(ics).matchAll(/^BEGIN:VEVENT\r?\n([\s\S]*?)^END:VEVENT/gim)) {
+      const body = component.replace(/^BEGIN:VALARM[\s\S]*?^END:VALARM/gim, '')
+      yield { body, event: parseVEvent(body) }
     }
   }
-
-  // Also try the pattern without namespace prefix
-  const calDataRegex2 = /<cal:calendar-data[^>]*>([\s\S]*?)<\/cal:calendar-data>/gi
-  while ((match = calDataRegex2.exec(xmlResponse)) !== null) {
-    const icsData = decodeXmlEntities(match[1].trim())
-    const event = parseVEvent(icsData)
-    if (event && !events.find(e => e.uid === event.uid)) {
-      events.push(event)
-    }
-  }
-
-  return events
 }
 
-function parseVEvent(icsData: string): CalendarEvent | null {
-  const veventMatch = icsData.match(/BEGIN:VEVENT([\s\S]*?)END:VEVENT/)
-  if (!veventMatch) return null
-  const vevent = veventMatch[1]
-
-  const uid = extractICalProp(vevent, 'UID')
-  if (!uid) return null
+function parseVEvent(vevent: string): Omit<CalendarEvent, 'start' | 'end'> {
+  const uid = extractICalProp(vevent, 'UID') || ''
 
   const summary = extractICalProp(vevent, 'SUMMARY') || ''
   const description = extractICalProp(vevent, 'DESCRIPTION') || ''
   const location = extractICalProp(vevent, 'LOCATION') || ''
   const status = extractICalProp(vevent, 'STATUS') || 'confirmed'
-
-  // Parse dates
-  const dtstart = extractICalDateProp(vevent, 'DTSTART')
-  const dtend = extractICalDateProp(vevent, 'DTEND')
 
   // Parse organizer
   const organizerLine = extractICalLine(vevent, 'ORGANIZER')
@@ -292,8 +268,6 @@ function parseVEvent(icsData: string): CalendarEvent | null {
     uid,
     summary: unescapeICalText(summary),
     description: unescapeICalText(description),
-    start: dtstart,
-    end: dtend,
     location: unescapeICalText(location),
     organizer,
     attendees,
@@ -307,12 +281,6 @@ function extractICalProp(vevent: string, prop: string): string | null {
   const regex = new RegExp(`^${prop}(?:;[^:]*)?:(.*)$`, 'm')
   const match = vevent.match(regex)
   return match ? unfoldICalLine(match[1].replace(/\r/g, '').trim()) : null
-}
-
-function extractICalDateProp(vevent: string, prop: string): string {
-  const value = extractICalProp(vevent, prop)
-  if (!value) return ''
-  return formatICalDate(value)
 }
 
 function extractICalLine(vevent: string, prop: string): string | null {
@@ -388,24 +356,6 @@ function toICalDateTime(date: Date): string {
   const min = date.getMinutes().toString().padStart(2, '0')
   const s = date.getSeconds().toString().padStart(2, '0')
   return `${y}${m}${d}T${h}${min}${s}`
-}
-
-/**
- * Format an iCalendar date value (YYYYMMDDTHHMMSS or YYYYMMDDTHHMMSSZ)
- * to "YYYY-MM-DD HH:MM".
- */
-function formatICalDate(value: string): string {
-  // Remove Z suffix if present
-  const clean = value.replace(/Z$/, '')
-  if (clean.length < 13) return value
-
-  const year = clean.slice(0, 4)
-  const month = clean.slice(4, 6)
-  const day = clean.slice(6, 8)
-  const hour = clean.slice(9, 11)
-  const minute = clean.slice(11, 13)
-
-  return `${year}-${month}-${day} ${hour}:${minute}`
 }
 
 // ============================================

@@ -37,20 +37,13 @@ export function createCalendarListTool(mail: Mailboxes) {
         })()
 
         const limit = Math.max(1, Math.min(100, input.limit ?? 20))
-        let events = await caldav.listEvents(startDate, endDate)
-
-        // Sort by start time ascending
-        events.sort((a, b) => a.start.localeCompare(b.start))
-
-        const hasMore = events.length > limit
-        if (hasMore) {
-          events = events.slice(0, limit)
-        }
+        const { events, hasMore, incomplete } = await caldav.listEvents(startDate, endDate, limit)
 
         return textResult(JSON.stringify({
           events,
           count: events.length,
           ...(hasMore ? { has_more: true } : {}),
+          ...(incomplete ? { warning: 'Incomplete calendar results: some events could not be resolved. Check the original calendar.' } : {}),
           range: { start: startDate, end: endDate },
         }, null, 2))
       } catch (err) {
