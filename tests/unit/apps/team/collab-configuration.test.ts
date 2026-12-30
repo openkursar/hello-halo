@@ -106,10 +106,16 @@ describe('team identity ownership', () => {
     expect(f.appManager.getApp(old.id)).toEqual(old)
   })
 
-  it('repairs a legacy coordinator without adopting an uninstalled lead', async () => {
+  it('leaves no extra leads after repeated repair failures and a retry', async () => {
     const { team } = await f.service.ensureCollaboration({ owningSpaceId: 'space', conversationId: 'original-chat', title: 'Research' })
     f.store.clearEphemeral(team.id)
     const old = await retired(`${team.name} Lead`)
+    const coordinator = vi.spyOn(f.store, 'setCoordinatorConversation')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      coordinator.mockImplementationOnce(() => { throw new Error('repair failed') })
+      await expect(f.service.prepareTeam(team.id)).rejects.toThrow('repair failed')
+      expect(f.appManager.listApps()).toEqual([old])
+    }
     await f.service.prepareTeam(team.id)
     const id = f.store.getTeamById(team.id)!.leadAppId!
     expect(f.appManager.getApp(id)?.spec.name).toBe(`${team.name} Lead 2`)

@@ -1026,7 +1026,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     } catch (error) {
       if (error instanceof LegacyTeamBusyError) console.warn(`${LOG_TAG} legacy repair deferred: team=${team.id} reason=live-collaboration`)
       else console.error(`${LOG_TAG} legacy team repair failed: team=${team.id}`, error)
-      if (appId) await appManager.deleteApp(appId).catch(cleanupError => {
+      if (appId) await cleanupOrphanApp(appId, team.owningSpaceId).catch(cleanupError => {
         console.error(`${LOG_TAG} legacy lead rollback failed: team=${team.id} app=${appId}`, cleanupError)
       })
       throw error
