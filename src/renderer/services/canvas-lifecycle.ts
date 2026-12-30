@@ -447,6 +447,15 @@ function getFileName(path: string): string {
   return path.split('/').pop() || path
 }
 
+function nativePdfUrl(path: string): string {
+  const isWindows = window.platform?.isWindows
+  const normalized = isWindows ? path.replace(/\\/g, '/') : path
+  const encoded = encodeURI(normalized).replace(/#/g, '%23').replace(/\?/g, '%3F')
+  // Only a Windows UNC path puts a server name in the URL host.
+  if (isWindows && encoded.startsWith('//')) return `file:${encoded}`
+  return `file://${encoded.startsWith('/') ? '' : '/'}${encoded}`
+}
+
 /**
  * The tabs of a space that is not on screen, kept as the user left them. They
  * hold no browser page and no file text that can be read again, and the
@@ -834,7 +843,7 @@ class CanvasLifecycle {
   private async openPdf(path: string, title?: string): Promise<string> {
     const tabId = generateTabId()
     // Native PDF guests navigate directly to the file; the app never reads its bytes.
-    const pdfUrl = `file://${encodeURI(path)}`
+    const pdfUrl = nativePdfUrl(path)
 
     const tab: NewTab = {
       id: tabId,
@@ -1278,7 +1287,7 @@ class CanvasLifecycle {
       isDirty: false,
       isLoading: false,
       ...(nativePdf
-        ? { url: `file://${encodeURI(path)}`, browserState: { isLoading: true, canGoBack: false, canGoForward: false } }
+        ? { url: nativePdfUrl(path), browserState: { isLoading: true, canGoBack: false, canGoForward: false } }
         : { contentUnloaded: true }),
     }
     this.addTabToSpace(spaceId, tab)
