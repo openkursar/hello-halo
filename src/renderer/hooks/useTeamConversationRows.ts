@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
-import type { Team, TeamBlackboardEvent, TeamListItem, TeamRosterFace, TeamUpdatedEvent } from '../../shared/apps/team-types'
-import { isFailedActivity } from '../../shared/apps/team-failures'
-import { teamTaskKey, useTeamChatPinsStore } from '../stores/team-chat-pins.store'
-import { useTeamChatHiddenStore, type HiddenTeamChat } from '../stores/team-chat-hidden.store'
-import { forgetCategoryTeam } from '../stores/conversation-categories.store'
+import type { Team, TeamBlackboardEvent, TeamListItem, TeamRosterFace, TeamTaskSourceSummary, TeamUpdatedEvent } from '../../shared/apps/team-types'
+import { isFailureUpdate } from '../../shared/apps/team-failures'
+import { teamTaskKey } from '../stores/team-chat-pins.store'
+import { useCategoryLookups } from './useCategoryWindow'
+import { teamOrganization, type HiddenTeamChat } from '../stores/team-chat-hidden.store'
+import { forgetCategoryTeam, useCategories } from '../stores/conversation-categories.store'
 import type { TaskStatus } from '../types'
 import { TeamConversationTasks, taskReferences, type NativeTeamTask, type TeamTaskRef } from './team-conversation-tasks'
+
+import { changedSourceTeams, sourceQuery, useSourceFilter, useTeamTaskSources, type SidebarSources } from './useTeamTaskSources'
 
 export type { NativeTeamTask }
 type TeamSummary = Pick<Team, 'id' | 'name'> & Partial<Pick<TeamListItem, 'roster' | 'memberCount' | 'hasTaskHistory'>>
@@ -27,7 +30,6 @@ export type TeamListRow =
   /** An empty page is not evidence that a team has never worked. */
   | { type: 'team-empty'; key: string; teamId: string; name: string; firstTask?: boolean }
 
-const EMPTY_PINS: string[] = []
 const EMPTY_HIDDEN: Record<string, HiddenTeamChat> = {}
 const PAGE_SIZE = 50
 
@@ -74,6 +76,7 @@ export interface TeamGroup {
 
 /** Teams in their own order, then any a listed task names that the summaries do not have yet. */
 export function buildTeamGroups(tasks: NativeTeamTask[], teams: TeamSummary[], pins: readonly string[], hidden: Record<string, HiddenTeamChat> = EMPTY_HIDDEN): TeamGroup[] {
+  const pinned = new Set(pins)
   const groups = new Map<string, TeamGroup>(teams.map(team => [team.id, { teamId: team.id, key: `team:${team.id}`, name: team.name, avatar: teamMarkSpec(team), hasTaskHistory: team.hasTaskHistory, tasks: [], pinned: [], hidden: 0 }]))
   for (const task of tasks) {
     let group = groups.get(task.teamId)
@@ -83,7 +86,7 @@ export function buildTeamGroups(tasks: NativeTeamTask[], teams: TeamSummary[], p
     }
     const key = teamTaskKey(task.teamId, task.epochId)
     if (hidden[key]) group.hidden++
-    else if (pins.includes(key)) group.pinned.push(task)
+    else if (pinned.has(key)) group.pinned.push(task)
     else group.tasks.push(task)
   }
   return [...groups.values()]
@@ -112,15 +115,24 @@ const EMPTY_REQUESTS: readonly TeamTaskRef[] = []
 const EMPTY_STATE = {
   spaceId: '', tasks: [] as NativeTeamTask[], pageKeys: new Set<string>() as ReadonlySet<string>,
   teams: [] as TeamSummary[], cursor: null as string | null, loading: false, error: false,
-  pendingKeys: new Set<string>(), failedKeys: new Set<string>(),
+  pendingKeys: new Set<string>(), failedKeys: new Set<string>(), sources: [] as TeamTaskSourceSummary[],
 }
 
 /** Only pageKeys establish membership in the person's list. Other records serve explicit references. */
-export function useTeamConversationRows(spaceId: string | null | undefined, enabled = true, requested: readonly TeamTaskRef[] = EMPTY_REQUESTS) {
+export function useTeamConversationRows(spaceId: string | null | undefined, enabled = true, requested: readonly TeamTaskRef[] = EMPTY_REQUESTS, sidebar?: SidebarSources) {
   const [state, setState] = useState(EMPTY_STATE)
-  const commands = useRef<{ more(): void; refresh(): void; request(refs: Map<string, TeamTaskRef>): void } | null>(null)
-  const pins = useTeamChatPinsStore(s => s.pinned[spaceId ?? '']) ?? EMPTY_PINS
-  const hidden = useTeamChatHiddenStore(s => s.hidden[spaceId ?? '']) ?? EMPTY_HIDDEN
+  const commands = useRef<{ more(): void; refresh(): void; updateSources(ids?: Set<string>): void; request(refs: Map<string, TeamTaskRef>): void } | null>(null)
+  const organization = useCategories(enabled && spaceId ? spaceId : '')
+  const { states } = organization
+  const { pins, hidden, refs } = useMemo(() => teamOrganization(states), [states])
+  const filter = useSourceFilter(sidebar, refs)
+  const latest = useRef(filter)
+  useEffect(() => {
+    if (latest.current === filter) return
+    const changed = changedSourceTeams(latest.current, filter)
+    latest.current = filter
+    if (!changed || changed.size) commands.current?.updateSources(changed)
+  }, [filter])
   useEffect(() => {
     if (!spaceId || !enabled) { setState(EMPTY_STATE); return }
     const tasks = new TeamConversationTasks(spaceId)
@@ -134,23 +146,25 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
     let summaryError = false
     let lookupError = false
     let teams: TeamSummary[] = []
+    let directoryReady = false
     let cursor: string | null = null
     let depth = 0
     let generation = 0
     let summaryGeneration = 0
     const removed = new Set<string>()
+    let sources: TeamTaskSourceSummary[] = []
     const publish = () => {
       if (disposed) return
       const snapshot = tasks.snapshot()
       lookupError = snapshot.error
-      setState({ ...snapshot, spaceId, teams, cursor, loading: inFlight || snapshot.loading, error: taskError || summaryError || lookupError })
+      setState({ ...snapshot, spaceId, teams, cursor, sources, loading: inFlight || snapshot.loading, error: taskError || summaryError || lookupError })
     }
     const resolveTasks = async () => {
       while (!disposed && !inFlight) {
         const batch = tasks.takeBatch()
         if (!batch) return
         try {
-          const result = await api.teamListNativeTasks({ spaceId, epochIds: batch.epochIds, limit: 100 })
+          const result = await api.teamListNativeTasks({ spaceId, epochIds: batch.epochIds, limit: 100, sidebar: true })
           if (disposed) return
           if (!result.success || !result.data) throw new Error(result.error || 'Team tasks unavailable')
           batch.finish(result.data.items)
@@ -167,23 +181,55 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
       staleTimer = setTimeout(() => { staleTimer = undefined; void resolveTasks() }, 250)
     }
     let fullRefresh = false
+    let ordinary = true
+    // Undefined requests all headings. Swap the set at dispatch so events arriving during a read survive it.
+    let dirty: Set<string> | undefined
     const load = async (more = false) => {
       if (disposed) return
       if (inFlight) { if (!more) trailing = true; return }
       const current = generation
       const refreshHead = !more && !fullRefresh && depth > 1
-      if (!more) fullRefresh = false
+      const affected = dirty
+      const sourcesOnly = !more && !ordinary && !!latest.current
+      if (!more) {
+        dirty = new Set()
+        ordinary = false
+        fullRefresh = false
+      }
       const revision = tasks.beginPage()
       inFlight = true
       publish()
       try {
+        const filter = latest.current
+        // Keep small initial pages parallel with the directory. Large histories need its space boundary first.
+        if (!more && !affected && filter && filter.size > 1000 && !directoryReady) {
+          await initialTeams
+          if (disposed || current !== generation) return
+        }
+        let filterTeams = affected
+        if (!affected && directoryReady && !more && filter) {
+          filterTeams = new Set(teams.map(team => team.id))
+          for (const { teamId } of sources) filterTeams.add(teamId)
+        }
         const items: NativeTeamTask[] = []
         let next: string | null = more ? cursor : null
         let pages = 0
         do {
-          const page = await api.teamListNativeTasks({ spaceId, limit: PAGE_SIZE, scope: 'mine', ...(next ? { cursor: next } : {}) })
+          const page = await api.teamListNativeTasks({
+            spaceId, limit: PAGE_SIZE, scope: 'mine',
+            ...(next ? { cursor: next, ...(latest.current && { sidebar: true as const }) } : latest.current && {
+              ...sourceQuery(filter, filterTeams),
+              ...(affected && { sidebarTeamIds: [...affected] }),
+              ...(sourcesOnly && { sidebarSourcesOnly: true as const }),
+            }),
+          })
           if (disposed || current !== generation) return
           if (!page.success || !page.data) throw new Error(page.error || 'Team task list unavailable')
+          if (!next && latest.current) {
+            const updated = (page.data.sources ?? []).filter(item => item.count > 0 && !removed.has(item.teamId) && (!affected || affected.has(item.teamId)))
+            sources = affected ? sources.filter(item => !affected.has(item.teamId)).concat(updated) : updated
+          }
+          if (sourcesOnly) return
           items.push(...page.data.items)
           next = page.data.nextCursor
           pages++
@@ -217,6 +263,7 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
         if (disposed || current !== summaryGeneration) return
         if (!result.success || !result.data) throw new Error(result.error || 'Team list unavailable')
         teams = (result.data as TeamListItem[]).filter(team => !team.ephemeral && !removed.has(team.id))
+        directoryReady = true
         summaryError = false
       } catch (error) {
         if (disposed || current !== summaryGeneration) return
@@ -230,8 +277,15 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
       summaryTimer = setTimeout(() => { summaryTimer = undefined; void loadTeams() }, 250)
     }
     commands.current = {
+      updateSources: ids => {
+        if (!ids) dirty = undefined
+        else for (const id of ids) dirty?.add(id)
+        schedule()
+      },
       more: () => { if (cursor) void load(true) },
       refresh: () => {
+        ordinary = true
+        dirty = undefined
         fullRefresh = true
         if (summaryError) void loadTeams()
         tasks.invalidateRequested(undefined, lookupError ? 'failed' : 'all')
@@ -244,10 +298,11 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
         if (!inFlight) void resolveTasks()
       },
     }
-    void loadTeams()
+    const initialTeams = loadTeams()
     void load()
     const off = api.onTeamUpdated(data => {
       const event = data as TeamUpdatedEvent
+      if (event.removed || event.changed?.includes('members')) sources = sources.filter(item => item.teamId !== event.teamId)
       if (event.removed) {
         removed.add(event.teamId)
         teams = teams.filter(team => team.id !== event.teamId)
@@ -266,6 +321,9 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
       }
       if (!event.changed || membership) scheduleTeams()
       if (membership) {
+        ordinary = true
+        if (inFlight) dirty = undefined
+        else dirty?.add(event.teamId)
         fullRefresh = true
         generation++
         summaryGeneration++
@@ -289,12 +347,18 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
       const update = tasks.updateTeam(event.teamId, event.team?.name, active)
       if (changed || update.changed || update.flipped) publish()
       if (active) {
+        if (latest.current && (!depth || sources.some(item => item.teamId === event.teamId))) {
+          dirty?.add(event.teamId)
+          schedule()
+        }
         if (update.flipped) refreshTasks()
         return
       }
       if (!event.changed || event.changed.some(change => change === 'conversations' || change === 'epochs' || change === 'status' || change === 'work')) {
         // Structural changes can remove rows. Work pulses only refresh the head and known live rows.
         if (!event.changed || event.changed.includes('conversations') || event.changed.includes('epochs')) fullRefresh = true
+        ordinary = true
+        dirty?.add(event.teamId)
         tasks.invalidateRequested(event.teamId, workOnly ? 'working' : 'all')
         schedule()
       }
@@ -303,7 +367,11 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
       const { teamId, epochId, activity, task: assignment } = data as TeamBlackboardEvent
       const key = teamTaskKey(teamId, epochId)
       const task = tasks.get(key)
-      if (task && ((activity && isFailedActivity(activity)) || ((activity || assignment) && task.failure))) {
+      if (activity && sources.some(item => item.teamId === teamId && (item.state === 'error' || isFailureUpdate(activity)))) {
+        dirty?.add(teamId)
+        schedule()
+      }
+      if (task && ((activity && isFailureUpdate(activity)) || ((activity || assignment) && task.failure))) {
         tasks.invalidate(key)
         refreshTasks()
       }
@@ -311,12 +379,25 @@ export function useTeamConversationRows(spaceId: string | null | undefined, enab
     return () => { disposed = true; clearTimeout(timer); clearTimeout(summaryTimer); clearTimeout(staleTimer); off(); offBoard(); commands.current = null }
   }, [spaceId, enabled])
   useEffect(() => {
-    commands.current?.request(taskReferences(requested, pins, hidden))
-  }, [spaceId, enabled, requested, pins, hidden])
+    commands.current?.request(taskReferences(requested, refs))
+  }, [spaceId, enabled, requested, refs])
   const visible = state.spaceId === spaceId && enabled ? state : EMPTY_STATE
-  const reconcileHidden = useTeamChatHiddenStore(s => s.reconcile)
-  useEffect(() => {
-    if (spaceId && visible.tasks.length) reconcileHidden(spaceId, new Map(visible.tasks.map(task => [teamTaskKey(task.teamId, task.epochId), task.waitingForMe === true])))
-  }, [spaceId, visible.tasks, reconcileHidden])
-  return useMemo(() => ({ ...visible, pins, hidden, loadMore: () => commands.current?.more(), refresh: () => commands.current?.refresh() }), [visible, pins, hidden])
+  const groups = useTeamTaskSources(visible.spaceId, visible.sources, sidebar?.pages, filter)
+  const page = useMemo(() => {
+    const keys = new Set(visible.pageKeys)
+    const tasks = visible.tasks.filter(task => !groups.items.has(teamTaskKey(task.teamId, task.epochId)))
+    for (const [key, task] of groups.items) {
+      keys.add(key)
+      tasks.push(task)
+    }
+    return { ...visible, tasks, pageKeys: keys, byTeam: groups.byTeam, failedSources: groups.failed,
+      loadMore: () => commands.current?.more(), refresh: () => commands.current?.refresh() }
+  }, [visible, groups])
+  const targets = useMemo(() => organization.window ? page.tasks.map(({ teamId, epochId }) => ({ kind: 'team' as const, teamId, epochId })) : [], [page.tasks, organization.window])
+  const { categories, known } = useCategoryLookups(spaceId ?? '', organization, targets)
+  return useMemo(() => {
+    const personal = known ? teamOrganization(categories.states) : { pins, hidden }
+    const tasks = known ? page.tasks.filter(task => known.has(teamTaskKey(task.teamId, task.epochId))) : page.tasks
+    return { ...page, ...personal, tasks, categories }
+  }, [page, known, categories, pins, hidden])
 }

@@ -4,7 +4,8 @@ import { TaskCheckPreview } from '../EpochChecksChip'
 import type { TFunction } from 'i18next'
 import type { RosterMember, TeamConversation, TeamDetail } from '../../../../shared/apps/team-types'
 import { useTranslation } from '../../../i18n'
-import { formatFullTime, formatListTime, formatRunStart } from '../../../utils/format-time'
+import { formatFullTime, formatListTime } from '../../../utils/format-time'
+import { teamTaskTitle } from '../../../utils/team-task-title'
 import { getImChannelDisplay } from '../../apps/im-channel-labels'
 import { failureCause } from '../workbench/progress'
 import { failureCauseText, progressMemberName } from '../workbench/progress-labels'
@@ -64,9 +65,11 @@ export function endedText(by: string | undefined, byMe: boolean | undefined, t: 
 
 export type TaskSource = 'mine' | 'involved' | 'scheduled' | 'im' | 'others'
 
-export function taskSource(task: TeamConversation): TaskSource {
+type RunSource = 'manual' | 'http' | 'event' | 'scheduled'
+
+export function taskSource(task: TeamConversation): TaskSource | RunSource {
   if (task.kind === 'im') return 'im'
-  if (task.kind === 'run') return 'scheduled'
+  if (task.kind === 'run') return task.triggerType === 'schedule' ? 'scheduled' : task.triggerType ?? 'manual'
   if (task.createdByMe) return 'mine'
   if (task.involvedMe) return 'involved'
   return 'others'
@@ -79,10 +82,13 @@ export function matchesSource(task: TeamConversation, source: TaskSource | 'all'
   return own === source || (source === 'involved' && own === 'mine')
 }
 
-export function sourceLabel(source: TaskSource | 'all', t: TFunction): string {
+export function sourceLabel(source: TaskSource | RunSource | 'all', t: TFunction): string {
   if (source === 'mine') return t('Started by me')
   if (source === 'involved') return t('Involves me')
-  if (source === 'scheduled') return t('Automatic runs')
+  if (source === 'scheduled') return t('Scheduled task')
+  if (source === 'http') return t('Run by webhook')
+  if (source === 'event') return t('Run by event')
+  if (source === 'manual') return t('Run manually')
   if (source === 'im') return t('IM')
   if (source === 'others') return t('Other people')
   return t('All sources')
@@ -98,11 +104,7 @@ export function taskOrigin(detail: TeamDetail, task: TeamConversation, t: TFunct
     if (task.startedBy) return t('{{name}} asked {{member}}', { name: task.startedBy, member })
     return t('Asked {{member}}', { member })
   }
-  if (task.kind !== 'run') return null
-  if (task.triggerType === 'schedule') return t('Run on schedule')
-  if (task.triggerType === 'http') return t('Run by webhook')
-  if (task.triggerType === 'event') return t('Run by event')
-  return t('Run manually')
+  return task.kind === 'run' ? sourceLabel(taskSource(task), t) : null
 }
 
 export function imChannelName(task: TeamConversation, t: TFunction): string {
@@ -125,10 +127,8 @@ export function StateIcon({ state, ended = false, className = '' }: { state: Tas
   </span>
 }
 
-/** A run carries the team's name as its label; it is named by what it settled on, else by the goal and its start, which tells such runs apart. */
 export function taskTitle(detail: TeamDetail, task: TeamConversation, t: TFunction): string {
-  if (task.kind === 'run' && task.label === detail.team.name) return task.summary || `${t('Work toward the team goal')} · ${formatRunStart(task.startedAt)}`
-  return task.label || t('New task')
+  return teamTaskTitle(task, detail.team.name, t)
 }
 
 type TaskRowProps = {

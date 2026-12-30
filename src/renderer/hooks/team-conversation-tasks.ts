@@ -1,21 +1,15 @@
 import type { NativeTeamTask } from '../../shared/apps/team-types'
 import { teamTaskKey } from '../stores/team-chat-pins.store'
-import type { HiddenTeamChat } from '../stores/team-chat-hidden.store'
 
 export type { NativeTeamTask }
 export type TeamTaskRef = Pick<NativeTeamTask, 'teamId' | 'epochId'>
 
-export function taskReferences(requested: readonly TeamTaskRef[], pins: readonly string[], hidden: Record<string, HiddenTeamChat>) {
+export function taskReferences(requested: readonly TeamTaskRef[], organized: readonly TeamTaskRef[]) {
   const refs = new Map<string, TeamTaskRef>()
-  for (const { teamId, epochId } of requested) {
-    if (teamId && epochId?.trim()) refs.set(teamTaskKey(teamId, epochId), { teamId, epochId })
-  }
-  // Only legacy pins and hidden entries lack a structured reference.
-  for (const key of [...pins, ...Object.keys(hidden)]) {
-    if (refs.has(key) || !key.startsWith('team:')) continue
-    const separator = key.lastIndexOf(':')
-    const epochId = key.slice(separator + 1)
-    if (separator > 5 && epochId.trim()) refs.set(key, { teamId: key.slice(5, separator), epochId })
+  for (const group of [requested, organized]) {
+    for (const ref of group) {
+      if (ref.teamId && ref.epochId?.trim()) refs.set(teamTaskKey(ref.teamId, ref.epochId), ref)
+    }
   }
   return refs
 }

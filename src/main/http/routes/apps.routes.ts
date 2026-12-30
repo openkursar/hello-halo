@@ -54,7 +54,7 @@ import type {
   InstalledApp,
   UninstallOptions,
 } from './_shared'
-import { resolveAppChatTarget, resolveUserInjectTarget, type AppChatTarget } from '../../controllers/app-chat-target.controller'
+import { canStopAppChat, resolveAppChatTarget, resolveUserInjectTarget, type AppChatTarget } from '../../controllers/app-chat-target.controller'
 import type { AppChatInjectRequest, EscalationAnswerPayload } from '../../../shared/apps/app-types'
 import { resolveHttpImChat, buildImSessionKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
 import { localTeamInputAuthor, parseLiveImages, parseTurnReferences, toAppChatRequest, withdrawalTarget } from '../../controllers/chat-turn-input'
@@ -1259,6 +1259,10 @@ export function registerAppsRoutes(app: Express, options: { assistant?: boolean 
       if (typeof rawConvId === 'string' && rawConvId) {
         const target = resolveTargetOrFail(appId, rawConvId, res)
         if (!target) return
+        if (!canStopAppChat(target.conversationId)) {
+          res.status(403).json({ success: false, error: 'This task is read-only.' })
+          return
+        }
         await stopAppChatConversation(target.conversationId)
         console.log('[HTTP] POST /api/apps/%s/chat/stop (conversationId=%s)', appId, target.conversationId)
       } else if ((req.body ?? {}).all === true) {

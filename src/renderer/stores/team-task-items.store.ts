@@ -22,7 +22,7 @@ import { teamTaskKey } from './team-chat-pins.store'
 import { reconcileTeamTasks } from './team-task-reconciliation'
 import { rememberTeamBaseline, syncTeamReads, teamTaskStatus, useTeamChatSeenStore } from './team-chat-seen.store'
 import type { NativeTeamTask, TeamBlackboardEvent, TeamListItem, TeamUpdatedEvent } from '../../shared/apps/team-types'
-import { isFailedActivity } from '../../shared/apps/team-failures'
+import { isFailureUpdate } from '../../shared/apps/team-failures'
 import type { TaskStatus } from '../types'
 
 const COALESCE_MS = 2000
@@ -34,7 +34,8 @@ let timer: ReturnType<typeof setTimeout> | undefined
 let reading = false
 let again = false
 let stop: (() => void) | null = null
-let spacesByTeam: Map<string, string[]> | undefined
+type TaskTeam = { spaceIds: string[]; memberCount: number }
+let taskTeams: Map<string, TaskTeam> | undefined
 const teamsBySpace = new Map<string, TeamListItem[]>()
 const pages = new Map<string, NativeTeamTask[]>()
 // A null entry supersedes individual updates when the list itself may have changed.
@@ -70,17 +71,17 @@ export function mergeSpaceTasks(pages: readonly (readonly NativeTeamTask[])[]): 
 }
 
 /** The tasks that need the person: a question, a failure or a finish not yet opened. */
-export function teamTaskNeeds(tasks: readonly NativeTeamTask[], seen: Record<string, number>, since: number): TeamTaskNeed[] {
+export function teamTaskNeeds(tasks: readonly NativeTeamTask[], seen: Record<string, number>, since: number, teams?: ReadonlyMap<string, TaskTeam>): TeamTaskNeed[] {
   return tasks.flatMap(task => {
     const status = teamTaskStatus(task, seen[teamTaskKey(task.teamId, task.epochId)], since)
-    return status === 'waiting' || status === 'error' || status === 'completed-unseen' ? [{ task, status }] : []
+    return status === 'waiting' || status === 'error' || status === 'completed-unseen' ? [{ task, status, memberCount: teams?.get(task.teamId)?.memberCount }] : []
   })
 }
 
 async function read() {
   if (reading) { again = true; return }
   reading = true
-  const all = refreshAll || !spacesByTeam
+  const all = refreshAll || !taskTeams
   const changed = [...changedTeams]
   changedTeams.clear()
   refreshAll = false
@@ -90,11 +91,11 @@ async function read() {
       const teams = await api.teamList()
       if (!users) return
       if (!teams.success || !Array.isArray(teams.data)) throw new Error('Team list unavailable')
-      spacesByTeam = new Map()
+      taskTeams = new Map()
       teamsBySpace.clear()
       for (const team of teams.data as TeamListItem[]) {
         const ids = team.taskSpaceIds ?? local
-        spacesByTeam.set(team.id, ids)
+        taskTeams.set(team.id, { spaceIds: ids, memberCount: team.memberCount ?? team.roster?.length ?? 0 })
         for (const id of ids) {
           const listing = teamsBySpace.get(id) ?? []
           listing.push(team)
@@ -102,14 +103,14 @@ async function read() {
         }
       }
     }
-    if (spacesByTeam!.size) rememberTeamBaseline()
-    const affected = new Set(all ? [...spacesByTeam!.values()].flat() : changed.flatMap(([id]) => spacesByTeam?.get(id) ?? []))
+    if (taskTeams!.size) rememberTeamBaseline()
+    const affected = new Set(all ? teamsBySpace.keys() : changed.flatMap(([id]) => taskTeams?.get(id)?.spaceIds ?? []))
     if (all) for (const id of pages.keys()) if (!affected.has(id) || !local.includes(id)) pages.delete(id)
     for (const spaceId of local) {
       if (!affected.has(spaceId)) continue
       try {
         const { since, seen } = useTeamChatSeenStore.getState()
-        const updates = changed.filter(([id]) => spacesByTeam?.get(id)?.includes(spaceId))
+        const updates = changed.filter(([id]) => taskTeams?.get(id)?.spaceIds.includes(spaceId))
         const targeted = !all && pages.has(spaceId) && updates.every(([, ids]) => ids !== null)
         const ids = new Set(targeted ? updates.flatMap(([, keys]) => [...keys!]) : [])
         const items = await reconcileTeamTasks(spaceId, teamsBySpace.get(spaceId) ?? [], since, seen, async query => {
@@ -158,7 +159,7 @@ function refreshMembership() {
 }
 
 function refreshTeam(teamId: string, epochIds?: string[]) {
-  if (!spacesByTeam?.has(teamId)) return refreshMembership()
+  if (!taskTeams?.has(teamId)) return refreshMembership()
   const pending = changedTeams.get(teamId)
   if (!epochIds?.length || pending === null) changedTeams.set(teamId, null)
   else {
@@ -182,13 +183,13 @@ function onTeamUpdated(data: unknown) {
 function onBoard(data: unknown) {
   const { activity, task: assignment } = data as TeamBlackboardEvent
   const row = activity ?? assignment
-  if (row && ((activity && isFailedActivity(activity)) || tasks.some(task => task.epochId === row.epochId && task.failure))) refreshTeam(row.teamId, [row.epochId])
+  if (row && ((activity && isFailureUpdate(activity)) || tasks.some(task => task.epochId === row.epochId && task.failure))) refreshTeam(row.teamId, [row.epochId])
 }
 
 function onDecision(data: unknown) {
   const { teamId } = data as { teamId?: string }
   if (teamId) refreshTeam(teamId)
-  else if (spacesByTeam?.size || !spacesByTeam) refreshMembership()
+  else if (taskTeams?.size || !taskTeams) refreshMembership()
 }
 
 function start() {
@@ -211,7 +212,7 @@ function start() {
     window.removeEventListener('storage', syncTeamReads)
     clearTimeout(timer)
     timer = undefined
-    spacesByTeam = undefined
+    taskTeams = undefined
     teamsBySpace.clear()
     changedTeams.clear()
     pages.clear()
@@ -236,6 +237,7 @@ function acquire(): () => void {
 
 export interface TeamTaskNeed {
   task: NativeTeamTask
+  memberCount?: number
   status: Extract<TaskStatus, 'waiting' | 'error' | 'completed-unseen'>
 }
 
@@ -245,5 +247,6 @@ export function useTeamTaskNeeds(): TeamTaskNeed[] {
   const current = useSyncExternalStore(subscribe, () => tasks)
   const seen = useTeamChatSeenStore(s => s.seen)
   const since = useTeamChatSeenStore(s => s.since)
-  return useMemo(() => teamTaskNeeds(current, seen, since), [current, seen, since])
+  const teams = taskTeams
+  return useMemo(() => teamTaskNeeds(current, seen, since, teams), [current, seen, since, teams])
 }

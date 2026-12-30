@@ -92,6 +92,8 @@ export interface AppChatRoundHandle {
   readonly settled: boolean
   /** Whether the turn that answered this round asked the user a question. */
   readonly askedUser: boolean
+  /** Only the owning round can attest to an uninterrupted engine result. */
+  readonly succeeded?: boolean
   /** Settles when the claimed turn finishes; rejects when it fails. */
   readonly done: Promise<void>
   /**
@@ -107,6 +109,7 @@ interface Round {
   resolve: () => void
   reject: (err: Error) => void
   settled: boolean
+  succeeded?: boolean
   askedUser: boolean
 }
 
@@ -297,6 +300,7 @@ class AppChatSink implements TurnSink {
       done,
       get settled() { return round.settled },
       get askedUser() { return round.askedUser },
+      get succeeded() { return round.succeeded },
       cancel: () => {
         if (round.settled) return
         round.settled = true
@@ -527,7 +531,10 @@ class AppChatSink implements TurnSink {
     const ending = turnEndingOf(result)
 
     const round = this.takeCurrentRound()
-    if (round) round.askedUser = this.turn.askedUser
+    if (round) {
+      round.askedUser = this.turn.askedUser
+      round.succeeded = !ending && !timeoutMs && !reported.wasAborted && !reported.hasErrorThought && !this.turn.askedUser
+    }
     const observers = hasPendingSessionInput(this.conversationId) ? [] : this.takeLiveRounds()
     console.log(
       `[AppChat][${this.appId}] Turn complete (${round ? 'solicited' : 'autonomous'}): ` +

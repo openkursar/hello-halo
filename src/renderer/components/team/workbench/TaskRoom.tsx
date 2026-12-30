@@ -56,7 +56,7 @@ function DecisionLinks({ teamId, homepage, tasks, ids, onTask }: {
   })}</>
 }
 
-export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreated, onActivity, onProfile, boardState, decisionTarget, decisionSeq, tasks, onTask, onExecution, blocked = false, homepageConversation = false, returnToMain, viewOnly }: {
+export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreated, onActivity, onOverview, onProfile, boardState, decisionTarget, decisionSeq, tasks, onTask, onExecution, blocked = false, homepageConversation = false, returnToMain, viewOnly }: {
   blocked?: boolean; homepageConversation?: boolean
   /** A temporary team's member, watched from inside the conversation that leads the team: nobody else may message it. */
   returnToMain?: () => void
@@ -69,6 +69,7 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
   onCreated: (id: string) => void; onActivity: (activityId?: string) => void; boardState: TaskBoardState; decisionTarget?: string
   /** A new value asks for `decisionTarget` again, even when it did not change. */
   decisionSeq?: number; tasks: TeamConversation[]; onTask: (id: string, decisionEntry?: boolean) => void; onExecution: (appId: string) => void
+  onOverview?: () => void
   /** Opens a member's profile in the task's progress, from its card on the member rail. */
   onProfile?: (appId: string) => void
 }) {
@@ -163,7 +164,8 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
     return shownDecisions
   }
   const clearDecision = () => setFocusedDecision(null)
-  const answered = (entry: (typeof decisions)[number]) => { decisionHistory.answered(entry); refresh() }
+  const viewingIm = homepageConversation && task?.kind === 'im'
+  const answered = viewingIm ? undefined : (entry: (typeof decisions)[number]) => { decisionHistory.answered(entry); refresh() }
   const timeline = (messages: import('../../../types').Message[], liveThoughts: import('../../../types').Thought[] = [], endingShownBelow?: string) => <>
     <TaskConversation liveReply={homepageConversation ? execution : undefined}
       onOpenMember={homepageConversation ? openMember : undefined} revealActivity={revealActivity?.appId === appId ? revealActivity.activityId : null} onActivityRevealed={clearReveal} homepageConversation={homepageConversation} remoteInputs={remoteInputs} endingShownBelow={endingShownBelow} readonly={blocked || !!returnToMain || !!viewOnly || !!task?.readonly || !appId || !ids.includes(appId)} messages={messages} activities={boardState.activities} epochId={epochId} appId={appId ?? undefined} detail={detail} showEmpty={!!appId && !!epochId && !boardState.failed && !!boardState.board} working={busy || generating} onActivity={onActivity}
@@ -195,9 +197,9 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
   const tookPart = viewOnly?.members
   const railRoster = tookPart ? detail.roster.filter(item => item.appId === appId || tookPart.includes(item.appId)) : detail.roster
   // The periodic checks standing in this conversation, as a mark inside the member rail.
-  const checksChip = homepageConversation && epochId && !returnToMain && !viewOnly ? <EpochChecksChip detail={detail} epochId={epochId} /> : undefined
+  const checksChip = homepageConversation && epochId && !returnToMain && !viewOnly && !viewingIm ? <EpochChecksChip detail={detail} epochId={epochId} /> : undefined
   const picker = homepageConversation ? <div className="min-w-0 pt-1">
-    <TaskMemberSelector roster={railRoster} selectedAppId={appId} ownedAppIds={ids} waitingAppIds={waitingAppIds} workingAppIds={workingAppIds} progress={conversationProgress} onActivity={task ? onActivity : undefined} onSelect={onSelectMember} onProfile={task ? onProfile : undefined} checksSlot={checksChip}
+    <TaskMemberSelector roster={railRoster} selectedAppId={appId} ownedAppIds={viewingIm ? [] : ids} waitingAppIds={waitingAppIds} workingAppIds={workingAppIds} progress={conversationProgress} onActivity={task ? onActivity : undefined} onSelect={onSelectMember} onOverview={task ? onOverview : undefined} onProfile={task ? onProfile : undefined} checksSlot={checksChip}
       onAnswer={id => { const entry = pending.find(item => item.appId === id); if (entry) focusDecision(entry) }}
       temporary={!!returnToMain} insideProgress={!!viewOnly} />
   </div> : workbenchPicker
@@ -222,12 +224,13 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
     {boardState.failed && <p role="alert" className="px-4 py-2 text-xs text-halo-warning">{t('Could not load collaboration updates.')} <button className="underline" onClick={boardState.retry}>{t('Retry')}</button></p>}
     {decisionHistory.failed && <p role="alert" className="px-4 py-2 text-xs text-halo-warning">{t('Could not load decision history.')} <button onClick={decisionHistory.retry} className="underline">{t('Retry')}</button></p>}
     {renameError && <p role="alert" className="p-2 text-xs text-destructive">{t('Could not rename this task. Please try again.')}</p>}
-    {task?.readonly && task.kind === 'im' && !viewOnly && <p className="shrink-0 border-b border-border px-4 py-2 text-xs text-muted-foreground">{t('External conversation is read-only. Internal decisions can be answered here.')}</p>}
+    {task?.readonly && task.kind === 'im' && !homepageConversation && !viewOnly && <p className="shrink-0 border-b border-border px-4 py-2 text-xs text-muted-foreground">{t('External conversation is read-only. Internal decisions can be answered here.')}</p>}
     {(task?.readonly || !appId) && <div className="shrink-0 px-3">{reminder}</div>}
     {appId && member ? <ConversationReferenceScope conversationId={homepageConversation && epochId ? buildTeamSessionKey(appId, detail.team.id, epochId) : null} conversationTitle={task?.label ?? ''} spaceId={null}><TeamSessionChat key={appId}
       appId={appId} spaceId={apps.find(app => app.id === appId)?.spaceId ?? member.spaceId ?? ''}
-      teamId={detail.team.id} epochId={epochId} isRemote={member.sameMachine === false} ownerName={member.owner ?? presence.ownerName} reachability={presence.reachability} readonly={blocked || !!returnToMain || !!viewOnly || task?.readonly || !ids.includes(appId)}
-      readonlyMessage={returnToMain ? t('Temporary team members can’t be messaged directly. To change their work, tell the main chat.') : viewOnly?.reason ? viewOnly.reason : member.sameMachine === false
+      teamId={detail.team.id} epochId={epochId} isRemote={member.sameMachine === false} ownerName={member.owner ?? presence.ownerName} reachability={presence.reachability} readonly={viewingIm || blocked || !!returnToMain || !!viewOnly || task?.readonly || !ids.includes(appId)}
+      canStop={!viewingIm}
+      readonlyMessage={viewingIm ? t('This conversation is view-only. Please reply in IM.') : returnToMain ? t('Temporary team members can’t be messaged directly. To change their work, tell the main chat.') : viewOnly?.reason ? viewOnly.reason : member.sameMachine === false
         ? talkTo ? member.owner ? t('{{name}} is {{owner}}’s digital human. To ask it something, tell {{via}}.', { name: member.memberName, owner: member.owner, via: talkTo.memberName }) : t('{{name}} is a teammate’s digital human. To ask it something, tell {{via}}.', { name: member.memberName, via: talkTo.memberName })
         : member.owner ? t('Viewing {{name}}’s work. Only {{owner}} can send messages.', { name: member.memberName, owner: member.owner }) : t('Viewing this teammate’s digital human. Only its owner can send messages.')
         : viewOnlyReason || (homepageConversation ? t('This conversation is read-only.') : t('This task is read-only.'))}
@@ -248,7 +251,7 @@ export function TaskRoom({ detail, task, selectedAppId, onSelectMember, onCreate
       aboveInput={reminder} renderMessages={timeline}
       renderAfterStreaming={thoughts => {
         const requests = decisions.filter(entry => entry.appId === appId && decisionHasReceipt(entry, thoughts))
-        return requests.length ? <div className="mt-4"><TaskConversation messages={[]} activities={[]} epochId={epochId} appId={appId} detail={detail} showEmpty={false} onActivity={onActivity} decisions={requests} focusDecision={focusedDecision} onDecisionFocused={() => setFocusedDecision(null)} onAnswered={entry => { decisionHistory.answered(entry); refresh() }} /></div> : null
+        return requests.length ? <div className="mt-4"><TaskConversation messages={[]} activities={[]} epochId={epochId} appId={appId} detail={detail} showEmpty={false} onActivity={onActivity} decisions={requests} focusDecision={focusedDecision} onDecisionFocused={clearDecision} onAnswered={answered} /></div> : null
       }} isBackgroundTurn={isTeamBackgroundTurn}
       emptyContent={homepageConversation ? undefined : <TaskStartGuide tasks={tasks} onTask={onTask} />} emptyCentered={homepageConversation}
       emptyTitle={homepageConversation || task ? t('No messages yet') : t('What would you like the team to do?')}

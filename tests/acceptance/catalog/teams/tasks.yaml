@@ -188,6 +188,25 @@ scenarios:
     expected:
       - en: The top bar (also on narrow screens) carries the conversation title and the pane has no header of its own. The participating digital human is selected by default, and the conversation bar has no menu of its own. The panel link opens Team progress in the canvas beside the chat (not a drawer), even before the board has any task; the list row menu renames the conversation and views it in the team.
         zh: 顶栏（含窄屏）显示对话标题，面板自身没有头部；默认选中参与的数字人，对话栏没有单独的菜单。面板链接在聊天旁的画布中打开团队进度（而非抽屉），看板尚无任务时也可用；列表行菜单负责重命名和在团队中查看。
+  - id: teams.tasks.ignore-failure
+    title:
+      en: Ignore one failure for the team without losing its record
+      zh: 为团队忽略一条报错，保留原始记录
+    verifies: [attention, layout]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    steps:
+      - en: Open a failed task at desktop and phone widths. Ignore its quota warning, then retry after a rejected request.
+        zh: 在桌面和手机宽度打开报错的任务，忽略额度提醒，在请求被拒绝后重试。
+    expected:
+      - en: The action explains that it applies to the team. Rejection keeps the alert. Once confirmed, the task and Home no longer flag that error. The original failure remains in the collaboration record.
+        zh: 忽略操作说明对整个团队生效。请求被拒绝时仍显示提醒，确认后任务和首页不再标记该错误，协作记录保留原始报错。
+    notes:
+      en: Fixture events verify renderer behavior, not replication or persistence.
+      zh: 模拟事件仅验证界面行为，不验证跨端复制或持久化。
   - id: teams.tasks.model-check
     title:
       en: Test the model connection on demand without restarting failed work
@@ -202,30 +221,53 @@ scenarios:
       - en: Open task details and the home conversation after a quota error. Test the connection from progress, then retry after an unavailable check.
         zh: 额度报错后打开任务详情和首页对话，在任务进展中手动测试连接，检测不可用后重试。
     expected:
+      - en: View details on the member card opens the profile. Selecting its error opens the current task overview, even when the canvas already shows that profile.
+        zh: 名片的“查看详情”打开成员资料。点击名片上的报错打开当前任务的团队进展首页，即使画布已停留在成员资料页。
       - en: Neither view starts a test on open. Only a click starts one, with no repeat while pending. An unavailable check preserves the error.
         zh: 打开两个页面都不会发起检测，只有点击才会检测，检测中不能重复点击，检测不可用时保留原报错。
-      - en: The last connection check is shown separately. The execution error remains visible on the task and Home; work is not restarted or completed.
-        zh: 单独显示上次连接检测结果，任务和首页仍显示执行错误，不重跑任务或标记完成。
+      - en: A successful retry clears the team's alert from task details and Home. The original error stays in the collaboration record. Work is not restarted or marked complete.
+        zh: 重试成功后，全团队在任务详情和首页不再看到该提醒。协作记录保留原始错误，不重跑任务或标记完成。
+    notes:
+      en: Fixture events verify the UI, not actual model access, task execution or replication.
+      zh: 模拟事件只验证界面，不验证真实模型访问、任务执行或跨端复制。
   - id: teams.tasks.model-check-members
     title:
-      en: Keep execution errors visible during and after a connection test
-      zh: 连接检测期间和结束后都保留执行错误
-    verifies: [attention]
+      en: Test my digital humans individually and view teammates’ errors without acting on them
+      zh: 逐行测试自己的数字人，队友的报错仅可查看
+    verifies: [attention, ownership, layout]
     platforms: [darwin, win32, linux]
     profiles: [regression]
     evidence: ui
     mode: none
     automation: automated
     steps:
-      - en: Test connections after quota errors from two standing members and a temporary collaborator.
-        zh: 两位常驻成员和一位临时协作者均报额度错误，点击测试连接。
+      - en: Open task progress at desktop and phone widths with model errors from two of my standing members and a teammate’s standing and temporary members. Test each of my members in turn.
+        zh: 我的两位常驻成员、队友的一位常驻成员和一位临时协作者都出现模型报错。在桌面和手机宽度打开任务进展，分别测试我的两位成员。
     expected:
-      - en: One button stays disabled during the check. All three execution warnings remain after it finishes.
-        zh: 检测期间按钮禁用，结束后保留三位成员的执行警告。
+      - en: Only my members’ rows offer Test connection and Ignore. The actions align in columns on desktop. There is no bulk test.
+        zh: 只有我的成员所在行提供“测试连接”和“忽略”，桌面上操作按列对齐，没有批量测试入口。
+      - en: Each test checks just the selected row, prevents repeat clicks while pending and clears only that alert on success. Both of the teammate’s errors remain visible.
+        zh: 每次只检测所选行，检测中不能重复点击，成功后仅解除该行提醒。队友的两条报错始终可见。
+  - id: teams.tasks.execution-recovery
+    title:
+      en: Clear an execution alert only after the same member succeeds in the same task
+      zh: 同一成员在同一任务重新执行成功后解除旧执行报错
+    verifies: [attention]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: planned
+    steps:
+      - en: Fail a member’s execution. Let another member succeed and the failed member succeed elsewhere. Stop a retry, then run it successfully in the original task and reopen the task. Fail the member again.
+        zh: 让一位成员执行失败，随后让另一成员成功、原成员在其他任务成功。在原任务中停止一次重试，再重新执行成功并重新打开任务。随后让该成员再次报错。
+    expected:
+      - en: Only a successful retry in the original task clears that member’s earlier execution alerts on Home, in Tasks and in team progress. History, undelivered messages, pending decisions and other members’ errors remain. The task is not marked complete and the new error appears.
+        zh: 只有原成员在原任务执行成功后，首页、任务面板和团队进展才解除其先前执行报错。历史、未送达提醒、待回答的问题和其他成员的报错保留，不自动完成任务，后续报错重新提醒。
   - id: teams.tasks.lead-failure
     title:
-      en: Keep the lead’s earlier failure after a direct reply
-      zh: 负责人直接回复后保留原执行错误
+      en: A later activity time alone does not retire the lead’s failure
+      zh: 仅有较新的活动时间不解除负责人的执行报错
     verifies: [attention]
     platforms: [darwin, win32, linux]
     profiles: [regression]
@@ -233,8 +275,8 @@ scenarios:
     mode: none
     automation: automated
     steps:
-      - en: Open a task where the lead failed after the board closed and then answered the person without another team message.
-        zh: 打开看板收尾后负责人曾报错、随后直接回复成功且没有新增协作消息的任务。
+      - en: Open a task where the lead failed after the board closed. The task has newer activity but no confirmed successful retry.
+        zh: 打开看板收尾后负责人曾报错的任务。任务有较新的活动，但没有已确认成功的重试。
     expected:
       - en: The failed execution and a teammate’s pending decision remain visible without a connectivity notice.
         zh: 保留执行错误和队友待确认事项，不显示连接检测提示。
@@ -615,14 +657,20 @@ scenarios:
     mode: none
     automation: automated
     preconditions:
-      - en: Seed an IM conversation or two scheduled runs with different reports. Use the production UI with fixture IPC handlers.
-        zh: 预置一段 IM 对话或两次报告内容不同的定时运行。使用真实界面，替换 IPC 处理程序。
+      - en: Seed an IM conversation or two unnamed scheduled runs with different reports. Only yesterday’s run has a summary. Use the production UI with fixture IPC handlers.
+        zh: 预置一段 IM 对话或两次报告内容不同、没有独立标题的定时运行，只有昨天的运行有摘要。使用真实界面，替换 IPC 处理程序。
     steps:
-      - en: Inspect the task and its collaboration record. For a run, open yesterday’s conversation and send one follow-up.
-        zh: 查看任务详情和协作记录。对于定时运行，打开昨天的对话并追问一次。
+      - en: Inspect the task and its collaboration record. On the homepage, expand and collapse the source group, then use quick jump to open the same task. Collapse and reopen the group manually. For a run, open yesterday’s conversation and send one follow-up.
+        zh: 查看任务详情和协作记录。在首页展开和收起来源分组，再通过快速跳转打开同一条任务。手动收起并重新展开分组。对于定时运行，打开昨天的对话并追问一次。
     expected:
-      - en: Neither details nor the record offers a composer. IM history directs replies to the original channel and cannot open an editable conversation. The selected run opens yesterday’s report, not today’s. One follow-up targets that same run without creating a conversation, restarting the schedule or repeating completed actions.
-        zh: 详情和记录中都没有输入框。IM 历史提示返回原渠道回复，不能打开可编辑对话。打开选定运行时显示昨天而非今天的报告。追问只发给同一次运行，不新建对话、不重启定时任务、不重复已完成的操作。
+      - en: Scheduled tasks and IM tasks start collapsed, each with a muted number after the label, without parentheses or units. While collapsed, each summary dot follows the count inside the button and retains its status color and fill. Expanding shows only the individual tasks’ dots.
+        zh: 定时任务与 IM 任务默认收起，标题后用次级文字色显示各自的数字，不加括号或量词。收起时汇总圆点在按钮内、计数右侧，颜色与空实由状态决定；展开后只显示具体任务的圆点。
+      - en: Quick jump reveals the selected row in its source group. The group stays closed when collapsed again manually.
+        zh: 快速跳转会展开对应来源分组并定位选中行。再次手动收起后，分组保持收起。
+      - en: Scheduled task titles match team details in the sidebar and hover card. Keep a custom title, otherwise show the summary or, when absent, “Work toward the team goal” and the start time.
+        zh: 侧栏和悬浮提示中的定时任务标题与团队详情一致。保留自定义标题，否则显示摘要，没有摘要时显示「推进团队目标」和开始时间。
+      - en: Neither details nor the record offers a composer. View conversation opens the selected IM history on the homepage. Switching members keeps it view-only, with no composer, stop or answer actions. The notice directs replies to IM. The selected run opens yesterday’s report, not today’s. One follow-up targets that same run without creating a conversation, restarting the schedule or repeating completed actions.
+        zh: 详情和记录中都没有输入框。点击「查看对话」在首页打开选中的 IM 历史。切换成员后仍然只读，无输入框、停止或回答操作，提示在 IM 中回复。打开选定运行时显示昨天而非今天的报告。追问只发给同一次运行，不新建对话、不重启定时任务、不重复已完成的操作。
     notes:
       en: UI evidence covers navigation and the outgoing send request only. Scheduler and tool execution are outside this fixture.
       zh: 界面证据仅覆盖导航和发送请求，不覆盖调度器及工具执行。

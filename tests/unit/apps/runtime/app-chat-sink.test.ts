@@ -478,6 +478,20 @@ describe('app-chat sink turn ownership', () => {
     expect(onReply).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['normal', {}, true], ['quiet', { endedQuietly: true }, true], ['partial error', { hasErrorThought: true }, false],
+    ['interrupted', { isInterrupted: true }, false], ['stopped', { wasAborted: true }, false],
+    ['step limit', { reachedMaxTurns: true }, false], ['waiting', {}, false], ['timed out', {}, false],
+  ] as const)('distinguishes a clean team result from a settled reply: %s', async (mode, flags, succeeded) => {
+    const sink = makeSink()
+    const round = sink.beginRound({ readTeamTurnTimeoutMs: () => mode === 'timed out' ? 100 : undefined })
+    sink.onTurnStart()
+    if (mode === 'waiting') sink.noteAskedUser()
+    sink.onTurnComplete(makeResult({ finalContent: mode === 'quiet' ? '' : 'Draft', ...flags }))
+    await round.done
+    expect(round.succeeded).toBe(succeeded)
+  })
+
   it('resolves an aborted turn without replying — the caller stopped it on purpose', async () => {
     const sink = makeSink()
     const onReply = vi.fn()

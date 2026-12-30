@@ -132,7 +132,7 @@ export interface RevealRequest {
   /** Changes view only: the file and the side of its diff. */
   path?: string
   side?: 'before' | 'after'
-  /** Changes view only: the sub-page to show. */
+  /** Changes or team task view: the sub-page to show. */
   page?: 'overview'
   /** Team task view only: a team record to show, the member whose work to show, or the member whose profile to show. */
   activityId?: string

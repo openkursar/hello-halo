@@ -4,6 +4,7 @@
  * store always had for them, gathered behind the backend interface.
  */
 import { api } from '../internal'
+import { startStarRead } from '../stars'
 import { selectActiveConversationId } from '../active'
 import type { Conversation, ConversationMeta, Thought } from '../internal'
 import i18n from '../../../i18n'
@@ -48,6 +49,7 @@ function withLoadError(state: { conversationLoadErrors: Map<string, string> }, c
 
 async function load(ctx: BackendContext, spaceId: string, conversationId: string): Promise<void> {
   const { set } = ctx
+  const stars = startStarRead(spaceId, conversationId)
   loadsInFlight++
   set({ isLoadingConversation: true })
   console.log(`[ChatStore] Loading full conversation: ${conversationId}`)
@@ -56,7 +58,7 @@ async function load(ctx: BackendContext, spaceId: string, conversationId: string
     if (!response.success || !response.data) throw new Error(response.error || i18n.t('Failed to load chat'))
     const fullConversation = response.data as Conversation
     set((state) => ({
-      conversationCache: cacheConversation(state, fullConversation),
+      conversationCache: cacheConversation(state, stars.merge(fullConversation)),
       conversationLoadErrors: withLoadError(state, conversationId, null),
     }))
     console.log(`[ChatStore] Loaded conversation with ${fullConversation.messages?.length || 0} messages`)
@@ -66,6 +68,7 @@ async function load(ctx: BackendContext, spaceId: string, conversationId: string
     console.error(`[ChatStore] Failed to load conversation ${conversationId}:`, error)
     set((state) => ({ conversationLoadErrors: withLoadError(state, conversationId, String((error as Error)?.message ?? error)) }))
   } finally {
+    stars.close()
     loadsInFlight--
     if (loadsInFlight === 0) set({ isLoadingConversation: false })
   }
@@ -141,6 +144,7 @@ async function readFromAnchor(ctx: BackendContext, spaceId: string, conversation
 async function refresh(ctx: BackendContext, { spaceId, conversationId }: { spaceId: string; conversationId: string }, fromMessageId?: string): Promise<void> {
   const held = ctx.get().conversationCache.get(conversationId)
   const turn = ctx.get().sessions.get(conversationId)
+  const stars = startStarRead(spaceId, conversationId)
   try {
     const read = await readFromAnchor(ctx, spaceId, conversationId, fromMessageId)
     if (!read) return
@@ -149,7 +153,7 @@ async function refresh(ctx: BackendContext, { spaceId, conversationId }: { space
       const session = state.sessions.get(conversationId)
       if (held && !cached) return state
       if ((session?.turnId ?? 0) !== (turn?.turnId ?? 0) || !!session?.isGenerating !== !!turn?.isGenerating) return state
-      let updated = merged(state, read, !session?.isGenerating)
+      let updated = merged(state, stars.merge(read), !session?.isGenerating)
       if (held && cached && cached.messages !== held.messages) {
         // Input events can overtake an earlier transcript response.
         const known = new Set(held.messages.map(message => message.id))
@@ -165,6 +169,8 @@ async function refresh(ctx: BackendContext, { spaceId, conversationId }: { space
     })
   } catch (error) {
     console.error('[ChatStore] Failed to refresh conversation:', error)
+  } finally {
+    stars.close()
   }
 }
 
@@ -347,6 +353,7 @@ async function inject(ctx: BackendContext, conversationId: string, message: stri
 
 async function settleTurn(ctx: BackendContext, { spaceId, conversationId }: { spaceId: string; conversationId: string }, turnId: number): Promise<void> {
   const { set } = ctx
+  const stars = startStarRead(spaceId, conversationId)
   try {
     const held = ctx.get().conversationCache.get(conversationId)
     const read = await readFromAnchor(ctx, spaceId, conversationId, held ? rereadAnchor(held.messages) : undefined)
@@ -356,7 +363,7 @@ async function settleTurn(ctx: BackendContext, { spaceId, conversationId }: { sp
       set((state) => {
         // A turn sent while this read was in flight keeps its optimistic bubble.
         const newTurnStarted = (state.sessions.get(conversationId)?.turnId ?? turnId) !== turnId
-        const updatedConversation = merged(state, read, !newTurnStarted)
+        const updatedConversation = merged(state, stars.merge(read), !newTurnStarted)
         const updatedMeta = metaFromConversation(updatedConversation)
         const conversationCache = cacheConversation(state, updatedConversation)
 
@@ -386,6 +393,8 @@ async function settleTurn(ctx: BackendContext, { spaceId, conversationId }: { sp
     }
   } catch (error) {
     console.error('[ChatStore] Failed to reload conversation:', error)
+  } finally {
+    stars.close()
   }
 
   // The reload failed (or the conversation is gone): the turn is over either

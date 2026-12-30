@@ -65,8 +65,9 @@ The Teams page is for viewing, never chatting. It is one task list with no secti
 and no separate "Needs you" board: what waits on the user is answered in its task's
 homepage conversation, and here it heads the list as "Awaiting your confirmation". A
 question's "Reply in conversation ↗" anywhere on the page, or in a task's team progress,
-opens that conversation at the question (`replyTarget`); only the team progress covering
-the chat on a phone answers in place. The member strip in the header (and the
+opens that conversation at the question (`replyToDecision`), collapsing the canvas on a phone.
+Temporary teams return to their source conversation. For a read-only IM transcript or a
+missing local conversation, the question opens in the asking digital human’s activity. The member strip in the header (and the
 collapsed bar's team avatar) opens the members as a page in place of the list, where a task
 opened stays beside it; a gear opens team settings the same way at a narrower width (closing
 any open panel), and Invite sits beside Run. Its back arrow returns where the page was
@@ -99,7 +100,7 @@ narrow, the panel covers the list instead. Docked, a task panel's action and clo
 on its title row, and a slim bar carries them once the title scrolls away. Every way into a
 conversation is an outward action ("Start task", "Open conversation", "Chat with
 …") that lands on the homepage. A task's side panel (`detail/TaskPanel`) reads like
-an AI client's answer: a brief card, decisions answered in place, the team scene, the
+an AI client's answer: a brief card, links to pending decisions, the team scene, the
 lead's plan as a subtask timeline headed "Work process" with "Subtasks done/total", and
 its outputs. The
 way into the collaboration record ("Collaboration record · N exchanges", counting
@@ -116,7 +117,7 @@ members live in the collaboration record. Steps form one
 timeline with no time column, done first, then failed, waiting, running and not
 started. The brief card above already tells what went wrong or waits, so such a step
 is only its colored node and a word beside its member (the reason on hover); a waiting
-one carries no Answer of its own, as "Needs attention" above is where it is answered. Each step opens with a row level with its node, its
+one carries no Answer of its own, as "Needs attention" above links to the question. Each step opens with a row level with its node, its
 member with an avatar (turning to that member, as below) and, at the right, when
 it started and how long it took (running: so far); the task title follows,
 then one line of what it did: a running step's latest
@@ -327,8 +328,8 @@ computer, its own description, both in full (they scroll inside the card past a
 height, never clipped), then below a divider who may message it with the owner's
 offline state. The card is a surface of its own (`MemberRailCard`): the pointer can
 cross onto it (a bridge covers the gap and it gives way only after a short grace), and
-the whole card, or "View details" in its header for the keyboard, opens the member's
-profile in the team progress (`profileAppId` reveal). Switching member and answering
+the failure row opens the task overview, even from an open member profile. The rest
+of the card, including "View details", opens the member's profile in team progress. Switching member and answering
 stay on the avatar and in the panel. The rail is left-aligned so switching never shifts the avatars before the
 selected one, and it fits the width left beside the status (at most eight avatars);
 larger teams collapse the rest behind a "+N" chip. The all-members panel opens upward
@@ -379,8 +380,14 @@ outstanding problem per member. Working temporarily hides an alert; a send,
 finding or board completion does not change the execution result. Ended work
 keeps failures in history only. The list receives the newest open failure
 (`TeamConversation.failure`). Only the explicit Test connection action checks
-standing members' models. It stays disabled during the request and reports
-connectivity separately, without restarting work or removing the error.
+standing members' models. The button stays disabled during the check. A successful
+check dismisses the corresponding alert for the whole team without restarting
+or completing work. Failed checks can be retried; unchecked alerts remain.
+Only the owner can test or ignore a member's failure on a writable task.
+Checks run per row. The task list offers Ignore only for the specific failure
+that the local owner can dismiss. Each dismissal arrives through the same board record. Only that
+record clears the alert; the original error stays in the collaboration record.
+A blocked subtask or unanswered question still needs attention.
 The Teams workbench retains its original composer selector and member rail.
 Member details remain an explicit action in team management.
 The client remembers the last task per team and member choice per task. An

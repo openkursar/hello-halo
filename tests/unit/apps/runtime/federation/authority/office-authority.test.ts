@@ -258,6 +258,45 @@ describe('office-authority (3-node resilience integration)', () => {
     expect(sent.some((s) => s.frame.kind === 'reject')).toBe(false)
   })
 
+  it('admits a dismissal or recovery only from the failed member’s writable owner in the named task', () => {
+    const { nodes, sent } = build()
+    const { team, office, applied } = nodes.A
+    team.insertTeam({ id: OFFICE, name: OFFICE, owningSpaceId: 'space', goal: 'g', leadAppId: null, memberSourcing: 'manual',
+      collabMode: 'structured', escalationRouting: 'user', status: 'idle', currentEpochId: null, createdAt: 1, updatedAt: 1 })
+    team.addMember(member('worker', 'A'))
+    team.addMember(member('writer', 'B'))
+    team.addMember({ ...member('reader', 'C'), scopeJson: JSON.stringify({ visibility: 'readonly' }) })
+    team.insertEpoch({ id: EPOCH, teamId: OFFICE, startedAt: 1, endedAt: null, endReason: null, summary: null, lifecycle: 'conversation' }, 'manual')
+    team.insertActivity({ ...directedActivity('worker', 'writer'), kind: 'reply', status: 'error' })
+    const marker = { ...directedActivity('worker', 'writer'), kind: 'decision', id: 'dismiss', targetAppId: null,
+      status: null, subject: 'Ignored a failure alert', refId: 'act-1', correlationId: 'failure-ignored:act-1' }
+    let attempt = 0
+    function write(from: string, patch = {}, fromNode = from) {
+      office.handle(from, { kind: 'blackboard-write', officeId: OFFICE, fromNode, term: office.getTerm(),
+        op: 'post_activity', payload: { ...marker, ...patch }, fid: `attempt-${++attempt}` })
+    }
+    write('C')
+    write('C', {}, 'B')
+    write('B', { epochId: 'another-task' })
+    write('B', { actorAppId: 'writer' })
+    write('B', { refId: 'missing', correlationId: 'failure-ignored:missing' })
+    write('B', { correlationId: 'execution-recovered:act-1' })
+    write('B')
+    team.insertActivity({ ...directedActivity('writer', 'worker'), id: 'act-2', kind: 'reply', status: 'timeout' })
+    const dismissal = { ...marker, actorAppId: 'writer', refId: 'act-2', correlationId: 'failure-ignored:act-2' }
+    write('C', dismissal, 'B')
+    expect(applied).toHaveLength(0)
+    expect(sent.filter(({ frame }) => frame.kind === 'reject')).toHaveLength(8)
+    write('B', dismissal)
+    const recovery = { ...dismissal, id: 'recover', correlationId: 'execution-recovered:act-2' }
+    write('B', recovery)
+    team.participants.insert({ ...member('temp', 'B'), epochId: EPOCH, parentAppId: 'writer', isTemporary: true })
+    team.insertActivity({ ...directedActivity('temp', 'worker'), id: 'act-3', kind: 'reply', status: 'error' })
+    const temporary = { ...marker, id: 'dismiss-temp', actorAppId: 'temp', refId: 'act-3', correlationId: 'failure-ignored:act-3' }
+    write('B', temporary)
+    expect(applied.map(record => record.payload)).toEqual([dismissal, recovery, temporary])
+  })
+
   it('admits and stores one late receipt from its original recipient node, without its private body', () => {
     const { nodes, sent } = build()
     for (const { team } of Object.values(nodes)) {

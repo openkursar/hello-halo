@@ -136,6 +136,9 @@ export const MODULE: RouteModuleMeta = {
       notes: 'Returns the path only. It opens nothing — use this to find where a space keeps its files.',
     },
 
+    'POST /api/spaces/:spaceId/conversation-categories/read': { expose: 'internal' },
+    'PATCH /api/spaces/:spaceId/conversation-categories': { expose: 'internal' },
+
     'GET /api/spaces/:spaceId/conversations': {
       expose: 'ai',
       group: 'conversation',

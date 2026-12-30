@@ -38,7 +38,7 @@ import { useTranslation } from '@/i18n'
 import { openSearchResultConversation } from '@/utils/conversation-navigation'
 import { requestCategoryReveal } from '../../stores/conversation-categories.store'
 import { useSidebarCandidatesStore, type SidebarSnapshot } from '../../stores/sidebar-candidates.store'
-import { useSearchSidebarSnapshot } from '../../hooks/useSidebarCandidates'
+import { useSearchSidebarSnapshot, useSourceCandidates } from '../../hooks/useSidebarCandidates'
 import type { SearchResult as SearchResultItem } from '../../../shared/types/search'
 import { matchQuickJumps, useQuickJumpCandidates, type QuickJumpItem, type QuickJumpType } from './useQuickJumpCandidates'
 import { openQuickJumpConversation } from './quick-jump-navigation'
@@ -121,7 +121,8 @@ function OpenSearchPanel({ onClose }: Pick<SearchPanelProps, 'onClose'>) {
   const mode = showDeepSearch ? 'none' : query.trim() ? 'all' : 'recent'
   const sidebar = useSidebarCandidatesStore(state => mode === 'all' && currentSpaceId ? state.get(currentSpaceId) : undefined)
   const [fallback, setFallback] = useState<SidebarSnapshot>()
-  const snapshot = sidebar ?? (fallback?.spaceId === currentSpaceId ? fallback : undefined)
+  const base = sidebar ?? (fallback?.spaceId === currentSpaceId ? fallback : undefined)
+  const { snapshot } = useSourceCandidates(mode === 'all' ? base : undefined, query)
   const candidates = useQuickJumpCandidates(snapshot, mode)
 
   useEffect(() => {
@@ -552,7 +553,7 @@ function OpenSearchPanel({ onClose }: Pick<SearchPanelProps, 'onClose'>) {
                       </div>
                       {group.map((item, i) => {
                         const idx = offset + i
-                        const note = item.target === 'team' && item.hidden ? t('Hidden · Open to restore')
+                        const note = item.target === 'team' && item.hidden ? t('Hidden')
                           : item.target === 'app' && item.uninstalled ? t('Uninstalled') : null
                         return (
                           <CmdkRow
@@ -582,7 +583,7 @@ function OpenSearchPanel({ onClose }: Pick<SearchPanelProps, 'onClose'>) {
                 {more && (
                   <CmdkRow
                     icon={ChevronDown}
-                    title={t('Load more team tasks')}
+                    title={t('Load more')}
                     selected={quickHits.length + 1 === selectedIndex}
                     onClick={() => { more(); inputRef.current?.focus() }}
                     onMouseMove={() => setSelectedIndex(quickHits.length + 1)}

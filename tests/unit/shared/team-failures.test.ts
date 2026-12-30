@@ -42,6 +42,14 @@ describe('openMemberFailures', () => {
     expect(openMemberFailures([...rows, { ...receipt, body: 'report' }], new Set()).size).toBe(1)
   })
 
+  it('keeps a missing delivery visible when a newer execution recovered but only the live marker arrived', () => {
+    const first = { ...lost, id: 'first', status: 'error' as const, createdAt: 15 }
+    const retried = { ...first, id: 'retried', createdAt: 20, executionRecovered: true }
+    const rows = [lost, first, retried]
+    expect(openMemberFailures(rows, new Set()).get('tester')?.activityId).toBe('lost')
+    expect(openMemberFailures([...rows, { ...first, id: 'later', createdAt: 21 }], new Set()).get('tester')?.activityId).toBe('later')
+  })
+
   it('reads a failed turn as its engine error, newest failure first', () => {
     const turn = act('turn', { kind: 'reply', actorAppId: 'writer', status: 'error', subject: 'The member’s turn failed: 429 rate limit', createdAt: 30 })
     const failures = [...openMemberFailures([lost, turn], new Set()).values()]

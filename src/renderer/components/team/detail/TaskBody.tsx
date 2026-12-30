@@ -1,7 +1,8 @@
 import { useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react'
 import { ArrowUpRight, Loader2, MinusCircle } from 'lucide-react'
 import type { TeamActivity, TeamConversation, TeamDetail, TeamPendingEscalation } from '../../../../shared/apps/team-types'
-import { parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
+import { isRemoteMember, parseSpaceCoordinatorAppId } from '../../../../shared/apps/team-types'
+import { api } from '../../../api'
 import { useTranslation } from '../../../i18n'
 import { canCheckModel } from '../../../../shared/apps/team-failures'
 import { useTaskModelCheck } from '../workbench/useTaskModelCheck'
@@ -9,7 +10,7 @@ import { formatTimeAgo } from '../../../utils/format-time'
 import { formatRowTime } from '../../chat/conversation-row-format'
 import { markdownPreview } from '../../../utils/markdown-preview'
 import { FileIcon } from '../../icons/ToolIcons'
-import { failureCause, taskProgress, type TaskProgress } from '../workbench/progress'
+import { failureCause, ownsModelSettings, taskProgress, type TaskProgress } from '../workbench/progress'
 import { failureCauseText, failureFix, progressMemberName } from '../workbench/progress-labels'
 import { openPersonModelSettings } from '../../../utils/people-navigation'
 import { ATTENTION_ACTION, AttentionCard, type AttentionRow } from './AttentionCard'
@@ -18,7 +19,7 @@ import { activeBriefHead, BriefCard, CompletedMark, FinishedBrief, finishedSumma
 import { latestActs, newestOutputs, type TaskOutput } from '../workbench/task-record'
 import { formatSpan, taskTime } from '../workbench/time'
 import type { TaskActivityData } from '../workbench/useTaskActivity'
-import { DecisionCard, type HeldDecisions } from './DecisionCard'
+import { DecisionCard } from './DecisionCard'
 import { isLive, isTeamWork, taskState, type TaskStateKey } from './status'
 import { endedText, MoreToggle, sourceLabel, taskOrigin, taskSource } from './task-ui'
 import { DECISION_ANCHOR, STEPS_HIDDEN_KEY, stepsHidden, TaskSteps } from './TaskSteps'
@@ -52,15 +53,14 @@ export function useTaskOverview(detail: TeamDetail, task: TeamConversation, data
 
 /**
  * One task under its title, the same in the team page and in the canvas beside a chat:
- * status, the brief, questions answered in place, who is on it, the steps and what came out.
+ * status, the brief, links to questions, who is on it, the steps and what came out.
  */
-export function TaskBody({ detail, task, taskSpaceId, data, overview, held, open, setOpen, onOpenMember, onOpenAll, onOpenExchange, onContinue }: {
+export function TaskBody({ detail, task, taskSpaceId, data, overview, open, setOpen, onOpenMember, onOpenAll, onOpenExchange, onContinue }: {
   detail: TeamDetail
   task: TeamConversation
   taskSpaceId: string | null
   data: TaskActivityData
   overview: TaskOverview
-  held: HeldDecisions
   open: Readonly<Record<string, boolean>>
   setOpen: Dispatch<SetStateAction<Record<string, boolean>>>
   /** Turns to a member: the task's conversation on that member, or its record where there is none. */
@@ -72,7 +72,7 @@ export function TaskBody({ detail, task, taskSpaceId, data, overview, held, open
   onContinue?: () => void
 }) {
   const { progress, stateKey, lastActs, outputs } = overview
-  const { decisions, answeringId, setAnswering } = held
+  const decisions = data.pending
   const stepsRef = useRef<HTMLDivElement>(null)
   const showDecisions = () => {
     setOpen(current => ({ ...current, [STEPS_HIDDEN_KEY]: false }))
@@ -88,13 +88,11 @@ export function TaskBody({ detail, task, taskSpaceId, data, overview, held, open
     {/* An open task's questions sit inside its brief, under the line naming who waits; a finished one has none to hold them. */}
     <div>
       <Brief detail={detail} task={task} data={data} progress={progress} stateKey={stateKey} onOpenMember={onOpenMember} onContinue={onContinue}
-        decisions={decisions} renderDecision={decision => <DecisionCard embedded="cell" detail={detail} decision={decision} task={task} taskSpaceId={taskSpaceId}
-          open={answeringId === decision.entryId} onOpen={value => setAnswering(value ? decision : null)} />} />
+        decisions={decisions} renderDecision={decision => <DecisionCard cell detail={detail} decision={decision} task={task} taskSpaceId={taskSpaceId} />} />
 
       {progress.finished && decisions.length > 0 && <div className="my-5 space-y-2.5">
         {decisions.map(decision => <div key={decision.entryId} data-decision-id={decision.entryId}>
-          <DecisionCard detail={detail} decision={decision} task={task} taskSpaceId={taskSpaceId}
-            open={answeringId === decision.entryId} onOpen={value => setAnswering(value ? decision : null)} />
+          <DecisionCard detail={detail} decision={decision} task={task} taskSpaceId={taskSpaceId} />
         </div>)}
       </div>}
     </div>
@@ -171,9 +169,29 @@ function StatusLine({ detail, task, stateKey, data, onWaits }: { detail: TeamDet
 function ModelCheckButton({ task, activityIds }: { task: TeamConversation; activityIds: string[] }) {
   const { t } = useTranslation()
   const { status, check } = useTaskModelCheck(task, activityIds)
-  return <button type="button" className={`${ATTENTION_ACTION} -my-1 -mr-1.5 max-w-full px-1.5 py-1 hover:bg-secondary/60`} disabled={status === 'checking'} onClick={check}>
+  return <button type="button" className={`${ATTENTION_ACTION} -my-1 max-w-full px-1.5 py-1 hover:bg-secondary/60`} disabled={status === 'checking'} onClick={check}>
     {status === 'checking' ? t('Testing...') : status === 'unavailable' ? t('Check failed — tap to retry')
       : status === 'checked' ? t('Connection succeeded at the last check') : t('Test connection')}
+  </button>
+}
+
+function IgnoreFailureButton({ task, activityId }: { task: TeamConversation; activityId: string }) {
+  const { t } = useTranslation()
+  const [status, setStatus] = useState<'idle' | 'pending' | 'failed'>('idle')
+  const ignore = async () => {
+    setStatus('pending')
+    try {
+      const result = await api.teamIgnoreFailure(task.teamId, task.epochId, activityId)
+      setStatus(result.success ? 'idle' : 'failed')
+    } catch {
+      console.warn('[Team] Ignore failure request failed', task.teamId, task.epochId, activityId)
+      setStatus('failed')
+    }
+  }
+  return <button type="button" title={t('Hide this alert for the whole team. The error stays in the record.')}
+    className={`${ATTENTION_ACTION} -my-1 min-h-9 max-w-full px-1.5 py-1 hover:bg-secondary/60 sm:min-h-0`}
+    disabled={status === 'pending'} onClick={ignore}>
+    {status === 'failed' ? t('Could not ignore — tap to retry') : t('Ignore')}
   </button>
 }
 
@@ -209,7 +227,13 @@ function Brief({ detail, task, data, progress, stateKey, onOpenMember, onContinu
   const failed = progress.members.filter(row => row.state === 'failed')
   for (const row of failed) {
     const fix = failureFix(row, roster, t)
-    const owner = roster.find(entry => entry.appId === row.appId)?.owner?.trim()
+    const entry = roster.find(person => person.appId === row.appId)
+    const owner = entry?.owner?.trim()
+    const member = detail.members.find(person => person.appId === row.appId)
+    const owned = member && !isRemoteMember(member) && entry && ownsModelSettings(entry)
+    const activityId = owned && !task.readonly ? row.activityId : undefined
+    const checkable = activityId && member && !('isTemporary' in member && member.isTemporary) &&
+      !parseSpaceCoordinatorAppId(row.appId) && canCheckModel({ ...row, activityId })
     const sender = row.senderAppId !== undefined
     const named = fix.changeModel || !!fix.text
     rows.push({
@@ -222,6 +246,10 @@ function Brief({ detail, task, data, progress, stateKey, onOpenMember, onContinu
       note: sender ? t('Its message never arrived') : failureCauseText(failureCause(row), t),
       action: fix.changeModel ? <button onClick={() => openPersonModelSettings(row.appId)} className={ATTENTION_ACTION}>{t('Go handle it')}<ArrowUpRight size={11} aria-hidden="true" /></button>
         : named ? undefined : resume,
+      trailing: activityId && <>
+        {checkable && <ModelCheckButton task={task} activityIds={[activityId]} />}
+        <IgnoreFailureButton key={activityId} task={task} activityId={activityId} />
+      </>,
     })
   }
   const failedIds = new Set(failed.map(row => row.appId))
@@ -252,13 +280,7 @@ function Brief({ detail, task, data, progress, stateKey, onOpenMember, onContinu
   const footer = working.length > 0 ? <WorkingFooter working={working} roster={roster} onOpenMember={onOpenMember} />
     : single && canOpen(single.appId) && <HeldFooter name={nameOf(single.appId)} onOpen={() => onOpenMember(single.appId)} />
   if (rows.length) {
-    const checkable = task.completed || task.finishedAt !== undefined ? [] : failed.filter(row =>
-      row.activityId && !parseSpaceCoordinatorAppId(row.appId) && canCheckModel({ ...row, activityId: row.activityId }) &&
-      detail.members.some(member => member.appId === row.appId && !('isTemporary' in member && member.isTemporary)))
-    const check = checkable.length ? <ModelCheckButton activityIds={checkable.map(row => row.activityId!)} task={task} /> : undefined
-    const singleCheck = checkable.length === 1 && rows.find(row => row.key === `failed:${checkable[0].appId}`)
-    if (singleCheck) singleCheck.trailing = check
-    return <AttentionCard title={title} rows={rows} headerAction={singleCheck ? undefined : check} footer={footer || undefined} className={card} onOpenMember={appId => canOpen(appId) && onOpenMember(appId)} />
+    return <AttentionCard title={title} rows={rows} footer={footer || undefined} className={card} onOpenMember={appId => canOpen(appId) && onOpenMember(appId)} />
   }
 
   return <BriefCard tone={tone} title={title} className={card} footer={footer}>

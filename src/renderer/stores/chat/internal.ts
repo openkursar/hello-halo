@@ -15,6 +15,7 @@ import type { ReasoningEffortLevel } from '../../../shared/constants/reasoning-e
 import { canvasLifecycle } from '../../services/canvas-lifecycle'
 import type { StoreApi } from 'zustand'
 import type { GoalInput } from '../../../shared/types/goal'
+import type { CategoryState } from '../conversation-categories.store'
 import type { ApiRetryEvent } from '../../../shared/types/api-retry'
 import type { ContentReference } from '../../../shared/types/content-reference'
 import type { AgentInputArrivedEvent, AgentInputStoppedEvent } from '../../../shared/types/agent-input'
@@ -247,7 +248,7 @@ export interface ChatState {
   selectConversation: (conversationId: string) => void
   deleteConversation: (spaceId: string, conversationId: string) => Promise<boolean>
   renameConversation: (spaceId: string, conversationId: string, newTitle: string) => Promise<boolean>
-  toggleStarConversation: (spaceId: string, conversationId: string, starred: boolean) => Promise<boolean>
+  toggleStarConversation: (spaceId: string, conversationId: string, starred: boolean, view: CategoryState | { context: string; revision: string } | undefined) => Promise<boolean>
   setConversationModel: (spaceId: string, conversationId: string, modelSourceId: string, modelId: string) => Promise<boolean>
   setConversationReasoningEffort: (spaceId: string, conversationId: string, level: ReasoningEffortLevel) => Promise<boolean>
   attachKnowledgeBase: (spaceId: string, conversationId: string, kbId: string) => Promise<void>

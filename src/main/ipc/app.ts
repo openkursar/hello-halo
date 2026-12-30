@@ -104,7 +104,7 @@ import type { AppSpec } from '../apps/spec'
 import type { AppListFilter, UninstallOptions, UpgradeStrategy } from '../apps/manager'
 import type { ActivityQueryOptions, RunQueryOptions, EscalationResponse, AppChatRequest } from '../apps/runtime'
 import { getSpace } from '../services/space.service'
-import { resolveUserInjectTarget } from '../controllers/app-chat-target.controller'
+import { canStopAppChat, resolveUserInjectTarget } from '../controllers/app-chat-target.controller'
 import type { AppChatInjectRequest } from '../../shared/apps/app-types'
 import { localTeamInputAuthor, parseLiveImages, parseTurnReferences, toAppChatRequest, withdrawalTarget } from '../controllers/chat-turn-input'
 import type { ContentReference } from '../../shared/types/content-reference'
@@ -729,6 +729,7 @@ export function registerAppHandlers(): void {
     appChatStop: async (appId: string, conversationId?: string) => {
       try {
         if (conversationId) {
+          if (!canStopAppChat(conversationId)) return { success: false, error: 'This task is read-only.' }
           await stopAppChatConversation(conversationId)
         } else {
           await stopAppChat(appId)

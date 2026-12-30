@@ -205,7 +205,7 @@ export interface ReplicationDeps {
   /** Apply a member's admitted write through the authority's kernel blackboard. */
   applyMemberWrite?: (record: MemberWriteRecord) => void
   /** Scope admission gate for a member write. Default: allow. */
-  admitMemberWrite?: (frame: BlackboardWriteFrame) => boolean
+  admitMemberWrite?: (frame: BlackboardWriteFrame, from: NodeId) => boolean
   /**
    * A roster write committed. `epoch` is the ABSOLUTE roster version the
    * authority stamped into the write's payload at append time — the same value
@@ -806,7 +806,7 @@ export function createReplication(deps: ReplicationDeps): Replication {
       reject(from, frame.fid, 'EPOCH_STALE')
       return
     }
-    if (!admitMemberWrite(frame)) {
+    if (!admitMemberWrite(frame, from)) {
       console.warn(
         `${LOG_TAG} refuse member write office=${officeId} from=${from} op=${frame.op} fid=${frame.fid} reason=SCOPE_DENIED`
       )
@@ -1040,7 +1040,14 @@ export function createReplication(deps: ReplicationDeps): Replication {
     const tasks = replicaStore.listTasksByTeam(officeId)
     const activities = replicaStore
       .listOpenEpochs(officeId)
-      .flatMap((epoch) => replicaStore.listRecentActivityByEpoch(officeId, epoch.id, SNAPSHOT_EPOCH_ACTIVITY_LIMIT))
+      .flatMap((epoch) => {
+        const recent = replicaStore.listRecentActivityByEpoch(officeId, epoch.id, SNAPSHOT_EPOCH_ACTIVITY_LIMIT)
+        // A reconnecting peer can still hold an alert older than the recent window.
+        const ignored = replicaStore.listFailureIgnores(officeId, epoch.id)
+        if (!ignored.length) return recent
+        const ids = new Set(recent.map(row => row.id))
+        return recent.concat(ignored.filter(row => !ids.has(row.id)))
+      })
     // Findings are per-epoch; gather across the office's tasks' epochs. The replica
     // mirrors the authority, so a per-team aggregation reconstructs the board.
     const epochs = new Set(tasks.map((t) => t.epochId))

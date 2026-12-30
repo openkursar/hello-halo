@@ -16,7 +16,7 @@ import { useTranslation, getCurrentLanguage } from '../../i18n'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { useChatStore, useAllConversationStatuses } from '../../stores/chat.store'
 import { useSpaceStore } from '../../stores/space.store'
-import { useAppChatPinsStore } from '../../stores/app-chat-pins.store'
+import { saveOrganizationAction, useCategories } from '../../stores/conversation-categories.store'
 import { useAppChatConversationRows, type AppChatConversationRow } from '../../hooks/useAppChatConversationRows'
 import { TaskStatusDot } from '../pulse/TaskStatusDot'
 import { appChatSessionLabel } from './conversation-row-format'
@@ -98,8 +98,8 @@ export function ChatHistoryPanel() {
   const conversationStatuses = useAllConversationStatuses()
   const [isExpanded, setIsExpanded] = useState(false)
   // Only read while the list is open; the sidebar keeps its own copy warm.
-  const appChatRows = useAppChatConversationRows(currentSpaceId, { enabled: isExpanded })
-  const toggleAppChatPin = useAppChatPinsStore(s => s.toggleAppChatPin)
+  const categories = useCategories(isExpanded && currentSpaceId ? currentSpaceId : '')
+  const appChatRows = useAppChatConversationRows(currentSpaceId, { enabled: isExpanded, states: categories.states })
   const teamList = useTeamConversationRows(currentSpaceId, isExpanded)
   const selectedTeamChat = useChatStore(s => s.spaceStates.get(currentSpaceId ?? '')?.selectedTeamChat)
   const groups = useConversationListPrefs(s => s.appGroupOpen[currentSpaceId ?? '']) ?? EMPTY_GROUPS
@@ -454,8 +454,7 @@ export function ChatHistoryPanel() {
                       onClick={(e) => {
                         e.stopPropagation()
                         trackHome('home.conversation.action', { action: conv.starred ? 'unpin' : 'pin', kind: 'normal' })
-                        const spaceId = useSpaceStore.getState().currentSpace?.id
-                        if (spaceId) useChatStore.getState().toggleStarConversation(spaceId, conv.id, !conv.starred)
+                        if (currentSpaceId === conv.spaceId) void useChatStore.getState().toggleStarConversation(currentSpaceId, conv.id, !conv.starred, categories)
                         setMenuOpenId(null)
                       }}
                       className="w-full flex items-center gap-2 px-3 py-1.5 text-sm hover:bg-secondary transition-colors"
@@ -562,7 +561,9 @@ export function ChatHistoryPanel() {
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
-                      if (currentSpaceId) toggleAppChatPin(currentSpaceId, row.id)
+                      if (currentSpaceId) void saveOrganizationAction(currentSpaceId, categories, {
+                        type: 'pin', pinned: !row.starred, ref: { kind: 'app', appId: row.appId, conversationId: row.id },
+                      })
                       setMenuOpenId(null)
                     }}
                     className="w-full flex items-center gap-2 px-3 py-2 text-sm hover:bg-secondary transition-colors"
@@ -595,6 +596,7 @@ export function ChatHistoryPanel() {
   const renderListItem = (_index: number, item: HistoryItem) => {
     if (item.type === 'team-header' || item.type === 'team-item' || item.type === 'team-retry' || item.type === 'team-hidden' || item.type === 'team-empty') return <TeamConversationRow
       row={item} spaceId={currentSpaceId ?? ''} onToggle={(id, open) => setGroupOpen(currentSpaceId ?? '', `team:${id}`, !open)}
+      onOrganize={action => saveOrganizationAction(currentSpaceId ?? '', categories, action)}
       onRefresh={teamList.refresh} onSelected={handleClose} />
     if (item.type === 'header') {
       return <div className="px-4 pt-3 pb-1 text-xs font-medium text-muted-foreground">{item.label}</div>

@@ -77,6 +77,7 @@ export interface TeamSessionChatProps {
    * framing, not in the chat engine.
    */
   readonly?: boolean
+  canStop?: boolean
   /** Persistent explanation shown where the composer would normally be. */
   readonlyMessage?: string
   /** Where the reader can go instead, inside the locked composer. */
@@ -117,7 +118,7 @@ type LoadState = 'loading' | 'loaded' | 'error' | 'empty'
 
 export function TeamSessionChat({
   appId, spaceId, teamId, epochId, isRemote, ownerName, reachability = 'online',
-  readonly = false, readonlyMessage, readonlyAction, placeholder, emptyTitle, emptyHint, emptyContent, emptyCentered = false, topSlot, aboveInput, composerAdjacentSlot, senderName, remoteInputs, ensureEpochId, toolbarSlot, renderMessages, renderAfterStreaming, isBackgroundTurn, draftKey, createdDraft,
+  readonly = false, canStop = true, readonlyMessage, readonlyAction, placeholder, emptyTitle, emptyHint, emptyContent, emptyCentered = false, topSlot, aboveInput, composerAdjacentSlot, senderName, remoteInputs, ensureEpochId, toolbarSlot, renderMessages, renderAfterStreaming, isBackgroundTurn, draftKey, createdDraft,
 }: TeamSessionChatProps) {
   const { t } = useTranslation()
   // Named outside the sentences it fills, so the string extractor finds it.
@@ -648,7 +649,7 @@ export function TeamSessionChat({
     pendingQuestion={readonly ? undefined : pendingQuestion}
     onAnswerQuestion={readonly ? undefined : handleAnswerQuestion}
     apiRetry={apiRetry}
-    onStop={handleStop}
+    onStop={canStop ? handleStop : undefined}
     senderName={senderName}
     remoteInputs={remoteInputs}
   />
@@ -790,7 +791,7 @@ export function TeamSessionChat({
       {/* Input region — when sending is impossible the composer stays, locked, with the reason inside.
           Read-only means this person may not write here, not that they may not interrupt: a teammate's
           turn runs on its owner's machine and this is the only screen that shows it. */}
-      {readonly ? <LockedComposer roomy={!!composerAdjacentSlot} reason={readonlyMessage ?? t('This conversation is read-only.')} action={readonlyAction} onStop={isGenerating ? handleStop : undefined} />
+      {readonly ? <LockedComposer roomy={!!composerAdjacentSlot} reason={readonlyMessage ?? t('This conversation is read-only.')} action={readonlyAction} onStop={canStop && isGenerating ? handleStop : undefined} />
       : reachability === 'offline' ? (
         <LockedComposer roomy={!!composerAdjacentSlot} reason={`${t('{{name}} is offline right now.', { name: ownerName || thisTeammate })} ${t('Messages can’t reach them while their machine is disconnected. Wait for them to come back online, then continue here.')}`} />
       ) : (

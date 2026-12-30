@@ -137,9 +137,14 @@ new row pointing back at the message it answers — so there is no update op,
 apply is idempotent by id, and a rejected shadow write rolls back to a delete.
 The catch-up snapshot carries the open epochs' recent rows (not per task,
 because an epoch can consist entirely of messages); applying it only adds rows,
-so a standby keeps the older record it already holds. The receipt for each member's
-latest execution failure travels outside the recent-row limit so a reconnecting
-standby can retire an older failure it still holds.
+so a standby keeps the older record it already holds. For both a dismissal and a
+successful retry, the authority verifies that the authenticated sender owns the
+failed member, that the member can write, and that the referenced failure belongs
+to that member and task. A temporary member's dismissal requires a writable
+standing member on its own node. Joiners wait for replication before hiding the alert.
+The latest dismissal and execution recovery per member travel with their
+referenced failures outside the recent-row limit so older alerts stay resolved
+after reconnecting. Execution recovery never acknowledges message delivery.
 
 **Who receives what**
 
@@ -327,11 +332,9 @@ reconnect or election.
   host relay and ownership gate as the transcript pull, answering a fact rather
   than a payload).
 
-`model-check` and `model-result` are optional, transient requests. A viewer asks
-the office authority, which checks membership and routes to the member owner.
-The owner verifies its own failure record and runs a fixed connectivity check.
-Only identifiers and a boolean travel; no endpoint, credentials or prompt. An
-unreachable or older peer gives no receipt, leaving the warning unchanged.
+Model checks run only on the owner's initiative, never on another node's
+request. Both roles answer a valid legacy `model-check` with `model-result`
+set to false, without probing or forwarding. Unsolicited results are discarded.
 
 ## Compatibility policy
 

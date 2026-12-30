@@ -27,7 +27,7 @@ describe('sidebar snapshot', () => {
         ...task('6'), elsewhere: [{ appId: 'b', appName: 'B', spaceId: 'away' }],
       }],
       pageKeys: new Set(['team:crew:1', 'team:crew:6']),
-      pins: ['team:crew:2'], hidden: { 'team:crew:3': { waiting: false } },
+      pins: ['team:crew:2'], hidden: { 'team:crew:3': { kind: 'team', teamId: 'crew', epochId: '3' } },
     }, {
       ...EMPTY_CATEGORIES,
       groups: [{ id: 'group', name: 'Launch' }],

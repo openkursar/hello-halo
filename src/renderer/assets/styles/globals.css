@@ -750,12 +750,17 @@ html.platform-desktop body::after {
 
 /* "Needs attention" as a small table without column heads: member, state, who has to
    act (in words), what it says. Narrow, each line folds to two rows, the note under the rest. */
-.attention-table { container-type: inline-size; }
+[data-attention] { container-type: inline-size; }
+.attention-table {
+  display: grid;
+  grid-template-columns: fit-content(22%) max-content minmax(0, 12rem) minmax(0, 1fr);
+  column-gap: 14px;
+}
 .attention-row {
   display: grid;
-  grid-template-columns: 8.5rem 4.75rem 10rem minmax(0, 1fr);
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
   grid-template-areas: "member state on note";
-  column-gap: 14px;
   align-items: start;
   padding: 9px 16px;
   font-size: 13px;
@@ -768,10 +773,16 @@ html.platform-desktop body::after {
 .attention-on { grid-area: on; min-width: 0; }
 .attention-note { grid-area: note; }
 @container (min-width: 521px) and (max-width: 820px) {
-  .attention-row:has(.attention-note button) { grid-template-columns: minmax(0, 20%) max-content minmax(0, 18%) minmax(0, 1fr); column-gap: 8px; }
+  .attention-table { grid-template-columns: fit-content(22%) max-content minmax(0, 18%) minmax(0, 1fr); column-gap: 8px; }
+}
+.attention-with-actions { flex-wrap: wrap; }
+.attention-with-actions > :last-child { flex-shrink: 0; }
+@container (min-width: 521px) {
+  .attention-with-actions > .truncate { flex: 1 0 4em; max-width: max-content; }
 }
 @container (max-width: 520px) {
-  .attention-row { grid-template-columns: minmax(0, max-content) max-content minmax(0, 1fr); grid-template-areas: "member state on" "note note note"; row-gap: 2px; }
+  .attention-table { grid-template-columns: fit-content(35%) max-content minmax(0, 1fr); column-gap: 8px; }
+  .attention-row { grid-template-areas: "member state on" "note note note"; row-gap: 2px; }
 }
 
 /* An answered question in the work process, in columns: who, what, who replied,

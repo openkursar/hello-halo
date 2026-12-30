@@ -238,7 +238,8 @@ application('a collaborator reaches the actual configured limit and the lead lea
     const summary = page.getByRole('group', { name: 'Team members', exact: true })
     const memberButton = summary.getByRole('button', { name: /^Reviewer · .*It didn’t finish in time$/ })
     await expect(memberButton).toBeVisible()
-    const progress = summary.getByRole('button', { name: /1 ran into a problem · 0\/1 tasks done · View team progress/ })
+    // Delegating to a collaborator does not create a task on the board.
+    const progress = summary.getByRole('button', { name: '1 ran into a problem · View team progress', exact: true })
     await expect(progress).toBeVisible()
     await expect(page.getByText(/Chat session ended before the reply completed\.|This team member reached the time limit for one turn\./)).toHaveCount(0)
     await info.attach('member-timeout', { body: JSON.stringify({ member: member!.name, limit, elapsed, recordedLimits: await stored(), memberRequest }), contentType: 'application/json' })

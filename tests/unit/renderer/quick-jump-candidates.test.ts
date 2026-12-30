@@ -71,7 +71,7 @@ describe('useQuickJumpCandidates', () => {
     expect(matchQuickJumps(items, 'reviewer').map(hit => hit.target)).toEqual(['app', 'app', 'agent'])
     expect(matchQuickJumps(items, 'plan')).toHaveLength(1)
     expect(matchQuickJumps(items, 'Roadmap')).toMatchObject([{
-      target: 'team', teamId: 'crew', epochId: '51', listSpaceId: 'space-a', spaceId: 'space-b', hidden: true,
+      target: 'team', teamId: 'crew', epochId: '51', spaceId: 'space-b', hidden: true,
     }])
     expect(matchQuickJumps(items, 'Pulse')).toMatchObject([{ target: 'chat', spaceId: 'space-b' }])
     expect(matchQuickJumps(useQuickJumpCandidates({ ...snapshot, spaceId: 'other' }), 'January')).toEqual([])

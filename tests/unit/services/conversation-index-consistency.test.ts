@@ -2,11 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as fs from 'fs'
 import { join } from 'path'
 import { initializeApp } from '../../../src/main/foundation/config.service'
+import { createDatabaseManager } from '../../../src/main/platform/store'
+import { ConversationCategoryStore } from '../../../src/main/services/conversation-category-store'
+import { readNativeWindows } from '../../../src/main/services/conversation-organization/native-windows'
+import { organizationSources, readCategories, setCategoryService } from '../../../src/main/services/conversation-categories.service'
 import {
   _resetActivityState, _resetSpaceRegistry, createSpace, deleteSpace, forgetSpace, getHaloSpace,
 } from '../../../src/main/services/space.service'
 import {
   addMessage, createConversation, deleteConversation, flushAllPendingIndexWrites, getConversation,
+  getOrganizationChatIndex, getOrganizationChats, onConversationDeleted, onConversationIndexRebuilt, onConversationStarChanged,
   cachedConversationTitle, listConversations, onConversationRenamed, toggleStarConversation, updateConversation, type Conversation, type ConversationMeta,
 } from '../../../src/main/services/conversation.service'
 
@@ -139,6 +144,252 @@ describe('conversation lists during pending index writes', () => {
     await vi.advanceTimersByTimeAsync(500)
     expect(index(dir)[0]).toMatchObject({ title: 'Name after pin', starred: true })
     expect(stored(dir, conversation.id)).toMatchObject({ title: 'Name after pin', starred: true })
+  })
+
+  it('announces actual changes from both pin entry points only after commit', async () => {
+    const space = getHaloSpace()
+    const chat = createConversation(space.id)
+    await settleIndexes()
+    const dir = directory(space)
+    const changed = vi.fn(() => stored(dir, chat.id).starred)
+    const release = onConversationStarChanged(changed)
+    try {
+      const pinned = toggleStarConversation(space.id, chat.id, true)!
+      expect(changed).toHaveBeenCalledWith(space.id, chat.id, true, pinned.updatedAt)
+      expect(changed).toHaveReturnedWith(true)
+      vi.mocked(fs.writeFileSync).mockClear()
+      expect(updateConversation(space.id, chat.id, { starred: true })?.updatedAt).toBe(pinned.updatedAt)
+      expect(fs.writeFileSync).not.toHaveBeenCalled()
+      expect(() => toggleStarConversation(space.id, chat.id, 'false' as unknown as boolean)).toThrow()
+      const updated = updateConversation(space.id, chat.id, { title: 'Changed', starred: false })!
+      expect(changed).toHaveBeenCalledTimes(2)
+      expect(changed).toHaveBeenLastCalledWith(space.id, chat.id, false, updated.updatedAt)
+      expect(index(dir)[0].starred).toBeUndefined()
+      expect(index(dir)[0].title).toBe('Changed')
+    } finally {
+      release()
+    }
+  })
+
+  it('keeps the confirmed cache, pending title and disk intact when the transcript rename fails', async () => {
+    const space = getHaloSpace()
+    const chat = createConversation(space.id)
+    await settleIndexes()
+    updateConversation(space.id, chat.id, { title: 'Saved' })
+    const changed = vi.fn()
+    const release = onConversationStarChanged(changed)
+    try {
+      vi.mocked(fs.renameSync).mockImplementationOnce(() => { throw new Error('write failed') })
+      expect(() => toggleStarConversation(space.id, chat.id, true)).toThrow('write failed')
+      expect(changed).not.toHaveBeenCalled()
+      expect(getConversation(space.id, chat.id)?.starred).toBeUndefined()
+      expect(stored(directory(space), chat.id).starred).toBeUndefined()
+      expect(getOrganizationChats(space.id, [chat.id]).get(chat.id)).toBe(false)
+      await settleIndexes()
+      expect(index(directory(space))[0].title).toBe('Saved')
+    } finally {
+      release()
+    }
+  })
+
+  it('recovers a committed pin from disk even if the process loses all pending index repairs', async () => {
+    const space = getHaloSpace()
+    const chat = createConversation(space.id)
+    await settleIndexes()
+    const dir = directory(space)
+    const changed = vi.fn()
+    const release = onConversationStarChanged(changed)
+    const actual = await vi.importActual<typeof import('fs')>('fs')
+    vi.useFakeTimers({ toFake: ['setImmediate', 'setTimeout', 'clearTimeout'] })
+    try {
+      vi.mocked(fs.renameSync).mockImplementationOnce(actual.renameSync)
+        .mockImplementationOnce(() => { throw new Error('index unavailable') })
+      expect(updateConversation(space.id, chat.id, { starred: true })?.starred).toBe(true)
+      expect(changed).toHaveBeenCalledOnce()
+      expect(fs.existsSync(join(dir, 'index.json'))).toBe(false)
+      expect(getOrganizationChats(space.id, [chat.id]).get(chat.id)).toBe(true)
+      vi.resetModules()
+      const cold = await import('../../../src/main/services/conversation.service')
+      expect(fs.existsSync(join(dir, 'index.json'))).toBe(false)
+      expect(cold.listConversations(space.id)).toEqual([expect.objectContaining({ id: chat.id, starred: true })])
+      expect(index(dir)[0].starred).toBe(true)
+    } finally {
+      vi.runAllTimers()
+      release()
+    }
+  })
+
+  it('windows native chats by current activity, keeping pins separate from category and unfiled depth', async () => {
+    const space = getHaloSpace()
+    const db = createDatabaseManager(':memory:')
+    const store = new ConversationCategoryStore(db)
+    try {
+      const chat = () => ({ kind: 'chat' as const, conversationId: createConversation(space.id).id })
+      const filed = chat(), pinned = chat(), old = chat(), recent = chat()
+      await settleIndexes()
+      toggleStarConversation(space.id, pinned.conversationId, true)
+      const app = (id: string) => ({ kind: 'app' as const, appId: 'bot', conversationId: `app-chat:bot:local:direct:${id}` })
+      const botPin = app('pin'), botFiled = app('filed'), botNew = app('new')
+      const future = Date.now() + 60000
+      const apps = new Map([botPin, botFiled, botNew, app('old')].map((ref, i) =>
+        [ref.conversationId, { appId: 'bot', activeAt: future - i }]))
+      store.apply(space.id, 'owner', {
+        edit: { type: 'create', group: { id: 'work', name: 'Work' } },
+        moves: [filed, pinned, botFiled, botPin, app('missing')].map(ref => ({ ref, categoryId: 'work', expected: null }))
+      })
+      store.apply(space.id, 'owner', { state: { type: 'pin', ref: botPin, pinned: true } })
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+      vi.advanceTimersByTime(1000)
+      addMessage(space.id, old.conversationId, { role: 'user', content: 'current' })
+      vi.mocked(fs.readFileSync).mockClear()
+      const limits = { conversations: 1, 'category:work': 1, 'dh:bot': 1, 'location:dh:bot': 0 }
+      const result = readNativeWindows(store, space.id, 'owner', limits, apps, getOrganizationChatIndex(space.id))
+      expect(result.counts).toEqual({ conversations: 2, 'category:work': 2, 'dh:bot': 2, 'location:dh:bot': 2 })
+      expect(result.refs).toHaveLength(5)
+      expect(result.refs).toEqual(expect.arrayContaining([old, pinned, botNew, botFiled, botPin]))
+      const folded = readNativeWindows(store, space.id, 'owner', { ...limits, 'category:work': 0 }, apps, getOrganizationChatIndex(space.id))
+      expect(folded.refs).not.toContainEqual(botFiled)
+      expect(folded.counts).toEqual(result.counts)
+      const other = readNativeWindows(store, space.id, 'other', {}, apps, getOrganizationChatIndex(space.id))
+      expect(other.counts).toEqual({ conversations: 3, 'dh:bot': 4 })
+      expect(other.refs).toContainEqual(recent)
+      const path = join(directory(space), 'index.json')
+      expect(vi.mocked(fs.readFileSync).mock.calls.every(([file]) => file === path)).toBe(true)
+      fs.rmSync(path)
+      expect(readNativeWindows(store, space.id, 'owner', limits, apps, getOrganizationChatIndex(space.id)).unresolvedChats).toBe(true)
+    } finally {
+      db.closeAll()
+    }
+  })
+
+  it('keeps the newest activity across a large fully filed space without querying each row', async () => {
+    const space = getHaloSpace()
+    const db = createDatabaseManager(':memory:')
+    const store = new ConversationCategoryStore(db)
+    try {
+      createConversation(space.id)
+      await settleIndexes()
+      const path = join(directory(space), 'index.json')
+      const conversations = Array.from({ length: 1000 }, (_, i) => ({
+        id: `chat-${1000 - i}`, spaceId: space.id, updatedAt: new Date(1000 - i).toISOString()
+      }))
+      fs.writeFileSync(path, JSON.stringify({ version: 1, conversations }))
+      store.apply(space.id, 'me', { edit: { type: 'create', group: { id: 'work', name: 'Work' } } })
+      for (let i = 0; i < conversations.length; i += 500) {
+        store.apply(space.id, 'me', { moves: conversations.slice(i, i + 500).map(({ id }) => ({
+          ref: { kind: 'chat', conversationId: id }, categoryId: 'work', expected: null
+        })) })
+      }
+      const prepared = vi.spyOn(db.getAppDatabase(), 'prepare')
+      const page = readNativeWindows(store, space.id, 'me', {}, new Map(), getOrganizationChatIndex(space.id))
+      expect(prepared).toHaveBeenCalledOnce()
+      expect(page.counts).toEqual({ conversations: 0, 'category:work': 1000 })
+      expect(page.refs).toEqual(conversations.slice(0, 10).map(({ id }) => ({ kind: 'chat', conversationId: id })))
+      const deeper = readNativeWindows(store, space.id, 'me', { 'category:work': 37 }, new Map(), getOrganizationChatIndex(space.id))
+      expect(deeper.refs).toEqual(conversations.slice(0, 37).map(({ id }) => ({ kind: 'chat', conversationId: id })))
+      setCategoryService({ store, owner: () => 'me', spaceExists: () => true, star: vi.fn(), notify: vi.fn(),
+        chatIndex: getOrganizationChatIndex, appChats: () => new Map(), taskWindows: () => ({ refs: [], counts: {} }),
+        inspect: (_, refs) => new Map(refs.map(ref => [ref.kind === 'chat' ? ref.conversationId : '', 'visible' as const])) })
+      const first = await readCategories(space.id, undefined, undefined, { limits: {}, refs: [] })
+      if (!first.success || !('groups' in first.data)) throw new Error('missing window')
+      expect(first.data.window?.keys).toEqual(conversations.slice(0, 10).map(chat => chat.id))
+      expect(first.data.nextCursor).toBeUndefined()
+      const { context, revision } = first.data
+      const deep = { kind: 'chat' as const, conversationId: conversations[951].id }
+      const exact = await readCategories(space.id, context, revision, { exact: true, refs: [deep] })
+      expect(exact).toMatchObject({ success: true, data: { byRow: { [deep.conversationId]: { categoryId: 'work' } } } })
+      const expanded = await readCategories(space.id, context, undefined, { limits: { 'category:work': 37 }, refs: [] })
+      expect(expanded).toMatchObject({ success: true, data: { revision, window: { keys: conversations.slice(0, 37).map(chat => chat.id) } } })
+      setCategoryService(undefined)
+    } finally {
+      db.closeAll()
+    }
+  })
+
+  it('checks visible chats in one metadata read and never scans transcripts on an index miss', async () => {
+    const space = getHaloSpace()
+    const chat = createConversation(space.id)
+    const hidden = createConversation(space.id, 'Internal', undefined, { ephemeral: true })
+    expect(getOrganizationChats(space.id, [chat.id, hidden.id])).toEqual(new Map([[chat.id, false]]))
+    await settleIndexes()
+    const ids = [chat.id, chat.id, hidden.id, 'missing', '../outside']
+    vi.mocked(fs.readFileSync).mockClear()
+    vi.mocked(fs.readdirSync).mockClear()
+    expect(getOrganizationChats(space.id, ids)).toEqual(new Map([[chat.id, false]]))
+    expect(getOrganizationChats(space.id, ids)).toEqual(new Map([[chat.id, false]]))
+    expect(vi.mocked(fs.readFileSync).mock.calls.map(([file]) => file)).toEqual([join(directory(space), 'index.json')])
+    fs.rmSync(join(directory(space), 'index.json'))
+    expect(getOrganizationChats(space.id, ids).size).toBe(0)
+    expect(fs.readdirSync).not.toHaveBeenCalled()
+    expect(fs.readFileSync).toHaveBeenCalledOnce()
+  })
+
+  it.each(['list', 'background'])('recovers category membership after a %s index rebuild', async mode => {
+    const space = getHaloSpace()
+    const chat = createConversation(space.id)
+    await settleIndexes()
+    const indexPath = join(directory(space), 'index.json')
+    fs.rmSync(indexPath)
+    const manager = createDatabaseManager(':memory:')
+    const release = onConversationIndexRebuilt(organizationSources.chatIndexRebuilt)
+    try {
+      const store = new ConversationCategoryStore(manager)
+      const ref = { kind: 'chat' as const, conversationId: chat.id }
+      store.apply(space.id, 'owner', {
+        edit: { type: 'create', group: { id: 'work', name: 'Work' } }, moves: [{ ref, expected: null, categoryId: 'work' }],
+      })
+      const notify = vi.fn()
+      setCategoryService({
+        store, owner: () => 'owner', spaceExists: id => id === space.id, star: toggleStarConversation, notify,
+        inspect: id => new Map([[chat.id, getOrganizationChats(id, [chat.id]).has(chat.id) ? 'visible' : 'unavailable']]),
+      })
+      const first = await readCategories(space.id)
+      if (!first.success || !('context' in first.data)) throw new Error('Expected snapshot')
+      const { context, revision, byRow } = first.data
+      expect(byRow).toEqual({})
+      expect(fs.existsSync(indexPath)).toBe(false)
+      organizationSources.ready()
+      organizationSources.chatIndexRebuilt('another')
+      expect(notify).not.toHaveBeenCalled()
+      if (mode === 'list') {
+        vi.mocked(fs.renameSync).mockImplementationOnce(() => { throw new Error('index unavailable') })
+        listConversations(space.id)
+        expect(notify).not.toHaveBeenCalled()
+        listConversations(space.id)
+      } else {
+        createConversation(space.id)
+        await settleIndexes()
+      }
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ spaceId: space.id, context }))
+      expect(await readCategories(space.id, context, revision)).toMatchObject({
+        success: true, data: { byRow: { [chat.id]: { ref, categoryId: 'work' } } },
+      })
+      fs.rmSync(indexPath)
+      listConversations(space.id)
+      expect(notify).toHaveBeenCalledOnce()
+    } finally {
+      release()
+      setCategoryService(undefined)
+      manager.closeAll()
+    }
+  })
+
+  it('reports only permanent deletes and invalidates warm metadata before notifying observers', async () => {
+    const space = getHaloSpace()
+    const chat = createConversation(space.id)
+    await settleIndexes()
+    expect(getOrganizationChats(space.id, [chat.id]).has(chat.id)).toBe(true)
+    const deleted = vi.fn(() => getOrganizationChats(space.id, [chat.id]).has(chat.id))
+    const release = onConversationDeleted(deleted)
+    try {
+      expect(deleteConversation(space.id, chat.id)).toBe(true)
+      expect(deleteConversation(space.id, chat.id)).toBe(false)
+      expect(deleted).toHaveBeenCalledOnce()
+      expect(deleted).toHaveBeenCalledWith(space.id, chat.id)
+      expect(deleted).toHaveReturnedWith(false)
+    } finally {
+      release()
+    }
   })
 
   it('does not expose pending records to mutation by a list reader', async () => {

@@ -30,14 +30,11 @@ vi.mock('../../../src/renderer/stores/apps.store', () => ({ useAppsStore: (selec
 vi.mock('../../../src/renderer/stores/space.store', () => ({ useSpaceStore: { getState: () => ({ currentSpace: { id: 's1' } }) } }))
 vi.mock('../../../src/renderer/stores/app.store', () => ({ useAppStore: Object.assign((select: any) => select({ config: null }), { getState: () => ({ config: null }) }) }))
 vi.mock('../../../src/renderer/stores/app-reminders.store', () => ({ useReminderCount: () => 0, useAppRemindersStore: { getState: () => ({ counts: {} }) } }))
-vi.mock('../../../src/renderer/stores/app-chat-pins.store', () => ({ useAppChatPinsStore: (select: any) => select({ toggleAppChatPin: vi.fn() }) }))
 vi.mock('../../../src/renderer/stores/conversation-list-prefs.store', async original => ({
   ...await original<typeof import('../../../src/renderer/stores/conversation-list-prefs.store')>(),
   useConversationListPrefs: (select: any) => select(env.prefs),
 }))
 vi.mock('../../../src/renderer/hooks/useAppChatConversationRows', () => ({ useAppChatConversationRows: () => env.rows }))
-vi.mock('../../../src/renderer/stores/team-chat-pins.store', () => ({ useTeamChatPinsStore: (select: any) => select({ pinned: {} }), teamTaskKey: (team: string, epoch: string) => `team:${team}:${epoch}` }))
-vi.mock('../../../src/renderer/stores/team-chat-hidden.store', () => ({ useTeamChatHiddenStore: Object.assign((select: any) => select({ hidden: {}, hide: vi.fn(), reconcile: vi.fn() }), { getState: () => ({ restore: vi.fn() }) }) }))
 vi.mock('../../../src/renderer/stores/team-chat-seen.store', async original => ({ ...await original<typeof import('../../../src/renderer/stores/team-chat-seen.store')>(), useTeamChatSeenStore: (select: any) => select({ seen: {}, since: 0, markSeen: () => {} }) }))
 vi.mock('../../../src/renderer/stores/apps-page.store', () => ({ useAppsPageStore: { getState: () => ({ setShowInstallDialog: () => {} }) } }))
 vi.mock('../../../src/renderer/components/apps/AutomationAvatar', () => ({ AutomationAvatar: () => null }))
@@ -46,6 +43,7 @@ vi.mock('../../../src/renderer/utils/conversation-navigation', () => ({ openDigi
 vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonActivity: vi.fn(), openPersonTeam: vi.fn() }))
 
 import { ConversationList } from '../../../src/renderer/components/chat/ConversationList'
+import { useSourcePages, type SourceLine } from '../../../src/renderer/components/chat/SourceRows'
 import { TaskStatusDot } from '../../../src/renderer/components/pulse/TaskStatusDot'
 import { ConversationGroupHeader } from '../../../src/renderer/components/chat/ConversationGroupHeader'
 import { TeamConversationRow } from '../../../src/renderer/components/chat/TeamConversationRow'
@@ -90,6 +88,37 @@ beforeEach(() => {
   env.rows = []
   env.apps = { appStates: {} }
   env.prefs = { sectionOpen: {}, appGroupOpen: {}, shown: {}, paneHeights: {}, setAppGroupOpen: vi.fn(), setSectionOpen: vi.fn(), setShown: vi.fn(), setPaneHeight: vi.fn() }
+})
+
+it('pages and collapses categorized and hidden conversations independently within one team', () => {
+  const runner = new ComponentRunner()
+  const tasks = (hidden: boolean) => Array.from({ length: 21 }, (_, i) => ({
+    key: `team:crew:${hidden ? 'hidden' : 'filed'}-${i}`, title: `Task ${i}`, source: 'Crew', hidden, pinned: !hidden && i < 3,
+  }))
+  const filed = tasks(false)
+  const hidden = tasks(true)
+  const checkPage = (isHidden: boolean, count: number) => {
+    const pages: ReturnType<typeof useSourcePages> = runner.render(() => useSourcePages('s1', 'local'))
+    const lines: SourceLine[] = []
+    pages.append(lines, 'team:crew', isHidden ? hidden : { pinned: filed.slice(0, 3), filed: filed.slice(3) })
+    expect(lines[0]).toMatchObject({ type: 'source-location', expanded: count > 0, count: 21 })
+    const items = lines.flatMap(line => line.type === 'source-item' ? [line.item] : [])
+    expect(items).toEqual((isHidden ? hidden : filed).slice(0, count))
+    if (count) expect(lines.at(-1)).toMatchObject({ type: 'source-actions', more: count < 21 })
+    else expect(lines).toHaveLength(1)
+    return (action: 'toggle' | 'more' | 'close') => pages.change(lines[0].group, action)
+  }
+  for (const isHidden of [false, true]) {
+    checkPage(isHidden, 0)('toggle')
+    checkPage(isHidden, 10)('more')
+    checkPage(isHidden, 20)
+  }
+  checkPage(false, 20)('close')
+  checkPage(false, 0)('toggle')
+  checkPage(true, 20)('more')
+  checkPage(true, 21)('close')
+  checkPage(true, 0)
+  checkPage(false, 10)
 })
 
 describe('a digital human at work', () => {

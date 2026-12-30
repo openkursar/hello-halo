@@ -20,6 +20,7 @@ import {
   spaceCoordinatorAppId,
   parseSpaceCoordinatorAppId,
   isLegacyCoordinatorTeam,
+  isImTeamConversation,
   isReadonlyCollaboration,
   SPACE_COORDINATOR_MEMBER_NAME,
   TEAM_FOLDER_REF_PREFIX,
@@ -37,6 +38,7 @@ import type { AppManagerService } from '../manager'
 import type { AppSpec } from '../spec'
 import type { AutomationSpec } from '../../../shared/apps/spec-types'
 import type { Artifact } from '../../services/artifact.service'
+import { Emitter } from '../../platform/event'
 import type { ImageAttachment } from '../../../shared/types/image-attachment'
 import type { AgentModelSelection } from '../../../shared/types/ai-sources'
 import type { TeamStore, NativeTaskScope } from './types'
@@ -81,8 +83,8 @@ import type {
   TeamParticipant,
 } from '../../../shared/apps/team-types'
 import { isRemoteMember, toLocalMembers } from '../../../shared/apps/team-types'
-import { openMemberFailures } from '../../../shared/apps/team-failures'
-import { createModelChecks, type ModelCheck } from './model-check'
+import { failureIgnoreKey, openMemberFailures } from '../../../shared/apps/team-failures'
+import { createModelChecks } from './model-check'
 import { directoryExcludedIds } from '../../../shared/apps/people-directory'
 import { capabilityPolicyFromPreset } from '../../../shared/apps/capability-policy'
 import { parseSpaceCollabChatKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
@@ -96,11 +98,14 @@ class LegacyTeamBusyError extends Error {}
 
 // ── Dependency injection seam ──
 
+const teamDissolved = new Emitter<string>()
+export const onTeamDissolved = teamDissolved.event
+
 export interface TeamServiceDeps {
   store: TeamStore
   getViewerIdentity?: () => string
+  getOrganizationOwner?: () => string | undefined
   checkLocalModel?: (appId: string) => Promise<boolean>
-  checkRemoteModel?: (item: ModelCheck, owner: string) => Promise<boolean>
   getConversationMember?: (teamId: string, chatKey: string) => string | undefined
   /** Live occupancy of the original space conversation, including its reserved turn. */
   isConversationBusy?: (conversationId: string) => boolean
@@ -253,6 +258,11 @@ export function memberNameFollowsApp(memberName: string, appName: string): boole
   return /^-\d+$/.test(rest) || rest.startsWith('·')
 }
 
+// A local member may be waiting in a different task. Only its pending requests identify which one.
+function remoteAwaitingDecision(member: TeamMember, joinedStatus?: string): boolean {
+  return isRemoteMember(member) && (member.awaitingDecision === true || joinedStatus === 'waiting_user')
+}
+
 function projectOwnership(member: TeamMember): Pick<RosterMember, 'owner' | 'sameMachine'> {
   const remote = isRemoteMember(member)
   return {
@@ -330,8 +340,8 @@ export interface TeamService {
    */
   listToolAudit(teamId: string, options?: { appId?: string; limit?: number }): TeamToolAudit[]
   listEpochs(teamId: string): TeamEpochSummary[]
+  ignoreFailure(teamId: string, epochId: string, activityId: string): Promise<void>
   checkTaskModels(teamId: string, epochId: string, activityIds: string[]): Promise<boolean>
-  serveModelCheck(item: ModelCheck, localOnly: boolean): Promise<boolean>
   getEpochBoard(teamId: string, epochId: string): EpochBoard | null
   getEpochRoster(teamId: string, epochId: string): EpochRoster | null
   /**
@@ -422,8 +432,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
   const { store, appManager, getRuntime, spaces } = deps
 
   const modelChecks = createModelChecks({
-    store, checkLocal: deps.checkLocalModel, checkRemote: deps.checkRemoteModel,
+    store, checkLocal: deps.checkLocalModel,
     busy: (teamId, epochId) => busyByEpochOf(requireTeam(teamId), store.listMembersByTeam(teamId)).get(epochId) ?? new Set(),
+    onVerified: ({ teamId, epochId, activityId }) => dismissFailure(teamId, epochId, activityId, 'verified'),
   })
   const dissolvingTeams = new Set<string>()
   const dissolutionTasks = new Map<string, Promise<void>>()
@@ -439,6 +450,23 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     const rt = getRuntime()
     if (!rt) throw new Error('Team runtime is not yet initialized. Please try again shortly.')
     return rt
+  }
+
+  function dismissFailure(teamId: string, epochId: string, activityId: string, reason: 'ignored' | 'verified'): void {
+    requireTeam(teamId)
+    const actorAppId = store.getFailureMember(teamId, epochId, activityId)
+    const member = actorAppId && store.getMember(teamId, actorAppId, epochId)
+    if (!actorAppId || !member || isRemoteMember(member)) {
+      console.warn(`${LOG_TAG} failure dismissal refused: team=${teamId} epoch=${epochId} activity=${activityId} reason=invalid-target-or-not-owned`)
+      if (reason === 'verified') return
+      throw new Error('This failure cannot be ignored in this task.')
+    }
+    if (reason === 'ignored' && !store.listActivityOfFailedEpochs(teamId, [epochId]).some(row => row.id === activityId)) return
+    requireRuntime().blackboard.postActivity({
+      teamId, epochId, actorAppId, kind: 'decision', status: null,
+      subject: reason === 'verified' ? 'Model connection verified' : 'Ignored a failure alert',
+      refId: activityId, correlationId: failureIgnoreKey(activityId),
+    })
   }
 
   function emitUpdated(teamId: string, payload: Omit<TeamUpdatedEvent, 'teamId'>): void {
@@ -1683,7 +1711,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     // runtime disarms as each row goes.
     for (const check of store.listChecksByTeam(teamId)) rt?.checks.cancelById(check.id)
     const sources = store.listSavedTeamSources(teamId)
-    store.deleteTeam(teamId)
+    if (store.deleteTeam(teamId)) teamDissolved.fire(teamId)
     for (const epochId of epochIds) pendingArchives.delete(epochId)
     reportDissolved?.()
     for (const source of sources) emitUpdated(source.id, { team: requireTeam(source.id) })
@@ -1929,9 +1957,14 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     // for it could end the member's work in another one. A sealed conversation
     // can still hold a running turn, so it stays stoppable when named.
     if (!params.epochId) throw new Error('Name the conversation whose turn to stop.')
-    if (store.getEpochById(params.epochId)?.teamId !== params.teamId) {
+    const epoch = store.getEpochById(params.epochId)
+    if (!epoch || epoch.teamId !== params.teamId) {
       console.warn(`${LOG_TAG} stop refused: team=${params.teamId} epoch=${params.epochId} reason=conversation-not-in-team`)
       return { ok: false, stopped: false, reason: 'CONVERSATION_NOT_FOUND' }
+    }
+    if (isImTeamConversation(epoch)) {
+      console.warn(`${LOG_TAG} stop refused: team=${params.teamId} epoch=${params.epochId} reason=im-readonly`)
+      throw new Error('This task is read-only.')
     }
     const target = store.getMember(params.teamId, params.appId, params.epochId)
     if (!target) return { ok: false, stopped: false, reason: 'MEMBER_NOT_FOUND' }
@@ -1965,7 +1998,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     }
     const target = store.getMember(params.teamId, params.appId, epochId)
     if (!target) return { ok: false, finalMessage: null, reason: 'MEMBER_NOT_FOUND' }
-    if (isReadonlyCollaboration(team, epoch)) {
+    if (isImTeamConversation(epoch) || isReadonlyCollaboration(team, epoch)) {
       console.warn(`${LOG_TAG} direct message refused: team=${params.teamId} epoch=${epochId} reason=source-task-readonly`)
       throw new Error('This task is read-only.')
     }
@@ -2080,12 +2113,24 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       if (input.cursor !== undefined) throw new Error('epochIds cannot be combined with cursor')
     }
     const limit = Math.min(input.limit ?? 30, 100)
-    let cursor: { at: number; id: string } | undefined
+    const { sidebar, source, sidebarSeen, sidebarSince, sidebarExclude, sidebarCandidates } = input
+    if (sidebarCandidates !== undefined && (sidebarCandidates !== true || !sidebar || input.scope !== 'mine' || source ||
+        input.epochIds || input.sidebarTeamIds || input.sidebarSourcesOnly !== undefined)) throw new Error('Invalid sidebar candidates')
+    if ((sidebar !== undefined && sidebar !== true) || (sidebar && input.attentionSince !== undefined) ||
+        (source !== undefined && (!sidebar || input.epochIds !== undefined || !source || typeof source.teamId !== 'string' ||
+          !source.teamId.trim() || (source.source !== 'im' && source.source !== 'schedule')))) throw new Error('Invalid sidebar query')
+    if (sidebarExclude !== undefined && (!Array.isArray(sidebarExclude) || sidebarExclude.some(id => typeof id !== 'string' || !id))) throw new Error('Invalid sidebar exclusions')
+    if (sidebarSince !== undefined && (!Number.isSafeInteger(sidebarSince) || sidebarSince < 0)) throw new Error('Invalid sidebar baseline')
+    if (sidebarSeen !== undefined && (!sidebarSeen || typeof sidebarSeen !== 'object' || Array.isArray(sidebarSeen) ||
+        Object.values(sidebarSeen).some(at => !Number.isSafeInteger(at) || at < 0))) throw new Error('Invalid sidebar read times')
+    let cursor: { at: number; id: string; rank?: number } | undefined
     if (input.cursor !== undefined) {
       try {
         const parsed = JSON.parse(Buffer.from(input.cursor, 'base64url').toString('utf8'))
         if (parsed.spaceId !== input.spaceId || !Number.isSafeInteger(parsed.at) || typeof parsed.id !== 'string' || !parsed.id) throw new Error('Invalid cursor')
-        cursor = { at: parsed.at, id: parsed.id }
+        if (parsed.sidebarCandidates !== sidebarCandidates || parsed.source !== source?.source || parsed.teamId !== source?.teamId ||
+            (source && (!Number.isInteger(parsed.rank) || parsed.rank < 0 || parsed.rank > 3))) throw new Error('Invalid source cursor')
+        cursor = { at: parsed.at, id: parsed.id, ...(source ? { rank: parsed.rank } : {}) }
       } catch {
         throw new Error('Invalid native task cursor')
       }
@@ -2117,12 +2162,49 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
           involvedSince: Date.now() - NATIVE_TASK_INVOLVED_WINDOW_MS,
           attentionEpochIds: [...new Set(pending.filter(e => e.epochId && (hereIds.has(e.appId) || elsewhereApps.has(e.appId))).map(e => e.epochId!))],
           involvedAppIds: [...appIds, ...elsewhereApps.keys()],
+          sidebarCandidates,
           attentionSince: input.attentionSince,
           attentionTeamId: input.attentionTeamId,
           busyEpochIds: teamId => [...busyByEpochOf(requireTeam(teamId), store.listMembersByTeam(teamId)).keys()],
         }
       : undefined
-    const rows = store.listNativeTaskEpochs(input.spaceId, appIds, input.epochIds === undefined ? limit + 1 : limit, cursor, input.epochIds, scope)
+    if (input.sidebarTeamIds !== undefined || input.sidebarSourcesOnly !== undefined) {
+      if (!sidebar || source || cursor || input.epochIds ||
+          (input.sidebarSourcesOnly !== undefined && input.sidebarSourcesOnly !== true) ||
+          (input.sidebarTeamIds !== undefined && (!Array.isArray(input.sidebarTeamIds) ||
+            input.sidebarTeamIds.some(id => typeof id !== 'string' || !id.trim())))) throw new Error('Invalid sidebar refresh')
+    }
+    const grouped = sidebar && !sidebarCandidates && input.epochIds === undefined && (source || !cursor)
+      ? store.listTaskSources(input, appIds, scope, teamId => {
+          const team = requireTeam(teamId)
+          const members = store.listMembersByTeam(teamId)
+          const joined = team.hostNodeId != null ? store.getJoinedMemberStatuses(teamId) : undefined
+          const active = new Set(getRuntime()?.getActiveEpochIds?.(teamId))
+          const others = new Set<string>()
+          const stuck: string[] = []
+          const memberIds = new Set(members.map(member => member.appId))
+          const waiting = pending.flatMap(e => e.teamId === teamId && e.epochId && memberIds.has(e.appId) ? [e.epochId] : [])
+          const awaiting = new Set(members.filter(m => remoteAwaitingDecision(m, joined?.get(m.appId))).map(m => m.appId))
+          if (awaiting.size) {
+            for (const [id, apps] of store.listUnansweredDecisionMembers(teamId)) if (apps.some(app => awaiting.has(app))) others.add(id)
+          }
+          for (const [id, state] of store.getParticipantWorkStates(teamId)) {
+            if (state.active) active.add(id)
+            if (state.waitingAppIds.length) others.add(id)
+          }
+          const failed = new Set(members.filter(m => {
+            const local = !isRemoteMember(m) && getRuntime()?.getMemberStatus(m.appId)
+            return (local && local !== 'idle' ? local : joined?.get(m.appId)) === 'error'
+          }).map(m => m.appId))
+          for (const [id, apps] of busyByEpochOf(team, members)) {
+            active.add(id)
+            if ([...apps].some(app => failed.has(app))) stuck.push(id)
+          }
+          return { active: [...active], stuck, waiting, others: [...others] }
+        }, limit, cursor, input.sidebarExcludeOrganized === true ? deps.getOrganizationOwner?.() : undefined)
+      : undefined
+    if (input.sidebarSourcesOnly) return { sources: grouped!.sources, items: [], nextCursor: null }
+    const rows = source ? grouped!.epochs : store.listNativeTaskEpochs(input.spaceId, appIds, input.epochIds === undefined ? limit + 1 : limit, cursor, input.epochIds, scope, sidebar)
     const page = rows.slice(0, limit)
     const byTeam = new Map<string, TeamEpoch[]>()
     for (const epoch of page) byTeam.set(epoch.teamId, [...(byTeam.get(epoch.teamId) ?? []), epoch])
@@ -2138,9 +2220,11 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     const last = page.at(-1)
     return {
       ...(input.attentionSince !== undefined && !cursor ? { attentionThrough } : {}),
+      ...(grouped && !source ? { sources: grouped.sources } : {}),
       items: page.map(epoch => projected.get(epoch.id)!),
       nextCursor: input.epochIds === undefined && rows.length > limit && last
-        ? Buffer.from(JSON.stringify({ spaceId: input.spaceId, at: last.lastActivityAt ?? last.startedAt, id: last.id })).toString('base64url')
+        ? Buffer.from(JSON.stringify({ spaceId: input.spaceId, sidebarCandidates, at: last.lastActivityAt ?? last.startedAt, id: last.id,
+            ...(source ? { teamId: source.teamId, source: source.source, rank: grouped?.lastRank } : {}) })).toString('base64url')
         : null,
     }
   }
@@ -2229,9 +2313,14 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       else failedRecords.set(row.epochId, [row])
     }
     const failures = new Map<string, TeamMemberFailure>()
+    const ownedFailures = new Set<string>()
     for (const [epochId, rows] of failedRecords) {
       const latest = openMemberFailures(rows, busyByEpoch.get(epochId) ?? new Set()).values().next().value
-      if (latest) failures.set(epochId, latest)
+      if (!latest) continue
+      failures.set(epochId, latest)
+      if (ownIds.has(latest.appId) || (!memberIds.has(latest.appId) && rows.some(row => row.id === latest.activityId && row.localParticipant))) {
+        ownedFailures.add(epochId)
+      }
     }
     const joinedStatuses = isJoined ? store.getJoinedMemberStatuses(teamId) : null
     const membersByAppId = new Map(members.map(member => [member.appId, member]))
@@ -2276,9 +2365,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       const localWaiting = localWaitingMembers.get(epoch.id) ?? []
       const sharedWaiting = (unansweredDecisionMembers.get(epoch.id) ?? []).filter((appId) => {
         const member = membersByAppId.get(appId)
-        if (!member) return false
-        if (member.awaitingDecision) return true
-        return isRemoteMember(member) && joinedStatuses?.get(appId) === 'waiting_user'
+        return !!member && remoteAwaitingDecision(member, joinedStatuses?.get(appId))
       })
       const waitingMembers = [...new Set([
         ...sharedWaiting,
@@ -2288,6 +2375,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       const createdByMe = !!epoch.workItem?.createdBy && epoch.workItem.createdBy === viewer
       const startedBy = createdByMe ? undefined : starterName(epoch)
       const endedBy = enderName(epoch)
+      const readonly = kind === 'im' || isReadonlyCollaboration(team, epoch)
       return {
         epochId: epoch.id,
         teamId,
@@ -2309,8 +2397,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
         ...(teamwork.has(epoch.id) ? { teamwork: true } : {}),
         ...(checkCounts.has(epoch.id) ? { checkCount: checkCounts.get(epoch.id) } : {}),
         label: (kind !== 'collab' && epoch.workItem?.title) || (kind === 'run' ? team.name : deriveConversationLabel(store, epoch, deps.describeChatKey, members)),
+        ...(kind === 'run' ? { hasRunTitle: !!epoch.workItem?.title } : {}),
         // IM chats are answered in the IM app; a run is continued in place like a native chat.
-        readonly: kind === 'im' || isReadonlyCollaboration(team, epoch),
+        readonly,
         ...(memberAppId ? { memberAppId } : {}),
         ...(kind === 'im' ? { channel: 'im' } : {}),
         startedAt: epoch.startedAt,
@@ -2320,6 +2409,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
         waitingForMe: localWaiting.length > 0,
         ...(waitingMembers.length > 0 ? { waitingMemberAppIds: waitingMembers } : {}),
         ...(failures.has(epoch.id) ? { failure: failures.get(epoch.id) } : {}),
+        ...(!readonly && ownedFailures.has(epoch.id) ? { canIgnoreFailure: true } : {}),
         ...(stuck.has(epoch.id) ? { stuckMemberAppId: stuck.get(epoch.id) } : {}),
       }
     })
@@ -2450,6 +2540,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     listToolAudit,
     listEpochs,
     ...modelChecks,
+    async ignoreFailure(teamId, epochId, activityId) {
+      dismissFailure(teamId, epochId, activityId, 'ignored')
+    },
     getEpochBoard,
     getEpochRoster,
     sendToMember,

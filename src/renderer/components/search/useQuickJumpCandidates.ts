@@ -16,7 +16,7 @@ export type QuickJumpItem = {
 } & (
   | { target: 'chat'; type: 'conv' | 'task'; spaceId: string; conversationId: string }
   | { target: 'app'; type: 'conv' | 'task'; spaceId: string; conversationId: string; appId: string; uninstalled?: boolean }
-  | { target: 'team'; type: 'task'; spaceId: string; rowKey: string; teamId: string; epochId: string; teamName: string; hidden: boolean; listSpaceId: string }
+  | { target: 'team'; type: 'task'; spaceId: string; rowKey: string; teamId: string; epochId: string; teamName: string; hidden: boolean }
   | { target: 'agent'; type: 'agent'; appId: string }
   | { target: 'kb'; type: 'kb'; kbId: string }
 )
@@ -79,7 +79,7 @@ export function useQuickJumpCandidates(snapshot?: SidebarSnapshot, mode: 'all' |
         if (row.teamId && row.epochId) {
           items.push({
             ...base, type: 'task', target: 'team', rowKey: row.key, teamId: row.teamId, epochId: row.epochId,
-            teamName: row.source, hidden: row.hidden, listSpaceId: currentSpaceId,
+            teamName: row.source, hidden: row.hidden,
           })
         } else if (row.appId) {
           items.push({ ...base, type: 'conv', target: 'app', conversationId: row.key, appId: row.appId, uninstalled: row.uninstalled })

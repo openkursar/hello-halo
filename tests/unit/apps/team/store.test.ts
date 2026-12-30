@@ -19,6 +19,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { createDatabaseManager } from '../../../../src/main/platform/store/database-manager'
 import type { DatabaseManager } from '../../../../src/main/platform/store/types'
 import { TeamStore } from '../../../../src/main/apps/team/store'
+import { ConversationCategoryStore } from '../../../../src/main/services/conversation-category-store'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../src/main/apps/team/migrations'
 import type {
   Team,
@@ -200,6 +201,59 @@ describe('TeamStore', () => {
   })
 
   describe('native homepage task scope', () => {
+    it('windows only visible organized tasks and excludes the same owner’s rows from both source queries', () => {
+      const categories = new ConversationCategoryStore(dbManager)
+      store.insertTeam(makeTeam())
+      store.addMember(makeMember())
+      const ref = (epochId: string) => ({ kind: 'team' as const, teamId: 'team-1', epochId })
+      const filed = ['pin', 'hidden', 'waiting', 'finished', 'older', 'latest']
+      for (const [index, id] of [...filed, 'other'].entries()) {
+        store.insertEpoch(makeEpoch({ id, startedAt: index + 1,
+          ...(id === 'finished' ? { endedAt: 30, endReason: 'completed' as const } : {}) }), 'schedule')
+      }
+      categories.apply(SPACE_A, 'owner', { edit: { type: 'create', group: { id: 'x', name: 'X' } },
+        moves: [...filed, 'missing'].map(id => ({ ref: ref(id), categoryId: 'x', expected: null })) })
+      categories.apply(SPACE_A, 'owner', { state: { type: 'pin', ref: ref('pin'), pinned: true } })
+      categories.apply(SPACE_A, 'owner', { state: { type: 'hide', ref: ref('hidden') } })
+      categories.apply(SPACE_A, 'another', { state: { type: 'hide', ref: ref('other') } })
+      const limits = { 'category:x': 1, 'location:team:team-1': 1 }
+      const pending = [{ ...ref('waiting'), appId: 'app-1' }, { ...ref('older'), appId: 'missing' }]
+      const rows = store.listOrganizationTaskWindows(SPACE_A, 'owner', [], pending, limits, 20)
+      expect(Object.fromEntries(rows.map(r => [r.bucket, r.total]))).toEqual({
+        'category:x': 4, 'location:team:team-1': 5, 'hidden:team:team-1': 1,
+      })
+      expect([...new Set(rows.filter(r => r.includeRef).map(r => r.epochId))].sort()).toEqual(['finished', 'hidden', 'latest', 'pin', 'waiting'])
+      const closed = store.listOrganizationTaskWindows(SPACE_A, 'owner', [], [], { ...limits, 'category:x': 0 }, 30)
+      expect(closed.filter(r => r.includeRef).map(r => r.epochId).sort()).toEqual(['hidden', 'pin'])
+      store.insertActivity({ id: 'failure', teamId: 'team-1', epochId: 'older', kind: 'reply', actorAppId: 'app-1',
+        targetAppId: 'lead', subject: 'failed', status: 'error', body: null, refId: null, correlationId: null, createdAt: 10 })
+      const errorRows = store.listOrganizationTaskWindows(SPACE_A, 'owner', [], [], { ...limits, 'category:x': 0 })
+      expect(errorRows.filter(r => r.includeRef).map(r => r.epochId).sort()).toEqual(['hidden', 'older', 'pin'])
+      const live = () => ({ active: [], stuck: [], waiting: [], others: [] })
+      const input = { spaceId: SPACE_A, sidebar: true as const, sidebarExcludeOrganized: true as const }
+      expect(store.listTaskSources(input, [], undefined, live, 10, undefined, 'owner').sources).toMatchObject([{ count: 1 }])
+      const source = { teamId: 'team-1', source: 'schedule' as const }
+      expect(store.listTaskSources({ ...input, source }, [], undefined, live, 10, undefined, 'owner').epochs.map(e => e.id)).toEqual(['other'])
+      expect(store.listTaskSources(input, [], undefined, live, 10, undefined, 'another').sources).toMatchObject([{ count: 6 }])
+    })
+
+    it('checks old exact task pairs against this space and only counts decisions belonging to a member', () => {
+      store.insertTeam(makeTeam())
+      store.insertTeam(makeTeam({ id: 'joined', name: 'Joined', owningSpaceId: 'office', hostNodeId: 'host' }))
+      store.addMember(makeMember({ teamId: 'joined', appId: 'local', origin: 'remote', ownerNodeId: 'SELF' }))
+      store.insertEpoch(makeEpoch({ id: 'old', startedAt: 1, lifecycle: 'conversation', chatKey: 'native:a' }), 'event')
+      store.insertEpoch(makeEpoch({ id: 'im', teamId: 'joined', lifecycle: 'conversation', chatKey: 'im:group:b' }), 'event')
+      const own = { teamId: 'team-1', epochId: 'old' }
+      const joined = { teamId: 'joined', epochId: 'im' }
+      const tasks = [own, joined, { teamId: 'joined', epochId: 'old' }]
+      const pending = [{ ...joined, appId: 'local' }, { ...own, appId: 'not-a-member' }]
+      expect(store.inspectNativeTasks(SPACE_A, ['local'], tasks, pending)).toEqual([
+        { ...own, waitingForMe: 0 }, { ...joined, waitingForMe: 1 },
+      ])
+      expect(store.inspectNativeTasks(SPACE_B, ['local'], tasks, [])).toEqual([{ ...joined, waitingForMe: 0 }])
+      expect(store.inspectNativeTasks(SPACE_B, [], tasks, pending)).toEqual([])
+    })
+
     it('includes joined tasks only through local members and excludes external and temporary work', () => {
       store.insertTeam(makeTeam())
       store.insertTeam(makeTeam({ id: 'joined', name: 'Joined', owningSpaceId: 'office', hostNodeId: 'host' }))
@@ -248,6 +302,27 @@ describe('TeamStore', () => {
         }), 'event')
       const ids = (s: NativeTaskScope, limit = 20) => store.listNativeTaskEpochs(SPACE_A, ['mine-app'], limit, undefined, undefined, s).map(row => row.id)
 
+      it('shares dismissal through the named failure, not through the time of the click', () => {
+        task('open', 'me', 1)
+        const failure = { teamId: 'team-1', epochId: 'open', kind: 'reply' as const, actorAppId: 'mine-app',
+          targetAppId: 'lead', subject: 'failed', status: 'error' as const, body: null, refId: null, correlationId: null }
+        store.insertActivity({ ...failure, id: 'first', createdAt: 1 })
+        store.insertActivity({ ...failure, id: 'second', createdAt: 2 })
+        expect(store.getFailureMember('team-1', 'open', 'second')).toBe('mine-app')
+        expect(store.getFailureMember('team-1', 'other', 'second')).toBeNull()
+        store.insertActivity({ ...failure, id: 'ignored', kind: 'decision', status: null, refId: 'second',
+          correlationId: 'failure-ignored:second', createdAt: 10 })
+        const reopened = new TeamStore(dbManager.getAppDatabase())
+        expect(reopened.listActivityOfFailedEpochs('team-1', ['open'])).toEqual([])
+        expect(ids(scope({ attentionSince: NOW }))).toEqual([])
+        expect(reopened.listActivityByEpoch('team-1', 'open').map(row => row.id)).toEqual(['first', 'second'])
+        expect(reopened.listRecentActivityByEpoch('team-1', 'open', 1)[0]).toMatchObject({ id: 'second', status: 'error', failureIgnored: true })
+        expect(reopened.listFailureIgnores('team-1', 'open').map(row => row.id).sort()).toEqual(['ignored', 'second'])
+        reopened.insertActivity({ ...failure, id: 'third', createdAt: 3 })
+        expect(reopened.listActivityOfFailedEpochs('team-1', ['open']).map(row => row.id)).toEqual(['third'])
+        expect(ids(scope({ attentionSince: NOW }))).toEqual(['open'])
+      })
+
       it('excludes 10,000 past failures but keeps old unresolved work and a new decision', () => {
         const db = dbManager.getAppDatabase()
         db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
@@ -294,7 +369,7 @@ describe('TeamStore', () => {
 
           manager = createDatabaseManager(file)
           const reopened = manager.getAppDatabase()
-          expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, v30)).toThrow(/schema v33.*up to v30/)
+          expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, v30)).toThrow(/schema v34.*up to v30/)
           manager.runMigrations(reopened, MIGRATION_NAMESPACE, migrations)
           const restored = new TeamStore(reopened)
           expect(query(restored, 300, [])).toEqual([])
@@ -449,7 +524,7 @@ describe('TeamStore', () => {
       }
     })
 
-    it.each([29, 30, 31, 32])('upgrades a v%i copy, preserves old rows and refuses an older reader', version => {
+    it.each([29, 30, 31, 32, 33])('upgrades a v%i copy, preserves old rows and refuses an older reader', version => {
       const dir = mkdtempSync(join(tmpdir(), 'team-upgrade-'))
       const file = join(dir, 'halo.db')
       const previous = migrations.filter(migration => migration.version <= version)
@@ -477,7 +552,7 @@ describe('TeamStore', () => {
         manager = createDatabaseManager(file)
         const reopened = manager.getAppDatabase()
         manager.runMigrations(reopened, MIGRATION_NAMESPACE, migrations)
-        expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, previous)).toThrow(/schema v33/)
+        expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, previous)).toThrow(/schema v34/)
         expect(reopened.pragma('foreign_key_check')).toEqual([])
         expect(reopened.prepare('SELECT COUNT(*) FROM team_activity').pluck().get()).toBe(version === 32 ? 3 : 2)
         expect(reopened.prepare(`SELECT name FROM sqlite_master WHERE name IN

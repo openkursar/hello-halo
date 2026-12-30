@@ -18,6 +18,7 @@ export interface EnterpriseIdentityHostOptions {
   /** Outside `credentialDir`: that the person's mailbox refused the sign-in's password, kept between runs. */
   mailboxRefusalFile?: string
   onDidChange: (state: OrgSignInState) => void
+  onPrincipalChange?: () => void
   /** Main process only: what the model accounts that come with the sign-in should follow. */
   onDidChangeModelAccounts?: (state: OrgModelAccountsState) => void
 }
@@ -164,9 +165,11 @@ function getService(): EnterpriseIdentityService | undefined {
   })
   const changes = identity.onDidChange(hostOptions.onDidChange)
   const followAccounts = hostOptions.onDidChangeModelAccounts
-  const accountChanges = followAccounts
-    ? identity.onDidChangeAccounts(view => followAccounts(modelAccountsState(view, config.modelAccounts)))
-    : undefined
+  const principalChanged = hostOptions.onPrincipalChange
+  const accountChanges = identity.onDidChangeAccounts(view => {
+    principalChanged?.()
+    followAccounts?.(modelAccountsState(view, config.modelAccounts))
+  })
   const resume = () => void identity.verify()
   powerMonitor.on('resume', resume)
   stopHostListeners = () => {
@@ -176,6 +179,15 @@ function getService(): EnterpriseIdentityService | undefined {
   }
   service = identity
   return service
+}
+
+/** Main-only storage identity, independent of display details and token renewal. */
+export function currentOrganizationOwner(): string | undefined {
+  const config = getEnterpriseIdentityConfig()
+  if (!config) return 'profile'
+  if (!service || service.peekState().pendingSignOut) return
+  const { personKey } = service.accountsView()
+  return personKey ? JSON.stringify(['principal', config.provider, personKey]) : undefined
 }
 
 export function getEnterpriseIdentityState(): OrgSignInState {
