@@ -30,6 +30,32 @@ it('reads XML carriage returns and orders Windows time zones by instant without 
   expect(page.incomplete).toBe(false)
 })
 
+it('orders Tokyo and India meetings before limiting a UTC day', async () => {
+  report('utc\nDTSTART:20270104T080000Z', 'india\nDTSTART;TZID=India Standard Time:20270104T120000',
+    'tokyo\nDTSTART;TZID=Tokyo Standard Time:20270104T120000')
+  const page = await calendar.listEvents('2027-01-04', '2027-01-04', 2)
+  expect(page.events.map(event => event.uid)).toEqual(['tokyo', 'india'])
+  expect(page).toMatchObject({ hasMore: true, incomplete: false })
+})
+
+it('uses the same UTC bounds for the REPORT and local results with unpadded dates', async () => {
+  report('before\nDTSTART:20270103T235900Z', 'first\nDTSTART:20270104T000000Z',
+    'last\nDTSTART:20270106T170000Z', 'after\nDTSTART:20270107T000000Z')
+  const page = await calendar.listEvents('2027-1-4', '2027-1-6')
+  expect(fetch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    body: expect.stringContaining('start="20270104T000000Z" end="20270107T000000Z"'),
+  }))
+  expect(page.events.map(event => event.uid)).toEqual(['first', 'last'])
+})
+
+it('keeps a cancelled one-off without expanding a cancelled series', async () => {
+  report('one\nDTSTART:20270104T090000Z\nDTEND:20270104T100000Z\nstatus:cancelled',
+    'series\nDTSTART:20270104T080000Z\nRRULE:FREQ=DAILY\nSTATUS:CANCELLED')
+  const page = await calendar.listEvents('2027-01-04', '2027-01-06')
+  expect(page.events).toMatchObject([{ uid: 'one', status: 'cancelled' }])
+  expect(page).toMatchObject({ hasMore: false, incomplete: false })
+})
+
 it('stops the original schedule at a range cancellation but keeps independent changes', async () => {
   report('a\nDTSTART:20270101T090000Z\nRRULE:FREQ=DAILY',
     'a\nRECURRENCE-ID;RANGE=THISANDFUTURE:20270102T090000Z\nstatus:CANCELLED',

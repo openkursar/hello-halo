@@ -11,6 +11,8 @@ type Candidates = Generator<Occurrence | null>
 // CLDR territory 001 defaults. Windows 'Standard Time' names also apply during daylight saving.
 const windowsZones = new Map([
   ['china standard time', 'Asia/Shanghai'],
+  ['tokyo standard time', 'Asia/Tokyo'],
+  ['india standard time', 'Asia/Kolkata'],
   ['eastern standard time', 'America/New_York'],
   ['central standard time', 'America/Chicago'],
   ['mountain standard time', 'America/Denver'],
@@ -119,7 +121,8 @@ export async function listOccurrences(components: Iterable<Component>, from: num
         unresolved++
       }
     }
-    if (event.status === 'cancelled') continue
+    // A cancelled one-off remains searchable; a series cancellation removes occurrences.
+    if (event.status === 'cancelled' && /^(?:RECURRENCE-ID|RRULE|RDATE|EXDATE|EXRULE)[;:]/mi.test(body)) continue
     // PERIOD has its own end; treating it as a plain RDATE would invent a duration.
     const supported = body.replace(/^RDATE;[^:\r\n]*VALUE="?PERIOD"?[^\r\n]*$/gmi, '')
     if (supported !== body) unresolved++

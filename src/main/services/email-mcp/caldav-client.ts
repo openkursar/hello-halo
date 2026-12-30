@@ -72,8 +72,8 @@ export class CalDavClient {
    * List calendar events within a date range.
    */
   async listEvents(startDate: string, endDate: string, limit = 100) {
-    const startUTC = toUTCCalendarFormat(startDate)
-    const endUTC = toUTCCalendarFormat(endDate, true)
+    const from = calendarDayUTC(startDate)
+    const until = calendarDayUTC(endDate, 1)
 
     const body = `<?xml version="1.0" encoding="utf-8"?>
 <c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
@@ -84,7 +84,7 @@ export class CalDavClient {
   <c:filter>
     <c:comp-filter name="VCALENDAR">
       <c:comp-filter name="VEVENT">
-        <c:time-range start="${startUTC}" end="${endUTC}"/>
+        <c:time-range start="${toUTCCalendarFormat(from)}" end="${toUTCCalendarFormat(until)}"/>
       </c:comp-filter>
     </c:comp-filter>
   </c:filter>
@@ -95,7 +95,7 @@ export class CalDavClient {
     const target = await this.target()
     const response = await this.request(target, 'REPORT', target.calendarUrl, body, { 'Depth': '1' })
     const { listOccurrences } = await import('./calendar-occurrences')
-    return listOccurrences(parseCalDavResponse(response), Date.parse(startDate), Date.parse(endDate) + 86400000, limit)
+    return listOccurrences(parseCalDavResponse(response), from.getTime(), until.getTime(), limit)
   }
 
   /**
@@ -316,22 +316,14 @@ function parseAttendees(vevent: string): EventAttendee[] {
 // Date/Time Helpers
 // ============================================
 
-/**
- * Convert "YYYY-MM-DD" to CalDAV time-range format "YYYYMMDDTHHMMSSZ".
- * Directly parses the string — no Date object, no timezone shift.
- * If isEnd is true, uses the next day (exclusive upper bound).
- */
-function toUTCCalendarFormat(dateStr: string, isEnd = false): string {
-  const [y, m, d] = dateStr.split('-').map(Number)
-  if (isEnd) {
-    // Create a date to handle month/year rollover, then extract parts
-    const next = new Date(Date.UTC(y, m - 1, d + 1))
-    const ny = next.getUTCFullYear()
-    const nm = (next.getUTCMonth() + 1).toString().padStart(2, '0')
-    const nd = next.getUTCDate().toString().padStart(2, '0')
-    return `${ny}${nm}${nd}T000000Z`
-  }
-  return `${y}${String(m).padStart(2, '0')}${String(d).padStart(2, '0')}T000000Z`
+// Date.parse can interpret unpadded dates as local midnight rather than UTC.
+export function calendarDayUTC(date: string, offsetDays = 0): Date {
+  const [year, month, day] = date.split('-').map(Number)
+  return new Date(Date.UTC(year, month - 1, day + offsetDays))
+}
+
+function toUTCCalendarFormat(date: Date): string {
+  return date.toISOString().slice(0, 10).replace(/-/g, '') + 'T000000Z'
 }
 
 /**
