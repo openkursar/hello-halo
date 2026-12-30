@@ -40,7 +40,7 @@ interface AppContactsListProps {
   /** Show only contacts that arrived through this channel instance. */
   instanceId?: string
   selectedKey?: string | null
-  onSelect: (session: ImSessionRecord) => void
+  onSelect: (session: ImSessionRecord, row: HTMLElement) => void
   /** Fires whenever the fetched list changes, so the parent can e.g. auto-select the first contact. */
   onSessionsChange?: (sessions: ImSessionRecord[]) => void
 }
@@ -201,8 +201,10 @@ export function AppContactsList({ appId, instanceId, selectedKey, onSelect, onSe
               key={key}
               role="button"
               tabIndex={0}
-              onClick={() => { if (!isEditing) onSelect(session) }}
-              onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget && !isEditing) onSelect(session) }}
+              onClick={(e) => { if (!isEditing) onSelect(session, e.currentTarget) }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && e.target === e.currentTarget && !isEditing) onSelect(session, e.currentTarget)
+              }}
               className={`group/contact flex flex-col gap-2 p-2.5 rounded-lg cursor-pointer transition-colors ${
                 // Same quiet selection as the conversation list: a fill, no accent edge.
                 isSelected ? 'bg-secondary' : 'hover:bg-secondary/60'

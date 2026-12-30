@@ -12,7 +12,7 @@
  * surface has room for.
  */
 
-import { memo, useState, useCallback, useRef } from 'react'
+import { memo, useState, useCallback, useLayoutEffect, useRef } from 'react'
 import { ChevronLeft, MessageSquare } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { AppContactsList } from './AppContactsList'
@@ -47,10 +47,18 @@ export function AppBotSessionsView({ appId, spaceId, instanceId }: AppBotSession
     setSelected(sessions[0])
   }, [])
 
-  const handleSelect = useCallback((session: ImSessionRecord) => {
+  const returnRow = useRef<HTMLElement | null>(null)
+  const handleSelect = useCallback((session: ImSessionRecord, row: HTMLElement) => {
+    returnRow.current = row
     setSelected(session)
     setReading(true)
   }, [])
+
+  useLayoutEffect(() => {
+    if (reading) return
+    returnRow.current?.focus({ preventScroll: true })
+    returnRow.current = null
+  }, [reading])
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -68,7 +76,10 @@ export function AppBotSessionsView({ appId, spaceId, instanceId }: AppBotSession
         <div className={`${reading ? 'flex' : 'hidden'} min-w-0 flex-1 flex-col sm:flex`}>
           <button
             type="button"
-            onClick={() => setReading(false)}
+            onClick={event => {
+              if (event.detail !== 0) returnRow.current = null
+              setReading(false)
+            }}
             className="flex min-h-9 flex-shrink-0 items-center gap-1 border-b border-border-faint px-3 text-xs text-muted-foreground hover:text-foreground sm:hidden"
           >
             <ChevronLeft className="h-3.5 w-3.5" />

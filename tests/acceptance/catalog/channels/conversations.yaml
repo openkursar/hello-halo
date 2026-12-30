@@ -41,6 +41,8 @@ scenarios:
       - en: At 390px, open IM / Remote. Press Enter on More to open and close the menu without leaving the list, then Enter on a contact to read the conversation. Return and choose another contact. Repeat from the bound bot in settings.
         zh: 在 390px 下打开 IM / 远程。在“更多”上按回车开关菜单且不离开列表，再在联系人行按回车阅读会话，返回并换人。从设置中已绑定的机器人重复操作。
     expected:
+      - en: Keyboard Back restores focus to the contact if still listed, so Tab continues to that contact’s actions. Pointer Back does not focus the row.
+        zh: 用键盘返回时，若原联系人仍在列表中，焦点回到该行，按 Tab 可继续操作该联系人的控件。点击返回不主动聚焦联系人行。
       - en: Below 640px the list appears first and gives way to only the chosen conversation. At 640px and above the first contact opens by default and a manual selection persists alongside the list.
         zh: 小于 640px 时先展示列表，选择后只显示所选会话。640px 及以上默认打开首位联系人，手选后列表与所选会话并排显示。
   - id: channels.conversations.routes
