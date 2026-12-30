@@ -55,6 +55,10 @@ Use device: "h5" only when the target site is mobile-only or the user explicitly
     // "my page was overwritten", with nothing reported on either side.
     const rawActiveViewId = ctx.getActiveViewId()
     const activeViewId = rawActiveViewId && ctx.canReachView(rawActiveViewId) ? rawActiveViewId : null
+    if (activeViewId?.startsWith('popup-')) {
+      console.warn('[AI Browser] Direct navigation refused to preserve native popup navigation guards', { viewId: activeViewId })
+      return textResult('The selected popup was not navigated. Follow a link inside it or use browser_tab new to open a separate page.', true)
+    }
     const activeState = activeViewId ? browserViewManager.getState(activeViewId) : undefined
     const shouldCreatePage = !activeViewId || (args.device !== undefined && activeState?.deviceMode !== requestedDevice)
 
