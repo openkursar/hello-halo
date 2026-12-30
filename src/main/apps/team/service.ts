@@ -515,6 +515,13 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     }
   }
 
+  // Team dissolution can only find installations that made it onto the roster.
+  function rollbackUnregisteredApp(team: Team, appId: string): Promise<void> {
+    return cleanupOrphanApp(appId, team.owningSpaceId).catch(error => {
+      console.error(`${LOG_TAG} member rollback failed: team=${team.id} app=${appId}`, error)
+    })
+  }
+
   async function createAiMember(
     team: Team,
     proposed: ProposedMember
@@ -530,21 +537,24 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     // bridges the renderer-safe contract type to the manager's Zod-inferred one.
     const appId = await appManager.install(spaceId, spec as AppSpec, {}, 'new-identity')
 
-    const member: TeamMember = {
-      teamId: team.id,
-      appId,
-      memberName,
-      role: proposed.role,
-      // The AI's own description of what this member is for becomes its starting
-      // duty, so a team built this way is not born mute — the user edits from
-      // something real instead of an empty box.
-      duty: proposed.responsibility?.trim() || null,
-      isLead: false,
-      aiProvisioned: true,
-      addedAt: Date.now(),
+    try {
+      const member: TeamMember = {
+        teamId: team.id,
+        appId,
+        memberName,
+        role: proposed.role,
+        // Seed the editable team duty, not the digital human's permanent prompt.
+        duty: proposed.responsibility?.trim() || null,
+        isLead: false,
+        aiProvisioned: true,
+        addedAt: Date.now(),
+      }
+      store.addMember(member)
+      return member
+    } catch (error) {
+      await rollbackUnregisteredApp(team, appId)
+      throw error
     }
-    store.addMember(member)
-    return member
   }
 
   function addManualMember(team: Team, input: TeamMemberInput, aiProvisioned = false): TeamMember {
@@ -593,11 +603,14 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       owningSpaceId: team.owningSpaceId,
     })
     const leadAppId = await appManager.install(req.spaceId, req.spec as AppSpec, req.userConfig, 'new-identity')
-    store.updateTeamLeadAppId(team.id, leadAppId)
-
-    // Membership supplies the lead's tools and owns cleanup when the team dissolves.
-    store.addMember(leadMember(team, leadAppId))
-    return leadAppId
+    try {
+      store.updateTeamLeadAppId(team.id, leadAppId)
+      store.addMember(leadMember(team, leadAppId))
+      return leadAppId
+    } catch (error) {
+      await rollbackUnregisteredApp(team, leadAppId)
+      throw error
+    }
   }
 
   /** If not already a member, attach as one so the runtime can resolve it. */

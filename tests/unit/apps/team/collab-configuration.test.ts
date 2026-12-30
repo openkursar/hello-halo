@@ -69,6 +69,31 @@ describe('team identity ownership', () => {
     return f.appManager.getApp(id)!
   }
 
+  it.each([
+    ['worker registration', 'INSERT ON team_members WHEN NEW.is_lead = 0'],
+    ['lead assignment', 'UPDATE OF lead_app_id ON teams'],
+    ['lead registration', 'INSERT ON team_members WHEN NEW.is_lead = 1'],
+  ])('rolls back unregistered people when %s fails repeatedly', async (_stage, event) => {
+    const worker = await retired('Research · Reviewer')
+    const lead = await retired('Research Lead')
+    const create = () => f.service.createTeam({
+      name: 'Research', goal: 'Review', owningSpaceId: 'space',
+      memberSourcing: 'ai', collabMode: 'structured', escalationRouting: 'user', members: [],
+    }, [{ memberName: 'Reviewer', role: 'Review', responsibility: 'Check findings' }])
+    f.db.exec(`CREATE TEMP TRIGGER reject_write BEFORE ${event} BEGIN SELECT RAISE(ABORT, 'registration failed'); END`)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(create()).rejects.toThrow('registration failed')
+      expect(f.store.listTeams()).toHaveLength(0)
+      expect(f.appManager.listApps()).toHaveLength(2)
+    }
+    f.db.exec('DROP TRIGGER reject_write')
+    const team = await create()
+    await f.service.dissolveTeam(team.id)
+    expect(f.appManager.listApps()).toHaveLength(2)
+    expect(f.appManager.getApp(worker.id)).toEqual(worker)
+    expect(f.appManager.getApp(lead.id)).toEqual(lead)
+  })
+
   it('removes only the new worker and lead and leaves the original available for reinstall', async () => {
     const old = await retired('Research · Reviewer')
     const lead = await retired('Research Lead')
