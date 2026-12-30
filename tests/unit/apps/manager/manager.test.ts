@@ -282,6 +282,20 @@ describe('AppManager', () => {
       ).rejects.toThrow(AppAlreadyInstalledError)
     })
 
+    it('bounds name probes and never reinstalls even if the random fallback is taken', async () => {
+      const spec = createTestSpec({ name: 'Reviewer' })
+      const oldId = await service.install(TEST_SPACE_ID, spec, { preference: 'original' })
+      await service.uninstall(oldId)
+      const old = service.getApp(oldId)!
+      for (const name of ['Reviewer 2', 'Reviewer 3']) await service.install(TEST_SPACE_ID, createTestSpec({ name }))
+      const freshId = await service.install(TEST_SPACE_ID, spec, {}, 'new-identity')
+      expect(service.getApp(freshId)?.spec.name).toMatch(/^Reviewer [0-9a-f]{8}$/)
+
+      vi.spyOn(store, 'occupiedSpecIds').mockImplementationOnce((_spaceId, candidates) => new Set(candidates))
+      await expect(service.install(TEST_SPACE_ID, spec, {}, 'new-identity')).rejects.toThrow(AppAlreadyInstalledError)
+      expect(service.getApp(oldId)).toEqual(old)
+    })
+
     it('should reject a digital human installed without a space', async () => {
       const spec = createTestSpec({ name: 'global-dh', type: 'automation' })
 

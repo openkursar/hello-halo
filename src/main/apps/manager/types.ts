@@ -280,11 +280,12 @@ export interface AppManagerService {
    * @param spaceId - Target space ID, or null for a global install (MCP servers and skills only)
    * @param spec - Validated AppSpec
    * @param userConfig - User-provided config values (optional)
+   * @param mode - 'new-identity' gives a digital human a free name instead of reusing an existing ID.
    * @returns The generated App ID (UUID)
    * @throws AutomationSpaceRequiredError if a digital human is installed with a null spaceId
-   * @throws AppAlreadyInstalledError if same specId+spaceId combination exists
+   * @throws AppAlreadyInstalledError for a conflicting install or if all candidate names are taken
    */
-  install(spaceId: string | null, spec: AppSpec, userConfig?: Record<string, unknown>): Promise<string>
+  install(spaceId: string | null, spec: AppSpec, userConfig?: Record<string, unknown>, mode?: 'new-identity'): Promise<string>
 
   /**
    * Explicitly import an MCP connection. An installed same-name MCP keeps its

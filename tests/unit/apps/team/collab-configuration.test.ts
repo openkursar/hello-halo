@@ -61,6 +61,68 @@ async function sourceWork() {
   return { ...work, caller, members: [first, second] }
 }
 
+describe('team identity ownership', () => {
+  async function retired(name: string) {
+    const id = await f.appManager.install('space', { spec_version: '1', name, version: '1', author: 'Fixture',
+      description: 'Fixture', type: 'automation', system_prompt: 'Old persona' }, { preference: 'original' })
+    await f.appManager.uninstall(id)
+    return f.appManager.getApp(id)!
+  }
+
+  it('removes only the new worker and lead and leaves the original available for reinstall', async () => {
+    const old = await retired('Research · Reviewer')
+    const lead = await retired('Research Lead')
+    const memory = join(f.appManager.getAppWorkDir(old.id), 'memory', 'notes.md')
+    writeFileSync(memory, 'Original notes')
+    const neighbor = await f.appManager.install('space', { ...old.spec, name: 'Research · Reviewer 2' })
+    const team = await f.service.createTeam({
+      name: 'Research', goal: 'Review', owningSpaceId: 'space',
+      memberSourcing: 'ai', collabMode: 'structured', escalationRouting: 'user', members: [],
+    }, [{ memberName: 'Reviewer', role: 'Review', responsibility: 'Check findings' }])
+    const worker = f.store.listMembersByTeam(team.id).find(member => !member.isLead)!
+    expect(f.appManager.getApp(worker.appId)).toMatchObject({ specId: 'Research · Reviewer 3', spec: { name: 'Research · Reviewer 3' } })
+    expect(f.appManager.getApp(team.leadAppId!)?.spec.name).toBe('Research Lead 2')
+    expect(readdirSync(join(f.appManager.getAppWorkDir(worker.appId), 'memory'))).toEqual([])
+    await f.service.removeMember(team.id, worker.appId)
+    expect(f.appManager.getApp(worker.appId)).toBeNull()
+    await f.service.dissolveTeam(team.id)
+    expect(f.appManager.getApp(team.leadAppId!)).toBeNull()
+    expect(f.appManager.getApp(neighbor)?.status).toBe('active')
+    expect(f.appManager.getApp(lead.id)).toEqual(lead)
+    expect(f.appManager.getApp(old.id)).toEqual(old)
+    expect(await f.appManager.install('space', old.spec)).toBe(old.id)
+    expect(readFileSync(memory, 'utf8')).toBe('Original notes')
+  })
+
+  it('keeps a retired identity even when the name was absent from the save preview', async () => {
+    const work = await sourceWork()
+    const old = await retired(`Research · ${work.members[0].memberName}`)
+    vi.spyOn(f.appManager, 'listApps').mockReturnValueOnce([])
+    const saved = await f.service.saveCollab(work.team.id)
+    const members = f.store.listMembersByTeam(saved.id)
+    expect(members.some(member => member.appId === old.id)).toBe(false)
+    await f.service.dissolveTeam(saved.id)
+    for (const member of members) expect(f.appManager.getApp(member.appId)).toBeNull()
+    expect(f.appManager.getApp(old.id)).toEqual(old)
+  })
+
+  it('leaves no extra leads after repeated repair failures and a retry', async () => {
+    const { team } = await f.service.ensureCollaboration({ owningSpaceId: 'space', conversationId: 'original-chat', title: 'Research' })
+    f.store.clearEphemeral(team.id)
+    const old = await retired(`${team.name} Lead`)
+    const coordinator = vi.spyOn(f.store, 'setCoordinatorConversation')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      coordinator.mockImplementationOnce(() => { throw new Error('repair failed') })
+      await expect(f.service.prepareTeam(team.id)).rejects.toThrow('repair failed')
+      expect(f.appManager.listApps()).toEqual([old])
+    }
+    await f.service.prepareTeam(team.id)
+    const id = f.store.getTeamById(team.id)!.leadAppId!
+    expect(f.appManager.getApp(id)?.spec.name).toBe(`${team.name} Lead 2`)
+    expect(f.appManager.getApp(old.id)).toEqual(old)
+  })
+})
+
 describe('saving scoped collaboration configuration', () => {
   it('exposes a member-private scope to its local owner but never saves it as an explicit team', async () => {
     const parent = await sourceWork()
