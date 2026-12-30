@@ -2,6 +2,7 @@ pub mod local;
 pub mod session;
 pub(crate) mod collaboration;
 pub(crate) mod context;
+pub(super) mod checkpoint;
 mod summary;
 mod recovery;
 use crate::{

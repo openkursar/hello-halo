@@ -49,12 +49,16 @@ impl Fixture {
     }
 
     async fn with_tools(tools: &[&str]) -> Self {
+        Self::with_capabilities(tools, false).await
+    }
+
+    async fn with_capabilities(tools: &[&str], images: bool) -> Self {
         let directory =
             std::env::temp_dir().join(format!("halo-compact-persistence-{}", uuid::Uuid::new_v4()));
         tokio::fs::create_dir_all(&directory).await.unwrap();
         let options = json!({
             "provider":{"id":"fixture","name":"Fixture","__haloSdkNativeProvider":true,
-                "capabilities":{"streaming":true,"toolCalling":true,"thinking":false,"imageInput":false,
+                "capabilities":{"streaming":true,"toolCalling":true,"thinking":false,"imageInput":images,
                     "pdfInput":false,"audioInput":false,"videoInput":false,"caching":false,"systemPromptStyle":"top_level"}},
             "model":"fixture","cwd":directory,"env":{"HOME":directory,"CLAUDE_CONFIG_DIR":directory.join("state")},
             "tools":tools,"settingSources":[],"collaboration":false,"permissionMode":"bypassPermissions",
@@ -262,6 +266,42 @@ async fn blocked_directory_does_not_hide_a_follow_up_or_delay_shutdown() {
     fixture.close().await;
     release.send(()).unwrap();
     returned.await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_image_checkpoint_continues_the_same_turn_and_keeps_the_original_input() {
+    let mut fixture = Fixture::with_capabilities(&[], true).await;
+    fixture.turn("original task").await.assert_result(false);
+    let image = |key: &str| json!({"type":"image", "source":{"type":"base64","media_type":"image/png",
+        "data": format!("iVBORw0KGgoA{}", key.repeat(6 * 1024 * 1024))}});
+    let input = json!({"role":"user","content":[{"type":"text","text":"Compare the latest view."},
+        image("A"), image("B"), image("B")]});
+    fixture.session.send(input, uuid::Uuid::new_v4().to_string(), false).unwrap();
+    fixture.session.start_stream().unwrap();
+    let turn = tokio::time::timeout(Duration::from_secs(60), fixture.drain()).await.unwrap();
+    turn.assert_result(false);
+    assert_eq!(turn.events.iter().filter(|e| e["subtype"] == "compact_boundary").count(), 1);
+    assert_eq!(fixture.summaries.len(), 1);
+    assert_eq!(fixture.requests.len(), 2);
+    let follow_up = fixture.requests[1]["messages"].as_array().unwrap().last().unwrap();
+    let blocks = follow_up["content"].as_array().unwrap();
+    assert_eq!(blocks[0]["text"], "Compare the latest view.");
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[2]["type"], "text");
+    assert!(blocks[2]["text"].as_str().unwrap().contains("omitted"));
+    assert_eq!(blocks[3]["type"], "image");
+    assert!(blocks[3]["source"]["data"].as_str().unwrap().ends_with('B'));
+    let report = crate::history::read_report(&fixture.path, None).await.unwrap();
+    assert_eq!((report.damaged, report.omitted), (0, 0));
+    assert!(report.messages.iter().any(|m| m["content"] == follow_up["content"]));
+    assert!(turn.history.iter().any(|m| m["content"] == follow_up["content"]));
+    assert!(report.messages[0]["content"].as_str().unwrap().contains("SUMMARY_SENTINEL"));
+    let journal = tokio::fs::read_to_string(&fixture.path).await.unwrap();
+    let original = journal.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|entry| entry["type"] == "user" && entry["message"]["content"].is_array()).unwrap();
+    assert_eq!(original["message"]["content"][2]["type"], "image");
+    assert!(fixture.journal().has_complete_history().await);
+    fixture.close().await;
 }
 
 #[tokio::test]

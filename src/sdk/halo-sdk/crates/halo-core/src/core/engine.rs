@@ -185,18 +185,6 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
     if discovery.is_some() {
         journal.set_tool_context_mode().await;
     }
-    if !messages.is_empty()
-        && (options["forkSession"] == true
-            || options.get("resumeSessionAt").is_some()
-            || (imported_history && journal.has_complete_history().await))
-    {
-        journal
-            .checkpoint(
-                &messages,
-                "History retained at the selected session boundary.",
-            )
-            .await?;
-    }
     let mut environment = if options["systemPrompt"].is_string(){json!({})}else{crate::prompt::probe_environment(&options).await};
     environment["tools"] = json!(tools.definitions());
     let model = options["model"].as_str().unwrap().to_owned();
@@ -250,6 +238,16 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
             journal: journal.clone(),
         }),
     });
+    let mut inherited_compaction = None;
+    if !messages.is_empty()
+        && (options["forkSession"] == true
+            || options.get("resumeSessionAt").is_some()
+            || (imported_history && journal.has_complete_history().await))
+    {
+        inherited_compaction = super::compact::checkpoint::inherit(
+            &execution, &mut messages, &budget, &context.harness, &discovery, !imported_history,
+        ).await?;
+    }
     let hook_options = options.clone();
     let hook_session = session.clone();
     let startup_lease=session.execution_lease();
@@ -329,6 +327,7 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
                 };
                 let no_result = match input {
                     InputOutcome::Local {markdown,is_error} => {
+                        inherited_compaction = None;
                         // These events publish the session ID; resuming it must find a journal even when history is empty.
                         if messages.is_empty() { journal.record_empty_history().await; }
                         let current = if options["nativeQuery"] == true { options.clone() } else { session.controls.options(&options) };
@@ -353,6 +352,9 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
                         if let Some(names) = tools.mcp_tool_names(&mut reported_mcp_revision) { init["mcp_tool_names"] = names; }
                         if let Some(betas)=options.get("betas").filter(|value|!crate::js::is_undefined(value)){init["betas"]=betas.clone();}
                         if !admit_iteration(&session, &mut combined, collaboration.as_ref(), &cancellation, init).await? { break; }
+                        if let Some(boundary) = inherited_compaction.take() {
+                            emit_outer(&session, &mut combined, boundary).await?;
+                        }
                         session.permission_denials.lock().unwrap().clear();
                         session.turn_count.store(0,std::sync::atomic::Ordering::Relaxed);
                         session.api_time_ms.store(0,std::sync::atomic::Ordering::Relaxed);
@@ -691,5 +693,8 @@ impl LoopOwner for SessionLoopOwner {
     }
     async fn compact(&self, messages: &[Value], summary: &str) -> Result<()> {
         self.journal.checkpoint(messages, summary).await
+    }
+    fn checkpoint_excess(&self, error: &crate::error::Error) -> Option<usize> {
+        Journal::checkpoint_excess(error)
     }
 }

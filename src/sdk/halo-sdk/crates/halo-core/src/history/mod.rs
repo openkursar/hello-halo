@@ -20,6 +20,7 @@ use tokio::{
 };
 
 const MAX_HISTORY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_HISTORY_MESSAGES: usize = 4096;
 const MAX_LINE_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -125,6 +126,14 @@ impl Journal {
             .append(kind, message, uuid, response, strict)
             .await
     }
+    pub(crate) fn checkpoint_excess(error: &Error) -> Option<usize> {
+        if error.code != "CHECKPOINT_SIZE" {
+            return None;
+        }
+        let bytes = usize::try_from(error.details.as_ref()?["bytes"].as_u64()?).ok()?;
+        bytes.checked_sub(MAX_CHECKPOINT_BYTES)
+    }
+
     pub async fn checkpoint(&self, messages: &[Value], summary: &str) -> Result<()> {
         #[cfg(test)]
         {
@@ -288,18 +297,12 @@ impl JournalState {
             ));
         }
         let snapshot = read_snapshot(messages)?;
-        if snapshot.is_some() {
-            self.tool_context_mode = true;
-        }
+        let tool_context = self.tool_context_mode || snapshot.is_some();
         let mut entry = json!({"type":"compact_checkpoint","checkpointVersion":if snapshot.is_some() { 2 } else { 1 },"uuid":uuid::Uuid::new_v4().to_string(),"summary":summary,"messages":messages,"parentUuid":self.parent});
         self.metadata(&mut entry);
-        if stringify(&entry).len() > 16 * 1024 * 1024 {
-            return Err(Error::new(
-                "CHECKPOINT_SIZE",
-                "Compact checkpoint exceeds the 16 MiB restoration limit",
-            ));
-        }
-        self.write(&entry).await
+        self.write_record(&entry, tool_context).await?;
+        self.tool_context_mode = tool_context;
+        Ok(())
     }
 
     fn metadata(&self, entry: &mut Value) {
@@ -342,7 +345,15 @@ impl JournalState {
                 .as_object_mut()
                 .unwrap()
                 .extend(entry.as_object().unwrap().clone());
-            let text = format!("{}\n", stringify(&stored));
+            let mut text = stringify(&stored);
+            text.push('\n');
+            // The reader counts the version prefix and newline as part of the record.
+            if entry["type"] == "compact_checkpoint" && text.len() > MAX_CHECKPOINT_BYTES {
+                return Err(Error::new(
+                    "CHECKPOINT_SIZE",
+                    "Compact checkpoint exceeds the 16 MiB restoration limit",
+                ).with_details(json!({"bytes":text.len()})));
+            }
             fs::create_dir_all(self.path.parent().unwrap()).await?;
             let mut file = OpenOptions::new().create(true).append(true).open(&self.path).await?;
             file.write_all(text.as_bytes()).await?;
@@ -352,6 +363,7 @@ impl JournalState {
         .await;
         match &result {
             Ok(()) => self.established = true,
+            Err(error) if error.code == "CHECKPOINT_SIZE" => return result,
             Err(error) => {
                 self.write_failed = true;
                 tracing::warn!(session_id=%self.session_id, entry_type=%entry["type"], code=%error.code, "Failed to append entry; transcript may be incomplete on resume");
@@ -523,7 +535,7 @@ pub async fn read_report_with_harness(
             if ![Some(1.0), Some(2.0)].contains(&entry["checkpointVersion"].as_f64())
                 || !entry["summary"].is_string()
                 || !entry["uuid"].is_string()
-                || count > 16 * 1024 * 1024
+                || count > MAX_CHECKPOINT_BYTES
                 || entry["messages"].as_array().is_none_or(|messages| {
                     messages.is_empty()
                         || messages.len() > MAX_HISTORY_MESSAGES

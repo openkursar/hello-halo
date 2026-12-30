@@ -473,30 +473,32 @@ pub async fn compact_request(
         harness: harness.clone(),
         manual_replay: manual_replay.as_ref(),
     };
-    let automatic = match trigger {
-        CompactTrigger::Manual { .. } => None,
-        CompactTrigger::Automatic { reactive, turn_start, minimal, .. } => Some(RecoveryPlan {
-            minimal,
-            history: messages,
-            attachments: &attachments,
-            turn_start,
-            required: reactive,
-            capacity,
-            target,
-            archive: recovery_path,
-            harness: &harness,
-            callbacks: &callbacks,
-            cancel,
-            session_id: &session.session_id,
-        }),
+    let (turn_start, required, minimal) = match trigger {
+        CompactTrigger::Manual { .. } => (messages.len().saturating_sub(1), false, false),
+        CompactTrigger::Automatic { reactive, turn_start, minimal, .. } => (turn_start, reactive, minimal),
     };
-    let result = if let Some(plan) = automatic.as_ref().filter(|plan| plan.minimal) {
+    let plan = RecoveryPlan {
+        minimal,
+        history: messages,
+        attachments: &attachments,
+        turn_start,
+        required,
+        capacity,
+        target,
+        archive: recovery_path,
+        harness: &harness,
+        callbacks: &callbacks,
+        cancel,
+        session_id: &session.session_id,
+    };
+    let automatic = matches!(trigger, CompactTrigger::Automatic { .. }).then_some(&plan);
+    let result = if let Some(plan) = automatic.filter(|plan| plan.minimal) {
         plan.minimal_request().await
     } else {
         let result = summarize_history(
             messages, &summary_provider, request["model"].as_str().unwrap_or(""),
             &attachments, trigger.instructions(), recovery_path, &compact_options,
-            &callbacks, cancel, harness.clone(), automatic.as_ref(),
+            &callbacks, cancel, harness.clone(), automatic,
         ).await;
         match automatic {
             Some(plan) => plan.finish(result).await,
@@ -506,7 +508,7 @@ pub async fn compact_request(
     session
         .api_time_ms
         .fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);
-    let result = result?;
+    let mut result = result?;
     if result.summary.is_empty() || result.tokens_freed <= 0.0 {
         return Err(compact_error_template(
             "no_progress",
@@ -514,12 +516,7 @@ pub async fn compact_request(
             &[],
         ));
     }
-    check_cancel(cancel)?;
-    if let Err(error) = session
-        .owner
-        .compact(&result.messages, &result.summary)
-        .await
-    {
+    if let Err(error) = super::checkpoint::commit(session.owner.as_ref(), &mut result, &plan).await {
         if cancel.is_cancelled() {
             return Err(error);
         }
@@ -562,6 +559,6 @@ pub async fn compact_request(
         tokens_freed = result.tokens_freed,
         "Context compacted"
     );
-    session.emit(json!({"type":"system","subtype":"compact_boundary","summary":result.summary,"compact_metadata":{"trigger":trigger.name(),"pre_tokens":pre_tokens},"session_id":session.session_id,"uuid":uuid::Uuid::new_v4().to_string()})).await?;
+    session.emit(super::checkpoint::boundary(&session.session_id, trigger.name(), pre_tokens, &result.summary)).await?;
     Ok(result)
 }
