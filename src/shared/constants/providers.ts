@@ -471,22 +471,6 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     icon: 'route'
   },
   {
-    id: 'xindu',
-    name: 'Xindu',
-    authType: 'api-key',
-    apiType: 'responses',
-    apiUrl: 'https://xindu.xyz/v1',
-    modelsUrl: 'https://xindu.xyz/v1/models',
-    defaultModel: 'gpt-6.3-astra',
-    models: [
-      { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' }
-    ],
-    description: 'Xindu Responses API',
-    website: 'https://xindu.xyz',
-    region: 'global',
-    icon: 'xindu'
-  },
-  {
     id: 'standardcompute',
     name: 'Standard Compute',
     authType: 'api-key',

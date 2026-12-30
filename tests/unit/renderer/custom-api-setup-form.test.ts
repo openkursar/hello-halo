@@ -138,25 +138,6 @@ describe('first-run Custom API: a preset with its own default model', () => {
   })
 })
 
-describe('first-run Custom API: a Responses provider', () => {
-  it('tests and saves Xindu with the Responses protocol', async () => {
-    env.fetchModels = vi.fn(async () => ({ success: true, data: { models: [{ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' }] } }))
-    const form = open()
-    form.chooseProvider('xindu')
-
-    await form.press('Test connection')
-    expect(env.validateApi).toHaveBeenCalledWith(KEY, 'https://xindu.xyz/v1', 'responses', 'gpt-6.3-astra')
-
-    await form.press('Save and enter')
-    expect(form.saved()).toMatchObject({
-      provider: 'xindu',
-      apiType: 'responses',
-      apiUrl: 'https://xindu.xyz/v1',
-      model: 'gpt-6.3-astra'
-    })
-  })
-})
-
 describe('first-run Custom API: a key pasted with invisible padding', () => {
   it('is read, tested and saved as the same clean key', async () => {
     const form = open()

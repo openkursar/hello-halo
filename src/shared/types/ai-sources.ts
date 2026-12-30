@@ -91,7 +91,6 @@ export type BuiltinProviderId =
   | 'atlascloud'
   | 'runcrate'
   | 'martllm'
-  | 'xindu'
   | 'standardcompute'
   | 'requesty'
   | 'groq'
