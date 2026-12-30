@@ -363,7 +363,7 @@ describe('OAuth account editor', () => {
   it('edits the chosen model with its catalog values and saves only name and overrides', async () => {
     const { render, onSaved } = editor()
     expect(panel(render()).props).toMatchObject({ modelId: 'model-1', catalogCapability: { contextWindow: 272000 } })
-    nodes(render()).find(node => node.type === 'select').props.onChange({ target: { value: 'model-2' } })
+    nodes(render()).find(node => node.props?.id === 'oauthAccountModel').props.onChange({ target: { value: 'model-2' } })
     expect(panel(render()).props).toMatchObject({ modelId: 'model-2', catalogCapability: { contextWindow: 400000 }, catalogSupportsVision: true })
     panel(render()).props.onChange({ 'model-2': { contextWindow: 817000 } })
     nodes(render()).find(node => node.type === 'input').props.onChange({ target: { value: ' Work account ' } })
