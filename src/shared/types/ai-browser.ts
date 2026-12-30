@@ -9,7 +9,8 @@ export interface AIBrowserActiveView {
   conversationId: string | null
   /** Space the conversation belongs to; null for the user's own singleton context. */
   spaceId: string | null
-  viewId: string
+  /** Null clears only the selection when the active page has no live view. */
+  viewId: string | null
   /**
    * Whether the conversation opened this page itself. False when it selected a
    * page someone else opened (the user's own tab, another conversation's):
@@ -22,11 +23,13 @@ export interface AIBrowserActiveView {
 
 /** A website opened a child of an AI-owned page without selecting it for the AI. */
 export interface AIBrowserPageOpened extends AIBrowserActiveView {
+  viewId: string
   openerViewId: string
 }
 
 /** One page an AI conversation holds; `active` marks the page its next tool call acts on. */
 export interface AIBrowserLivePage extends AIBrowserActiveView {
+  viewId: string
   active: boolean
   /** The active page while the conversation's AI is operating its browser. */
   operating?: boolean
