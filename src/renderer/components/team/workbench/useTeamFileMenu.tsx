@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { AppWindow, FolderOpen } from 'lucide-react'
 import type { TeamFileReference, TeamFileRequest } from '../../../../shared/apps/team-types'
 import { api } from '../../../api'
+import { detectFileMention } from '../../references'
 import { useTranslation } from '../../../i18n'
 import { useNotificationStore } from '../../../stores/notification.store'
 
@@ -39,7 +40,9 @@ export function useTeamFileMenu(teamId: string, epochId: string | null, member?:
     if (!appId || !epochId || api.isRemoteMode() || window.getSelection()?.toString()) return
     event.preventDefault()
     event.stopPropagation()
-    const target: TeamFileReference = { teamId, epochId, appId, ref, source: member ? 'reply' : 'output' }
+    // Bare words may be exact output names, but do not warrant probing a workspace.
+    const replyPath = member && (/[./\\:]/.test(ref) || detectFileMention(ref))
+    const target: TeamFileReference = { teamId, epochId, appId, ref, source: replyPath ? 'reply' : 'output' }
     const { clientX: x, clientY: y } = event
     pending.current?.abort()
     const controller = new AbortController()
@@ -74,7 +77,7 @@ export function useTeamFileMenu(teamId: string, epochId: string | null, member?:
     const code = event.target.closest('[data-message-content] code')
     if (!code || code.closest('pre, a, button')) return
     const text = code.textContent?.trim()
-    if (text && !/[\p{C}]|:\/\//u.test(text) && /[./\\:]/.test(text)) void show(event, text)
+    if (text && !/\p{C}|:\/\//u.test(text)) void show(event, text)
   }
 
   const button = 'flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm text-foreground hover:bg-secondary/60'

@@ -1,5 +1,5 @@
 import { stat, realpath } from 'fs/promises'
-import { isAbsolute, relative, resolve, sep } from 'path'
+import { dirname, isAbsolute, relative, resolve, sep } from 'path'
 import type { ExecutionEnvironment } from '../../../../shared/apps/app-types'
 import { buildTeamSessionKey, isRemoteMember, isTeamFolderRef, TEAM_FOLDER_REF_PREFIX, type TeamFileReference } from '../../../../shared/apps/team-types'
 import { decideFileAccess } from '../turn-file-access'
@@ -22,6 +22,11 @@ export function createLocalTeamFileResolver(deps: LocalFileDeps) {
     if (!ref || /^[\\/]{2}/.test(ref) || store.getEpochById(epochId)?.teamId !== teamId) return 'unavailable' as const
     const member = store.getMember(teamId, appId, epochId)
     if (member && isRemoteMember(member)) return 'unavailable' as const
+    const teamDir = deps.getTeamFolderDir?.(teamId, epochId)
+    // Publishing converts a scratch path to a team ref. Never fall back to a wider workspace.
+    if (source === 'reply' && teamDir && isAbsolute(ref) && inside(teamDir, ref)) {
+      ref = TEAM_FOLDER_REF_PREFIX + relative(teamDir, ref).split(sep).join('/')
+    }
     const published = store.hasPublication(teamId, epochId, appId, ref)
     const shared = isTeamFolderRef(ref)
     if (!published && (shared || !member || source !== 'reply')) return 'unavailable' as const
@@ -30,7 +35,7 @@ export function createLocalTeamFileResolver(deps: LocalFileDeps) {
     const environment = published ? undefined : execution?.environment ?? deps.getEnvironment(buildTeamSessionKey(appId, teamId, epochId))
     const workDir = published ? deps.getWorkDirForApp(appId, teamId, epochId) : environment?.workDir
     if (!member && !workDir) return 'unavailable' as const
-    const root = shared ? deps.getTeamFolderDir?.(teamId, epochId) : workDir
+    const root = shared ? teamDir : workDir
     const name = shared ? ref.slice(TEAM_FOLDER_REF_PREFIX.length) : ref
     if (!root || (shared && isAbsolute(name)) || !inside(root, resolve(root, name))) return 'unavailable' as const
     try {
@@ -43,6 +48,7 @@ export function createLocalTeamFileResolver(deps: LocalFileDeps) {
           spacePath: environment.spacePath, appDataPath: environment.memoryDir }, {
           memoryActive: false, spaceMemoryOffered: false, workDir: root, attachedFiles: [],
         })
+        if (teamDir) access.closed.push(dirname(teamDir))
         const inherited = execution?.fileAccess
         if (inherited) {
           access.closed.push(...inherited.closed)
@@ -57,7 +63,9 @@ export function createLocalTeamFileResolver(deps: LocalFileDeps) {
       return { path, identity, revealOnly: isRunnableFileName(path) || isRunnableFileName(ref) }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
-      if (code !== 'ENOENT' && code !== 'ENOTDIR') console.warn('[TeamFile] lookup failed', { teamId, epochId, appId, code })
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        throw new Error(`Team file lookup failed: team=${teamId} epoch=${epochId} member=${appId} code=${code}`)
+      }
       return published ? 'missing' as const : 'unavailable' as const
     }
   }

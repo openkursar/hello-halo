@@ -163,6 +163,26 @@ describe('artifact-read', () => {
     expect(await lookup({ ...input, ref: '.halo/report.md' })).toBe('unavailable')
   })
 
+  it('matches an absolute scratch path only to this member’s exact publication, even inside a broad workspace', async () => {
+    const shared = teamFolderDir(join(workDir, 'team-work'), TEAM_ID, EPOCH_ID)
+    mkdirSync(join(shared, 'local'), { recursive: true })
+    const ref = join(shared, 'local', 'LICENSE')
+    writeFileSync(ref, 'license')
+    const lookup = createLocalTeamFileResolver({ store, getWorkDirForApp: () => workDir, getTeamFolderDir: () => shared,
+      getEnvironment: () => ({ workDir, spacePath: workDir, memoryDir: workDir, spaceId: 'space-a' } as ExecutionEnvironment) })
+    const input = { teamId: TEAM_ID, epochId: EPOCH_ID, appId: LOCAL_APP, ref, source: 'reply' as const }
+    expect(await lookup(input)).toBe('unavailable')
+    const other = teamFolderDir(join(workDir, 'team-work'), TEAM_ID, 'other')
+    mkdirSync(join(other, 'local'), { recursive: true })
+    writeFileSync(join(other, 'local', 'LICENSE'), 'another task')
+    expect(await lookup({ ...input, ref: join(other, 'local', 'LICENSE') })).toBe('unavailable')
+    publishFinding('team:local/LICENSE', REMOTE_APP)
+    expect(await lookup(input)).toBe('unavailable')
+    deliverAsResultRef('team:local/LICENSE')
+    expect(await lookup(input)).toMatchObject({ path: realpathSync(ref) })
+    expect(await lookup({ ...input, ref: 'team:local/LICENSE', source: 'output' })).toEqual(await lookup(input))
+  })
+
   it('recognizes task outputs and detects moves and replacements while a menu is open', async () => {
     const ref = 'run.command'
     deliverAsResultRef(ref)
