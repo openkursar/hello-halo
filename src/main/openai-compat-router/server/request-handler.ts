@@ -462,10 +462,10 @@ async function handleOpenAIConversion(
   const timeoutMs = Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, options.headersTimeoutMs ?? options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
   const { url: backendUrl, key: apiKey, model, headers: customHeaders, apiType: configApiType, adapterId } = config
 
-  // An explicit Responses endpoint can carry a version query. Validate the
-  // path, but forward the original URL so the gateway still gets the query.
-  const endpoint = configApiType === 'responses' ? URL.parse(backendUrl)?.pathname ?? '' : backendUrl
-  if (!isValidEndpointUrl(endpoint)) {
+  // Keep the full-URL suffix check for query-routed gateways. A Responses
+  // path can also be followed by a version query.
+  const hasResponsesPath = configApiType === 'responses' && URL.parse(backendUrl)?.pathname.endsWith('/responses')
+  if (!isValidEndpointUrl(backendUrl) && !hasResponsesPath) {
     return sendError(res, 'invalid_request_error', getEndpointUrlError(backendUrl), undefined, { apiKey })
   }
 

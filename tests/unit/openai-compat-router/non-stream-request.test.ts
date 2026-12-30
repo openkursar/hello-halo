@@ -147,14 +147,16 @@ beforeEach(() => {
   proxyFetch.mockReset()
 })
 
-describe('explicit Responses endpoint validation', () => {
+describe('Responses endpoint validation', () => {
   it.each([
-    'https://upstream.example/proxy/v1/responses?api-version=2025-04-01-preview',
-    'https://upstream.example/proxy/responses?version=2#test',
-  ])('posts once to the complete endpoint %s', async (url) => {
+    ['https://upstream.example/proxy/v1/responses?api-version=2025-04-01-preview', 'responses'],
+    ['https://upstream.example/proxy/responses?version=2#test', 'responses'],
+    // A Custom OpenAI account can select Responses by the URL suffix alone.
+    ['https://upstream.example/gateway?path=/v1/responses', 'openai'],
+  ] as const)('posts once to the complete endpoint %s (%s)', async (url, provider) => {
     proxyFetch.mockResolvedValue(sseResponse(responsesEvents))
 
-    const res = await send(request(), { ...responsesSource, url: normalizeApiUrl(url, 'responses') })
+    const res = await send(request(), { ...responsesSource, url: normalizeApiUrl(url, provider) })
 
     expect(proxyFetch).toHaveBeenCalledTimes(1)
     const [target, init] = proxyFetch.mock.calls[0]
@@ -164,8 +166,8 @@ describe('explicit Responses endpoint validation', () => {
     expect(inputTokensOf(nonStreamingClientReading(res))).toBe(1200)
   })
 
-  it('does not accept an endpoint suffix found only in a query', async () => {
-    const res = await send(request(), { ...responsesSource, url: 'https://upstream.example/proxy?next=/responses' })
+  it('still rejects an incomplete gateway URL', async () => {
+    const res = await send(request(), { ...responsesSource, url: 'https://upstream.example/gateway?version=2' })
     expect(proxyFetch).not.toHaveBeenCalled()
     expect(res.statusCode).toBe(400)
   })
