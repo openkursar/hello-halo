@@ -139,6 +139,7 @@ import type { CapabilityMode, CapabilityPolicy } from '../../../shared/apps/capa
 import type { TeamRequestOrigin, TeamTriggerContext } from '../../../shared/apps/team-types'
 import type { AvailableSkill } from '../../../shared/apps/app-types'
 import { createFileSendMcpServer } from './im-channels/file-send-mcp'
+import { imagesForVision } from './im-channels/inbound-image'
 import { mergeConfigWithDefaults } from './config-defaults'
 import { tmpdir as osTmpdir } from 'os'
 import { createNotifyToolServer } from './notify-tool'
@@ -1614,7 +1615,10 @@ async function runAppChatTurn(
       return false
     }
     const input = (fallback?.contextBlock ?? '') + text
-    return { text: applied?.enforced || opensWithWithheldSkill(input, withheldSkills) ? inertCommandText(input) : input, images: fallback ? undefined : liveImages }
+    return {
+      text: applied?.enforced || opensWithWithheldSkill(input, withheldSkills) ? inertCommandText(input) : input,
+      images: fallback ? undefined : imagesForVision(liveImages),
+    }
   })
   stampTurnIdentity()
 
@@ -1894,9 +1898,10 @@ async function runAppChatTurn(
 
     const messageText = memoryPreamble + turnText
     // A borrowed turn's message never runs as a command, nor runs a skill the turn may not load (turn-skills).
+    const inlineImages = imageFallback ? undefined : images
     const messageContent = buildMessageContent(
       applied?.enforced || opensWithWithheldSkill(messageText, withheldSkills) ? inertCommandText(messageText) : messageText,
-      imageFallback ? undefined : images
+      inlineImages?.length && modelAcceptsImages(credentials) ? imagesForVision(inlineImages) : inlineImages
     )
 
     if (!sessionLease.isCurrent) throw new Error('The acquired session is no longer available')

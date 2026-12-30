@@ -2030,6 +2030,13 @@ connection (WeCom's `nameResolveUrl`) should declare it in
 change resets whatever connection-scoped state (WS session, reply-window
 caches, ...) a full recreate would wipe.
 
+WeCom and Feishu keep the downloaded attachment unchanged in the existing
+staging area and the original image bytes in the chat record and OCR input.
+`im-channels/inbound-image.ts` associates smaller copies with their source
+objects only in memory. `app-chat.ts` selects them only for vision input,
+including live additions and merged messages. Staging cleanup does not affect
+chat images. Unsupported transformations and decode failures keep the original.
+
 ### 4.2 How long one message can be is the provider's
 
 Generic code hands a reply, a push or a stream's final answer to the channel

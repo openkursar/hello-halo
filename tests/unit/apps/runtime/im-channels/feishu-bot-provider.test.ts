@@ -27,6 +27,15 @@ import type {
   ImChannelProvider,
 } from '../../../../../src/shared/types/im-channel'
 import type { InboundMessage, ReplyHandle } from '../../../../../src/shared/types/inbound-message'
+import { imagesForVision } from '../../../../../src/main/apps/runtime/im-channels/inbound-image'
+
+vi.mock('electron', () => ({
+  app: { isPackaged: true, getAppPath: () => globalThis.__HALO_TEST_DIR__ },
+  powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
+  nativeImage: { createFromBuffer: () => ({
+    isEmpty: () => false, toBitmap: () => Buffer.from([0, 0, 0, 255]), toJPEG: () => Buffer.from('ffd8ffd9', 'hex'),
+  }) },
+}))
 
 const resolveProxyAgentMock = vi.fn(async (): Promise<unknown> => undefined)
 vi.mock('../../../../../src/main/services/proxy-fetch', () => ({
@@ -1053,6 +1062,25 @@ describe('FeishuBotProvider — inbound translation', () => {
     ])
   })
 
+  it('keeps the staged PNG and its path separate from the smaller JPEG for the model', async () => {
+    const started = await startInstance()
+    const png = Buffer.alloc(1024 * 1024)
+    png.write('89504e470d0a1a0a0000000d494844520000040000000300', 'hex')
+    started.channel.nextResourceBytes = png
+    await emitMessage(started, message({
+      rawContentType: 'image',
+      resources: [{ type: 'image', fileKey: 'img_key', fileName: 'screen.png' }],
+    }))
+    const msg = started.inbound[0].msg
+    expect(staged[0].bytes).toBe(png.length)
+    expect(msg.attachments).toEqual([{
+      type: 'image', filename: 'screen.png', localPath: `${staged[0].dir}/screen.png`, mimeType: 'image/png',
+    }])
+    expect(imagesForVision(msg.images)).toMatchObject([{ mediaType: 'image/jpeg', data: '/9j/2Q==', size: 4 }])
+    expect(msg.images?.[0]).toMatchObject({ id: 'feishu-img_key-0', name: 'screen.png', mediaType: 'image/png', size: png.length })
+    expect(msg.images?.[0].data === png.toString('base64')).toBe(true)
+  })
+
   it('trusts the bytes over a misleading filename', async () => {
     const started = await startInstance()
     // Feishu often omits the name, and this provider then invents one ending in
@@ -1074,11 +1102,16 @@ describe('FeishuBotProvider — inbound translation', () => {
     started.channel.nextResourceBytes = Buffer.from('not-an-image-at-all')
     await emitMessage(started, message({
       rawContentType: 'image',
-      resources: [{ type: 'image', fileKey: 'img_key_3', fileName: 'mystery.bin' }],
+      resources: [
+        { type: 'image', fileKey: 'img_key_3', fileName: 'mystery.bin' },
+        { type: 'image', fileKey: 'img_key_4' },
+      ],
     }))
 
     const msg = started.inbound[0].msg
     expect(msg.attachments?.[0]).toMatchObject({ type: 'image', filename: 'mystery.bin' })
+    expect(msg.attachments?.[1].filename).toMatch(/\.jpg$/)
+    expect(msg.attachments?.[1].mimeType).toBeUndefined()
     expect(msg.images).toBeUndefined()
   })
 
