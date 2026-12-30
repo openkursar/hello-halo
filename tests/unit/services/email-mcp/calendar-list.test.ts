@@ -18,10 +18,14 @@ it('reads XML carriage returns and orders Windows time zones by instant without 
   const xml = `<c:calendar-data>BEGIN:VEVENT&#xD;\nUID:east&#xD;\nDTSTART;TZID=Eastern Standard Time:20270701T090000&#xD;\nEND:VEVENT</c:calendar-data>
     <c:calendar-data><![CDATA[BEGIN:VEVENT\nUID:china\nSUMMARY:A &amp; B\nDTSTART;TZID="China Standard Time":20270701T090000\nEND:VEVENT
     ]]></c:calendar-data>
-    <c:calendar-data>BEGIN:VEVENT\nUID:utc\nDTSTART:20270701T133000Z\nEND:VEVENT</c:calendar-data>`
+    <c:calendar-data>BEGIN:VEVENT\nUID:utc\nDTSTART:20270701T133000Z\nEND:VEVENT</c:calendar-data>
+    <c:calendar-data>BEGIN:VEVENT\nUID:later\nDTSTART:20270701T163000Z\nEND:VEVENT</c:calendar-data>
+    <c:calendar-data>BEGIN:VEVENT\nUID:pacific\nDTSTART;TZID="Pacific Standard Time":20270701T090000\nEND:VEVENT</c:calendar-data>
+    <c:calendar-data>BEGIN:VEVENT\nUID:mountain\nDTSTART;TZID=Mountain Standard Time:20270701T090000\nEND:VEVENT</c:calendar-data>
+    <c:calendar-data>BEGIN:VEVENT\nUID:central\nDTSTART;TZID=Central Standard Time:20270701T090000\nEND:VEVENT</c:calendar-data>`
   vi.stubGlobal('fetch', async () => new Response(xml, { status: 207 }))
   const page = await calendar.listEvents('2027-07-01', '2027-07-01')
-  expect(page.events.map(event => event.uid)).toEqual(['china', 'east', 'utc'])
+  expect(page.events.map(event => event.uid)).toEqual(['china', 'east', 'utc', 'central', 'mountain', 'pacific', 'later'])
   expect(page.events[0].summary).toBe('A &amp; B')
   expect(page.incomplete).toBe(false)
 })

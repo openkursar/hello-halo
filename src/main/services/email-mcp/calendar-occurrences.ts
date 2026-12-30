@@ -8,11 +8,21 @@ type Occurrence = { time: number; slot: number; event: CalendarEvent }
 type Overrides = { slots: Set<number>; until: number }
 type Candidates = Generator<Occurrence | null>
 
+// CLDR territory 001 defaults. Windows 'Standard Time' names also apply during daylight saving.
+const windowsZones = new Map([
+  ['china standard time', 'Asia/Shanghai'],
+  ['eastern standard time', 'America/New_York'],
+  ['central standard time', 'America/Chicago'],
+  ['mountain standard time', 'America/Denver'],
+  ['pacific standard time', 'America/Los_Angeles'],
+])
+
 function normalizeTime(line: string): string {
-  // CLDR world defaults for Windows TZIDs, not fixed offsets (Eastern observes DST).
   return line
-    .replace(/;TZID="?China Standard Time"?(?=[;:])/i, ';TZID=Asia/Shanghai')
-    .replace(/;TZID="?Eastern Standard Time"?(?=[;:])/i, ';TZID=America/New_York')
+    .replace(/;TZID="?([^";:]+)"?(?=[;:])/i, (parameter, name: string) => {
+      const zone = windowsZones.get(name.toLowerCase())
+      return zone ? `;TZID=${zone}` : parameter
+    })
     .replace(/\d{8}T\d{4}(?=Z?(?:,|$))/gi, '$&00')
 }
 
