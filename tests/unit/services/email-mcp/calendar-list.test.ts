@@ -34,14 +34,20 @@ function fixedZone(name: string, offset: string) {
   return `BEGIN:VTIMEZONE\nTZID:${name}\nBEGIN:STANDARD\nDTSTART:19700101T000000\nTZOFFSETFROM:${offset}\nTZOFFSETTO:${offset}\nEND:STANDARD\nEND:VTIMEZONE`
 }
 
-it.each(['Singapore Standard Time', 'Local/Fixed8'])('uses the supplied offset for %s before limiting', async name => {
+it.each(['Singapore Standard Time', 'Local/Fixed8', 'Local/UTC+08:00', 'Local/UTC-03:00'])('uses the supplied offset for %s before limiting', async name => {
   const xml = `<c:calendar-data>BEGIN:VCALENDAR\n${fixedZone(name, '+0800')}
-BEGIN:VEVENT\nUID:local\nDTSTART;TZID="${name}":20270104T120000\nDTEND;TZID="${name}":20270104T130000\nEND:VEVENT
+BEGIN:VEVENT\nUID:local\nSUMMARY:Lunch\nLOCATION:West\nDTSTART;TZID="${name}":20270104T120000\nDTEND;TZID="${name}":20270104T130000\nEND:VEVENT
 BEGIN:VEVENT\nUID:utc\nDTSTART:20270104T080000Z\nEND:VEVENT\nEND:VCALENDAR</c:calendar-data>`
   vi.stubGlobal('fetch', async () => new Response(xml.replace(/\n/g, '\r\n'), { status: 207 }))
   const page = await calendar.listEvents('2027-01-04', '2027-01-04', 1)
   expect(page).toMatchObject({ hasMore: true, incomplete: false,
-    events: [{ uid: 'local', start: '2027-01-04 12:00', end: '2027-01-04 13:00' }] })
+    events: [{ uid: 'local', summary: 'Lunch', location: 'West', start: '2027-01-04 12:00', end: '2027-01-04 13:00' }] })
+})
+
+it('does not infer an offset from a quoted name without a definition', async () => {
+  report('local\nDTSTART;TZID="Local/UTC+08:00":20270104T120000')
+  const page = await calendar.listEvents('2027-01-04', '2027-01-04')
+  expect(page).toMatchObject({ events: [], incomplete: true })
 })
 
 it('isolates calendar-local offsets and refuses ambiguous or changing definitions', async () => {

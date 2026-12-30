@@ -25,7 +25,8 @@ const windowsZones = new Map([
 
 function normalizeTime(line: string, zones?: Component['zones']): string {
   return line
-    .replace(/;TZID="?([^";:]+)"?(?=[;:])/i, (parameter, name: string) => {
+    .replace(/;TZID=(?:"([^"]+)"|([^";:]+))(?=[;:])/i, (parameter, quoted: string | undefined, bare: string) => {
+      const name = quoted ?? bare
       const zone = windowsZones.get(name.toLowerCase())
       if (zone) return `;TZID=${zone}`
       const offset = zones?.get(name)
