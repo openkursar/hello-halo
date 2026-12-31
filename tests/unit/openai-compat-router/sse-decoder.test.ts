@@ -27,6 +27,17 @@ describe('SSEDecoder', () => {
     expect(decode(Array.from(wire, byte => Uint8Array.of(byte)))).toEqual(expected)
   })
 
+  it('keeps two adjacent events separate across mixed line endings and split CRLF', () => {
+    const source = Buffer.from('event: first\r\ndata: {"n":1}\n\revent: second\rdata: {"n":2}\r\n\r\nevent: ping\ndata: ping\n\ndata: [DONE]\n\n')
+    for (let i = 1; i < source.length; i++) {
+      expect(decode([source.subarray(0, i), source.subarray(i)])).toEqual([
+        { kind: 'data', data: { n: 1 }, event: 'first', raw: '{"n":1}' },
+        { kind: 'data', data: { n: 2 }, event: 'second', raw: '{"n":2}' },
+        { kind: 'comment' }, { kind: 'done' }
+      ])
+    }
+  })
+
   it('delivers complete lines immediately, with or without a blank separator', () => {
     const decoder = new SSEDecoder()
     expect([...decoder.push(Buffer.from('event: first\rdata: {}\r'))]).toEqual([

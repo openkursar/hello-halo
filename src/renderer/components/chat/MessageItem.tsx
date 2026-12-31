@@ -38,12 +38,14 @@ import { agentErrorText } from './agent-error-text'
 import { TeamTurnNotice } from './TeamTurnNotice'
 import { readTeamTurnTimeoutMs } from '../../../shared/reply-ending'
 import { ReplyEndingNote } from './ReplyEndingNote'
+import { InjectionAnnotation } from './InjectionAnnotation'
 import { useTranslation } from '../../i18n'
 import { useChatStore, selectActiveConversationId } from '../../stores/chat.store'
 import { SourceChips } from './SourceChips'
 import { GoalSetBadge } from '../goal'
 import { messageReferences } from '../../../shared/content-reference'
 import { useSpaceStore } from '../../stores/space.store'
+import { useChangesScope } from './changes-scope'
 import {
   MessageReferenceChips,
   MessageTaskCard,
@@ -64,8 +66,12 @@ interface MessageItemProps {
   hideTerminalOpen?: boolean  // Hide the "Open" button in TerminalTaskCard (no canvas to open a terminal in)
   /** Show copy and token usage only while the reply (a `group/reply` ancestor) is hovered or focused. */
   actionsOnHover?: boolean
+  /** A user message written by someone other than the reader: drawn on the left, the reader's own side being the right. */
+  alignStart?: boolean
   /** The chat shows how this reply ended right below it, so its own note steps aside. */
   hideEnding?: boolean
+  /** The owner's messages read while this reply ran ("Appended"), shown above the copy/token row. */
+  additions?: Message[]
 }
 
 // Collapsible thought history component
@@ -260,8 +266,9 @@ function ThoughtItem({ thought }: { thought: Thought }) {
   )
 }
 
-export const MessageItem = memo(function MessageItem({ message, usageConversationId, previousCost = 0, hideThoughts = false, isInContainer = false, isWorking = false, isWaitingMore = false, hideBrowserLiveView = false, hideTerminalOpen = false, allowViewChanges = false, actionsOnHover = false, hideEnding = false }: MessageItemProps) {
+export const MessageItem = memo(function MessageItem({ message, usageConversationId, previousCost = 0, hideThoughts = false, isInContainer = false, isWorking = false, isWaitingMore = false, hideBrowserLiveView = false, hideTerminalOpen = false, allowViewChanges = false, actionsOnHover = false, alignStart = false, hideEnding = false, additions }: MessageItemProps) {
   const isUser = message.role === 'user'
+  const alignEnd = isUser && !alignStart
   const isStreaming = (message as any).isStreaming
   const [copied, setCopied] = useState(false)
   const { t } = useTranslation()
@@ -270,6 +277,10 @@ export const MessageItem = memo(function MessageItem({ message, usageConversatio
   const loadMessageThoughts = useChatStore(s => s.loadMessageThoughts)
   const currentSpaceId = useChatStore(s => s.currentSpaceId)
   const currentConversationId = useChatStore(selectActiveConversationId)
+  const providedScope = useChangesScope()
+  const changesScope = providedScope ?? (allowViewChanges && currentSpaceId && currentConversationId
+    ? { spaceId: currentSpaceId, conversationId: currentConversationId }
+    : null)
 
   // Whether thoughts are stored separately (null = separated, not yet loaded)
   const hasThoughts = Array.isArray(message.thoughts) && message.thoughts.length > 0
@@ -376,12 +387,14 @@ export const MessageItem = memo(function MessageItem({ message, usageConversatio
       </div>
     )
 
+  const annotation = !isUser && !!additions?.length && <InjectionAnnotation messages={additions} />
   // Keep a standalone error (including the legacy whitespace placeholder) and avoid a blank bubble after work-only replies.
   const standalone = !isUser && !hasAnswer && !isWorking && (timeoutMs || message.error || (!isStreaming && hideThoughts))
   const bubble = standalone ? (
     <div className={isInContainer ? 'w-full' : 'w-[85%]'}>
       {timeoutMs ? <TeamTurnNotice timeoutMs={timeoutMs} /> : message.error && <TurnErrorBubble error={message.error} />}
       {ending}
+      {annotation}
       {replyActions}
     </div>
   ) : (
@@ -489,14 +502,13 @@ export const MessageItem = memo(function MessageItem({ message, usageConversatio
         <FileChangesFooter
           fileChangesSummary={fileChangesSummary}
           thoughts={message.thoughts}
-          reply={
-            allowViewChanges && currentSpaceId && currentConversationId
-              ? { spaceId: currentSpaceId, conversationId: currentConversationId, messageId: message.id, timestamp: message.timestamp }
-              : undefined
-          }
+          reply={changesScope
+            ? { ...changesScope, messageId: message.id, timestamp: message.timestamp }
+            : undefined}
         />
       )}
 
+      {annotation}
       {replyActions}
     </div>
   )
@@ -507,14 +519,14 @@ export const MessageItem = memo(function MessageItem({ message, usageConversatio
     <span className="text-[11px] leading-4 text-muted-foreground">{t('Stopped, not handled')}</span>
   )
   const content = userHasCards ? (
-    <div className={`flex flex-col items-end gap-1.5 ${isInContainer ? 'w-full' : 'max-w-[85%]'}`}>
+    <div className={`flex flex-col ${alignEnd ? 'items-end' : 'items-start'} gap-1.5 ${isInContainer ? 'w-full' : 'max-w-[85%]'}`}>
       {task && <MessageTaskCard task={task} />}
-      <MessageReferenceChips references={userReferences} baseDir={spaceRoot} className="max-w-full justify-end" />
+      <MessageReferenceChips references={userReferences} baseDir={spaceRoot} className={`max-w-full ${alignEnd ? 'justify-end' : 'justify-start'}`} />
       {!userBubbleEmpty && bubble}
       {stoppedNote}
     </div>
   ) : stoppedUnhandled ? (
-    <div className={`flex flex-col items-end gap-1 ${isInContainer ? 'w-full' : 'max-w-[85%]'}`}>
+    <div className={`flex flex-col ${alignEnd ? 'items-end' : 'items-start'} gap-1 ${isInContainer ? 'w-full' : 'max-w-[85%]'}`}>
       {bubble}
       {stoppedNote}
     </div>
@@ -533,7 +545,7 @@ export const MessageItem = memo(function MessageItem({ message, usageConversatio
   // Normal case: wrap with flex container
   return (
     <div
-      className={`flex ${isUser ? 'justify-end' : 'justify-start'} animate-fade-in`}
+      className={`flex ${alignEnd ? 'justify-end' : 'justify-start'} animate-fade-in`}
       data-message-id={message.id}
     >
       {content}

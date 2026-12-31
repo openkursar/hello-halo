@@ -51,13 +51,24 @@ export class SSEDecoder {
     let start = this.skipLF && bytes[0] === LF ? 1 : 0
     this.skipLF = bytes[bytes.length - 1] === CR
 
-    // Split before decoding: bad UTF-8 later in a read cannot erase earlier events.
-    for (let i = start; i < bytes.length; i++) {
-      if (bytes[i] !== LF && bytes[i] !== CR) continue
-      const frame = this.consume(bytes.subarray(start, i), true)
-      if (frame) yield frame
-      if (bytes[i] === CR && bytes[i + 1] === LF) i++
-      start = i + 1
+    // Advance each delimiter independently so a run of one kind is scanned only once.
+    let lf = bytes.indexOf(LF, start)
+    let cr = bytes.indexOf(CR, start)
+    while (lf !== -1 || cr !== -1) {
+      const end = cr === -1 || (lf !== -1 && lf < cr) ? lf : cr
+      if (end !== start || this.buffered || this.event || this.pending) {
+        const frame = this.consume(bytes.subarray(start, end), true)
+        if (frame) yield frame
+      } else {
+        this.firstLine = false
+        this.eventBytes = 0
+      }
+      start = end + 1
+      if (end === cr) {
+        if (lf === start) start++
+        cr = bytes.indexOf(CR, start)
+      }
+      if (lf !== -1 && lf < start) lf = bytes.indexOf(LF, start)
     }
     if (start < bytes.length) this.consume(bytes.subarray(start), false)
   }
@@ -109,7 +120,7 @@ export class SSEDecoder {
       const raw = line.slice(5).trim()
       if (!raw) return
       this.eventBytes += length
-      frame = this.parseData(raw)
+      frame = !this.pending && this.event === 'ping' && raw === 'ping' ? { kind: 'comment' } : this.parseData(raw)
       if (!frame) return
     } else if (this.pending) {
       throw new SSEDecodeError('invalid_json')

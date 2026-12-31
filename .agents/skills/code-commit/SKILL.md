@@ -14,7 +14,7 @@ Run `git status` and `git diff` in the owning Git repository to understand all c
 ### 2. Pre-commit Checks
 
 Start with the checks for the actual scope (2.1), then review all changed files by hand (2.2-2.4).
-**If any issues are found, report them to the user and wait for confirmation before committing.**
+**If blocking issues are found, report them to the user and wait for confirmation before committing.** Non-blocking suggestions do not prevent a commit or authorize further edits.
 
 #### 2.1 Automated Gate (blocking)
 
@@ -126,4 +126,4 @@ Open each place. If it is fine as is (a name the feature needs per 2.4, test dat
 
 - If there are no changes, inform the user that there is nothing to commit.
 - Do not run `git push` unless the user explicitly asks. When pushing, follow the `gh-publish` skill first.
-- When issues are found during checks, list all of them and ask the user how to proceed. Do not skip issues on your own.
+- When blocking issues are found during checks, list them and ask the user how to proceed. Do not skip required checks or treat optional suggestions as blockers.

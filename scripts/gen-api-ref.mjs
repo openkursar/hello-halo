@@ -752,7 +752,9 @@ function buildCurl(method, path, query, jsonBody, truncate) {
     const flag = method === 'GET' ? '-s' : `-sX ${method}`
     return `${BASE_INDENT}curl ${flag} "${url}" -H "Authorization: Bearer $HALO_API_TOKEN"${pipe}`
   }
-  const last = `${CONT_INDENT}-d '${JSON.stringify(jsonBody)}'${pipe}`
+  // Keep examples literal except for the host-supplied workspace ID, including nested refs.
+  const body = JSON.stringify(jsonBody).replaceAll('"$HALO_SPACE_ID"', `"'"$HALO_SPACE_ID"'"`)
+  const last = `${CONT_INDENT}-d '${body}'${pipe}`
   return [`${BASE_INDENT}curl -sX ${method} "${url}" \\`, `${CONT_INDENT}-H "Authorization: Bearer $HALO_API_TOKEN" \\`, `${CONT_INDENT}-H "Content-Type: application/json" \\`, last].join(
     '\n'
   )

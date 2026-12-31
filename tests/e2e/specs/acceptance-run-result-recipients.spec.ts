@@ -3,7 +3,7 @@ import type { Locator, Page } from '@playwright/test'
 import type { HaloAPI } from '../../../src/preload'
 import type { ImChannelInstanceConfig, ImSessionRecord } from '../../../src/shared/types/im-channel'
 import {
-  test, expect, acceptance, openAutomation, readAutomationActivity, startAutomation, waitForAutomationResult,
+  test, expect, acceptance, openAutomation, readAutomationActivity, readAutomationTranscript, startAutomation, waitForAutomationResult,
 } from '../fixtures/acceptance-automation'
 import { startAcceptanceWecom, type AcceptanceWecom } from '../fixtures/acceptance-wecom'
 import { openManagedPersonSettings } from '../fixtures/acceptance-management'
@@ -61,11 +61,17 @@ test('run results reach only the chosen chats, and an only-on-a-problem run send
     const firstResult = `Scheduled check finished ${randomUUID()}`
     const secondResult = `Scheduled check found no problem ${randomUUID()}`
     const runRequests: ModelRequest[] = []
-    let runPhase: 'first' | 'second' = 'first'
+    const plainResult = `The local check passed ${randomUUID()}`
+    const plainRequests: ModelRequest[] = []
+    let runPhase: 'first' | 'plain' | 'second' = 'first'
 
     model.respond((request): ModelReply => {
       if (request.lastUserText.includes(GREETING)) return { text: GREETING_REPLY }
       if (request.lastUserText.includes(BARRIER)) return { text: BARRIER_REPLY }
+      if (runPhase === 'plain') {
+        plainRequests.push(request)
+        return { text: plainResult }
+      }
       const reported = request.toolResults.find(result => result.id === `report-${runPhase}`)
       if (reported) {
         expect(reported.error).toBe(false)
@@ -149,6 +155,25 @@ test('run results reach only the chosen chats, and an only-on-a-problem run send
     for (const reply of firstPushes) expect(reply.text).toContain(firstResult)
     expect(wecom.replies.slice(beforeFirst).filter(reply => reply.text.includes(firstResult) && !chosen.includes(reply.chatId))).toEqual([])
 
+    const plainSpec = await page.evaluate(input => (globalThis as unknown as { halo: HaloAPI }).halo.appUpdateSpec(input), {
+      appId: automation.appId, specPatch: { system_prompt: 'Run the local check and reply with its result.' },
+    })
+    expect(plainSpec.success).toBe(true)
+    runPhase = 'plain'
+    const beforePlain = wecom.replies.length
+    const plain = await startAutomation(page, automation.appId)
+    await waitForAutomationResult(page, automation.appId, plain.runId, 'ok')
+    expect(plainRequests, 'A final reply must not trigger a request for a separate report').toHaveLength(1)
+    const transcript = await readAutomationTranscript(page, automation.appId, plain.runId)
+    expect(transcript.some(message => message.role === 'assistant' && message.content.includes(plainResult))).toBe(true)
+    expect((await readAutomationActivity(page, automation.appId)).filter(entry => entry.runId === plain.runId)).toEqual([])
+    for (const chatId of chosen) await wecom.waitForReply({ chatId, after: beforePlain, contains: plainResult })
+    const plainBarrier = await wecom.sendText({ senderId: OTHERS[1], senderName: OTHERS[1], chatId: OTHERS[1], chatType: 'direct', text: BARRIER })
+    await wecom.waitForReply({ requestId: plainBarrier.requestId, contains: BARRIER_REPLY })
+    const plainPushes = pushes(wecom, beforePlain)
+    expect(plainPushes.map(reply => reply.chatId).sort()).toEqual(chosen)
+    for (const reply of plainPushes) expect(reply.text).toContain(plainResult)
+
     const cleared = await contactsList(page, automation.name)
     await expect(cleared.count).toHaveText('5 of 10 get scheduled run results')
     await cleared.search.fill('run-team')
@@ -184,6 +209,23 @@ test('run results reach only the chosen chats, and an only-on-a-problem run send
     await wecom.waitForReply({ requestId: secondBarrier.requestId, after: beforeSecond, contains: BARRIER_REPLY })
     expect(pushes(wecom, beforeSecond)).toEqual([])
     expect(wecom.replies.slice(beforeSecond).filter(reply => reply.text.includes(secondResult))).toEqual([])
+
+    const recent = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Recent activity', exact: true }) })
+    await expect(recent.locator(`[id="activity-${secondEntry!.id}"]`)).toBeVisible()
+    const completed = recent.locator(`[data-run-id="${plain.runId}"]`)
+    await expect(completed).toHaveCount(1)
+    await expect(completed).toContainText('Completed')
+    await expect(completed).toContainText(/\d{1,2}:\d{2}/)
+    await expect(completed).toContainText(/\d+\s*(?:ms|s|m)/)
+    await expect(completed).not.toContainText(plainResult)
+    const viewProcess = completed.getByRole('button', { name: 'View process', exact: true })
+    await expect(viewProcess).toBeVisible()
+    if (process.env.HALO_CLI_TOOLS_SCREENSHOTS) {
+      const { screenshots } = await import('../fixtures/cli-tools-screenshots')
+      await screenshots(page, 'silent-run', completed, info)
+    }
+    await viewProcess.click()
+    await expect(page.locator('.message-assistant [data-message-content]').filter({ hasText: plainResult })).toBeVisible()
   } finally {
     await wecom.close()
     await info.attach('local-wecom-replies', { body: JSON.stringify(wecom.replies, null, 2), contentType: 'application/json' })

@@ -14,7 +14,7 @@ import {
   convertOpenAIChatToAnthropic,
   convertOpenAIResponsesToAnthropic
 } from '../converters'
-import { streamOpenAIChatToAnthropic } from '../stream'
+import { NativeSSEDecoder, streamOpenAIChatToAnthropic } from '../stream'
 import { proxyFetch } from '../../services/proxy-fetch'
 import { parseProxyRequired } from '../../../shared/constants/proxy-required'
 import { MODEL_RESPONSE_INTEGRITY } from '../../../shared/constants/model-response-integrity'
@@ -22,7 +22,7 @@ import { getEndpointUrlError, isValidEndpointUrl } from './api-type'
 import { getUpstreamError } from './error-response'
 import { applyProviderAdapter, type AdapterContext } from './provider-adapters'
 import { deferInputTokensEstimate, fillResponseUsageFallback } from '../utils/usage-estimator'
-import { pickSessionAffinityHeaders, pickSessionId } from '../utils'
+import { isNativeOpenAIHost, pickSessionAffinityHeaders, pickSessionId } from '../utils'
 import { PRIMARY_USAGE, stripUsageHeaders, type UsageDispatch, type UsageRequest } from './usage-dispatch'
 import { NativeUsageStream } from '../stream/native-usage-stream'
 
@@ -570,6 +570,10 @@ export function anthropicToCodexResponse(
     }
   }
 
+  const usage = anthropicResponse?.usage
+  // Responses counts the whole prompt. Normalization splits out cache reads, not cache creation.
+  const inputTokens = (usage?.input_tokens || 0) + (usage?.cache_read_input_tokens || 0)
+  const outputTokens = usage?.output_tokens || 0
   return {
     id: anthropicResponse?.id || `resp_${Date.now()}`,
     object: 'response',
@@ -578,9 +582,9 @@ export function anthropicToCodexResponse(
     status: 'completed',
     output,
     usage: {
-      input_tokens: anthropicResponse?.usage?.input_tokens || 0,
-      output_tokens: anthropicResponse?.usage?.output_tokens || 0,
-      total_tokens: (anthropicResponse?.usage?.input_tokens || 0) + (anthropicResponse?.usage?.output_tokens || 0),
+      input_tokens: inputTokens,
+      output_tokens: outputTokens,
+      total_tokens: inputTokens + outputTokens,
     },
   }
 }
@@ -715,7 +719,9 @@ export async function handleResponsesRequest(
   const convertOptions = {
     visionOverride: config.visionOverride,
     reasoningEffort: config.reasoningEffort,
-    pickedReasoningEffort: config.pickedReasoningEffort
+    pickedReasoningEffort: config.pickedReasoningEffort,
+    autoResponses: config.autoResponses,
+    omitStreamOptions: apiType === 'responses' && isNativeOpenAIHost(backendUrl)
   }
   const openaiRequest = apiType === 'responses'
     ? convertAnthropicToOpenAIResponses(requestToSend, convertOptions).request
@@ -831,52 +837,78 @@ async function pipeNativeResponsesStream(
   }
 
   const usage = dispatch ? new NativeUsageStream(dispatch, 'responses') : undefined
-  const decoder = new TextDecoder()
-  let pending = ''
-  const flushEvents = (): void => {
-    let boundary: RegExpMatchArray | null
-    while ((boundary = pending.match(/\r\n\r\n|\n\n|\r\r/))) {
-      const index = boundary.index!
-      res.write(restoreNativeToolNamespaces(pending.slice(0, index), toolNamespaceMap) + boundary[0])
-      pending = pending.slice(index + boundary[0].length)
-    }
-  }
-  try {
-    await stream.pipeTo(new WritableStream({
-      write(chunk) {
-        usage?.push(chunk)
-        if (toolNamespaceMap.size === 0) { res.write(Buffer.from(chunk)); return }
-        pending += decoder.decode(chunk, { stream: true })
-        flushEvents()
-      },
-      close() {
-        usage?.finish()
-        pending += decoder.decode()
-        flushEvents()
-        if (pending) res.write(restoreNativeToolNamespaces(pending, toolNamespaceMap))
-        res.end()
-      },
-      abort(error) {
-        dispatch?.fail('stream_failure')
-        writeCodexSse(res, 'response.failed', { type: 'response.failed', response: { error: { message: error?.message || String(error) } } })
-        res.end()
+  const decoder = toolNamespaceMap.size ? new NativeSSEDecoder() : undefined
+  let terminal = false
+  let first = true
+  function forward(frame: string): boolean {
+    if (terminal) {
+      if (frame.split(/\r\n?|\n/).some(line => line && !line.startsWith(':') && !/^data:\s*\[DONE\]\s*$/.test(line))) {
+        console.warn('[CodexResponsesHandler] Stopped at unexpected data after the native response ended')
+        return false
       }
-    }))
+      res.write(frame)
+      return true
+    }
+    const bom = first && frame.startsWith('\uFEFF') ? '\uFEFF' : ''
+    first = false
+    const result = restoreNativeToolNamespaces(frame.slice(bom.length), toolNamespaceMap, usage)
+    res.write(bom + result.text)
+    terminal = result.terminal === true
+    return true
+  }
+
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let needsCancel = false
+  try {
+    reader = stream.getReader()
+    while (true) {
+      needsCancel = false
+      const chunk = await reader.read()
+      if (chunk.done) break
+      needsCancel = true
+      if (!decoder) {
+        usage?.push(chunk.value)
+        res.write(Buffer.from(chunk.value))
+        continue
+      }
+      for (const frame of decoder.push(chunk.value)) {
+        if (!forward(frame)) return
+      }
+    }
+    const tail = decoder?.finish()
+    if (tail) forward(tail)
+    usage?.finish()
   } catch (error: any) {
-    dispatch?.fail('stream_failure')
-    writeCodexSse(res, 'response.failed', { type: 'response.failed', response: { error: { message: error?.message || String(error) } } })
-    res.end()
+    if (!terminal) dispatch?.fail('stream_failure')
+    const invalid = error?.code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
+    console.warn(`[CodexResponsesHandler] Native response stream interrupted (reason=${invalid ? 'invalid_utf8' : 'stream_failure'}, terminal=${terminal})`)
+    if (!terminal && !res.destroyed && !res.writableEnded) {
+      const message = invalid ? MODEL_RESPONSE_INTEGRITY.damaged : error?.message || String(error)
+      writeCodexSse(res, 'response.failed', { type: 'response.failed', response: { error: { message } } })
+    }
+  } finally {
+    if (reader) {
+      if (needsCancel) void reader.cancel().catch(() => console.warn('[CodexResponsesHandler] Could not cancel the native response reader'))
+      reader.releaseLock()
+    }
+    if (!res.destroyed && !res.writableEnded) res.end()
   }
 }
 
 // Upstream sees flattened tools even when it speaks Responses. Restore only
 // their identity; native reasoning, encrypted content and other events survive.
-function restoreNativeToolNamespaces(frame: string, toolNamespaceMap: CodexToolNamespaceMap): string {
-  if (!frame.includes('function_call')) return frame
-  const lines = frame.split(/\r\n|\n|\r/)
+function restoreNativeToolNamespaces(
+  frame: string, toolNamespaceMap: CodexToolNamespaceMap, usage?: NativeUsageStream,
+): { text: string; terminal?: boolean } {
+  if (!/function_call|response\.(?:completed|failed|incomplete|error)|"error"/.test(frame) &&
+      !(usage && /response\.(?:created|done|cancelled)/.test(frame))) return { text: frame }
+  const lines = frame.split(/(\r\n|\n|\r)/)
   const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n')
   let event: any
-  try { event = JSON.parse(data) } catch { return frame }
+  try { event = JSON.parse(data) } catch { return { text: frame } }
+  if (event && typeof event === 'object') usage?.observeEvent(event)
+  const terminal = event?.type === 'response.completed' || event?.type === 'response.failed' ||
+    event?.type === 'response.incomplete' || event?.type === 'response.error' || event?.type === 'error'
   let changed = false
   const restore = (item: any): void => {
     if (item?.type !== 'function_call' || item.namespace) return
@@ -887,14 +919,19 @@ function restoreNativeToolNamespaces(frame: string, toolNamespaceMap: CodexToolN
   }
   restore(event?.item)
   if (Array.isArray(event?.response?.output)) event.response.output.forEach(restore)
-  if (!changed) return frame
+  if (!changed) return { text: frame, terminal }
+  // Keep the last data line's ending: an earlier CR could merge with the blank line's LF.
   let written = false
-  return lines.flatMap(line => {
-    if (!line.startsWith('data:')) return [line]
-    if (written) return []
-    written = true
-    return [`data: ${JSON.stringify(event)}`]
-  }).join(frame.includes('\r\n') ? '\r\n' : frame.includes('\r') ? '\r' : '\n')
+  for (let i = lines.length - 1; i >= 0; i -= 2) {
+    if (!lines[i].startsWith('data:')) continue
+    if (written) {
+      lines[i] = lines[i + 1] = ''
+    } else {
+      lines[i] = `data: ${JSON.stringify(event)}`
+      written = true
+    }
+  }
+  return { text: lines.join(''), terminal }
 }
 
 export function createCodexStreamBridgeForTest(

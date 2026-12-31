@@ -92,7 +92,7 @@ scenarios:
     expected:
       - Each reply presents only its own total and model calls, and repeating the inspection after restart preserves those values.
       - In space chat, hovering opens the details, clicking toggles them, and leaving dismisses them. Enter and Escape still work.
-    notes: Space and digital-human chats reopen through the workspace conversation list. The local team variants compare the same saved reply IDs in the Task room or in the member execution records; this does not establish cross-device usage.
+    notes: Space and digital-human chats reopen through the workspace conversation list. The local team variants compare the same saved reply IDs in the homepage conversation or a member's execution records. The replay fixture marks the completed task as an IM conversation while the app is closed to exercise the read-only path. This does not establish IM delivery or cross-device usage.
   - id: chat.usage.team-live-settlement
     title: Inspect a local task reply that received a teammate’s message while it ran
     verifies: [display, attribution, last-context]
@@ -102,7 +102,7 @@ scenarios:
     mode: scripted
     automation: automated
     requirements: [halo-sdk]
-    steps: [Finish a first reply in the task room, start a second reply, and have another local teammate send it a message before it finishes. Inspect both replies during the second turn and after it finishes.]
+    steps: [Finish a first reply in the homepage team conversation, start a second reply, and have another local teammate send it a message before it finishes. Inspect both replies during the second turn and after it finishes.]
     expected:
       - Only the finished reply offers usage while work continues, including when the task is reopened during the turn.
       - The second reply shows the last call’s context and its own complete turn total after the teammate’s message arrives. The first reply still shows its original total.

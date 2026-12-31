@@ -140,6 +140,7 @@ export function deliverReminder(reminder: ConversationReminder, dueAt: number): 
     return {
       ...request,
       wakeSource: 'reminder',
+      recorded: { content: request.message, provenance: { source: 'reminder', metadata: { inputMode: 'turn' } } },
       coalescingKey: `reminder:${reminder.id}`,
       refreshBeforeDelivery: refresh,
       onMessageAccepted: () => { settle(); beforeSend?.() },

@@ -9,36 +9,16 @@
  * thread it sits above, and listing runs here would duplicate it.
  */
 
-import { useEffect, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { useTranslation } from '../../i18n'
-import { api } from '../../api'
 import { useAppsPageStore } from '../../stores/apps-page.store'
-import { useAppsStore } from '../../stores/apps.store'
 import { runStatusDotClass } from '../../utils/automation-status'
 import { formatRunStart } from '../../utils/format-time'
 import type { AutomationRunWithSummary } from '../../../shared/apps/app-types'
 
-/** Runs fetched for the glance; the paginated history is the activity thread's job. */
-const SAMPLE_SIZE = 7
-
-export function RunsSummaryBand({ appId }: { appId: string }) {
+export function RunsSummaryBand({ appId, runs }: { appId: string; runs: AutomationRunWithSummary[] }) {
   const { t } = useTranslation()
   const openSessionDetail = useAppsPageStore(state => state.openSessionDetail)
-  const [runs, setRuns] = useState<AutomationRunWithSummary[]>([])
-  // Refetched when the newest run's start time moves, so a run that finishes
-  // while this tab is open is reflected without remounting the thread.
-  const lastRunAtMs = useAppsStore(state => state.appStates[appId]?.lastRunAtMs)
-
-  useEffect(() => {
-    let cancelled = false
-    api.appGetRuns(appId, { limit: SAMPLE_SIZE }).then(res => {
-      if (!cancelled && res.success && Array.isArray(res.data)) {
-        setRuns(res.data as AutomationRunWithSummary[])
-      }
-    })
-    return () => { cancelled = true }
-  }, [appId, lastRunAtMs])
 
   if (runs.length === 0) return null
 

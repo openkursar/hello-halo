@@ -33,8 +33,10 @@ export async function driveSession(
   let failed = false
   let ended = false
   do {
+    let receivedResult = false
     for await (const frame of session.stream()) {
       if (isResultFrame(frame)) {
+        receivedResult = true
         surface.addUsage(readResultUsage(frame))
         if (frame.is_error || frame.error_during_execution) failed = true
       }
@@ -43,6 +45,10 @@ export async function driveSession(
         surface.closeAdmission()
         break
       }
+    }
+    // A previous turn's result cannot certify a new, possibly empty stream.
+    if (!ended && surface.isLive() && !receivedResult) {
+      throw new Error('The engine stopped without a final result.')
     }
   } while (!ended && surface.isLive() &&
     (session.hasPendingInput?.() === true || (!failed && await surface.awaitContinuation())))

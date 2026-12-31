@@ -42,7 +42,10 @@ export async function setTheme(window: Page, theme: 'light' | 'dark') {
 export async function navigateToChat(window: Page) {
   await waitForHomePage(window)
 
-  await window.getByRole('button', { name: 'Conversation', exact: true }).first().click()
+  const conversation = window.getByRole('button', { name: 'Conversation', exact: true }).first()
+  const navigation = window.getByRole('button', { name: 'Navigate', exact: true })
+  if (!await conversation.isVisible() && await navigation.isVisible()) await navigation.click()
+  await conversation.click()
 
   // Wait for chat interface to load (textarea should appear)
   await window.waitForSelector('textarea', { timeout: 15000 })
@@ -77,6 +80,19 @@ export async function startNewDigitalHumanConversation(window: Page, name: strin
   const create = window.getByRole('button', { name: `New conversation with ${name}`, exact: true })
   await create.locator('xpath=..').hover()
   await create.click()
+}
+
+/**
+ * Open the team view of the temporary team led by the open conversation, from a
+ * member's report in that conversation; the bar above the composer only leads to
+ * the team progress canvas.
+ */
+export async function openCollaborationTeamView(window: Page) {
+  await expect(window.getByText('Temporary team', { exact: true })).toHaveCount(1)
+  const open = window.getByRole('button', { name: 'Open team view', exact: true })
+  // A message that started a reply is folded into its sender line until expanded.
+  if (!await open.count()) await window.getByRole('button', { name: /^Received (a message|messages) from / }).last().click()
+  await open.last().click()
 }
 
 /** Navigate through the persistent rail and wait for the settings content. */

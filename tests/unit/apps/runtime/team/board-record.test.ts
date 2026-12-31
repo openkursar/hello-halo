@@ -23,6 +23,7 @@ import { TeamStore } from '../../../../../src/main/apps/team/store'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../../src/main/apps/team/migrations'
 import { createBlackboard, SNAPSHOT_ACTIVITY_LIMIT } from '../../../../../src/main/apps/runtime/team/blackboard'
 import { createBoardDigest } from '../../../../../src/main/apps/runtime/team/board-digest'
+import { renderActivityTable } from '../../../../../src/main/apps/runtime/team/board-render'
 import { createMessageBus } from '../../../../../src/main/apps/runtime/team/message-bus'
 import type { Team, TeamMember, TeamEpoch } from '../../../../../src/main/apps/team/types'
 import type { BlackboardWriteRecord } from '../../../../../src/main/apps/runtime/team/blackboard'
@@ -137,6 +138,24 @@ describe('office record + board digest', () => {
         'team:blackboard',
         expect.objectContaining({ kind: 'activity', activity: expect.objectContaining({ id: activityId }) })
       )
+    })
+
+    it.each(['turn-closing', null])('does not present a legacy sign-off as a reply (marker %s)', refId => {
+      const board = createBlackboard({ store })
+      board.postActivity({ teamId: TEAM_ID, epochId: EPOCH_ID, kind: 'reply', status: 'ok', refId,
+        actorAppId: RESEARCHER_APP, targetAppId: LEAD_APP, subject: 'Private sign-off', body: 'Private sign-off in full' })
+      const rows = store.listActivityByEpoch(TEAM_ID, EPOCH_ID)
+      expect(rows).toEqual([])
+      const digest = createBoardDigest({ store })
+      for (const viewerAppId of [LEAD_APP, WRITER_APP]) {
+        expect(digest.render({ teamId: TEAM_ID, epochId: EPOCH_ID, viewerAppId })).toBeNull()
+        const snapshot = board.readBoard(TEAM_ID, EPOCH_ID, viewerAppId)
+        expect(JSON.stringify(snapshot.activities)).not.toContain('Private sign-off')
+        for (const activities of [rows, snapshot.activities]) {
+          const table = renderActivityTable(activities, id => id ?? '', () => 'now')
+          expect(table).not.toMatch(/Private sign-off|reply|app-lead/)
+        }
+      }
     })
 
     it('the agent-facing snapshot carries subjects but never message bodies', () => {
@@ -304,6 +323,15 @@ describe('office record + board digest', () => {
       const text = createBoardDigest({ store }).render({ teamId: TEAM_ID, epochId: EPOCH_ID, viewerAppId: LEAD_APP })
       expect(text).toContain('researcher did not receive your message: "The message was not delivered"')
       expect(text).toContain('researcher did not receive a message from writer')
+      expect(text).not.toContain('answered')
+    })
+
+    it.each(['error', 'timeout'] as const)('keeps a %s receipt without claiming an answer', status => {
+      store.insertActivity({ id: 'receipt', teamId: TEAM_ID, epochId: EPOCH_ID, kind: 'reply', status,
+        actorAppId: RESEARCHER_APP, targetAppId: LEAD_APP, subject: 'Receipt detail', body: null,
+        refId: null, correlationId: 'c-1', createdAt: Date.now() })
+      const text = createBoardDigest({ store }).render({ teamId: TEAM_ID, epochId: EPOCH_ID, viewerAppId: LEAD_APP })
+      expect(text).toContain('Receipt detail')
       expect(text).not.toContain('answered')
     })
 

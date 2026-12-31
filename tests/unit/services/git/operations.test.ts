@@ -199,6 +199,17 @@ describe('commit', () => {
     await expect(refusal).rejects.toThrow(/unused variable/)
   })
 
+  it('preserves a hook refusal reporting a broken gitfile in another repository', async () => {
+    const repo = repoInSpace()
+    const diagnostic = 'fatal: gitfile does not point to a valid repository: ../sibling/.git'
+    repo.write('.git/hooks/pre-commit', `#!/bin/sh\necho "${diagnostic}" >&2\nexit 1\n`)
+    chmodSync(join(repo.root, '.git', 'hooks', 'pre-commit'), 0o755)
+    repo.write('a.txt', 'a\n')
+    repo.git('add', 'a.txt')
+    await expect(commitChanges('s', repo.root, { message: 'blocked', amend: false, push: false }))
+      .rejects.toMatchObject({ code: 'GIT_HOOK_FAILED', message: diagnostic })
+  })
+
   it('pushes after committing, and reports a rejected push without failing the commit', async () => {
     const { repo, remote, other } = clonedInSpace()
     repo.write('a.txt', 'a\n')

@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import type { HaloAPI } from '../../../src/preload'
+import type { Thought } from '../../../src/shared/types/transcript'
 import { join } from 'node:path'
 import {
   test, expect, acceptance, commandScript, commandWorkspace, openCommandWorkspace,
@@ -41,6 +43,60 @@ test('a command receives the launch environment and a workspace path containing 
   const thoughts = await commandThoughts(window, turn.spaceId, turn.conversationId)
   expect(thoughts).toHaveLength(2)
   expect(thoughts.every(thought => thought.toolResult?.isError === false)).toBe(true)
+})
+
+test('a follow-up wakes the background wait and the same command finishes once', acceptance('terminal.commands.background-wake'), async ({ acceptanceApp, model, window }) => {
+  const receipt = join(acceptanceApp.profile, 'started'), release = join(acceptanceApp.profile, 'release')
+  const followUp = `Report progress now: ${randomUUID()}`
+  const command = commandScript(acceptanceApp.profile, 'background', `
+    const fs = require('node:fs')
+    process.stdout.write('IN_PROGRESS ' + process.pid + '\\n', () => fs.appendFileSync(${JSON.stringify(receipt)}, String(process.pid) + '\\n'))
+    const timer = setInterval(() => {
+      if (!fs.existsSync(${JSON.stringify(release)})) return
+      clearInterval(timer); process.stdout.write('RELEASED ' + process.pid + '\\n')
+    }, 50)
+    setTimeout(() => process.exit(2), 45000).unref()`)
+  const observations: Array<{ input: string; result: string }> = []
+  model.respond(request => {
+    const launch = request.toolResults.find(result => result.id === 'launch')
+    if (!launch) return { tools: [modelTool(request, 'Bash', { command, run_in_background: true }, 'launch')] }
+    const taskId = /Background task ID: ([\w-]+)/.exec(launch.text)?.[1]
+    if (!taskId) return { text: 'No background task receipt.' }
+    const id = observations.length ? 'finish' : 'progress'
+    const result = request.toolResults.find(item => item.id === id)
+    if (!result) return { tools: [modelTool(request, 'TaskOutput', { task_id: taskId, timeout: 60000 }, id)] }
+    observations.push({ input: request.text, result: result.text })
+    return { text: id === 'progress' ? 'Received the progress check.' : 'Collected the final result.' }
+  })
+  await navigateToChat(window)
+  const turn = await sendAcceptanceMessage(window, 'Run this command in the background and wait for it.')
+  try {
+    await expect.poll(() => existsSync(receipt)).toBe(true)
+    await expect.poll(() => window.evaluate(async id => {
+      const state = await (globalThis as unknown as { halo: HaloAPI }).halo.getSessionState(id)
+      return (state.data as { thoughts: Thought[] }).thoughts.some(item => item.toolName === 'TaskOutput' && !item.toolResult)
+    }, turn.conversationId)).toBe(true)
+    await window.locator('textarea').first().fill(followUp)
+    await window.locator('[data-onboarding="send-button"]').click()
+    await expect(window.locator('.message-assistant').last()).toContainText('Received the progress check.', { timeout: 10000 })
+    await waitForAcceptanceIdle(window, turn.conversationId)
+    expect(observations[0].input.split(followUp)).toHaveLength(2)
+    const first = JSON.parse(observations[0].result).task
+    expect(first.status).toBe('running')
+    const pid = readFileSync(receipt, 'utf8').trim()
+    expect(pid).toMatch(/^\d+$/)
+    expect(first.result).toContain(`IN_PROGRESS ${pid}\n`)
+    writeFileSync(release, 'finish')
+    const next = await sendAcceptanceMessage(window, 'Collect the result of the same command.')
+    expect(next.conversationId).toBe(turn.conversationId)
+    await expect(window.locator('.message-assistant').last()).toContainText('Collected the final result.')
+    await waitForAcceptanceIdle(window, turn.conversationId)
+    const final = JSON.parse(observations[1].result).task
+    expect(final).toMatchObject({ task_id: first.task_id, status: 'completed', exit_code: 0 })
+    expect(final.result).toContain(`RELEASED ${pid}\n`)
+    expect(readFileSync(receipt, 'utf8')).toBe(`${pid}\n`)
+    expect((await window.evaluate(() => (globalThis as unknown as { halo: HaloAPI }).halo.listTerminals())).data).toEqual([])
+  } finally { writeFileSync(release, 'cleanup') }
 })
 
 test('commands in two workspaces write only to their selected project', acceptance('terminal.commands.workspace-isolation'), async ({ acceptanceApp, model, window }) => {

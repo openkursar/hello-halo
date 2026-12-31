@@ -70,6 +70,14 @@ function sdkOptionsWithEncodedKey(overrides: {
 }
 
 describe('getSdkApiCredentials', () => {
+  it('does not reuse an explicit Responses session after the source switches to Chat', () => {
+    const backend = { url: 'https://api.openai.com/v1/responses', key: 'fixture', model: 'gpt-5', apiType: 'responses' } as const
+    const explicit = { env: { ANTHROPIC_API_KEY: encodeBackendConfig(backend) } }
+    const automatic = { env: { ANTHROPIC_API_KEY: encodeBackendConfig({ ...backend, autoResponses: true }) } }
+    expect(computeCredentialsFingerprint(automatic)).not.toEqual(computeCredentialsFingerprint(explicit))
+    expect(getSdkApiCredentials(automatic).autoResponses).toBe(true)
+  })
+
   it('uses the captured source snapshot with its account-local capabilities', () => {
     const apiCredentials: ApiCredentials = {
       sourceId: 'account-a', credentialsGeneration: 'captured-a', provider: 'oauth',

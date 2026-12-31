@@ -263,6 +263,10 @@ mod tests {
             .with_details(json!({"statusCode":status}));
         assert!(is_context_exceeded(&provider(400, "输入长度超过模型最大限制")));
         assert!(is_context_exceeded(&provider(422, "Input tokens exceed the maximum allowed limit")));
+        let exhausted = "max_tokens must be between 1 and 4096 (context window exhausted)";
+        assert!(is_context_exceeded(&provider(400, exhausted)));
+        assert!(!is_context_exceeded(&provider(429, exhausted)));
+        assert!(!is_context_exceeded(&provider(400, "max_tokens must be between 1 and 4096")));
         assert!(!is_context_exceeded(&provider(400, "This account cannot change the context window")));
         assert!(!is_context_exceeded(&provider(401, "context_length_exceeded")));
         assert!(!is_context_exceeded(&provider(413, "Image payload too large")));

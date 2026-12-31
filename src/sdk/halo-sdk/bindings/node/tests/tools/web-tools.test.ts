@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:https';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as tls from 'node:tls';
@@ -29,9 +29,20 @@ beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), 'sdk-web-tests-'));
   const key = join(directory, 'key.pem');
   const cert = join(directory, 'cert.pem');
+  // macOS LibreSSL supports extension sections but not OpenSSL's -addext.
+  const config = join(directory, 'openssl.cnf');
+  await writeFile(config, `[req]
+distinguished_name = subject
+prompt = no
+x509_extensions = server
+[subject]
+CN = localhost
+[server]
+subjectAltName = DNS:localhost,IP:127.0.0.1
+basicConstraints = critical,CA:FALSE
+`);
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert,
-    '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
-    '-addext', 'basicConstraints=critical,CA:FALSE'], { stdio: 'ignore' });
+    '-days', '1', '-sha256', '-config', config], { stdio: 'pipe' });
   originalCAs = certificates.getCACertificates('default');
   certificates.setDefaultCACertificates([...originalCAs, await readFile(cert, 'utf8')]);
   server = createServer({ key: await readFile(key), cert: await readFile(cert) }, (request, response) => {

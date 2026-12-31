@@ -127,14 +127,24 @@ async function discoverRoots(spaceDir: string): Promise<string[]> {
  * Validate that `repoRoot` is a repository of the space and return the context
  * to run git in. Every request goes through here.
  */
-export async function requireRepository(spaceId: unknown, repoRoot: unknown, verifyIdentity = false): Promise<RepoContext> {
+export async function requireRepository(
+  spaceId: string,
+  repoRoot: unknown,
+  mode: 'request' | 'verify' | 'open' | 'discover' = 'request',
+): Promise<RepoContext> {
   const spaceDir = requireSpaceDir(spaceId)
-  const root = await requireSpaceDirectory(spaceDir, repoRoot)
+  const { root, hidden } = await requireSpaceDirectory(spaceDir, repoRoot, async (path) => {
+    if (mode === 'discover') return false
+    if (mode === 'open') return true
+    const dataPath = getSpace(spaceId)?.path
+    const records = await readRepositoryRecords(spaceId, spaceDir)
+    return records.roots.includes(path) && requireSpaceDir(spaceId) === spaceDir && getSpace(spaceId)?.path === dataPath
+  })
   const notARepository = new GitError('GIT_NOT_A_REPOSITORY', `Not a repository of this space: ${repoRoot}`)
   const gitDir = await resolveGitDir(root)
   if (!gitDir) throw notARepository
   const ctx = { spaceDir, root, gitDir, git: await requireGitExecutable() }
-  if (verifyIdentity || (await lstat(join(root, '.git'))).isFile()) await validateRepositoryIdentity(ctx)
+  if (hidden || mode !== 'request' || (await lstat(join(root, '.git'))).isFile()) await validateRepositoryIdentity(ctx)
   return ctx
 }
 
@@ -152,14 +162,20 @@ async function validateRepositoryIdentity(ctx: RepoContext): Promise<void> {
     if (metadata.exitCode === 0) {
       if (await realpath(metadata.stdout.toString('utf8').trimEnd()) !== await realpath(root)) throw notARepository
     } else {
-      let backPointer: string
-      try {
-        const pointer = join(gitDir, 'gitdir')
-        if ((await stat(pointer)).size > 4096) throw notARepository
-        backPointer = (await readFile(pointer, 'utf8')).trimEnd()
-        if (await realpath(resolve(gitDir, backPointer)) !== await realpath(join(root, '.git'))) throw notARepository
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw notARepository
+      const pointer = join(gitDir, 'gitdir')
+      const entry = await lstat(pointer).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null
+        throw notARepository
+      })
+      if (entry) {
+        if (!entry.isFile() || entry.size > 4096) throw notARepository
+        try {
+          const backPointer = (await readFile(pointer, 'utf8')).trimEnd()
+          if (await realpath(resolve(gitDir, backPointer)) !== await realpath(join(root, '.git'))) throw notARepository
+        } catch {
+          throw notARepository
+        }
+      } else {
         const parent = await execGit(git, ['rev-parse', '--absolute-git-dir'], { ...options, cwd: dirname(gitDir) })
         if (parent.exitCode === 0 && await realpath(parent.stdout.toString('utf8').trimEnd()) === await realpath(gitDir)) throw notARepository
         // Separate git directories have no reverse pointer; Git treats the gitfile as their worktree binding.
@@ -298,7 +314,7 @@ export async function discoverRepository(spaceId: string, filePath: string): Pro
       if (fromRoot === '..' || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) return null
       // Git resolves aliases above the space (e.g. /tmp on macOS); preserve the space's spelling.
       const root = resolve(spaceDir, relative(await realpath(spaceDir), realRoot))
-      const ctx = await requireRepository(spaceId, root, true)
+      const ctx = await requireRepository(spaceId, root, 'discover')
       if (!isCurrent()) {
         console.warn(`[Git] Ignoring obsolete repository discovery in space ${spaceId}: ${root}`)
         return null
@@ -341,7 +357,7 @@ export async function discoverRepository(spaceId: string, filePath: string): Pro
 export async function openRepository(spaceId: string, repoRoot: string): Promise<GitRepository> {
   const spaceDir = requireSpaceDir(spaceId)
   const dataPath = getSpace(spaceId)?.path
-  const ctx = await requireRepository(spaceId, repoRoot, true)
+  const ctx = await requireRepository(spaceId, repoRoot, 'open')
   const summary = await readRepositorySummary(ctx)
   if (getSpace(spaceId)?.path !== dataPath || requireSpaceDir(spaceId) !== spaceDir) {
     throw new GitError('GIT_INVALID_ARGUMENT', 'The space changed while opening a repository')
@@ -374,7 +390,7 @@ export async function removeRepository(spaceId: string, repoRoot: string): Promi
 /** Only a selected status read may retire a missing path. A failed Git probe alone proves nothing. */
 export async function requireSelectedRepository(spaceId: string, repoRoot: string): Promise<RepoContext> {
   try {
-    return await requireRepository(spaceId, repoRoot, true)
+    return await requireRepository(spaceId, repoRoot, 'verify')
   } catch (error) {
     if (!(error instanceof MissingSpaceDirectory) || error.directory !== repoRoot) throw error
     const spaceDir = requireSpaceDir(spaceId)
@@ -415,6 +431,6 @@ export async function rememberRepository(spaceId: string, ctx: RepoContext): Pro
 
 /** The validated repository with its current branch summary. */
 export async function resolveRepository(spaceId: string, repoRoot: string): Promise<GitRepository> {
-  const ctx = await requireRepository(spaceId, repoRoot, true)
+  const ctx = await requireRepository(spaceId, repoRoot, 'verify')
   return readRepositorySummary(ctx)
 }

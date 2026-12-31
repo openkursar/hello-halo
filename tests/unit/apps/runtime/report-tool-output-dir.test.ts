@@ -90,13 +90,12 @@ describe('report_to_user file location', () => {
   })
 
   it('still reports a saved question when the usage observer fails', async () => {
-    const onReported = vi.fn()
     const onDecisionPersisted = vi.fn(() => { throw new Error('usage unavailable') })
-    const { entries, handler } = build({ onReported, onDecisionPersisted })
+    const { entries, handler } = build({ onDecisionPersisted })
     const result = await handler({ type: 'escalation', message: 'Review this option?' })
     expect(entries).toHaveLength(1)
+    expect(onDecisionPersisted).toHaveBeenCalledOnce()
     expect(onDecisionPersisted).toHaveBeenCalledWith(entries[0])
-    expect(onReported).toHaveBeenCalledOnce()
     expect(result.isError).not.toBe(true)
   })
 

@@ -41,7 +41,11 @@ const h = vi.hoisted(() => {
   return { state, emit, sendAppChatMessage: vi.fn(), sendChat: vi.fn(), sendIntoLiveTurn, emitAgentEvent: vi.fn() }
 })
 
-vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: () => h.state.config }))
+vi.mock('../../../../src/main/foundation/config.service', () => ({
+  getConfig: () => h.state.config,
+  onAgentConfigChange: vi.fn(),
+  onNetworkConfigChange: vi.fn(),
+}))
 vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
   tool: (name: string, description: string, inputSchema: unknown, handler: unknown) => ({ name, description, inputSchema, handler }),
   createSdkMcpServer: (options: { tools: Array<{ name: string }> }) => options,
@@ -293,7 +297,7 @@ describe('a space conversation messaging a digital human', () => {
       content: 'please re-run the churn numbers',
       provenance: {
         source: 'cross-conversation',
-        metadata: { fromConversationId: NOTES, fromConversationTitle: 'Research notes', summary: 'rerun churn', forwardDepth: 1 },
+        metadata: { fromConversationId: NOTES, fromConversationTitle: 'Research notes', summary: 'rerun churn', forwardDepth: 1, inputMode: 'turn' },
       },
     })
     expect(transcriptOf(DH_A).at(-1)).toMatchObject({ role: 'system', source: 'cross-conversation', content: 'please re-run the churn numbers' })

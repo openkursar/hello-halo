@@ -7,7 +7,7 @@ import {
 } from '../../../src/main/services/space.service'
 import {
   addMessage, createConversation, deleteConversation, flushAllPendingIndexWrites, getConversation,
-  listConversations, toggleStarConversation, updateConversation, type Conversation, type ConversationMeta,
+  cachedConversationTitle, listConversations, onConversationRenamed, toggleStarConversation, updateConversation, type Conversation, type ConversationMeta,
 } from '../../../src/main/services/conversation.service'
 
 vi.mock('../../../src/main/services/app-bridge', () => ({
@@ -76,6 +76,24 @@ describe('conversation lists during pending index writes', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(index(dir).find(item => item.id === conversation.id)).toEqual(listed)
     expect(stored(dir, conversation.id).title).toBe(title)
+  })
+
+  it('updates linked labels on rename without reopening evicted transcripts', () => {
+    const space = getHaloSpace()
+    const chat = createConversation(space.id, 'Original')
+    const renamed = vi.fn()
+    const release = onConversationRenamed(renamed)
+    try {
+      updateConversation(space.id, chat.id, { title: 'Current' })
+      expect(renamed).toHaveBeenCalledWith(space.id, chat.id, 'Current')
+      expect(cachedConversationTitle(space.id, chat.id)).toBe('Current')
+      for (let i = 0; i < 5; i++) getConversation(space.id, createConversation(space.id).id)
+      vi.mocked(fs.readFileSync).mockClear()
+      expect(cachedConversationTitle(space.id, chat.id)).toBeUndefined()
+      expect(fs.readFileSync).not.toHaveBeenCalled()
+    } finally {
+      release()
+    }
   })
 
   it('lists the latest manual name without reading full conversations or writing the index', async () => {

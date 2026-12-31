@@ -7,10 +7,8 @@
  * run-lifecycle decisions:
  *
  *   - non-automation app → RunExecutionError (guard)
- *   - report_to_user detected → status ok / outcome useful, run completed
- *   - result.is_error → outcome error
- *   - AI never calls report_to_user → auto-continue loop then outcome error
- *   - abort → loop short-circuits, no auto-continue nagging
+ *   - a successful result completes the run with or without a report
+ *   - a failed result or premature end of stream fails the run without replay
  *   - stop of a silent run → engine interrupted, then closed, so the run ends
  *   - stream throws → mapped to error outcome with errorMessage recorded
  *
@@ -227,14 +225,11 @@ vi.mock('../../../../src/main/apps/runtime/memory-control', () => ({
 // Captures the escalation callback so a test can raise one mid-stream, the way
 // the real tool handler does from inside the turn.
 let raiseEscalation: ((entryId: string) => void) | undefined
-let reportSaved: (() => void) | undefined
 let reportContext: { canComplete?: () => boolean } | undefined
 vi.mock('../../../../src/main/apps/runtime/report-tool', () => ({
   createReportToolServer: vi.fn((_store: unknown, _ctx: unknown, onEscalation?: (id: string) => void) => {
     reportContext = _ctx as { canComplete?: () => boolean }
-    const saved = (_ctx as { onReported?: () => void }).onReported
-    raiseEscalation = entryId => { saved?.(); onEscalation?.(entryId) }
-    reportSaved = saved
+    raiseEscalation = onEscalation
     return { name: 'halo-report', _isMcpServer: true }
   }),
 }))
@@ -292,6 +287,7 @@ vi.mock('../../../../src/main/apps/runtime/prompt', () => ({
   buildEscalationResumeMessage: vi.fn().mockReturnValue('ESCALATION RESUME'),
 }))
 
+import { autoSyncRunResult } from '../../../../src/main/apps/runtime/im-auto-sync'
 import { executeRun } from '../../../../src/main/apps/runtime/execute'
 import { registerAppBridge } from '../../../../src/main/services/app-bridge'
 import type { ExecutionWorkHost } from '../../../../src/main/services/agent'
@@ -332,7 +328,6 @@ class FakeSession {
   private readonly script: SdkMessage[]
   private readonly throwOnStream: Error | null
   private readonly onYield: ((message: SdkMessage) => void) | null
-  /** How many times stream() has been consumed (each auto-continue re-streams). */
   streamCalls = 0
   /** Messages actually handed to the consumer — a cut turn leaves some unread. */
   yielded: SdkMessage[] = []
@@ -358,7 +353,6 @@ class FakeSession {
       if (throwOnStream) throw throwOnStream
       for (const m of script) {
         yielded.push(m)
-        if (m.type === 'assistant' && JSON.stringify(m).includes('mcp__halo-report__report_to_user')) reportSaved?.()
         yield m
         onYield?.(m)
       }
@@ -414,7 +408,6 @@ function makeMemory() {
 }
 
 function assistantReport(): SdkMessage {
-  reportSaved?.()
   return {
     type: 'assistant',
     message: {
@@ -513,7 +506,7 @@ describe('executeRun — guards', () => {
 
 describe('executeRun — environment preparation', () => {
   beforeEach(() => {
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     vi.mocked(createSession).mockClear()
     vi.mocked(acquireV2Session).mockClear()
     vi.mocked(getApiCredentialsForSelection).mockClear()
@@ -593,7 +586,7 @@ describe('executeRun — environment preparation', () => {
 
 describe('executeRun — environment changes', () => {
   beforeEach(() => {
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     vi.mocked(openSessionWriter).mockClear()
   })
 
@@ -655,7 +648,7 @@ describe('executeRun — environment changes', () => {
     const writeTrigger = vi.fn(() => ({ timestamp: 'now', inputId: 'workspace-notice' }))
     vi.mocked(openSessionWriter).mockReturnValueOnce({ writeTrigger, writeEvent: vi.fn() } as never)
     await executeRun({ app: makeApp(), store, memory: makeMemory(), existingRunId: 'old-run', existingSessionKey: 'old-thread',
-      trigger: { type: 'continue_followup', description: 'Continue', continue: { sessionId: 'original-native', userMessage: '/compact', interactive: true } } })
+      trigger: { type: 'continue_followup', description: 'Continue', continue: { sessionId: 'original-native', userMessage: '/compact' } } })
     expect(nextSession.send).toHaveBeenCalledWith('/compact')
     expect(environment.pendingWorkspaceNotice).toEqual({ kind: 'deleted', recorded: true })
   })
@@ -665,7 +658,7 @@ describe('executeRun — environment changes', () => {
 describe('executeRun — per-person engines', () => {
   it.each(['halo', 'anthropic', 'codex', 'dsh'] as const)('uses %s for credentials, prompt and session creation', async engineId => {
     const prepare = vi.spyOn(engineSelection, 'prepareAppEngineSession')
-    nextSession = new FakeSession({ script: [systemInit('engine-session'), assistantReport()] })
+    nextSession = new FakeSession({ script: [systemInit('engine-session'), assistantReport(), resultOk] })
     vi.mocked(createSession).mockClear()
     vi.mocked(resolveCredentialsForSdk).mockClear()
     vi.mocked(saveChatEngineBinding).mockClear()
@@ -691,7 +684,7 @@ describe('executeRun — per-person engines', () => {
   })
 
   it('continues an existing task with its bound engine after the default changes', async () => {
-    nextSession = new FakeSession({ script: [systemInit('saved-cc-session'), assistantReport()] })
+    nextSession = new FakeSession({ script: [systemInit('saved-cc-session'), assistantReport(), resultOk] })
     vi.mocked(acquireV2Session).mockClear()
     vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
     vi.mocked(loadChatEngineState).mockReturnValueOnce({ sessionId: 'saved-cc-session', binding: { version: 1, engineId: 'anthropic', sessionId: 'saved-cc-session' } })
@@ -706,7 +699,7 @@ describe('executeRun — per-person engines', () => {
 
 describe('executeRun — browser pages', () => {
   it('opens the pages of a run started from the desktop where the user can watch them, under its run key', async () => {
-    nextSession = new FakeSession({ script: [systemInit(), assistantReport()] })
+    nextSession = new FakeSession({ script: [systemInit(), assistantReport(), resultOk] })
     vi.mocked(createScopedBrowserContext).mockClear()
     const result = await executeRun({
       app: makeApp(),
@@ -718,7 +711,7 @@ describe('executeRun — browser pages', () => {
   })
 
   it('keeps the pages of every other run in the hidden host', async () => {
-    nextSession = new FakeSession({ script: [systemInit(), assistantReport()] })
+    nextSession = new FakeSession({ script: [systemInit(), assistantReport(), resultOk] })
     vi.mocked(createScopedBrowserContext).mockClear()
     await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
     expect(createScopedBrowserContext).toHaveBeenCalledWith(undefined)
@@ -726,8 +719,31 @@ describe('executeRun — browser pages', () => {
 })
 
 describe('executeRun — completion branches', () => {
-  it('completes ok/useful when report_to_user is called', async () => {
-    nextSession = new FakeSession({ script: [systemInit(), assistantReport()] })
+  it('completes and syncs an ordinary answer without requesting a report', async () => {
+    vi.mocked(autoSyncRunResult).mockClear()
+    nextSession = new FakeSession({ script: [assistantCall('answer', 'All clear.'), resultOk] })
+    const store = makeStore()
+    const run = await executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory() })
+    expect(nextSession.send).toHaveBeenCalledOnce()
+    expect(run).toMatchObject({ outcome: 'useful', finalText: 'All clear.' })
+    expect(store.completeRun).toHaveBeenCalledWith(run.runId, expect.objectContaining({ status: 'ok' }))
+    expect(store.insertEntry).not.toHaveBeenCalled()
+    expect(autoSyncRunResult).toHaveBeenCalledOnce()
+    expect(autoSyncRunResult).toHaveBeenCalledWith(expect.objectContaining({ runId: run.runId, finalText: 'All clear.' }))
+  })
+
+  it('accepts a silent successful result without retrying or inventing activity', async () => {
+    nextSession = new FakeSession({ script: [{ ...resultOk, result: '' }] })
+    const store = makeStore()
+    const run = await executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory() })
+    expect(nextSession.send).toHaveBeenCalledOnce()
+    expect(run.outcome).toBe('noop')
+    expect(store.completeRun).toHaveBeenCalledWith(run.runId, expect.objectContaining({ status: 'ok' }))
+    expect(store.insertEntry).not.toHaveBeenCalled()
+  })
+
+  it('completes ok/useful when the engine succeeds after report_to_user', async () => {
+    nextSession = new FakeSession({ script: [systemInit(), assistantReport(), resultOk] })
     const store = makeStore()
     const result = await executeRun({
       app: makeApp(),
@@ -747,9 +763,10 @@ describe('executeRun — completion branches', () => {
     expect(nextSession.close).toHaveBeenCalledTimes(1)
   })
 
-  it('maps a result.is_error message to outcome error', async () => {
+  it('fails once on an explicit engine error without a report', async () => {
+    vi.mocked(autoSyncRunResult).mockClear()
     nextSession = new FakeSession({
-      script: [assistantReport(), { type: 'result', is_error: true, result: 'model rate-limited' }],
+      script: [assistantCall('partial'), { type: 'result', is_error: true, result: 'model rate-limited' }],
     })
     const store = makeStore()
     const result = await executeRun({
@@ -759,6 +776,8 @@ describe('executeRun — completion branches', () => {
       memory: makeMemory(),
     })
     expect(result.outcome).toBe('error')
+    expect(nextSession.send).toHaveBeenCalledOnce()
+    expect(autoSyncRunResult).not.toHaveBeenCalled()
     // The SDK result text flows into both the DB completion and the returned
     // result, so downstream surfaces (updateLastRun, RunFinishedEvent) get it.
     expect(result.errorMessage).toBe('model rate-limited')
@@ -790,9 +809,10 @@ describe('executeRun — completion branches', () => {
     })
     nextSession = new FakeSession()
     let cycle = 0
+    Object.assign(nextSession, { hasPendingInput: () => cycle === 1 })
     vi.spyOn(nextSession, 'stream').mockImplementation(async function* () {
       cycle++
-      // The first turn ends without a report, so the run auto-continues once.
+      // An accepted follow-up keeps the same execution open for a second turn.
       if (cycle === 1) yield usage(100, 50, 4000, 300)
       else { yield assistantReport(); yield usage(20, 30, 5000, 0) }
     })
@@ -819,6 +839,7 @@ describe('executeRun — completion branches', () => {
   })
 
   it('leaves a failure entry with the reason when the engine fails after the run reported', async () => {
+    vi.mocked(autoSyncRunResult).mockClear()
     nextSession = new FakeSession({
       script: [assistantReport(), { type: 'result', is_error: true, result: 'model rate-limited' }],
     })
@@ -827,11 +848,13 @@ describe('executeRun — completion branches', () => {
     const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory(), emitEntry })
 
     expect(result.outcome).toBe('error')
-    // The report alone would read as success; the timeline also says it failed, and why.
+    expect(nextSession.send).toHaveBeenCalledOnce()
+    expect(autoSyncRunResult).not.toHaveBeenCalled()
+    expect(emitEntry).toHaveBeenCalledOnce()
     expect(emitEntry).toHaveBeenCalledWith(expect.objectContaining({
       type: 'run_error',
       content: expect.objectContaining({
-        summary: 'This run finally ended with an error: model rate-limited',
+        summary: 'Run failed: model rate-limited',
         error: 'model rate-limited',
         status: 'error',
       }),
@@ -865,36 +888,24 @@ describe('executeRun — completion branches', () => {
     expect(run).toMatchObject({ outcome: 'error', errorMessage: reason })
   })
 
-  it.each([
-    { source: 'engine', frames: [resultError] },
-    { source: 'tool', frames: [
+  it('accepts recovery from a tool error within the same turn', async () => {
+    nextSession = new FakeSession({ script: [
       { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'read', name: 'Read' }] } },
       { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'read', is_error: true, content: 'File not found' }] } },
+      assistantCall('answer', 'The file is missing.'),
       resultOk,
-    ] },
-  ])('still allows recovery from an ordinary $source error without a report', async ({ frames }) => {
-    nextSession = new FakeSession()
-    vi.spyOn(nextSession, 'stream')
-      .mockImplementationOnce(async function* () { yield* frames })
-      .mockImplementationOnce(async function* () { yield assistantReport(); yield resultOk })
+    ] })
     const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
-    expect(nextSession.send).toHaveBeenCalledTimes(2)
+    expect(nextSession.send).toHaveBeenCalledOnce()
     expect(result.outcome).toBe('useful')
   })
 
-  it.each([false, true])('does not restart work after an engine integrity failure (earlier reminder: %s)', async earlierReminder => {
+  it('does not restart work after an engine integrity failure', async () => {
     const reason = 'The model response contained damaged stream data. Please retry.'
-    nextSession = new FakeSession()
-    const attempts = vi.spyOn(nextSession, 'stream').mockImplementation(async function* () {
-      if (earlierReminder && attempts.mock.calls.length === 1) {
-        yield resultOk
-        return
-      }
-      yield { ...resultError, result: reason }
-    })
+    nextSession = new FakeSession({ script: [{ ...resultError, result: reason }] })
     const emitEntry = vi.fn()
     const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory(), emitEntry })
-    expect(attempts).toHaveBeenCalledTimes(earlierReminder ? 2 : 1)
+    expect(nextSession.send).toHaveBeenCalledOnce()
     expect(result).toMatchObject({ outcome: 'error', errorMessage: reason })
     expect(emitEntry).toHaveBeenCalledTimes(1)
     expect(emitEntry).toHaveBeenCalledWith(expect.objectContaining({
@@ -902,9 +913,13 @@ describe('executeRun — completion branches', () => {
     }))
   })
 
-  it('auto-continues then errors when report_to_user is never called', async () => {
-    // Empty stream on every cycle → the auto-continue loop runs to its cap.
-    nextSession = new FakeSession({ script: [] })
+  it.each([
+    { kind: 'empty', script: [] },
+    { kind: 'partial', script: [systemInit(), assistantCall('partial')] },
+    { kind: 'reported', script: [assistantReport()] },
+  ])('fails once when a $kind stream ends without a final result', async ({ script }) => {
+    vi.mocked(autoSyncRunResult).mockClear()
+    nextSession = new FakeSession({ script })
     const store = makeStore()
     const emitEntry = vi.fn()
     const result = await executeRun({
@@ -916,15 +931,16 @@ describe('executeRun — completion branches', () => {
     })
 
     expect(result.outcome).toBe('error')
-    // The no-report reason names the retry cap instead of degrading to a bare
-    // "failed" status — lastError surfaces this text to the app state UI.
-    expect(result.errorMessage).toBe(
-      'AI ended without reporting results after 10 auto-continue attempt(s)'
-    )
-    // 1 initial stream + MAX_AUTO_CONTINUES (10) retries = 11 stream cycles.
-    expect(nextSession.streamCalls).toBe(11)
-    // A run_error activity entry is surfaced for the no-report case.
-    expect(emitEntry).toHaveBeenCalled()
+    const reason = 'The engine stopped without a final result.'
+    expect(result.errorMessage).toBe(reason)
+    expect(nextSession.send).toHaveBeenCalledOnce()
+    expect(nextSession.streamCalls).toBe(1)
+    expect(autoSyncRunResult).not.toHaveBeenCalled()
+    expect(store.completeRun).toHaveBeenCalledWith(result.runId, expect.objectContaining({ status: 'error', errorMessage: reason }))
+    expect(emitEntry).toHaveBeenCalledOnce()
+    expect(emitEntry).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'run_error', content: expect.objectContaining({ error: reason, summary: `Run failed: ${reason}` }),
+    }))
   })
 })
 
@@ -993,14 +1009,14 @@ describe('executeRun — work the run delegates', () => {
 
   it('mounts what the execution offers and tells the model about it; a run without delegation gets neither', async () => {
     workHost({ pending: false })
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
     const sdkOptions = vi.mocked(createSession).mock.calls.at(-1)![0] as { mcpServers: Record<string, unknown> }
     expect(sdkOptions.mcpServers).toHaveProperty('halo-team')
     expect(vi.mocked(buildAppSystemPrompt).mock.calls.at(-1)?.[0].collaborationGuide).toBe('Delegate carefully.')
 
     useWorkHost(undefined)
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
     expect(vi.mocked(createSession).mock.calls.at(-1)![0]).not.toHaveProperty('mcpServers.halo-team')
     expect(vi.mocked(buildAppSystemPrompt).mock.calls.at(-1)?.[0].collaborationGuide).toBeUndefined()
@@ -1009,7 +1025,7 @@ describe('executeRun — work the run delegates', () => {
   it('holds the run open while its work is unfinished and refuses a final report until it settles', async () => {
     const state = { pending: true }
     const host = workHost(state)
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     const store = makeStore()
     let done = false
     const running = executeRun({ app: makeApp(), trigger: baseTrigger, store, memory: makeMemory() }).then(result => { done = true; return result })
@@ -1104,6 +1120,7 @@ describe('executeRun — a run that asks the user', () => {
   })
 
   it('ends the run at the escalation instead of letting the model carry on', async () => {
+    vi.mocked(autoSyncRunResult).mockClear()
     const askUser: SdkMessage = {
       type: 'assistant',
       message: { content: [{ type: 'tool_use', id: 'call-1', name: 'mcp__halo-report__report_to_user' }] },
@@ -1141,13 +1158,13 @@ describe('executeRun — a run that asks the user', () => {
     // Whatever the model said after asking is discarded, not reported.
     expect(nextSession.yielded).not.toContain(afterwards)
     expect(result.finalText ?? '').not.toContain('carrying on anyway')
-    // The question counts as having reported, so nothing nags the run onward.
+    expect(autoSyncRunResult).not.toHaveBeenCalled()
     expect(nextSession.streamCalls).toBe(1)
   })
 })
 
 describe('executeRun — abort handling', () => {
-  it('sends nothing and does not auto-continue when stopped before its first turn', async () => {
+  it('sends nothing when stopped before its first turn', async () => {
     const controller = new AbortController()
     controller.abort()
     const settled = vi.fn()
@@ -1163,8 +1180,6 @@ describe('executeRun — abort handling', () => {
     expect(observeUsage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'execution_admitted', runId: result.runId, resumed: false }))
     expect(settled).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'never_ran', endedBy: 'user_stop', reasonCode: 'stopped_before_send' }))
 
-    // Stopped while the engine was starting: no turn is sent, so none is paid
-    // for, and the auto-continue loop never iterates (its guard checks aborted).
     expect(nextSession.send).not.toHaveBeenCalled()
     expect(nextSession.streamCalls).toBe(0)
     expect(result.outcome).toBe('error')
@@ -1194,6 +1209,7 @@ describe('executeRun — stopping a run', () => {
   })
 
   it('ends a silent run: the engine is interrupted, then closed after the grace period', async () => {
+    vi.mocked(autoSyncRunResult).mockClear()
     const session = new SilentSession()
     nextSession = session as unknown as FakeSession
     const controller = new AbortController()
@@ -1224,15 +1240,14 @@ describe('executeRun — stopping a run', () => {
     expect(settled).toHaveBeenCalledTimes(1)
     expect(settled).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'cancelled', endedBy: 'user_stop' }))
     expect(result.outcome).toBe('error')
-    expect(result.errorMessage).toBe('Stopped before reporting results')
-    // The stop, not the model, is why nothing was reported.
+    expect(result.errorMessage).toBe('Stopped by user')
+    expect(autoSyncRunResult).not.toHaveBeenCalled()
     const entry = emitEntry.mock.calls.at(-1)?.[0]
-    expect(entry).toMatchObject({ type: 'run_error', content: { summary: 'Stopped before it reported results.' } })
-    expect(entry.content.error).toBeUndefined()
+    expect(entry).toMatchObject({ type: 'run_error', content: { summary: 'Stopped by user', error: 'Stopped by user' } })
   })
 
   it('leaves the engine alone once the run has ended', async () => {
-    nextSession = new FakeSession({ script: [systemInit(), assistantReport()] })
+    nextSession = new FakeSession({ script: [systemInit(), assistantReport(), resultOk] })
     const interrupt = vi.fn()
     Object.assign(nextSession, { interrupt })
     const controller = new AbortController()
@@ -1292,15 +1307,15 @@ describe('executeRun — tokens of a stopped or failed run', () => {
     expect(result.tokenUsage).toEqual({ inputTokens: 300, outputTokens: 40, cacheReadTokens: 1000, cacheCreationTokens: 0 })
     expect(store.completeRun).toHaveBeenCalledWith(result.runId, expect.objectContaining({ tokensUsed: 340 }))
     // The stop ended it, not the model's error report.
-    expect(result.errorMessage).toBe('Stopped before reporting results')
+    expect(result.errorMessage).toBe('Stopped by user')
   })
 
   it('keeps the tokens of the turns that finished when a later one fails with an exception', async () => {
     nextSession = new FakeSession()
     let cycle = 0
+    Object.assign(nextSession, { hasPendingInput: () => cycle === 1 })
     vi.spyOn(nextSession, 'stream').mockImplementation(async function* () {
       cycle++
-      // The first turn ends without a report, so the run auto-continues and that turn fails.
       if (cycle === 1) yield usageResult(100, 50)
       else throw new Error('transport exploded')
     })
@@ -1324,7 +1339,7 @@ describe('executeRun — a declared connection is unusable', () => {
     vi.mocked(missingConnections).mockReturnValueOnce(missing)
     vi.mocked(createSession).mockClear()
     vi.mocked(getApiCredentialsForSelection).mockClear()
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     const store = makeStore()
     const emitEntry = vi.fn()
 
@@ -1368,7 +1383,7 @@ describe('executeRun — stream failure mapping', () => {
 
 describe('executeRun — onRunStarted lifecycle hook', () => {
   it('fires onRunStarted once and swallows its errors', async () => {
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     const onRunStarted = vi.fn(() => {
       throw new Error('subscriber blew up')
     })
@@ -1396,7 +1411,7 @@ describe('executeRun — MCP wiring', () => {
     const fakeMcpServer = { name: 'weather-mcp', _isMcpServer: true }
     vi.mocked(getMcpServersForRequires).mockReturnValue({ 'weather-mcp': fakeMcpServer })
 
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     await executeRun({
       app: makeApp({
         spec: {
@@ -1418,7 +1433,7 @@ describe('executeRun — MCP wiring', () => {
   })
 
   it('still wires the built-in report and notification tools when the app declares no MCP requirement', async () => {
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     await executeRun({
       app: makeApp(),
       trigger: baseTrigger,
@@ -1436,7 +1451,7 @@ describe('executeRun — MCP wiring', () => {
 describe('executeRun — web search switch', () => {
   it('runs without Halo web search and the engine\'s own search, but can still open a given page, when the owner switched it off', async () => {
     vi.mocked(createSession).mockClear()
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     await executeRun({
       app: makeApp({ permissions: { granted: [], denied: ['web-search'] } }),
       trigger: baseTrigger,
@@ -1453,7 +1468,7 @@ describe('executeRun — web search switch', () => {
 
   it('keeps web search by default', async () => {
     vi.mocked(createSession).mockClear()
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
 
     const sdkOptions = vi.mocked(createSession).mock.calls[0][0] as { mcpServers: Record<string, unknown>; disallowedTools?: string[] }
@@ -1466,7 +1481,7 @@ describe('executeRun — thinking level', () => {
   async function runWith(userOverrides: Record<string, unknown>) {
     vi.mocked(createSession).mockClear()
     vi.mocked(resolveCredentialsForSdk).mockClear()
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     await executeRun({ app: makeApp({ userOverrides }), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
     return {
       picked: vi.mocked(resolveCredentialsForSdk).mock.calls[0][1],
@@ -1504,7 +1519,7 @@ describe('executeRun — memory', () => {
   })
 
   it('opens a fresh run with one signed heading and puts paths and authorship in the standing prompt', async () => {
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     const memory = makeMemory()
     const result = await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory })
     const authorTag = `schedule#${result.runId.replace(/-/g, '').slice(0, 4)}`
@@ -1517,7 +1532,7 @@ describe('executeRun — memory', () => {
   })
 
   it.each(['continue_followup', 'escalation_followup'] as const)('%s keeps the original run author and does not insert another heading', async type => {
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
     const store = makeStore()
     store.getRun.mockReturnValue({
@@ -1537,7 +1552,7 @@ describe('executeRun — memory', () => {
 
   it('with memory off builds no instructions, heading or snapshot', async () => {
     vi.mocked(appMemorySettings).mockReturnValueOnce({ enabled: false, autoConsolidate: true, cadence: 'diligent' })
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     const memory = makeMemory()
     await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory })
     expect(memory.getPromptInstructions).not.toHaveBeenCalled()
@@ -1548,7 +1563,7 @@ describe('executeRun — memory', () => {
 
   it('records the run and requests consolidation after it, but never consolidates on the error path', async () => {
     vi.mocked(finalizeMemoryAfterTurn).mockClear()
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
     expect(finalizeMemoryAfterTurn).toHaveBeenCalledTimes(1)
     const [, , , inputs, opts] = vi.mocked(finalizeMemoryAfterTurn).mock.calls[0]
@@ -1563,7 +1578,7 @@ describe('executeRun — memory', () => {
   })
 
   it('holds the run\'s file tools to its memory boundaries', async () => {
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     vi.mocked(buildUserSessionSdkOptions).mockClear()
     await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
     const params = vi.mocked(buildUserSessionSdkOptions).mock.calls[0][0] as unknown as Record<string, unknown>
@@ -1582,20 +1597,19 @@ describe('executeRun — managed follow-up lifecycle', () => {
   })
 
   it.each(['continue_followup', 'escalation_followup'] as const)(
-    '%s stays active through streaming and auto-continue, then releases through the manager',
+    '%s stays active through streaming, then releases through the manager without requesting a report',
     async type => {
       let release!: () => void
       const held = new Promise<void>(resolve => { release = resolve })
       nextSession = new FakeSession()
-      let cycle = 0
       vi.spyOn(nextSession, 'stream').mockImplementation(async function* () {
-        cycle++
         expect(registerActiveSession).toHaveBeenCalledTimes(1)
         expect(unregisterActiveSession).not.toHaveBeenCalled()
         expect(releaseManagedSession).not.toHaveBeenCalled()
         expect(nextSession.close).not.toHaveBeenCalled()
-        if (cycle === 1) await held
-        else yield assistantReport()
+        await held
+        yield assistantCall('answer', 'Continued.')
+        yield resultOk
       })
       vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
       const store = makeStore()
@@ -1619,7 +1633,7 @@ describe('executeRun — managed follow-up lifecycle', () => {
       expect(nextSession.close).not.toHaveBeenCalled()
       release()
       expect((await pending).outcome).toBe('useful')
-      expect(cycle).toBe(2)
+      expect(nextSession.send).toHaveBeenCalledOnce()
       expect(closeManagedSession).toHaveBeenCalledTimes(1)
       expect(releaseManagedSession).toHaveBeenCalledTimes(1)
       expect(closeV2Session).not.toHaveBeenCalled()
@@ -1639,7 +1653,7 @@ describe('executeRun — managed follow-up lifecycle', () => {
     const abort = new AbortController()
     nextSession = new FakeSession({
       throwOnStream: outcome === 'stream-error' ? new Error('stream failed') : undefined,
-      script: [assistantReport()],
+      script: [assistantReport(), resultOk],
       onYield: () => { if (outcome === 'abort') abort.abort() },
     })
     vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
@@ -1689,9 +1703,9 @@ describe('executeRun — managed follow-up lifecycle', () => {
       expect(session.close).toHaveBeenCalledTimes(1)
       expect(releaseManagedSession).toHaveBeenCalledTimes(1)
       expect(unregisterActiveSession).toHaveBeenCalledWith('old-thread')
-      expect(result.errorMessage).toBe('Stopped before reporting results')
+      expect(result.errorMessage).toBe('Stopped by user')
       expect(store.completeRun).toHaveBeenCalledWith('old-run', expect.objectContaining({
-        status: 'error', errorMessage: 'Stopped before reporting results',
+        status: 'error', errorMessage: 'Stopped by user',
       }))
     } finally {
       vi.useRealTimers()
@@ -1699,7 +1713,7 @@ describe('executeRun — managed follow-up lifecycle', () => {
   })
 
   it('keeps fresh transient runs outside the managed-session registry', async () => {
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
     expect(registerActiveSession).not.toHaveBeenCalled()
     expect(unregisterActiveSession).not.toHaveBeenCalled()
@@ -1716,7 +1730,7 @@ describe('executeRun — maintenance cancellation during preparation', () => {
     vi.mocked(getApiCredentialsForSelection).mockImplementationOnce(() => new Promise(resolve => { credentials = resolve }))
     vi.mocked(acquireV2Session).mockClear()
     vi.mocked(createSession).mockClear()
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     const controller = new AbortController()
     const store = makeStore()
     store.getRun.mockReturnValue({ environment: { spaceId: 'space-1', spacePath: '/tmp/space-1', workDir: '/tmp/space-1', memoryDir: '/tmp/app-1' } })
@@ -1766,7 +1780,7 @@ describe('executeRun — owned engine cleanup', () => {
   it('does not settle a transient run until its closed engine has flushed', async () => {
     let flush!: () => void
     const flushed = new Promise<void>(resolve => { flush = resolve })
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     const session = nextSession
     const flushSession = vi.fn(() => flushed)
     Object.assign(session, { pid: process.pid, flush: flushSession })
@@ -1786,7 +1800,7 @@ describe('executeRun — owned engine cleanup', () => {
   it('keeps a managed follow-up lease owned until flush and closes it only once', async () => {
     let flush!: () => void
     const flushed = new Promise<void>(resolve => { flush = resolve })
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     const flushSession = vi.fn(() => flushed)
     Object.assign(nextSession, { flush: flushSession })
     closeManagedSession.mockClear()
@@ -1807,7 +1821,7 @@ describe('executeRun — owned engine cleanup', () => {
   })
 
   it('captures the child PID before close removes it and passes it to the cleanup wait', async () => {
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     Object.assign(nextSession, { pid: 34567 })
     nextSession.close.mockImplementation(() => { Object.assign(nextSession, { pid: null }) })
     vi.mocked(waitForSessionCleanup).mockResolvedValueOnce(undefined)
@@ -1820,7 +1834,7 @@ describe('executeRun — owned engine cleanup', () => {
   })
 
   it('releases the owned follow-up lease even when persistence cleanup fails', async () => {
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     Object.assign(nextSession, { flush: vi.fn().mockRejectedValue(new Error('native persistence failed')) })
     closeManagedSession.mockClear()
     releaseManagedSession.mockClear()
@@ -1839,7 +1853,7 @@ describe('executeRun — owned engine cleanup', () => {
   })
 
   it('propagates failed flush and retains a retry that never closes the engine twice', async () => {
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     const flush = vi.fn().mockRejectedValueOnce(new Error('flush failed')).mockResolvedValue(undefined)
     Object.assign(nextSession, { flush })
     const onCleanupFailure = vi.fn()
@@ -1861,7 +1875,7 @@ describe('executeRun — original continuation context', () => {
     vi.mocked(resolveExecutionEnvironment).mockClear()
     vi.mocked(createSession).mockClear()
     vi.mocked(acquireV2Session).mockClear()
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
     const store = makeStore()
     store.getRun.mockReturnValue({ runId: 'old-run', sessionKey: 'old-thread', sessionId: 'old-engine' })
@@ -1901,7 +1915,7 @@ describe('executeRun — original continuation context', () => {
     vi.mocked(acquireV2Session).mockClear()
     vi.mocked(resolveExecutionEnvironment).mockClear()
     vi.mocked(openSessionWriter).mockClear()
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
     const store = makeStore()
     const directory = mkdtempSync(join(tmpdir(), 'halo-execute-context-'))
@@ -1969,6 +1983,22 @@ describe('executeRun — live input continuations', () => {
     },
   )
 
+  it('does not let a previous result hide a broken stream while handling late input', async () => {
+    vi.mocked(autoSyncRunResult).mockClear()
+    let pending = true
+    nextSession = Object.assign(new FakeSession(), { hasPendingInput: () => pending })
+    vi.spyOn(nextSession, 'stream')
+      .mockImplementationOnce(async function* () { yield assistantReport(); yield resultOk })
+      .mockImplementationOnce(async function* () {
+        pending = false
+        yield assistantCall('partial', 'Rechecking')
+      })
+    const run = await executeRun({ app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory() })
+    expect(nextSession.send).toHaveBeenCalledOnce()
+    expect(run).toMatchObject({ outcome: 'error', errorMessage: 'The engine stopped without a final result.' })
+    expect(autoSyncRunResult).not.toHaveBeenCalled()
+  })
+
   it('consumes accepted final-reply input before closing the session or completing the run', async () => {
     let streams = 0
     const session = {
@@ -1990,7 +2020,7 @@ describe('executeRun — live input continuations', () => {
   })
 
   it('records original batched followups individually while sending one model input', async () => {
-    nextSession = new FakeSession({ script: [assistantReport()] })
+    nextSession = new FakeSession({ script: [assistantReport(), resultOk] })
     vi.mocked(openSessionWriter).mockClear()
     await executeRun({
       app: makeApp(), trigger: baseTrigger, store: makeStore(), memory: makeMemory(),

@@ -64,6 +64,7 @@ scenarios:
       scope: [digital-human, team]
     expected:
       - Only the intended scope is selected at entry, and the expected origin and dashboard position are restored on return.
+      - A saved team offers Usage before Team settings, as an icon on a narrow screen and under More beside a docked panel. Returning restores the team's search and open panel even after changing the dashboard filters.
       - From the team page or a team selection in Settings statistics, a single team's name and this-device scope are visible. Digital humans is selected first, followed by Sources, Models, Tools & skills and Trend. The workspace filter remains available.
       - Changing a workspace or period keeps the selected grouping. Selecting a second team shows the number of teams and restores the full seven groupings with Sources selected. Clearing a single team returns to the device-wide title and Sources grouping.
       - Totals, breakdown and recent activity reflect only the selected teams, even when teams share a digital human.

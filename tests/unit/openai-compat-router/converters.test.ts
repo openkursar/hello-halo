@@ -849,6 +849,15 @@ describe('Response Converters', () => {
       expect(result.usage.output_tokens).toBe(8)
     })
 
+    it('splits prompt cache hits from the inclusive input total', () => {
+      const result = convertOpenAIChatToAnthropic({
+        id: 'chatcmpl-1', object: 'chat.completion', created: 1, model: 'deepseek-chat',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'Hi' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 60, completion_tokens: 4, total_tokens: 104 }
+      })
+      expect(result.usage).toMatchObject({ input_tokens: 40, cache_read_input_tokens: 60, output_tokens: 4 })
+    })
+
     it('should exclude cache_read_input_tokens from input_tokens (GLM Coding Plan regression)', () => {
       // prompt_tokens under OpenAI semantics already includes the cached
       // portion; Anthropic's input_tokens must exclude it or every consumer

@@ -1,4 +1,5 @@
 import { Plus, LogIn, AlertTriangle, ArrowUpRight, Users } from 'lucide-react'
+import { usePeopleViewStore } from '../../stores/people-view.store'
 import { useTeamStore } from '../../stores/team.store'
 import { useTranslation } from '../../i18n'
 import { AutomationAvatar } from '../apps/AutomationAvatar'
@@ -10,7 +11,11 @@ export function TeamList({ onNewTeam, onJoinOffice }: { onNewTeam: () => void; o
   const teams = useTeamStore(s => s.teams).filter(team => !team.ephemeral)
   const loading = useTeamStore(s => s.isLoadingList)
   const error = useTeamStore(s => s.error)
-  const select = useTeamStore(s => s.selectTeam)
+  // Picked from the list, the team page goes back to the list.
+  const select = (teamId: string) => {
+    usePeopleViewStore.setState({ returnConversation: null })
+    useTeamStore.getState().selectTeam(teamId)
+  }
   return <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4 sm:px-10 sm:py-8">
     <div>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
@@ -22,8 +27,8 @@ export function TeamList({ onNewTeam, onJoinOffice }: { onNewTeam: () => void; o
         {!teams.length && !error && <div className="mb-6 rounded-2xl border border-border bg-secondary/20 px-5 py-8 text-center sm:py-10"><span className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-background text-primary"><Users size={23} /></span><h2 className="text-base font-medium">{t('Bring your digital humans together')}</h2><p className="mx-auto mt-2 max-w-md text-sm leading-6 text-muted-foreground">{t('Create a team to work on tasks together, or join an existing team.')}</p></div>}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {teams.map(team => {
-            const members = team.localMembers.slice(0, 5)
-            const remaining = Math.max(0, team.memberCount - members.length)
+            const members = team.roster.slice(0, 5)
+            const remaining = team.roster.length - members.length
             const working = team.status === 'running'
             const attention = team.status === 'waiting_user' || team.hasWaitingUser || team.status === 'error'
             return <button key={team.id} onClick={() => select(team.id)} className="group flex min-h-48 min-w-0 flex-col rounded-xl border border-border bg-card p-5 text-left transition-colors hover:border-primary/40 hover:bg-secondary/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">

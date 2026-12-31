@@ -154,7 +154,11 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
     }
 
     if (fetched.length > 0) {
-      return { model: fetched[0].id, availableModels: fetched }
+      // Only a preset that names its own defaultModel overrides the first listed ID.
+      const presetDefault = builtin?.defaultModel
+        ? fetched.find(model => model.id === builtin.defaultModel)
+        : undefined
+      return { model: (presetDefault ?? fetched[0]).id, availableModels: fetched }
     }
 
     if (staticModels.length > 0) {

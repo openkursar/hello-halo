@@ -41,6 +41,16 @@ describe('normalizeOpenAIUsage', () => {
     expect(promptTotal(usage)).toBe(131186)
   })
 
+  it.each([
+    [{ prompt_tokens_details: { cached_tokens: 0 } }, 0],
+    [{ prompt_tokens_details: { cached_tokens: 25 }, cache_read_input_tokens: 30 }, 25],
+    [{ input_tokens_details: { cached_tokens: 20 } }, 20],
+    [{ cache_read_input_tokens: 30 }, 30]
+  ] as const)('prefers %j over prompt_cache_hit_tokens', (fields, cached) => {
+    const usage = normalizeOpenAIUsage({ prompt_tokens: 100, prompt_cache_hit_tokens: 60, ...fields })
+    expect(usage).toMatchObject({ inputTokens: 100 - cached, cacheReadTokens: cached })
+  })
+
   it('accepts the Anthropic-named cache field inside an OpenAI body', () => {
     const usage = normalizeOpenAIUsage({
       prompt_tokens: 131186,

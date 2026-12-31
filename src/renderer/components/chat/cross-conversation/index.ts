@@ -9,6 +9,7 @@
 
 export { isCrossConversationMessage, isCrossConversationNotice } from './message-source'
 export { CrossConversationMessage } from './CrossConversationMessage'
+export { useCrossConversationSources, type CrossConversationSource } from './sources'
 export { CrossConversationNotice } from './CrossConversationNotice'
 export { ConversationMentionRow } from './ConversationMentionRow'
 export { ConversationReferenceLink } from './ConversationReferenceLink'

@@ -3,6 +3,7 @@ import type { ActivityStatusFilter, BreakdownRow, RecentActivityRow, SkillRow, T
 import type { AppView } from '../types'
 import { retainUsageChanges } from '../lib/usage-changes'
 import { useAppStore } from './app.store'
+import { usePeopleViewStore, type TeamNavigationTarget } from './people-view.store'
 import { useAppsPageStore, type AppsDetailView, type AppsPageTab } from './apps-page.store'
 
 export type UsageTab = UsageBreakdown | 'tools' | 'trend'
@@ -15,7 +16,7 @@ export function usageTabsFor(scope?: Scope | null): readonly UsageTab[] {
   return scope?.teamIds?.length === 1 ? teamTabs : localTabs
 }
 
-type UsageOrigin = { view: AppView; returnTo: AppView | null; label?: string }
+type UsageOrigin = { view: AppView; returnTo: AppView | null; label?: string; teamTarget?: TeamNavigationTarget }
 
 export function usageQuery(period: UsagePeriod = 'week'): UsageQuery {
   return { period, offset: 0, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }
@@ -66,14 +67,14 @@ export const useUsageStore = create<UsageNavigation>(set => ({
 
 let releasePosition: (() => void) | undefined
 
-export function openUsageDashboard(scope: Scope = {}, label?: string) {
+export function openUsageDashboard(scope: Scope = {}, label?: string, teamTarget?: TeamNavigationTarget) {
   releasePosition?.()
   const app = useAppStore.getState()
   const teamId = scope.teamIds?.[0]
   useUsageStore.setState({
     query: { ...usageQuery(), ...scope }, tab: usageTabsFor(scope)[0], scrollTop: 0, linkedPerson: null, position: undefined,
     teamLabels: new Map(teamId && label ? [[teamId, { key: teamId, name: label, deleted: false }]] : []),
-    origin: { view: app.view, returnTo: app.returnTo, label },
+    origin: { view: app.view, returnTo: app.returnTo, label, teamTarget },
   })
   app.navigate('usage')
   // The linked person's view replaces the dashboard, but its return position must still receive resets.
@@ -96,6 +97,7 @@ export function closeUsageDashboard() {
     useAppStore.getState().navigateBack('settings')
     return
   }
+  if (origin.teamTarget) usePeopleViewStore.setState({ teamTarget: origin.teamTarget })
   useAppStore.setState({
     view: origin.view, returnTo: origin.returnTo,
     ...(origin.view === 'settings' ? { settingsFocus: 'usage' } : {}),

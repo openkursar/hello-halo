@@ -1,5 +1,7 @@
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
+import { DatabaseSync } from 'node:sqlite'
+import { teamProfileDatabase } from '../fixtures/acceptance-team-migration'
 import { basename, join } from 'node:path'
 import type { ElectronApplication, Locator, Page } from '@playwright/test'
 import type { HaloAPI } from '../../../src/preload'
@@ -299,8 +301,20 @@ for (const viewport of ['desktop', 'mobile'] as const) {
         return config.success ? (config.data as { appearance?: { theme?: string } } | undefined)?.appearance?.theme : undefined
       })).toBe(theme)
 
+      await openTeamCard(window, task.team.name)
       const cdp = await window.context().newCDPSession(window)
       try {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false })
+        const entry = window.getByRole('button', { name: 'Usage', exact: true })
+        await expect(entry).toHaveText(viewport === 'mobile' ? '' : 'Usage')
+        await expect(entry).toBeInViewport()
+        await info.attach(`team-entry-${viewport}-${theme}`, { body: await window.screenshot(), contentType: 'image/png' })
+        await entry.press('Enter')
+        await expectUsageScope(window, `${task.team.name} usage · This device only`, teamGroups)
+        await window.getByRole('button', { name: task.team.name, exact: true }).click()
+        await expect(window.getByRole('heading', { name: task.team.name, exact: true })).toBeVisible()
+        await cdp.send('Emulation.clearDeviceMetricsOverride')
+        await navigateToSettings(window)
         await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false })
         await openUsageDashboard(window)
         const main = window.getByRole('main')
@@ -490,27 +504,32 @@ async function createUsageTeamTask(page: Page, name: string, label: string, appI
 }
 
 function taskRoom(page: Page) {
-  return page.getByRole('region', { name: 'Task room', exact: true })
+  return page.getByRole('region', { name: 'Conversation', exact: true })
+}
+
+async function openUsageTaskDetails(page: Page, task: UsageTeamTask) {
+  await openTeamCard(page, task.team.name)
+  await page.getByRole('searchbox', { name: 'Search tasks', exact: true }).fill(task.label)
+  await page.getByRole('button').filter({ has: page.getByText(task.label, { exact: true }) }).click()
+  const panel = page.getByRole('region', { name: 'Task details', exact: true })
+  await expect(panel.getByRole('heading', { name: task.label, exact: true })).toBeVisible()
+  return panel
 }
 
 async function openUsageTeamTask(page: Page, task: UsageTeamTask) {
-  await openTeamCard(page, task.team.name)
-  const tasks = page.getByRole('navigation', { name: 'Tasks', exact: true })
-  if (!(await tasks.isVisible())) await page.getByRole('button', { name: 'Tasks', exact: true }).click()
-  await tasks.getByRole('searchbox', { name: 'Search tasks', exact: true }).fill(task.label)
-  await tasks.getByTitle(task.label, { exact: true }).click()
+  const panel = await openUsageTaskDetails(page, task)
+  await panel.getByRole('button', { name: 'Open conversation', exact: true }).click()
   const room = taskRoom(page)
-  await expect(room.getByRole('heading', { name: task.label, exact: true })).toBeVisible()
-  const recipient = room.getByRole('combobox', { name: 'Choose who to talk to', exact: true })
-  await recipient.selectOption(task.appId)
-  await expect(recipient).toHaveValue(task.appId)
+  const recipient = room.locator(`[data-app-id="${task.appId}"]`)
+  await recipient.click()
+  await expect(recipient).toHaveAttribute('aria-pressed', 'true')
+  await page.mouse.move(0, 0)
   return room
 }
 
 async function sendUsageTeamTurn(page: Page, task: UsageTeamTask, question: string, answer: string) {
   const room = taskRoom(page)
-  const recipient = room.getByRole('combobox', { name: 'Choose who to talk to', exact: true })
-  await expect(recipient).toHaveValue(task.appId)
+  await expect(room.locator(`[data-app-id="${task.appId}"]`)).toHaveAttribute('aria-pressed', 'true')
   const input = room.locator('textarea')
   await input.fill(question)
   await input.press('Enter')
@@ -552,11 +571,13 @@ test('a standing team’s Usage button scopes local work to that team and return
   }
   expect(model.exchanges.map(exchange => exchange.request.protocol)).toEqual(['anthropic', 'anthropic'])
   await navigateToChat(window)
+  await window.getByRole('button', { name: 'New conversation', exact: true }).first().click()
   const independent = await sendAcceptanceMessage(window, 'Record work outside both teams.')
   await expect(window.locator('.message-assistant').last()).toContainText('No test work requested.')
   await waitForAcceptanceIdle(window, independent.conversationId)
 
-  await openUsageTeamTask(window, primary)
+  const panel = await openUsageTaskDetails(window, primary)
+  await window.getByTitle('More', { exact: true }).click()
   const openUsage = window.getByRole('button', { name: 'Usage', exact: true })
   await openUsage.click()
   await expectUsageScope(window, `${primary.team.name} usage · This device only`, teamGroups)
@@ -577,10 +598,11 @@ test('a standing team’s Usage button scopes local work to that team and return
   await expect(activities).toHaveCount(3)
   await expect(activities.filter({ hasText: control.team.name })).toHaveCount(1)
   await window.getByRole('button', { name: primary.team.name, exact: true }).click()
-  await expect(window.getByRole('heading', { name: primary.team.name, level: 1, exact: true })).toBeVisible()
+  await expect(panel.getByRole('heading', { name: primary.label, exact: true })).toBeVisible()
+  await expect(window.getByRole('searchbox', { name: 'Search tasks' })).toHaveValue(primary.label)
+  await panel.getByRole('button', { name: 'Open conversation', exact: true }).click()
   const room = taskRoom(window)
-  await expect(room.getByRole('heading', { name: primary.label, exact: true })).toBeVisible()
-  await expect(room.getByRole('combobox', { name: 'Choose who to talk to', exact: true })).toHaveValue(appId)
+  await expect(room.locator(`[data-app-id="${appId}"]`)).toHaveAttribute('aria-pressed', 'true')
   await expect(room.getByText(fixtures[0].answer, { exact: true })).toBeVisible()
   await expect(room.getByText(fixtures[1].answer, { exact: true })).toHaveCount(0)
 
@@ -612,15 +634,27 @@ test('a standing team’s Usage button scopes local work to that team and return
   await expect(activities).toContainText(primary.team.name)
 })
 
+// Only read-only tasks open a member's execution record instead of a homepage conversation.
+// Change the entry route with the fixture shut down, leaving the real transcript and usage intact.
+function prepareReadOnlyTask(profile: string, task: UsageTeamTask) {
+  const db = new DatabaseSync(teamProfileDatabase(profile))
+  try {
+    const result = db.prepare('UPDATE team_epochs SET chat_key = ? WHERE team_id = ? AND id = ?').run(`im:fixture:${task.epochId}`, task.team.id, task.epochId)
+    expect(result.changes).toBe(1)
+  } finally { db.close() }
+}
+
+async function openUsageReplay(page: Page, task: UsageTeamTask) {
+  const panel = await openUsageTaskDetails(page, task)
+  await panel.locator(`[data-link-app="${task.appId}"]`).first().click()
+  await panel.getByRole('button', { name: 'Execution record', exact: true }).click()
+  await expect(panel.getByText(task.label, { exact: true }).first()).toBeVisible()
+  return panel
+}
+
 async function inspectTeamReplyUsage(page: Page, task: UsageTeamTask, surface: 'team-member-chat' | 'team-task-replay', ids: string[]) {
-  const room = await openUsageTeamTask(page, task)
-  let transcript = room
+  const transcript = surface === 'team-task-replay' ? await openUsageReplay(page, task) : await openUsageTeamTask(page, task)
   if (surface === 'team-task-replay') {
-    await room.getByRole('button', { name: 'Task activity', exact: true }).click()
-    const activity = page.getByRole('dialog', { name: 'Task activity', exact: true })
-    await activity.getByRole('heading', { name: 'Member executions', exact: true }).locator('..').getByRole('button', { name: teamMember, exact: true }).click()
-    transcript = page.getByRole('dialog', { name: 'Task execution', exact: true })
-    await expect(transcript.getByText(task.label, { exact: true })).toBeVisible()
     for (const reply of replies) {
       const record = transcript.locator('summary').filter({ hasText: 'Human request' }).filter({ hasText: reply.text })
       await expect(record).toHaveCount(1)
@@ -632,9 +666,8 @@ async function inspectTeamReplyUsage(page: Page, task: UsageTeamTask, surface: '
     await expect(row).toHaveCount(1)
     await expect(row.getByText(reply.text, { exact: true })).toBeVisible()
     await inspectReplyUsage(page, row, reply, async () => {
-      // Escape closes the enclosing task drawer, so move focus within the same surface.
-      if (surface === 'team-task-replay') await transcript.getByRole('button', { name: 'Close', exact: true }).focus()
-      else await room.getByRole('button', { name: 'Task activity', exact: true }).focus()
+      if (surface === 'team-task-replay') await transcript.locator('summary').first().focus()
+      else await transcript.locator('textarea').focus()
     })
   }
 }
@@ -651,7 +684,8 @@ for (const surface of ['team-member-chat', 'team-task-replay'] as const) {
     expect(new Set(ids).size).toBe(2)
     expect(steps).toEqual(expectedScript)
     expect(model.exchanges).toHaveLength(3)
-    await inspectTeamReplyUsage(window, task, surface, ids)
+    const active = surface === 'team-task-replay' ? await acceptanceApp.restart(profile => prepareReadOnlyTask(profile, task)) : window
+    await inspectTeamReplyUsage(active, task, surface, ids)
     const page = await acceptanceApp.restart()
     await navigateToChat(page)
     await inspectTeamReplyUsage(page, task, surface, ids)
@@ -697,7 +731,7 @@ test('a local team task offers usage only on finished replies, including after a
     const firstId = await sendUsageTeamTurn(window, task, 'File the first receipt.', replies[0].text)
     const firstRow = room.locator(`[data-message-id=${JSON.stringify(firstId)}]`)
     const usage = room.getByRole('button', { name: 'Usage for this reply', exact: true })
-    const inspectFirst = () => inspectReplyUsage(window, firstRow, replies[0], () => room.getByRole('button', { name: 'Task activity', exact: true }).focus())
+    const inspectFirst = () => inspectReplyUsage(window, firstRow, replies[0], () => room.locator('textarea').focus())
     await room.locator('textarea').fill('Read the local receipt and confirm it.')
     await room.locator('textarea').press('Enter')
     await expect(room.locator('.message-working')).toContainText(partial)
@@ -722,7 +756,7 @@ test('a local team task offers usage only on finished replies, including after a
     await expect(row.getByRole('button', { name: 'Usage for this reply' })).toHaveText('300')
     await inspectReplyUsage(window, row, { text: answer, calls: 2, tokens: 430 }, async () => {
       await info.attach('settled-team-usage', { body: await replyUsageDetails(window).screenshot(), contentType: 'image/png' })
-      await room.getByRole('button', { name: 'Task activity', exact: true }).focus()
+      await room.locator('textarea').focus()
     })
     await inspectFirst()
   } finally {
@@ -769,20 +803,14 @@ for (const surface of ['space-chat', 'team-member-chat', 'team-task-replay'] as 
     expect(readReceipt).toBe(true)
     expect(model.exchanges.map(item => item.request.protocol)).toEqual(['anthropic', 'anthropic'])
 
+    const active = surface === 'team-task-replay' && task ? await acceptanceApp.restart(profile => prepareReadOnlyTask(profile, task)) : window
     for (const stage of ['completed', 'reopened']) {
-      const page = stage === 'completed' ? window : await acceptanceApp.restart()
+      const page = stage === 'completed' ? active : await acceptanceApp.restart()
       if (stage === 'reopened') await navigateToChat(page)
       let transcript: Locator = page.locator('body')
       if (task) {
-        const room = await openUsageTeamTask(page, task)
-        transcript = room
-        if (surface === 'team-task-replay') {
-          await room.getByRole('button', { name: 'Task activity', exact: true }).click()
-          const activity = page.getByRole('dialog', { name: 'Task activity', exact: true })
-          await activity.getByRole('heading', { name: 'Member executions', exact: true }).locator('..').getByRole('button', { name: teamMember, exact: true }).click()
-          transcript = page.getByRole('dialog', { name: 'Task execution', exact: true })
-          await transcript.locator('summary').filter({ hasText: answer }).click()
-        }
+        transcript = surface === 'team-task-replay' ? await openUsageReplay(page, task) : await openUsageTeamTask(page, task)
+        if (surface === 'team-task-replay') await transcript.locator('summary').filter({ hasText: answer }).click()
       } else if (stage === 'reopened') {
         await page.getByText(title!, { exact: true }).first().click()
       }

@@ -165,7 +165,7 @@ describe('websocket handleClientMessage', () => {
 
     client.emitMessage({ type: 'auth', payload: { token: 'good' } })
 
-    expect(client.sent).toContainEqual({ type: 'auth:success', payload: { browserLive: true, browserCredentials: false } })
+    expect(client.sent).toContainEqual({ type: 'auth:success', payload: { browserLive: true, browserCredentials: false, liveImages: true } })
   })
 
   it.each(['', 'unrecognized'])('keeps both roster re-entry legs out of password accounting (token: %j)', (token) => {
@@ -398,7 +398,7 @@ describe('browser live view control', () => {
     client.emitMessage({ type: 'browser-live-attach', payload: { viewId: 'view-1' } })
     await settle()
     const [viewId, link] = browserLiveAttach.mock.calls[0]
-    expect(client.sent).toEqual([{ type: 'auth:success', payload: { browserLive: true, browserCredentials: false } }])
+    expect(client.sent).toEqual([{ type: 'auth:success', payload: { browserLive: true, browserCredentials: false, liveImages: true } }])
 
     const input = { kind: 'text', text: 'x' }
     client.emitMessage({ type: 'browser-live-input', payload: { viewId, input } })

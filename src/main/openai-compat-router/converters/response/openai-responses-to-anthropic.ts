@@ -223,9 +223,9 @@ export function convertOpenAIResponsesToAnthropic(
     const itemIds = new Set<string>()
     for (const item of output) {
       if (!item) continue
-      rememberItem(itemIds, item.id)
-
       const type = String(item.type || '').toLowerCase()
+      const anonymousText = item.id === '' && (type === 'message' || type === 'output_text' || type === 'reasoning')
+      if (!anonymousText) rememberItem(itemIds, item.id)
 
       if (type.includes('message') || type === 'message') {
         content.push(...processMessageOutput(item as OpenAIResponsesOutputItem))

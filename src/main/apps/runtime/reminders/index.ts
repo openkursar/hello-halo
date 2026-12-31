@@ -17,7 +17,7 @@
 import { randomUUID } from 'crypto'
 import type { RunOutcome, Schedule, SchedulerJob, SchedulerService } from '../../../platform/scheduler'
 import { computeNextRun, parseEveryString } from '../../../platform/scheduler'
-import type { ReminderSchedule } from '../../../../shared/apps/conversation-reminders'
+import { REMINDER_TURN_PREFIX, type ReminderCounts, type ReminderSchedule } from '../../../../shared/apps/conversation-reminders'
 import { parseAppChatKey } from '../../../../shared/apps/im-keys'
 import { formatLocalTime } from '../local-time'
 
@@ -104,11 +104,16 @@ export interface ConversationReminders {
   }): ConversationReminder
   listForConversation(appId: string, conversationId: string): ConversationReminder[]
   listForApp(appId: string): ConversationReminder[]
+  counts(appIds: readonly string[]): ReminderCounts[]
   /** Cancel one; `conversationId` limits it to that conversation's reminders. */
   cancel(appId: string, reminderId: string, conversationId?: string): boolean
   removeForApp(appId: string): number
   /** A chat was removed from the session registry. */
   removeForChat(appId: string, channel: string, chatId: string): number
+}
+
+function jobName(appId: string): string {
+  return `app-reminder:${appId}`
 }
 
 function jobId(reminderId: string): string {
@@ -220,7 +225,7 @@ export function renderReminderTurn(reminder: ConversationReminder, dueAt: number
   const late = nowMs - dueAt > 5 * 60 * 1000 ? `, delivered late at ${formatLocalTime(nowMs)}` : ''
   const folded = missed > 0 ? `; it came due ${missed} more time${missed === 1 ? '' : 's'} while this conversation was busy` : ''
   const askedBy = reminder.setBy ? ` at the request of ${reminder.setBy.name}` : ''
-  return `[Reminder you set in this conversation${askedBy} on ${formatLocalTime(reminder.createdAt)} · due ${formatLocalTime(dueAt)}${late}${folded}]\n\n${reminder.message}`
+  return `${REMINDER_TURN_PREFIX}${askedBy} on ${formatLocalTime(reminder.createdAt)} · due ${formatLocalTime(dueAt)}${late}${folded}]\n\n${reminder.message}`
 }
 
 export function createConversationReminders(deps: ConversationRemindersDeps): ConversationReminders {
@@ -228,14 +233,14 @@ export function createConversationReminders(deps: ConversationRemindersDeps): Co
   const now = deps.now ?? (() => Date.now())
 
   function reminderJobs(): SchedulerJob[] {
-    return scheduler.listJobs().filter(job => job.kind === REMINDER_JOB_KIND)
+    return scheduler.listJobs({ kind: REMINDER_JOB_KIND })
   }
 
-  function listActive(filter: (reminder: ConversationReminder) => boolean): ConversationReminder[] {
-    return reminderJobs()
+  function listActive(appId: string): ConversationReminder[] {
+    return scheduler.listJobs({ kind: REMINDER_JOB_KIND, names: [jobName(appId)] })
       .filter(job => job.enabled)
       .map(fromJob)
-      .filter((reminder): reminder is ConversationReminder => reminder !== null && filter(reminder))
+      .filter((reminder): reminder is ConversationReminder => reminder?.appId === appId)
       .sort((a, b) => (a.nextAt ?? Infinity) - (b.nextAt ?? Infinity))
   }
 
@@ -295,7 +300,7 @@ export function createConversationReminders(deps: ConversationRemindersDeps): Co
       const message = input.message.trim()
       if (!message) throw new ReminderError('Say what the reminder is for — the message cannot be empty.')
       if (message.length > MAX_MESSAGE_LENGTH) throw new ReminderError(`Keep the message under ${MAX_MESSAGE_LENGTH} characters.`)
-      const ofApp = listActive(r => r.appId === input.appId)
+      const ofApp = listActive(input.appId)
       if (ofApp.filter(r => r.conversationId === input.conversationId).length >= MAX_PER_CONVERSATION) {
         throw new ReminderError(`This conversation already has ${MAX_PER_CONVERSATION} reminders. Cancel one first.`)
       }
@@ -306,7 +311,7 @@ export function createConversationReminders(deps: ConversationRemindersDeps): Co
       const id = randomUUID()
       scheduler.addJob({
         id: jobId(id),
-        name: `app-reminder:${input.appId}`,
+        name: jobName(input.appId),
         schedule: toSchedule(schedule),
         enabled: true,
         kind: REMINDER_JOB_KIND,
@@ -326,11 +331,20 @@ export function createConversationReminders(deps: ConversationRemindersDeps): Co
     },
 
     listForConversation(appId, conversationId) {
-      return listActive(r => r.appId === appId && r.conversationId === conversationId)
+      return listActive(appId).filter(r => r.conversationId === conversationId)
+    },
+
+    counts(appIds) {
+      const names = appIds.map(jobName)
+      const byName = new Map<string, ReminderCounts>(names.map(name => [name, Object.create(null)]))
+      for (const { name, value, count } of scheduler.countScheduledJobs(REMINDER_JOB_KIND, names, 'conversationId')) {
+        byName.get(name)![value] = count
+      }
+      return names.map(name => byName.get(name)!)
     },
 
     listForApp(appId) {
-      return listActive(r => r.appId === appId)
+      return listActive(appId)
     },
 
     cancel(appId, reminderId, conversationId) {

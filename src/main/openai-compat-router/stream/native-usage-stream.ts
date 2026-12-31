@@ -87,7 +87,9 @@ export class NativeUsageStream {
     if (event && typeof event === 'object') this.observeEvent(event)
   }
 
-  private observeEvent(event: Record<string, any>): void {
+  /** A relay already decoding events can share them instead of parsing the upstream bytes twice. */
+  observeEvent(event: Record<string, any>): void {
+    if (this.terminal) return
     if (this.wire === 'anthropic') {
       switch (event.type) {
         case 'message_start': this.dispatch.observe(event.message?.model, event.message?.usage); break

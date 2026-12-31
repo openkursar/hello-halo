@@ -13,11 +13,15 @@ references:
   - src/renderer/components/chat/ConversationList.tsx
   - tests/e2e/specs/spaces.spec.ts
   - tests/e2e/specs/acceptance-conversations.spec.ts
+  - tests/e2e/specs/acceptance-conversation-categories.spec.ts
   - tests/e2e/specs/acceptance-conversation-title.spec.ts
   - tests/e2e/specs/acceptance-person-chat-entry.spec.ts
   - src/renderer/utils/conversation-navigation.ts
   - src/main/apps/runtime/im-session-registry.ts
 promises:
+  categories:
+    en: My local categories are separate for each workspace. A conversation appears once, keeps its category while pinned and retains its history when I remove a category.
+    zh: 本机分类按空间隔离。每条会话只出现一次，置顶时保留分类，删除分类不删除会话记录。
   identity:
     en: A new conversation has independent history and a blank composer.
     zh: 新对话拥有独立记录与空白输入框。
@@ -55,6 +59,189 @@ scenarios:
     expected:
       - en: The new composer is blank and the old history remains in the original.
         zh: 新输入框为空，旧记录仍属于原对话。
+  - id: conversations.organize.category
+    title:
+      en: Keep a category across restart and pinning, then remove it without losing history
+      zh: 重启和置顶后分类仍在，删除分类不丢历史
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    preconditions:
+      - en: An isolated workspace contains two conversations and no categories.
+        zh: 隔离空间已有两条对话，没有分类。
+    steps:
+      - en: In one conversation’s menu, hover over Move to category and choose New category. Name the category and confirm.
+        zh: 打开一条对话的菜单，悬停「移到分类」，选择「新建分类」，输入名称并确认。
+      - en: Collapse and reopen Categories. Hover over the individual category, fold it and move away. Restart with the other conversation open, unfold the category, pin and unpin the filed conversation.
+        zh: 收起再展开「分类」分区，悬停小分类，折叠后移开鼠标。在另一条对话打开时重启，展开小分类、置顶和取消置顶归类的对话。
+      - en: In Manage categories, choose New category, type a name and press Escape. Start again, try a duplicate, correct it and save with the check mark. Delete the new category, first cancelling with Escape, then confirming.
+        zh: 在「管理分类」点「新建分类」，输入名称后按 Esc。再试一次，输入重名，修正后点对勾保存。删除新分类时先按 Esc 取消，再次点击删除并确认。
+      - en: Check that the confirmation says only the category will be deleted and its one conversation will be kept. Confirm deletion and reopen the original conversation.
+        zh: 核对提示「只删除分类，关联的 1 条会话都会保留。」确认删除分类，重新打开原对话。
+    expected:
+      - en: Hovering keeps the original menu visible and opens a submenu with only New category. Choosing it opens the name field, and confirming moves the conversation into the new category.
+        zh: 悬停时保留原菜单，右侧子菜单只显示「新建分类」。点击后才出现名称输入框，确认后该对话自动移入新分类。
+      - en: Categories appears only when categories exist. Its single management button moves from Conversations to Categories and back when the last category is removed. Folding the whole section preserves each category’s own fold state.
+        zh: 有分类才显示「分类」分区。唯一的管理入口从「对话」移到「分类」，删除最后一个分类后回到「对话」。整体收起再展开保留各小分类的开合状态。
+      - en: A folded category keeps its right-pointing arrow visible after the pointer leaves and after restart. An expanded category shows a down arrow on hover or keyboard focus. On touchscreens the arrow stays visible. The title does not shift.
+        zh: 小分类收起后，移开鼠标或重启仍显示右侧的向右箭头。展开后仅在悬停或键盘聚焦时显示向下箭头。触屏上箭头常显，标题位置不动。
+      - en: New category focuses an inline field at the end of the list. Escape discards the draft, a duplicate shows an error, and saving appends one category. Deletion asks for confirmation above the still-visible manager with Cancel focused. Escape dismisses only the confirmation.
+        zh: 新建时在列表末尾直接输入，Esc 放弃草稿，重名有提示，保存后仅追加一个分类。删除时保留管理列表，在上方显示确认框，默认聚焦取消，Esc 只关闭确认框。
+      - en: The fold survives restart, pinning shows exactly one copy, and unpinning returns that copy to the category. Removing the category restores the original row with both histories intact.
+        zh: 重启保留折叠状态，置顶后只有一行，取消置顶回原分类。删除分类后对话回到原列表，两条历史均完整。
+  - id: conversations.organize.category-rename
+    title:
+      en: Rename a category in the list without losing my place
+      zh: 在管理列表原地改名，保留当前位置
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: A scrollable category list includes a folded category with a conversation.
+        zh: 分类列表可以滚动，其中一个折叠的分类包含会话。
+    steps:
+      - en: Scroll to the category and click its pencil. Change the name, click blank space, then press Escape. Repeat and cancel with the row’s cross.
+        zh: 滚动到该分类，点铅笔，修改名称后点击空白处，再按 Esc。再次改名后点行内的 ×。
+      - en: Filter the list. Try a name already in use outside the results, correct it and save with Enter. Edit another row and save with the check mark. Reopen the workspace.
+        zh: 筛选分类。输入筛选结果之外已有的名称，修正后按 Enter 保存。再改另一行，点对勾保存。重新打开空间。
+    expected:
+      - en: The original name is selected in its row. The list stays open and in place. Clicking blank space never saves. Either cancel action restores the original name without closing the manager.
+        zh: 原名在当前行全选，管理列表保持打开、位置不跳动。点击空白不保存，两种取消方式都恢复原名且不关闭弹窗。
+      - en: A duplicate shows an error below the input and keeps the draft. Saving preserves the search. The sidebar and manager show the saved names without changing order, folds or membership.
+        zh: 重名时在输入框下提示并保留草稿。保存保留搜索条件。侧栏和管理列表显示新名称，顺序、折叠状态和会话归属不变。
+  - id: conversations.organize.category-order
+    title:
+      en: Reorder categories without moving their conversations
+      zh: 调整分类顺序，不改变会话归属
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: The workspace has seven categories. The first is folded and contains a conversation.
+        zh: 当前空间有七个分类，第一个分类已折叠，包含一条会话。
+    steps:
+      - en: Open Manage categories. Drag the first handle to seventh place with a mouse, then move it back with touch. Scroll using a category name. Filter the list, then clear the filter.
+        zh: 打开「管理分类」。用鼠标拖动首行把手到第七位，再用触屏拖回来。滑动名称滚动列表。搜索分类后清空搜索。
+      - en: Focus a handle, press Space, move with the arrow keys and cancel with Escape. Repeat and drop with Space. Close with the top-right Close button and reopen after restarting.
+        zh: 聚焦把手，按空格拿起，用方向键移动后按 Esc 取消。再次移动并按空格放下。点右上角关闭，重启后重新打开。
+    expected:
+      - en: The manager says only I see my categories. It shows no conversation counts or default limit. The top right has only Close.
+        zh: 管理页标题下只提示「分类仅自己可见。」，不显示会话数量和默认展示上限，右上角只保留关闭按钮。
+      - en: Only the handle starts a drag. Filtering disables reordering and explains that clearing the search restores it. Cancelling a drag keeps the dialog open and the previous order intact.
+        zh: 只有把手能发起拖动，筛选时禁用排序并提示清空搜索后可调整顺序。取消拖动后弹窗仍打开，原顺序不变。
+      - en: Dropping saves the order immediately, without a Done button. The sidebar and manager agree after restart, including which five come first. The conversation and fold stay with the same category.
+        zh: 放下立即保存，不需要点「完成」。重启后侧栏与管理列表顺序一致，默认展示新的前五个分类。会话和折叠状态跟随原分类。
+  - id: conversations.organize.mixed-category
+    title:
+      en: Organize team, person and ordinary conversations together
+      zh: 混合整理团队任务、数字人会话和普通对话
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: Two workspaces are available and the first has all three conversation types and six categories.
+        zh: 有两个空间，第一个包含三类会话和六个分类。
+    steps:
+      - en: Pin a conversation. Compare the expanded list with its icon strip, then reopen the list and jump to Categories in a short window.
+        zh: 置顶一条会话，对比展开列表与收起后的图标顺序，再展开列表，在较矮的窗口中点击停靠的「分类」。
+      - en: Open Manage categories and choose Organize conversations in bulk immediately to the left of New category at the bottom right.
+        zh: 打开「管理分类」，点击右下角「新建分类」左侧的「批量整理会话」。
+      - en: Select across filters, move to the sixth category, undo, then drag into a folded category. Hide and restore a team task, jump by category name and switch workspaces.
+        zh: 跨筛选选择后移入第六个分类并撤销，再拖入折叠分类。隐藏并恢复团队任务，按分类名跳转，再切换空间。
+    expected:
+      - en: The list and strip follow Pinned, Digital Humans, Teams, Categories, Conversations. Jumping to Categories brings the first category into view below the stacked headings.
+        zh: 列表与图标条都按「已置顶、数字人、团队、分类、对话」排列。点击停靠的「分类」后，首个分类显示在停靠标题下方。
+      - en: In categories and Pinned, digital-human and team conversations show a 14px source avatar centered in the original 18px clickable area. Group avatars remain 20px. Titles stay in place and ordinary conversations have no source avatar.
+        zh: 分类和置顶里的数字人、团队会话用 14px 头像标识来源，居中放在原有的 18px 点击区内。分组头像仍为 20px。标题位置不变，普通对话不显示来源头像。
+      - en: Dragging leaves the category folded; explicit navigation reveals the target. Original team and person entry points remain usable and the other workspace is unchanged.
+        zh: 拖入后分类保持折叠，主动跳转会定位到目标。团队和数字人的原入口仍可使用，另一个空间不变。
+  - id: conversations.organize.category-attention
+    title:
+      en: Reach a conversation needing attention in a category behind More
+      zh: 从更多分类旁的提醒点进入需关注的会话
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: Seven categories exist. The sixth has an error and the seventh has a conversation waiting for the user. Only the first five categories are shown.
+        zh: 已有七个分类，第六个有出错的会话，第七个有等待本人处理的会话。当前只显示前五个分类。
+    steps:
+      - en: Hover over the dot next to “More categories”. Click the text, then “Show less”, then the dot. Resolve the waiting item and check again with the remaining categories collapsed.
+        zh: 悬停「更多分类」旁的圆点。点文字展开，再点「收起」，然后点击圆点。处理等待项后，再次查看收起的分类。
+    expected:
+      - en: “More categories” shows no remaining category count. Expanding changes the label to “Show less” without switching conversations.
+        zh: 「更多分类」不显示剩余分类数量。展开后文字变为「收起」，不切换会话。
+      - en: A single dot immediately follows the text, matching the highest-priority conversation’s status. The number of conversations needing attention is available only on hover and to screen readers.
+        zh: 文字后紧跟一个与最高优先级会话状态一致的圆点。需关注的会话数量仅在悬停提示和读屏名称中提供。
+      - en: Activating the dot opens the waiting conversation before the error. After the waiting item is resolved, the dot reflects the error. No dot remains when nothing behind More needs attention.
+        zh: 点击圆点优先打开等待本人处理的会话，处理后圆点改为提示错误。更多分类里没有需关注的会话时不显示圆点。
+  - id: conversations.organize.team-destinations
+    title:
+      en: Find team conversations after moving them out of the team list
+      zh: 从团队原位置找回已归类或置顶的会话
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: An ordinary conversation is open. One team has two visible conversations and a hidden one, and another has never had a task.
+        zh: 当前打开普通对话。一个团队有两条可见会话和一条隐藏会话，另一个团队从未发起任务。
+    steps:
+      - en: Expand both teams. Move the two visible conversations into the same folded category one at a time. After each move, click the categorized count and dismiss the popover. Reopen it and choose a conversation.
+        zh: 展开两个团队，逐条把两条可见会话移入同一折叠分类。每次移动后都点击「已归类」条数并关闭浮层，最后重新打开并选择会话。
+      - en: Move one conversation to another category, pin it, and inspect the same popover. Pin both, fold Pinned, and use the same link to open the second conversation. Unpin it.
+        zh: 将一条会话移到另一分类、置顶，再看同一浮层。将两条都置顶，折叠「已置顶」，从同一入口选择第二条会话，再取消其置顶。
+    expected:
+      - en: Only the unused team offers to start its first task. The link reads “1 categorized” after the first move and “2 categorized” after the second. It counts distinct conversations in the popover, not categories. Pinning a filed conversation leaves the count at two.
+        zh: 只有从未发起任务的团队提示发起第一个任务。移走第一条后显示「已归类 1 条」，第二条后显示「已归类 2 条」。数字是浮层中不重复的会话总数，不是分类数。将已归类会话置顶后仍为 2 条。
+      - en: The popover lists this team’s pins first, then its other categorized conversations. A conversation with both states appears once with Pinned and its category name. Unpinning returns it to the category and changes the label to Categorized. Hidden conversations stay outside the popover and retain their recovery action.
+        zh: 浮层先列本团队置顶的会话，再列其余已归类会话。同时置顶和归类的会话只出现一次，标注「已置顶 · 分类名」。取消置顶后回到原分类，标注变为「已归类 · 分类名」。隐藏会话不进浮层，保留独立恢复入口。
+      - en: Even when all conversations are pinned, opening or dismissing the popover does not scroll, expand sections or change chats. Choosing a conversation opens it and reveals its sidebar row.
+        zh: 即使会话全部置顶，打开或关闭浮层也不滚动、不展开分区、不切换对话。选中会话后才打开并定位对应行。
+  - id: conversations.organize.source-pagination
+    title:
+      en: Find categorized conversations before and after expanding a person or team list
+      zh: 从数字人和团队的分页列表中查看已归类的会话
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: A digital human and a team each have 38 unfiled conversations, a pinned one and two filed in a shared category.
+        zh: 一个数字人和一个团队各有 38 条未归类会话、1 条置顶会话，另各有 2 条会话归入同一个分类。
+    steps:
+      - en: For each source, click “3 categorized” after the first ten rows. Show more until all rows appear, show less, then fold and reopen the source. Choose an item from its popover.
+        zh: 分别展开数字人和团队，在首批 10 条后点击「已归类 3 条」。逐次查看更多直到全部显示，点击收起，折叠并重新展开来源，再从浮层选择一条会话。
+      - en: Remove all custom categories. Check both links, then pin every conversation, show more in each popover and choose the last one. Unpin all conversations.
+        zh: 删除全部自定义分类，查看两个来源入口。将全部会话置顶，在各浮层中查看更多并选择最后一条，最后取消全部置顶。
+    expected:
+      - en: Each expanded source has one “3 categorized” link immediately below More or Show less, outside the page count. Its popover shows the source’s pin labeled Pinned, then its two filed conversations labeled Categorized with the category name. Folding the source hides the link.
+        zh: 每个展开的来源在「更多」或「收起」下方只有一个「已归类 3 条」，不占分页名额。浮层先列本来源一条标注「已置顶」的会话，再列两条标注「已归类 · 分类名」的会话。折叠来源时入口隐藏。
+      - en: The link is small text without an arrow. Clicking the text opens the popover centered beside the button on the right, shifting away from window edges. When there is not enough room on the right it fits above or below the button.
+        zh: 入口仅显示小号文字，不带箭头。点击文字，浮层在按钮右侧垂直居中，靠近窗口边缘时避让；右侧空间不足时改在按钮上方或下方显示，不越出窗口。
+      - en: Each popover row shows the same activity time or date as the conversation detail card, to the right of the title. The second line shows the status and any category name as lighter text without a badge background. Long titles truncate without hiding the time or pushing the status to a third line. Passing over another conversation does not open a competing detail card.
+        zh: 标题右侧的活动时间或日期与对话详情卡一致。第二行用浅灰纯文字显示状态及分类名，不带底色。长标题截断，时间保持可见，状态不被挤到第三行。移过其他会话时，详情卡不会与浮层重叠。
+      - en: The same link and popover remain for pins alone, with or without ordinary rows. All 41 pins of that source are reachable without duplicates. Selecting a row opens that conversation. The link disappears when nothing is pinned or categorized.
+        zh: 无自定义分类时，只要有置顶，不论是否还有普通会话，都保留同一入口和浮层。可分批查看本来源全部 41 条置顶会话，不重复。选中后打开对应会话。没有置顶或归类会话后入口消失。
   - id: conversations.organize.person-continue
     title:
       en: Continue the latest chat with a person from Chat

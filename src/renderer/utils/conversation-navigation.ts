@@ -15,6 +15,7 @@ import { api } from '../api'
 import { knownAppChatSessions, latestHaloChatId } from '../stores/app-chat-sessions'
 import { useAppStore } from '../stores/app.store'
 import { useChatStore } from '../stores/chat.store'
+import { useCollabMemberViewStore } from '../stores/collab-member-view.store'
 import { useSpaceStore } from '../stores/space.store'
 import { deriveSkillCommand } from './skill-command'
 import { resolveStoreTargetSpace } from './store-target-space'
@@ -188,6 +189,8 @@ export async function openSearchResultConversation(result: SearchResultTarget): 
   const chat = useChatStore.getState()
   await chat.loadConversations(result.spaceId)
 
+  const memberView = useCollabMemberViewStore.getState()
+  if (memberView.view?.conversationId === result.conversationId) memberView.close()
   if (result.kind === 'digital-human' && result.appId) {
     chat.selectAppChatConversation(result.spaceId, result.appId, result.conversationId)
     await chat.ensureMessageLoaded(result.conversationId, result.messageId)

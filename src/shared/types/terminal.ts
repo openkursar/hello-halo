@@ -101,7 +101,9 @@ export interface TerminalWriteResult {
   /** New output produced during the wait (interpreted screen text, not raw ANSI) */
   output: string
   /** Why the wait returned */
-  reason: 'command-complete' | 'idle' | 'timeout' | 'exited' | 'superseded'
+  reason: 'command-complete' | 'idle' | 'timeout' | 'exited' | 'superseded' | TerminalWaitInterruption
+  /** False if the wait ended before input was queued to the PTY. */
+  sent?: boolean
   /** Whether the command appears still running (timeout with no end marker) */
   running: boolean
   /** Exit code of the last command if known (OSC 133;D), else null */
@@ -144,8 +146,8 @@ export interface TerminalSearchResult {
   truncated: boolean
 }
 
-/** Outcome of a wait-for-text call (terminal_wait_for) */
-export type TerminalWaitOutcome = 'found' | 'timeout' | 'exited'
+export type TerminalWaitInterruption = 'live-input' | 'user-input' | 'cancelled'
+export type TerminalWaitOutcome = 'found' | 'timeout' | 'exited' | 'command-complete' | 'prompt' | TerminalWaitInterruption
 
 /** Data event pushed to renderer / WS for live rendering */
 export interface TerminalDataEvent {

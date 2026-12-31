@@ -6,7 +6,7 @@
  * the model endpoint is scripted.
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Locator, Page } from '@playwright/test'
@@ -246,6 +246,38 @@ test('a running reply keeps its latest words in view and shows them once when op
     await expect(reply.locator('.message-assistant')).toContainText(LATEST)
     await expect(reply.getByRole('button', { name: /^Work process/ })).toHaveAttribute('aria-expanded', 'true')
     await expect(reply.getByText(FIRST_WORDS, { exact: true })).toBeVisible()
+  })
+
+test('a saved reminder keeps the addition, image and stop note in view',
+  acceptance('automation.reminders.mixed-history'), async ({ acceptanceApp }, info) => {
+    let seeded!: SeededDigitalHumanChat
+    const page = await acceptanceApp.restart(profile => {
+      seeded = seedDigitalHumanChat(profile, { name: 'Schedule reviewer', turnCount: 1 })
+      const records = [
+        { type: 'user', _isTrigger: true, _source: 'reminder', message: { role: 'user', content: [{ type: 'text', text: 'Review the schedule' }] } },
+        { type: 'system', subtype: 'init' },
+        { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'calendar', name: 'Read', input: {} }] } },
+        { type: 'user', _isTrigger: true, _source: 'injection', _inputId: 'extra', message: { role: 'user', content: [
+          { type: 'text', text: 'Include the revised dates' },
+          { type: 'image', _name: 'schedule.png', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' } },
+        ] } },
+        { type: 'input_outcome', _inputId: 'extra', outcome: 'stopped' },
+        { type: 'result', result: '' },
+      ]
+      appendFileSync(seeded.transcriptPath, records.map((record, i) => JSON.stringify({ ...record, _ts: new Date(Date.UTC(2026, 8, 1, 10, 1, i)).toISOString() })).join('\n') + '\n')
+    })
+    await navigateToChat(page)
+    await openDigitalHumanConversation(page, seeded.name, seeded.turns[0].reply.slice(0, 20))
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
+      for (const theme of ['dark', 'light'] as const) {
+        await setTheme(page, theme)
+        await expect(page.getByText('Include the revised dates', { exact: true })).toBeInViewport()
+        await expect(page.getByTitle('schedule.png')).toBeInViewport()
+        await expect(page.getByText('Stopped, not handled', { exact: true })).toBeInViewport()
+        await page.screenshot({ path: info.outputPath(`reminder-${width}-${theme}.png`), animations: 'disabled' })
+      }
+    }
   })
 
 test('a digital human stopped mid-sentence keeps the words it had shown after the app restarts',

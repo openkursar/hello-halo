@@ -3,7 +3,7 @@
  * Modular design with left sidebar navigation and right content area
  */
 
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { UsageSection } from '../components/settings/UsageSection'
 import { useAppStore } from '../stores/app.store'
 import { api } from '../api'
@@ -31,6 +31,30 @@ import {
   RecommendSection
 } from '../components/settings'
 
+const FOCUS_SECTION = { usage: 'usage', 'claude-code': 'advanced', codex: 'advanced', proxy: 'system', 'remote-access': 'remote', 'work-mailbox': 'message-channels', 'team-turn-timeout': 'advanced' } as const
+
+const USER_SCROLL_EVENTS = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const
+
+/**
+ * Brings a section to the top and keeps it there while the sections above it
+ * finish loading and change height, until the user scrolls or it settles.
+ * Returns the release.
+ */
+function holdSectionAtTop(scroller: HTMLElement, content: HTMLElement, sectionId: string): () => void {
+  const align = () => document.getElementById(sectionId)?.scrollIntoView({ block: 'start' })
+  const observer = new ResizeObserver(align)
+  const release = () => {
+    observer.disconnect()
+    clearTimeout(timer)
+    for (const type of USER_SCROLL_EVENTS) scroller.removeEventListener(type, release)
+  }
+  const timer = setTimeout(release, 3000)
+  for (const type of USER_SCROLL_EVENTS) scroller.addEventListener(type, release, { passive: true })
+  observer.observe(content)
+  align()
+  return release
+}
+
 export function SettingsPage() {
   const { t } = useTranslation()
   const { config, setConfig, openWorkMailboxSettings } = useAppStore()
@@ -44,30 +68,35 @@ export function SettingsPage() {
 
   // Active navigation section (click-only, no scroll spy - standard settings page behavior)
   const settingsFocus = useAppStore(state => state.settingsFocus)
-  const focusSection = settingsFocus === 'usage' ? 'usage' : settingsFocus === 'proxy' ? 'system' : settingsFocus === 'work-mailbox' ? 'message-channels' : 'advanced'
-  const canFocus = !!settingsFocus && (!isRemoteMode || settingsFocus === 'usage')
-  const [activeSection, setActiveSection] = useState(canFocus ? focusSection : 'ai-model')
+  const canFocus = !isRemoteMode || settingsFocus === 'usage'
+  const [activeSection, setActiveSection] = useState(settingsFocus && canFocus ? FOCUS_SECTION[settingsFocus] : 'ai-model')
+  const mainRef = useRef<HTMLElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  const releaseHold = useRef<(() => void) | null>(null)
+
   useEffect(() => {
     if (!settingsFocus) return
-    if (settingsFocus === 'usage') {
-      const frame = requestAnimationFrame(() => {
-        setActiveSection(focusSection)
-        document.getElementById(focusSection)?.scrollIntoView({ behavior: 'instant', block: 'center' })
-        useAppStore.getState().clearSettingsFocus()
-      })
-      return () => cancelAnimationFrame(frame)
-    }
+    useAppStore.getState().clearSettingsFocus()
     if (settingsFocus === 'team-turn-timeout' && showNodeSettings) {
+      releaseHold.current?.()
       setActiveSection('advanced')
       const input = document.getElementById('team-turn-timeout')
       input?.focus({ preventScroll: true })
       input?.scrollIntoView({ block: 'center' })
-    } else if (canFocus) scrollToSection(focusSection)
-    useAppStore.getState().clearSettingsFocus()
-  }, [settingsFocus, focusSection, canFocus, showNodeSettings])
+      return
+    }
+    if (!canFocus || !mainRef.current || !contentRef.current) return
+    const sectionId = FOCUS_SECTION[settingsFocus]
+    setActiveSection(sectionId)
+    releaseHold.current?.()
+    releaseHold.current = holdSectionAtTop(mainRef.current, contentRef.current, sectionId)
+  }, [settingsFocus, canFocus, showNodeSettings])
+
+  useEffect(() => () => releaseHold.current?.(), [])
 
   // Handle navigation click
   const handleNavClick = useCallback((sectionId: string) => {
+    releaseHold.current?.()
     setActiveSection(sectionId)
     scrollToSection(sectionId)
   }, [])
@@ -93,7 +122,7 @@ export function SettingsPage() {
         )}
 
         {/* Right Content Area */}
-        <main className="flex-1 overflow-auto">
+        <main ref={mainRef} className="flex-1 overflow-auto">
           {/* Mobile Navigation Dropdown */}
           {isMobile && (
             <SettingsNav
@@ -106,7 +135,7 @@ export function SettingsPage() {
 
           {/* Scrollable Content */}
           <div className="p-6">
-            <div className="max-w-2xl mx-auto space-y-6">
+            <div ref={contentRef} className="max-w-2xl mx-auto space-y-6">
               {/* AI Sources Section (v2) */}
               <section id="ai-model" className="bg-card rounded-xl border border-border-faint p-6">
                 <h2 className="text-lg font-medium mb-4">{t('AI Model')}</h2>

@@ -180,6 +180,19 @@ function cachePut(
   conversationCache.set(key, { conversation, filePath, conversationsDir, spaceId })
 }
 
+type TitleListener = (spaceId: string, conversationId: string, title: string) => void
+const titleListeners = new Set<TitleListener>()
+
+/** Keeps labels owned by other modules in sync without loading a transcript. */
+export function onConversationRenamed(listener: TitleListener): () => void {
+  titleListeners.add(listener)
+  return () => titleListeners.delete(listener)
+}
+
+export function cachedConversationTitle(spaceId: string, conversationId: string): string | undefined {
+  return hasSpace(spaceId) ? conversationCache.get(JSON.stringify([spaceId, conversationId]))?.conversation.title : undefined
+}
+
 function cacheEvict(spaceId: string, conversationId: string): void {
   conversationCache.delete(JSON.stringify([spaceId, conversationId]))
 }
@@ -898,9 +911,9 @@ export function getConversationImagesDir(spaceId: string, conversationId: string
  * `halo-file:`) and older builds read it. An image that cannot be written is
  * sent inline as before.
  */
-export function withImageFiles<T extends Conversation>(spaceId: string, conversation: T): T {
+export function withImageFiles<T extends Pick<Conversation, 'id' | 'messages'>>(spaceId: string, conversation: T): T {
   if (!conversation.messages.some(m => m.images?.some(image => image.data))) return conversation
-  const dir = imageFilesDir(getConversationsDir(spaceId), conversation.id)
+  const dir = getConversationImagesDir(spaceId, conversation.id)
   let failed = false
   const messages = conversation.messages.map((message, messageIndex) => {
     if (!message.images?.some(image => image.data)) return message
@@ -965,6 +978,12 @@ export function updateConversation(
 
   cachedWrite(conversationId, updated, filePath, conversationsDir, spaceId)
   debouncedUpdateIndexEntry(conversationsDir, spaceId, conversationId, toMeta(updated))
+  if (updated.title !== conversation.title) {
+    for (const listener of titleListeners) {
+      try { listener(spaceId, conversationId, updated.title) }
+      catch (error) { console.warn('[Conversation] Title observer failed', { spaceId, conversationId, error }) }
+    }
+  }
 
   return updated
 }

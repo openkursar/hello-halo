@@ -19,6 +19,61 @@ Publication ownership rules are supplied by the engine-independent
 facade. The team store remains authoritative; the library stores no mirror of
 published refs and imports no Halo application code.
 
+A team's own task list reads `listConversations(teamId, query?)`. With no query it
+returns every task, as before; `epochIds` (at most 100) reads just those, which is how
+a list re-reads the one task an event names instead of the whole list; `limit` with
+an optional `cursor` (`<lastActivityAt>:<epochId>` of the last row) pages it newest
+first for callers that do not need the whole list at once. The response stays a bare
+array.
+
+The homepage reads `listNativeTasks({ spaceId, limit, cursor })`: a bounded,
+recency-ordered page of native conversation metadata for persistent teams. A run
+joins it once a person has written into it: the first human turn stamps the epoch's
+`first_human_turn_at` (schema v27), publishes the epoch row so replicas carry the
+stamp (earliest wins, a null never clears it) and emits a team update; the list
+query and its partial index share one predicate. IM chats are answered in their IM app, so
+their projection stays read-only; runs are writable in place. Hosted teams use their owning space; joined teams qualify through a local member
+installed in that space. The cursor is scoped to that space and ordered by last
+activity plus epoch id. Page projection reads only selected-epoch statistics,
+without transcripts or artifact counts. This is separate from the workbench's
+complete per-team list. IPC and remote HTTP expose the same service contract.
+
+Only an explicit connection test requests `team:check-models`. The member's
+machine checks its saved model with fixed input and no tools. Concurrent checks
+share a request; results never change execution history, task state or the board.
+
+For the task panel, `attentionSince` narrows `mine` to candidates before paging:
+local questions, busy work, failures and newly updated or finished tasks. Sparse
+indexes on failures and finishes (v30) keep older exceptions reachable. The
+client advances its checkpoint only after the last page and keeps IDs of unsettled
+and unread work for targeted reconciliation. Replicated changes also qualify by
+local arrival time, independently of peer clocks. The latest arrival per task is
+stored in the same transaction as the epoch (v31), never sent to peers, and
+queried by team and checkpoint. Replaying identical state does not advance it.
+There is no historical backfill: earlier arrivals have no known local time.
+Work pulses with known task IDs and individual failures refresh only those IDs
+under `mine`; membership changes and unscoped events reconcile the full selection.
+The client saves its baseline when a team first appears. Read times do not expire
+independently of that baseline, which would mark settled work unread again.
+
+Optional `epochIds` resolves persisted pins independently of the recency page,
+using the identical local/joined, native, non-ephemeral scope. It accepts at most
+100 nonempty string IDs, cannot accompany a cursor, and returns `nextCursor: null`.
+An empty array resolves nothing; missing or out-of-scope IDs are omitted. The
+normal bounded limit still applies (default 30, maximum 100); pin refreshes use
+`limit: 100`. HTTP encodes `epochIds` as a JSON query array. Filtering occurs in
+SQL before the candidate limit, so old pins do not require scanning recent pages.
+
+`scope: 'mine'` narrows the recency page to what concerns the viewer, again in
+SQL before the candidate limit so other people's tasks cannot crowd a page. A
+task qualifies when the viewer started it (`task_created_by`), a decision awaits
+the viewer on it (ids taken from the in-memory pending list), it predates
+creator tracking in a team with no other person's members, or one of the
+viewer's digital humans took part and it moved within the last 7 days. Running
+tasks fall inside that window because a turn stamps `last_activity_at` on entry.
+`startedBy` carries the starter's display name when the entry member belongs to
+someone else. Pin lookups by `epochIds` are never scoped.
+
 The store does not execute agents, route messages or own transport handlers.
 Business rules live in the service; live coordination belongs to `runtime/team`.
 
@@ -66,6 +121,7 @@ under the isolated migration namespace `app_team`.
 | `blackboard_findings` | append-only | per-epoch; retained after seal for history |
 | `team_activity` | append-only | per-epoch; retained after seal (it IS the history) |
 | `team_epochs` | one row per run OR conversation, including business task metadata | retained for history; resource teardown does not imply business completion |
+| `team_epoch_arrivals` | latest local arrival per replicated task | local-only; removed with the epoch or team |
 | `team_triggers` | one row per trigger | long-lived definition |
 | `team_checks` | one row per periodic check | per-epoch; deleted when its epoch ends |
 | `team_tool_audit` | append-only | local-only; pruned by age, never replicated |
@@ -301,7 +357,10 @@ authorised collector; product channels already receive the existing
   (`spaceCoordinatorAppId(conversationId)`, `shared/apps/team-types`), which
   also occupies a member row (`member_name = 'coordinator'`, `is_lead`,
   `is_system_coordinator`, `ai_provisioned = 0` so dissolve never tries to
-  uninstall an app that does not exist). Consequences the code keeps:
+  uninstall an app that does not exist). It is named, once, after the space
+  conversation's title, falling back to the first collaborator's brief when the
+  conversation has none; the name is also the collaboration room's label.
+  Consequences the code keeps:
   - the sentinel has no app record, so anything keyed on "the app's space"
     reads the team's `owning_space_id` for it instead (`listArtifacts`, and the
     runtime's `createMemberWorkDirResolver`).
@@ -337,6 +396,15 @@ authorised collector; product channels already receive the existing
   - Published outputs are projected from findings and task results, independently
     of the current roster. Removing a publisher cannot hide its earlier files;
     opening still requires a known local producer or the existing owner fetch.
+    `listOutputs` pages the same projection team-wide (one row per epoch and
+    ref, at its latest declaration, newest first) for the team page's Outputs
+    panel; a narrow reader is filtered to its visible producers in SQL so
+    totals and pages stay consistent. Time (`since`) and text filters also
+    apply in SQL after the latest-declaration grouping; text matches the
+    ref's file name and member names, while task titles, derived in the
+    renderer, arrive as `textEpochIds`. Remote title searches send the IDs in
+    the body of an internal POST to avoid truncating matches to fit a URL.
+    Both routes derive producer visibility from the caller, never the body.
   - The first `spawn_agent` lazily ensures the conversation's scope, then adds
     a participant. The host captures the source model, engine and effective
     permissions; the model supplies only its assignment and optional name or
@@ -468,8 +536,14 @@ Malformed business metadata cannot abort application of an otherwise valid epoch
 replication record.
 
 Resource sealing (`stopped`) preserves the task and can resume its existing
-context. Explicit archival completes the task and ends its execution. Only a
-human request may reopen a completed task; a background wake cannot unarchive it.
+context. Manual archival records `ended` independently of messages and board
+progress. A human follow-up reopens work and clears `task_ended_by`; a background
+wake cannot unarchive it. The ordinary archive route keeps its existing office
+scope. Only the host can confirm cleanup for a recorded end, and that check is
+unavailable to office-member credentials. Cleanup withdraws pending decisions even when stopping a child
+fails. Concurrent checks share one teardown. A retry for a recorded end must
+match its timestamp so it cannot close reopened work. A resource-only stop
+keeps pending decisions.
 IM `/clear` uses a distinct terminal `cleared` reason: the next inbound message
 creates a fresh epoch and model context. Looking up a task never wakes it.
 Creating a native task always creates a unique chat key, including when an entry

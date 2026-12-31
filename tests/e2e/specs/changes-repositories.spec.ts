@@ -554,7 +554,7 @@ for (const selection of ['ordinary parent folder', 'outside repository'] as cons
     const listedBefore = await repositories(window, workspace)
 
     await pickFolder(electronApp, window, selected)
-    await expect(repositoryMenu(window).getByRole('alert')).toHaveText('Choose a Git repository folder inside this space. Parent folders and folders outside the space cannot be opened.')
+    await expect(repositoryMenu(window).getByRole('alert')).toHaveText('Could not verify this folder as a Git worktree in this space. Choose the root folder of a Git repository in this space.')
     await expect(picker(window)).toHaveAttribute('title', path.join(workspace.repoRoot, DEEP_PATH))
     await expect(repositoryGroup(window, path.join(workspace.repoRoot, DEEP_PATH)).getByRole('menuitemradio')).toHaveAttribute('aria-checked', 'true')
     await window.keyboard.press('Escape')

@@ -111,6 +111,8 @@ export {
   // URL helpers
   extractBaseUrl,
   normalizeApiUrl,
+  isNativeOpenAIHost,
+  resolveOpenAIWireEndpoint,
   // ID generation
   generateId,
   generateMessageId,

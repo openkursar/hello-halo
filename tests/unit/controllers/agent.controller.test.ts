@@ -94,17 +94,59 @@ describe('sendMessage / injectMessage', () => {
 
   it('passes the built request to the service', async () => {
     expect(await sendMessage({ spaceId: 's', conversationId: 'c', message: 'x', images: [] })).toEqual({ success: true })
-    expect(m.sendMessage).toHaveBeenCalledWith({ spaceId: 's', conversationId: 'c', message: 'x' }, undefined, undefined)
+    expect(m.sendMessage).toHaveBeenCalledWith({ spaceId: 's', conversationId: 'c', message: 'x', usageChannel: 'desktop' }, undefined, undefined)
   })
 
   it('injects text, references or both, never nothing', () => {
     expect(injectMessage({ conversationId: 'c', message: '', references: [reference] })).toEqual({ success: true })
-    expect(m.injectMessage).toHaveBeenCalledWith('c', '', [reference], undefined)
+    expect(m.injectMessage).toHaveBeenCalledWith('c', '', [reference], undefined, undefined, undefined)
     expect(injectMessage({ conversationId: 'c', message: '  ' }).success).toBe(false)
     expect(injectMessage({ conversationId: 'c', message: 'x', references: [{}] }).success).toBe(false)
   })
 
-  it('reports a refused injection', () => {
+  it('accepts image-only input and rejects malformed attachments without fallback', () => {
+    const images = [{ id: 'image', type: 'image', mediaType: 'image/png', data: 'aGVsbG8=' }]
+    expect(injectMessage({ conversationId: 'c', message: '', images })).toEqual({ success: true })
+    expect(m.injectMessage).toHaveBeenCalledWith('c', '', undefined, images, undefined, undefined)
+    m.injectMessage.mockClear()
+    expect(injectMessage({ conversationId: 'c', message: 'text', images: [{}] }))
+      .toMatchObject({ success: false, data: { retryable: false } })
+    expect(m.injectMessage).not.toHaveBeenCalled()
+  })
+
+  it('bounds live images by the whole batch, ignoring client size hints and refusing a text-only fallback', () => {
+    const image = { id: 'img', type: 'image', mediaType: 'image/png', data: 'AAAA'.repeat(1024 * 1024), size: 1 }
+    m.injectMessage.mockClear()
+    for (const images of [Array(7).fill(image), Array(11).fill({ ...image, data: 'AAAA' })]) {
+      expect(injectMessage({ conversationId: 'c', message: 'text', images }))
+        .toMatchObject({ success: false, error: expect.stringContaining('20 MB'), data: { retryable: false } })
+    }
+    expect(m.injectMessage).not.toHaveBeenCalled()
+  })
+
+  it('keeps live-image preparation failures from becoming another turn', () => {
+    m.injectMessage.mockImplementationOnce(() => { throw Object.assign(new Error('No OCR in this turn'), { retryable: false }) })
+    expect(injectMessage({ conversationId: 'c', message: 'x' }))
+      .toEqual({ success: false, error: 'No OCR in this turn', data: { retryable: false } })
+  })
+
+  it('permits a normal send only when the host found no turn to receive the addition', () => {
+    m.injectMessage.mockReturnValueOnce('no_turn')
+    expect(injectMessage({ conversationId: 'c', message: 'x' }))
+      .toMatchObject({ success: false, code: 'NO_ACTIVE_TURN' })
+  })
+
+  it('keeps the turn constraint across both paths and never retries a stale addition', () => {
+    const input = { conversationId: 'c', message: 'later', expectedTurnId: 'first' }
+    m.injectMessage.mockReturnValueOnce('stale')
+    expect(injectMessage(input)).toMatchObject({ success: false, code: 'STALE_TURN', data: { retryable: false } })
+    expect(m.injectMessage).toHaveBeenCalledWith('c', 'later', undefined, undefined, undefined, 'first')
+    expect(toAgentRequest({ ...input, spaceId: 's' })).toMatchObject({ ok: true, request: input })
+    expect(injectMessage({ ...input, expectedTurnId: 42 }).success).toBe(false)
+    expect(toAgentRequest({ ...input, spaceId: 's', expectedTurnId: '' }).ok).toBe(false)
+  })
+
+  it('does not infer permission to resend from an error message', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     m.injectMessage.mockImplementationOnce(() => { throw new Error('No active V2 session for conversation: c') })
     expect(injectMessage({ conversationId: 'c', message: 'x' })).toEqual({ success: false, error: 'No active V2 session for conversation: c' })

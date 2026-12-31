@@ -18,6 +18,7 @@ vi.mock('../../../src/main/services/api-validator.service', () => ({
 }))
 
 import {
+  areTaskCompletionNotificationsEnabled,
   getConfigPath,
   getConfigReadFailure,
   isConfigUnreadable,
@@ -38,6 +39,18 @@ describe('unreadable config file', () => {
 
     expect(getConfigReadFailure()).toBeNull()
     expect(isConfigUnreadable()).toBe(false)
+  })
+
+  it('keeps task notifications off for old settings and updates the flag only on reads or persisted saves', () => {
+    writeRaw('{}')
+    getConfig()
+    expect(areTaskCompletionNotificationsEnabled()).toBe(false)
+    saveConfig({ notifications: { taskComplete: true } })
+    expect(areTaskCompletionNotificationsEnabled()).toBe(true)
+    writeRaw(CORRUPT)
+    expect(areTaskCompletionNotificationsEnabled()).toBe(true)
+    saveConfig({ notifications: { taskComplete: true } })
+    expect(areTaskCompletionNotificationsEnabled()).toBe(false)
   })
 
   it('is reported with its location, and a save leaves it untouched and says so', () => {

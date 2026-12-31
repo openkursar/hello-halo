@@ -30,7 +30,11 @@ const h = vi.hoisted(() => {
   }
 })
 
-vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: () => h.state.config }))
+vi.mock('../../../../src/main/foundation/config.service', () => ({
+  getConfig: () => h.state.config,
+  onAgentConfigChange: vi.fn(),
+  onNetworkConfigChange: vi.fn(),
+}))
 vi.mock('../../../../src/main/apps/manager', () => ({
   getAppManager: () => ({
     getApp: (id: string) => h.state.apps.get(id) ?? null,
@@ -339,9 +343,11 @@ describe('dispatch', () => {
       appId: 'app-1',
       spaceId: SPACE,
       conversationId: key,
+      wakeSource: 'conversation_send',
       message: message.turnInput,
-      recorded: { content: 'the words', provenance: { source: 'cross-conversation', metadata: message.record.metadata } },
-      recordedMessages: [{ content: 'the words', provenance: { source: 'cross-conversation', metadata: message.record.metadata } }],
+      // It opens the turn: the chat draws it on the reply it opened.
+      recorded: { content: 'the words', provenance: { source: 'cross-conversation', metadata: { ...message.record.metadata, inputMode: 'turn' } } },
+      recordedMessages: [{ content: 'the words', provenance: { source: 'cross-conversation', metadata: { ...message.record.metadata, inputMode: 'turn' } } }],
       onMessageAccepted: expect.any(Function),
     })
   })

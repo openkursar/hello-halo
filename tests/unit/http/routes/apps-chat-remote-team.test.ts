@@ -34,6 +34,8 @@ const teamExecution = vi.hoisted(() => ({ ready: true }))
 
 const sendAppChatMessage = vi.fn<[Record<string, unknown>], Promise<void>>()
 const injectIntoAppChatWhenLive = vi.fn()
+const withdrawWaiting = vi.fn()
+const readReceipt = vi.fn()
 const stopAppChat = vi.fn<[string], Promise<void>>()
 const stopAppChatConversation = vi.fn<[string], Promise<void>>()
 const clearAppChat = vi.fn<[string, string, string | undefined], Promise<void>>()
@@ -82,6 +84,11 @@ vi.mock('../../../../src/main/http/routes/_shared', () => {
     restartAppChat: vi.fn(),
     sendAppChatMessage: (request: Record<string, unknown>) => sendAppChatMessage(request),
     injectIntoAppChatWhenLive: (...args: unknown[]) => injectIntoAppChatWhenLive(...args),
+    appChatAdditionResult: (outcome: string) => outcome === 'stopped' ? { delivered: false, stopped: true }
+      : outcome === 'after_turn' ? { delivered: false, afterTurn: true, servesOther: 'colleague' } : { delivered: outcome === 'delivered' },
+    appChatTurnServesOther: () => undefined,
+    withdrawWaitingAppChatMessage: (...args: unknown[]) => withdrawWaiting(...args),
+    readRemoteChatInputReceipt: (key: unknown) => readReceipt(key),
     stopAppChat: (appId: string) => stopAppChat(appId),
     stopAppChatConversation: (conversationId: string) => stopAppChatConversation(conversationId),
     writeMcpCommandBlockedResponse: vi.fn(),
@@ -121,16 +128,17 @@ const TEAM_ID = 'team-7'
 const EPOCH_ID = 'epoch-9'
 const TEAM_KEY = buildTeamSessionKey(LEAD_APP, TEAM_ID, EPOCH_ID)
 
-function buildApp(): Express {
+function buildApp(caller?: string): Express {
   const app = express()
   app.use(express.json())
-  registerAppsRoutes(app)
+  if (caller) app.use((_req, res, next) => { res.locals.selfApiAppId = caller; next() })
+  registerAppsRoutes(app, { assistant: !!caller })
   return app
 }
 
-async function withServer(fn: (base: string) => Promise<void>): Promise<void> {
+async function withServer(fn: (base: string) => Promise<void>, caller?: string): Promise<void> {
   const server: Server = await new Promise((resolve) => {
-    const s = buildApp().listen(0, () => resolve(s))
+    const s = buildApp(caller).listen(0, () => resolve(s))
   })
   try {
     const { port } = server.address() as AddressInfo
@@ -167,6 +175,37 @@ beforeEach(() => {
 // ── 1. A team session is reachable over HTTP at all ──────────────────────────
 
 describe('team sessions over the remote HTTP path', () => {
+  it('returns only requested owner receipts and refuses invalid batches and self-API access', async () => {
+    const path = '/api/apps/chat/receipts'
+    const key = { conversationId: TEAM_KEY, correlationId: 'one' }
+    const receipt = { ...key, status: 'failed' }
+    readReceipt.mockImplementation(input => input.correlationId === 'one' ? receipt : undefined)
+    await withServer(async base => {
+      expect((await post(base, path, { keys: Array(129).fill(key) })).status).toBe(400)
+      expect((await post(base, path, { keys: [null] })).status).toBe(400)
+      expect(readReceipt).not.toHaveBeenCalled()
+      const response = await post(base, path, { keys: [key, { ...key, correlationId: 'missing' }] })
+      expect(await response.json()).toEqual({ success: true, data: [receipt] })
+      getMember.mockReturnValue(null)
+      expect(await (await post(base, path, { keys: [key] })).json()).toEqual({ success: true, data: [] })
+    })
+    await withServer(async base => {
+      expect((await post(base, path, { keys: [key] })).status).toBe(403)
+    }, 'another-app')
+    expect(readReceipt).toHaveBeenCalledTimes(2)
+    expect(sendAppChatMessage).not.toHaveBeenCalled()
+  })
+
+  it('preserves the selected team conversation for an authorized assistant', async () => {
+    await withServer(async base => {
+      const path = `/api/apps/${LEAD_APP}/chat/send`
+      const body = { spaceId: 'space-a', message: 'More work', conversationId: TEAM_KEY }
+      const result = await post(base, path, body)
+      expect(await result.json()).toMatchObject({ success: true, data: { conversationId: TEAM_KEY } })
+      expect(sendAppChatMessage).toHaveBeenCalledWith(expect.objectContaining({ appId: LEAD_APP, conversationId: TEAM_KEY }))
+    }, 'another-app')
+  })
+
   it.each(['legacy', 'completed collaboration', 'repaired unsealed collaboration'] as const)('keeps %s history and controls accessible while refusing new sends', async kind => {
     if (kind === 'legacy') getTeamById.mockReturnValue({ leadAppId: spaceCoordinatorAppId('source-chat'), ephemeral: false })
     else {
@@ -230,16 +269,20 @@ describe('team sessions over the remote HTTP path', () => {
       const res = await post(base, `/api/apps/${LEAD_APP}/chat/send`, {
         spaceId: 'space-a',
         message: 'one more instruction',
+        trackInput: true,
         conversationId: TEAM_KEY,
       })
 
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ success: true, data: { conversationId: TEAM_KEY } })
+      const receipt = await res.json()
+      expect(receipt).toEqual({ success: true, data: { conversationId: TEAM_KEY, correlationId: expect.any(String) } })
       expect(sendAppChatMessage).toHaveBeenCalledTimes(1)
+      expect(sendAppChatMessage.mock.calls[0][0].teamContext).toMatchObject({ correlationId: receipt.data.correlationId })
       expect(sendAppChatMessage.mock.calls[0][0]).toMatchObject({
         appId: LEAD_APP,
         spaceId: 'space-a',
         message: 'one more instruction',
+        trackInput: true,
         conversationId: TEAM_KEY,
       })
     })

@@ -12,11 +12,8 @@
  * So assigning an OpenAI prompt total straight into `input_tokens` and then
  * adding the cache figure counts every cached token twice.
  *
- * Cache-hit field naming is equally inconsistent in the wild: the OpenAI
- * standard is `prompt_tokens_details.cached_tokens`, but gateways fronting
- * Anthropic-protocol clients routinely emit the Anthropic name
- * `cache_read_input_tokens` inside an otherwise-OpenAI body. Both are read,
- * standard name first — never summed, exactly one wins.
+ * Gateways can report the same cache hits under several names. A standard
+ * count of zero is authoritative; never add the aliases together.
  */
 
 import { readWireUsage, type WireUsage } from '../../usage'

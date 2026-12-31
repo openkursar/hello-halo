@@ -48,15 +48,6 @@ export interface TriggerContext {
     userMessage?: string
     /** Places the user pointed at with the follow-up, in the order they added them. */
     references?: ContentReference[]
-    /**
-     * True when this is a free-text follow-up to a run that already completed
-     * successfully (report_to_user was called). Such a turn is conversational,
-     * not task execution, so executeRun skips the report_to_user auto-continue
-     * enforcement and does not treat a missing report as an error. Unset for the
-     * premature-error "Continue" recovery, which must still drive the task to a
-     * report_to_user.
-     */
-    interactive?: boolean
   }
   /**
    * The user started this run from the desktop and can watch it: its browser
@@ -86,7 +77,7 @@ export interface AppRunResult {
   /** What the model processed, cache included; `tokensUsed` counts input and output only. */
   tokenUsage?: import('../../../shared/apps/app-types').RunTokenUsage
   errorMessage?: string
-  /** Final text output from the AI (used for fallback activity entry) */
+  /** Final assistant text, independent of Activity Thread reports. */
   finalText?: string
 }
 
@@ -384,12 +375,7 @@ export interface AppRuntimeService {
   ): Promise<ActivityEntry>
 
   /**
-   * User-initiated continue for a run that ended prematurely (LLM stopped without
-   * calling report_to_user and all auto-retries were exhausted).
-   *
-   * Reopens the same run (error → running), restores the V2 session, sends
-   * "Continue." as the initial message, then resumes the standard auto-retry
-   * loop (up to MAX_AUTO_CONTINUES attempts).
+   * Reopen a failed run, restore its session and send "Continue.".
    *
    * @throws Error if the run is not found or not in error state
    */

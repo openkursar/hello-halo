@@ -24,8 +24,8 @@ import { ServerConnectPage } from './pages/ServerConnectPage'
 import type { ServerAddedInfo } from './pages/ServerConnectPage'
 import { ServerListPage } from './pages/ServerListPage'
 import { useServerStore } from './stores/server.store'
+import { useCategoryIdentity } from './hooks/useCategoryIdentity'
 import type { ServerEntry } from './stores/server.store'
-import { clearPendingServerUrl, setAuthToken } from './api/transport'
 import { SearchPanel } from './components/search/SearchPanel'
 import { SearchHighlightBar } from './components/search/SearchHighlightBar'
 import { OnboardingOverlay } from './components/onboarding'
@@ -52,8 +52,8 @@ import { backFromUsageOverlay } from './components/usage/usage-overlay'
 import type { SessionInitInfo } from './types/slash-command'
 import type { IngestProgressEvent } from '../shared/types/tlon'
 import type { ToastPayload } from '../shared/types/notification'
-import type { ApiRetryState } from '../shared/types/api-retry'
 import { openWorkNotification, type WorkNavigationTarget } from './utils/people-navigation'
+import { isViewingTeamTask } from './utils/team-conversation-navigation'
 import { openSearchResultConversation } from './utils/conversation-navigation'
 import { useTeamStore } from './stores/team.store'
 import { canvasLifecycle } from './services/canvas-lifecycle'
@@ -85,7 +85,9 @@ const RAIL_VIEWS: AppView[] = ['space', 'settings', 'apps', 'tlon', 'store', 'sp
 // Sits next to the current page inside its Suspense boundary, so it mounts
 // once that page has rendered, never while only its loading fallback shows.
 function BootSplashRelease() {
-  useEffect(() => dismissBootSplash(), [])
+  useEffect(() => {
+    dismissBootSplash()
+  }, [])
   return null
 }
 
@@ -181,6 +183,7 @@ export default function App() {
 
   const { t } = useTranslation()
   const { view, config, initialize, setMcpStatus, navigate, completeDeferredGitBashCheck, completeGitBashSetup } = useAppStore()
+  useCategoryIdentity(!!config)
   const isTaskPanelOpen = useTaskPanelStore(s => s.isOpen)
   const platform = usePlatform()
   const isMacElectron = isElectron() && platform.isMac
@@ -496,45 +499,7 @@ export default function App() {
           }
         }
 
-        // Ask the backend if this session is actually still active
-        api.getSessionState(conversationId).then(res => {
-          if (res.success && res.data) {
-            const backendState = res.data as {
-              isActive: boolean
-              pendingQuestion?: { id: string; questions: Question[] }
-              apiRetry?: ApiRetryState
-            }
-            if (!backendState.isActive) {
-              console.log(`[App] Session ${conversationId} completed while backgrounded — recovering`)
-
-              if (spaceId) {
-                // Space or digital-human conversation — re-read and settle
-                // through handleAgentComplete
-                chatState.handleAgentComplete({ spaceId, conversationId } as AgentEventBase)
-              } else {
-                // Other session keys (IM, team member) — no cached conversation
-                // to reload. Clear session state directly to unblock the UI; the
-                // owning component (ImChatView) reloads messages via its own
-                // isGenerating effect.
-                chatState.resetSession(conversationId)
-              }
-            } else if (backendState.pendingQuestion) {
-              // Still active and waiting on an answer: the `agent:ask-question` event
-              // was almost certainly pushed while the WebSocket was suspended. Re-hydrate
-              // the question so the card reappears instead of silently deadlocking.
-              const pq = backendState.pendingQuestion
-              const current = chatState.getSession(conversationId).pendingQuestion
-              if (current?.status !== 'active' || current.id !== pq.id) {
-                console.log(`[App] Re-hydrating pending question for ${conversationId} after resume`)
-                chatState.handleAskQuestion({ spaceId: spaceId ?? '', conversationId, id: pq.id, questions: pq.questions })
-              }
-            }
-            // Retry notices pushed while suspended were lost; the backend's is current.
-            if (backendState.isActive) {
-              chatState.handleAgentApiRetry({ spaceId: spaceId ?? '', conversationId, retry: backendState.apiRetry ?? null })
-            }
-          }
-        }).catch(err => {
+        void chatState.recoverRunningTurn(conversationId, { spaceId }).catch(err => {
           console.warn(`[App] Failed to check session state for ${conversationId}:`, err)
         })
       }
@@ -607,17 +572,8 @@ export default function App() {
   // Handle new server added from ServerConnect (Capacitor)
   const handleServerAdded = useCallback(async (info: ServerAddedInfo) => {
     console.log(`[App] Server added: ${info.name} (${info.url})`)
-    // Persist to server store
-    const entry = useServerStore.getState().addServer({
-      name: info.name,
-      url: info.url,
-      token: info.token,
-    })
-    // Clear the pending URL now that it's persisted
-    clearPendingServerUrl()
-    // Sync auth token
-    setAuthToken(info.token)
-    // Initialize the app
+    useServerStore.getState().addServer(info)
+    api.connectWebSocket()
     await initialize()
     await initializeOnboarding()
   }, [initialize, initializeOnboarding])
@@ -636,7 +592,6 @@ export default function App() {
 
   // Handle back from ServerConnect to ServerList (Capacitor)
   const handleServerConnectBack = useCallback(() => {
-    api.clearServerUrl() // Clear pending URL
     navigate('serverList')
   }, [navigate])
 
@@ -931,6 +886,8 @@ export default function App() {
   useEffect(() => {
     const unsub = api.onNotificationToast((data) => {
       const { id, title, body, bodyFormat, variant, duration, appId, entryId, teamId, epochId, runId, action } = data as ToastPayload
+      // The person is already looking at this task; the message is right in front of them.
+      if (teamId && epochId && isViewingTeamTask(teamId, epochId)) return
 
       // A declared link action wins over app deep-navigation: the sender asked
       // for a specific destination, which appId can only approximate. Routing

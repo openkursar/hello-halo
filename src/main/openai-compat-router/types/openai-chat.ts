@@ -38,12 +38,12 @@ export interface OpenAIChatToolCall {
 }
 
 export interface OpenAIChatToolCallDelta {
-  index: number
+  index?: number
   id?: string
-  type?: 'function'
+  type?: 'function' | ''
   function?: {
     name?: string
-    arguments?: string
+    arguments?: string | Record<string, unknown>
   }
 }
 
@@ -260,6 +260,7 @@ export interface OpenAIChatUsage {
   prompt_tokens: number
   completion_tokens: number
   total_tokens: number
+  prompt_cache_hit_tokens?: number
   /** OpenAI standard cache-hit reporting. */
   prompt_tokens_details?: {
     cached_tokens?: number
@@ -289,7 +290,7 @@ export interface OpenAIChatResponse {
 
 export interface OpenAIChatChunkDelta {
   role?: 'assistant'
-  content?: string
+  content?: string | []
   tool_calls?: OpenAIChatToolCallDelta[]
   refusal?: string
   // Extended fields for reasoning/thinking
@@ -306,9 +307,9 @@ export interface OpenAIChatChunkDelta {
 }
 
 export interface OpenAIChatChunkChoice {
-  index: number
+  index: number | '0'
   delta: OpenAIChatChunkDelta
-  finish_reason: OpenAIChatFinishReason
+  finish_reason: OpenAIChatFinishReason | 'null'
   logprobs?: OpenAIChatLogprobs | null
 }
 

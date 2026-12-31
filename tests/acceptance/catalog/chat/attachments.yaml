@@ -16,6 +16,8 @@ references:
   - src/renderer/hooks/useSelectionAcceptsImages.ts
   - tests/e2e/specs/acceptance-input.spec.ts
   - tests/e2e/specs/acceptance-image-ocr-note.spec.ts
+  - src/main/openai-compat-router/adapters/kiro.adapter.ts
+  - tests/e2e/specs/acceptance-kiro-replies.spec.ts
 promises:
   image:
     en: Attached images reach a selected vision-capable model and remain part of the conversation; model aliases and routing prefixes do not silently remove supported images.
@@ -32,6 +34,9 @@ promises:
   remove:
     en: Removing a pending attachment prevents it from being sent.
     zh: 发送前移除附件后，该附件不会发送。
+  tool-image:
+    en: A vision-capable model receives the image returned by the tool with the corresponding receipt, without copying binary data into the receipt text.
+    zh: 支持视觉的模型能收到工具返回的图片和对应回执，图片数据不会混进回执文字。
   unusable-tool-image:
     en: Reading an empty image reports that no image was attached and leaves the same conversation usable.
     zh: 读取空图片时会说明没有附上图片，并且同一对话可以继续使用。
@@ -64,6 +69,25 @@ scenarios:
     notes:
       en: Exercises real Read image tool results, SDK execution and the router with a replaced model endpoint only. It does not exercise an external MCP server or establish vendor image-understanding quality.
       zh: 覆盖真实 Read 图片工具结果、SDK 执行和路由，仅替换模型端点；不覆盖外部 MCP 服务，也不证明厂商图片理解质量。
+  - id: chat.attachments.kiro-tool-image
+    title:
+      en: Send the picture returned by Read to a vision-capable Kiro model
+      zh: 将读取工具返回的图片传给支持视觉的 Kiro 模型
+    verifies: [tool-image]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - Prepare a valid PNG in an isolated workspace. Use a vision-capable model on a local Kiro event-stream endpoint.
+    steps:
+      - Ask the AI to read the file. Send one Read call and check the next request before answering.
+    expected:
+      - The second request carries one copy of the original picture and its matching result. The image bytes are not embedded in the tool's text.
+      - The conversation displays and saves the answer without a third request.
+    notes: Checks image delivery and tool ownership, not sign-in or the provider's visual understanding.
   - id: chat.attachments.empty-tool-image
     title:
       en: Continue after reading an empty image
@@ -209,6 +233,40 @@ scenarios:
         zh: 工具读取的是指定文件，回复可对应文件内容。
     requirements:
       - halo-sdk
+  - id: chat.attachments.live-image
+    title:
+      en: Add images while a reply is running
+      zh: 回复进行时附加图片
+    verifies:
+      - image
+    platforms: *a1
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: planned
+    preconditions:
+      - en: A vision-capable scripted model is running a controllable tool in an isolated chat.
+        zh: 隔离对话中，支持图片的脚本化模型正在执行可控制的工具。
+    steps:
+      - en: Add an image with or without text and submit before allowing the tool to finish.
+        zh: 在工具结束前附加图片，可带文字或仅图片，然后发送。
+    expected:
+      - en: The next model request receives the image; the composer clears it, pending and accepted additions show compact icon-and-name chips before the text, and the appended record retains them after reload. Clicking a chip opens that image in the viewer; images are not expanded inline.
+        zh: 下一模型请求收到图片；输入框清空已发送图片，等待接收和已接收的附加消息均在文字前显示图标加名称的小胶囊，重新打开后仍保留。点击胶囊可查看对应图片，不在附加区直接展开大图。
+      - en: A refused addition restores its attachments alongside any newly attached images without interrupting the running reply; a turn that has already ended uses the normal-send fallback with all attachments.
+        zh: 附加被拒绝时恢复原附件并保留之后新加的图片，且不中断当前回复；原轮次已经结束时，正常发送回退携带全部附件。
+    variants:
+      surface:
+        - space
+        - digital-human
+        - local-team
+      content:
+        - image-only
+        - image-and-text
+    notes:
+      en: Composer, transport, engine handoff and record boundaries have unit coverage; the complete application journey still needs executable acceptance coverage. Automation run-detail inputs and remote-team injection are not extended.
+      zh: 输入框、传输、引擎交接及记录边界已有单测；完整应用流程仍缺可执行验收。自动运行详情输入框及远程团队附加不在扩展范围。
   - id: chat.attachments.remove
     title:
       en: Remove an attachment before sending

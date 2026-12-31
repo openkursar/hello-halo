@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest'
-import { glideStep } from '../../../src/renderer/components/chat/transcript/useStickToBottom'
+import { glideStep, movedUpUnseen } from '../../../src/renderer/components/chat/transcript/useStickToBottom'
 
 const FRAME = 1000 / 60
 
@@ -37,5 +37,29 @@ describe('glideStep', () => {
 
   it('does not leap after a long pause between frames', () => {
     expect(glideStep(1000, 1000)).toBeLessThan(1000)
+  })
+})
+
+/**
+ * A reveal (jumping to a waiting decision card) scrolls inside a frame callback;
+ * its scroll event comes a frame later, after a resize may already have pinned
+ * the view back to the end. The resize reads the move itself instead.
+ */
+describe('movedUpUnseen', () => {
+  it('sees a jump up to an older card before its scroll event arrives', () => {
+    expect(movedUpUnseen(1875, 3750, 1875)).toBe(true)
+  })
+
+  it('does not count content shrinking under the end, which leaves the view at the end', () => {
+    expect(movedUpUnseen(3500, 3750, 0)).toBe(false)
+  })
+
+  it('does not count staying put or moving down', () => {
+    expect(movedUpUnseen(3750, 3750, 400)).toBe(false)
+    expect(movedUpUnseen(3800, 3750, 400)).toBe(false)
+  })
+
+  it('ignores sub-pixel rounding', () => {
+    expect(movedUpUnseen(3749.5, 3750, 400)).toBe(false)
   })
 })

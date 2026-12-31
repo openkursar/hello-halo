@@ -92,6 +92,7 @@ export const acceptanceCases = declareClusterCases('federation', import.meta.url
   { nativeId: 'L2', caseId: 'offices.cluster.remote-lead', title: 'A remote member can become lead consistently' },
   { nativeId: 'M1', caseId: 'offices.cluster.task-creation', title: 'A task created by a joined node is replicated office-wide' },
   { nativeId: 'M2', caseId: 'offices.cluster.task-rename', title: 'A task rename converges across nodes', requires: ['M1'] },
+  { nativeId: 'M3', caseId: 'offices.cluster.task-end', title: 'Shared archives preserve the actor and leave other tasks open' },
 ])
 
 function parseArgs(argv) {
@@ -1107,6 +1108,39 @@ async function categoryL(host, joiners) {
 // the conversation epoch replicates over the existing authority single-writer +
 // replication plane, so no model reply is required.
 async function categoryM(host, joiners) {
+  if (want('M3')) {
+    const [starter, peer] = joiners
+    if (!peer) return reporter.fail('M3', 'need two joined nodes')
+    const { officeId } = await buildOffice(host, [starter, peer], 'End')
+    const path = `/api/teams/${officeId}/conversations`
+    const nodes = [host, starter, peer]
+    const actors = [starter, peer, host]
+    const ids = []
+    for (let i = 0; i <= actors.length; i++) {
+      const open = await api(starter, 'POST', path, { title: `Shared draft ${i}` })
+      const id = open.json?.data?.epochId
+      if (!id || ids.includes(id)) return reporter.fail('M3', 'could not create distinct tasks')
+      ids.push(id)
+    }
+    const ends = []
+    const converged = count => pollUntil(async () => {
+      const lists = await Promise.all(nodes.map(async node => (await api(node, 'GET', path)).json?.data))
+      return ids.every((id, i) => {
+        const rows = lists.map(list => list?.find(item => item.epochId === id))
+        if (i >= count) return rows.every(row => row && !row.completed && !row.finishedAt)
+        const at = ends[i] ?? rows[0]?.finishedAt
+        if (!at || !rows.every((row, j) => row?.endedManually && row.completed && row.finishedAt === at && !!row.endedByMe === (nodes[j] === actors[i]))) return false
+        ends[i] = at
+        return true
+      })
+    }, { timeoutMs: 15000 })
+    if (!await converged(0)) return reporter.fail('M3', 'joined tasks did not replicate')
+    for (const [i, actor] of actors.entries()) {
+      const result = await api(actor, 'DELETE', `${path}/${ids[i]}`)
+      if (!result.json?.success || !await converged(i + 1)) return reporter.fail('M3', `archive ${i} did not converge: ${result.json?.error ?? result.status}`)
+    }
+    reporter.pass('M3', 'three actors credited across three nodes; unrelated task stayed open')
+  }
   if (!['M1', 'M2'].some(want)) return
   if (joiners.length < 1) { reporter.skip('M1', 'need >=1 joiner'); return }
   const joiner = joiners[0]
