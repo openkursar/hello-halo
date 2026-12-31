@@ -82,6 +82,10 @@ column as the authority is what once let a second run auto-close the first run's
 may want a clean uninstall. Adding `purge` as an opt-in flag satisfies both cases without
 breaking the default contract. Runtime should call `deactivate(appId)` before uninstall.
 
+`onAppLocationChanged` distinguishes moves and temporary unavailability from
+hard deletion, including rows removed by retention. `listInstalledPeople`
+checks a batch of IDs against one workspace without loading installation records.
+
 ### 2.4 userConfig Validation
 
 **Decision**: Manager does NOT validate `userConfig` against `config_schema`.

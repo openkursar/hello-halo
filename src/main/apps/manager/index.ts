@@ -51,6 +51,8 @@ export type {
 
 // Re-export helpers
 export { isBuiltinApp } from './types'
+// Workspace moves and availability changes, including permanent removal during startup pruning.
+export { onAppLocationChanged } from './store'
 export { getCapabilityInventory, getPersonConnectionAccess } from './capability-inventory'
 export { isManagedToolSkillRecordId, isSharedToolSkill } from './managed-tool-skill'
 

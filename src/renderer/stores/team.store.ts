@@ -33,7 +33,7 @@ import type {
   TeamRunResult,
 } from '../../shared/apps/team-types'
 import { isRemoteMember } from '../../shared/apps/team-types'
-import { isFailedActivity } from '../../shared/apps/team-failures'
+import { isFailureUpdate } from '../../shared/apps/team-failures'
 
 // ── Renderer-only aggregate types ────────────────────────────────────────────
 
@@ -1087,7 +1087,7 @@ export const useTeamStore = create<TeamState>((set, get) => ({
     // an activity, and its delivery receipt can arrive later. Only that task is read.
     const shownTask = [...(get().currentTeamId === teamId ? get().conversations : []), ...(get().views[teamId]?.conversations ?? [])]
       .find(item => item.epochId === event.epochId)
-    if (task || finding || (activity && (isFailedActivity(activity) || shownTask?.failure))) get().refreshConversations(teamId, [event.epochId])
+    if (task || finding || (activity && (isFailureUpdate(activity) || shownTask?.failure))) get().refreshConversations(teamId, [event.epochId])
 
     set(s => {
       const next: Partial<TeamState> = {}

@@ -1,14 +1,15 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useSourceCandidates } from '../../hooks/useSidebarCandidates'
 import { useTranslation } from '../../i18n'
 import { useNotificationStore } from '../../stores/notification.store'
-import { useTeamChatHiddenStore } from '../../stores/team-chat-hidden.store'
 import { useChatStore } from '../../stores/chat.store'
-import { requestCategoryReveal, saveCategories, type CategoryRef, type CategoryState } from '../../stores/conversation-categories.store'
+import { requestCategoryReveal, saveCategories, saveCategoryView, saveOrganizationAction, type CategoryRef, type CategoryState } from '../../stores/conversation-categories.store'
 import type { SidebarCandidate } from '../../stores/sidebar-candidates.store'
 import { openTeamConversation } from '../../utils/team-conversation-navigation'
 import { openPersonActivity } from '../../utils/people-navigation'
-import { categoryEdit, indexCategoryItems, planMove } from './conversation-category-model'
-import type { CategoryDialogMode } from './CategoryDialog'
+import type { CategoryPatch } from '../../../shared/types/conversation-categories'
+import { indexCategoryItems } from './conversation-category-model'
+import type { CategoryDialogMode, CategorySelection } from './CategoryDialog'
 
 function asRef(item: SidebarCandidate): CategoryRef {
   if (item.teamId && item.epochId) return { kind: 'team', teamId: item.teamId, epochId: item.epochId }
@@ -18,51 +19,74 @@ function asRef(item: SidebarCandidate): CategoryRef {
 
 export function useCategoryActions(space: string, scope: string, state: CategoryState, items: ReadonlyMap<string, SidebarCandidate>, pageKeys: ReadonlySet<string>) {
   const { t } = useTranslation()
-  const [mode, setMode] = useState<CategoryDialogMode | null>(null)
-  const { byKey, bySource } = useMemo(() => indexCategoryItems(items), [items])
-  const latest = useRef(state)
-  latest.current = state
+  const [mode, showDialog] = useState<CategoryDialogMode | null>(null)
+  const { byKey, bySource, hiddenByTeam } = useMemo(() => indexCategoryItems(items), [items])
+  const [bulk, setBulk] = useState(false)
+  const base = useMemo(() => bulk && mode?.kind === 'manage' ? { spaceId: space, items: [...items.values()] } : undefined, [bulk, mode, space, items])
+  const [query, setQuery] = useState('')
+  const [retained, setRetained] = useState<ReadonlySet<string>>()
+  const sources = useSourceCandidates(base, query, retained)
+  const [dragged, setDragged] = useState<CategorySelection>()
   const undoId = useRef<string>()
+  const view = useRef(0)
   function cancelUndo() {
     if (undoId.current) useNotificationStore.getState().dismiss(undoId.current)
     undoId.current = undefined
   }
   useLayoutEffect(() => {
-    setMode(null)
-    return cancelUndo
+    showDialog(null)
+    setBulk(false)
+    setDragged(undefined)
+    return () => { view.current++; cancelUndo() }
   }, [space, scope])
-  function save(next: CategoryState | null) {
-    if (next && saveCategories(space, latest.current, next)) {
-      latest.current = next
-      return true
-    }
-    useNotificationStore.getState().show({ title: t('Could not save categories. Refresh and try again.'), variant: 'error', duration: 5000 })
-    return false
-  }
-  function move(keys: string[], id: string | null, name?: string) {
-    const refs: CategoryRef[] = []
+  const capture = useCallback((keys: string[]): CategorySelection[] | undefined => {
+    const selection: CategorySelection[] = []
     for (const key of keys) {
       const item = byKey.get(key)
-      if (!item || item.hidden) return save(null)
-      refs.push(asRef(item))
+      if (!item || item.hidden || !state.revision) {
+        console.warn('[Categories] Conversation unavailable when starting move')
+        useNotificationStore.getState().show({ title: t('This conversation is no longer available. Try again.'), variant: 'error', duration: 5000 })
+        return
+      }
+      selection.push({ item, revision: state.revision })
     }
-    const plan = planMove(state, refs, id, name)
-    if (!plan) return save(null)
-    if (!plan.count && name === undefined) return true
-    if (!save(plan.next)) return false
+    return selection
+  }, [byKey, state.revision, t])
+  const setMode = useCallback((next: { kind: 'manage' } | { kind: 'create'; keys: string[] }) => {
+    if (next.kind === 'manage') return showDialog(next)
+    const selection = capture(next.keys)
+    if (selection) showDialog({ kind: 'create', selection, revision: state.revision })
+  }, [capture, state.revision])
+  async function undoMove(patch: CategoryPatch, revision: string) {
+    const origin = view.current
+    const result = await saveCategories(space, scope, patch, revision)
+    if (origin === view.current && result && result.skipped) useNotificationStore.getState().show({
+      title: result.skipped === 1 ? t('Undo skipped 1 conversation that changed elsewhere.')
+        : t('Undo skipped {{count}} conversations that changed elsewhere.', { count: result.skipped }),
+      variant: 'default', duration: 5000,
+    })
+  }
+  async function move(selection: CategorySelection[], id: string | null, revision?: string, name?: string) {
+    const moves = selection.map(({ item, revision }) => ({ ref: asRef(item), expected: item.categoryId ?? null, categoryId: id, revision }))
+    const patch: CategoryPatch = { moves }
+    if (name !== undefined && id) patch.edit = { type: 'create', group: { id, name } }
+    const origin = view.current
+    const result = await saveCategories(space, scope, patch, revision)
+    if (!result || origin !== view.current) return false
+    const { undo } = result
+    if (!undo?.moves?.length) return true
     cancelUndo()
-    if (!plan.count) return true
-    const target = plan.next.groups.find(g => g.id === id)
-    const pinned = keys.some(key => byKey.get(key)?.pinned)
+    const target = result.edit?.type === 'create' ? result.edit.group : state.groups.find(g => g.id === id)
+    const pinned = selection.some(({ item }) => item.pinned)
     const toastId = useNotificationStore.getState().show({
       title: target ? t('Moved to {{name}}', { name: target.name }) : t('Removed from category'),
       body: pinned ? t('Pinned conversations stay in Pinned until you unpin them.')
-        : !target && keys.some(key => byKey.get(key)?.teamId && !pageKeys.has(key)) ? t('The task stays in the team') : undefined,
+        : !target && selection.some(({ item }) => item.teamId && !pageKeys.has(item.key)) ? t('The task stays in the team') : undefined,
       variant: 'success', duration: 8000,
       action: { label: t('Undo'), onClick: () => {
         if (undoId.current !== toastId) return
-        save(plan.undo(latest.current))
         cancelUndo()
+        void undoMove(undo, result.revision)
       } },
     })
     undoId.current = toastId
@@ -82,22 +106,39 @@ export function useCategoryActions(space: string, scope: string, state: Category
     requestCategoryReveal(target, key)
   }
   return {
-    mode, setMode, save, open, move, byKey, bySource,
+    mode, setMode, save: (next: CategoryState) => saveCategoryView(space, next), open, byKey, bySource, hiddenByTeam, sources,
+    move: (keys: string[], id: string | null) => {
+      const selection = capture(keys)
+      return selection && move(selection, id, state.revision)
+    },
+    drag: (key?: string) => setDragged(key ? capture([key])?.[0] : undefined),
+    drop: ([key]: string[], id: string) => {
+      if (dragged?.item.key === key) return move([dragged], id, dragged.revision)
+    },
+    restore: async (keys: string[], all = false) => {
+      const item = byKey.get(keys[0])
+      if (!item?.hidden || !item.teamId || !item.epochId) {
+        console.warn('[Categories] Cannot restore missing hidden task')
+        useNotificationStore.getState().show({ title: t('This task is no longer hidden or available.'), variant: 'error', duration: 5000 })
+        return
+      }
+      const { teamId, epochId } = item
+      const origin = view.current
+      const saved = await saveOrganizationAction(space, state, all ? { type: 'restoreAll', teamId } : { type: 'restore', ref: { kind: 'team', teamId, epochId } })
+      if (saved && !all && origin === view.current) requestCategoryReveal(space, item.key, { teamId, epochId })
+    },
     dialog: {
-      onClose: () => setMode(null), onMove: move,
-      onCreate: (name: string, keys: string[]) => move(keys, crypto.getRandomValues(new Uint32Array(4)).join('-'), name),
-      onRename: (id: string, name: string) => save(categoryEdit(state, id, { name })),
-      onOrder: (id: string, targetId: string) => save(categoryEdit(state, id, { targetId })),
-      onDelete: (id: string) => {
-        const saved = save(categoryEdit(state, id, 'remove'))
-        if (saved) cancelUndo()
-        return saved
-      },
-      onRestore: (keys: string[]) => {
-        for (const key of keys) if (byKey.get(key)?.hidden) useTeamChatHiddenStore.getState().restore(space, key)
-        const item = keys.length === 1 && byKey.get(keys[0])
-        if (item && item.teamId && item.epochId) requestCategoryReveal(space, item.key, { teamId: item.teamId, epochId: item.epochId })
-      },
+      revision: state.revision,
+      onBulk: () => { setQuery(''); setRetained(undefined); setBulk(true) },
+      onQuery: (value: string, keys: ReadonlySet<string>) => { setQuery(value); setRetained(keys) },
+      onClose: () => { setBulk(false); showDialog(null) }, onMove: move,
+      onCreate: (name: string, selection: CategorySelection[], revision?: string) => move(selection, crypto.getRandomValues(new Uint32Array(4)).join('-'), revision, name),
+      onRename: async (id: string, expectedName: string, name: string, revision?: string) =>
+        !!await saveCategories(space, scope, { edit: { type: 'rename', id, expectedName, name } }, revision),
+      onOrder: async (id: string, targetId: string, revision?: string) =>
+        !!await saveCategories(space, scope, { edit: { type: 'reorder', id, targetId } }, revision),
+      onDelete: async (id: string, expectedName: string, expectedCount: number, revision?: string) =>
+        !!await saveCategories(space, scope, { edit: { type: 'remove', id, expectedName, expectedCount } }, revision),
     },
   }
 }

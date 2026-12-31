@@ -538,30 +538,32 @@ pub(crate) async fn compact_request(
         harness: harness.clone(),
         manual_replay: manual_replay.as_ref(),
     };
-    let automatic = match trigger {
-        CompactTrigger::Manual { .. } => None,
-        CompactTrigger::Automatic { reactive, turn_start, minimal, .. } => Some(RecoveryPlan {
-            minimal,
-            history: messages,
-            attachments: &attachments,
-            turn_start,
-            required: reactive,
-            capacity,
-            target,
-            archive: recovery_path,
-            harness: &harness,
-            callbacks: &callbacks,
-            cancel,
-            session_id: &session.session_id,
-        }),
+    let (turn_start, required, minimal) = match trigger {
+        CompactTrigger::Manual { .. } => (messages.len().saturating_sub(1), false, false),
+        CompactTrigger::Automatic { reactive, turn_start, minimal, .. } => (turn_start, reactive, minimal),
     };
-    let result = if let Some(plan) = automatic.as_ref().filter(|plan| plan.minimal) {
+    let plan = RecoveryPlan {
+        minimal,
+        history: messages,
+        attachments: &attachments,
+        turn_start,
+        required,
+        capacity,
+        target,
+        archive: recovery_path,
+        harness: &harness,
+        callbacks: &callbacks,
+        cancel,
+        session_id: &session.session_id,
+    };
+    let automatic = matches!(trigger, CompactTrigger::Automatic { .. }).then_some(&plan);
+    let result = if let Some(plan) = automatic.filter(|plan| plan.minimal) {
         plan.minimal_request().await
     } else {
         let result = summarize_history(
             messages, &summary_provider, request["model"].as_str().unwrap_or(""),
             &attachments, trigger.instructions(), recovery_path, &compact_options,
-            &callbacks, cancel, harness.clone(), automatic.as_ref(),
+            &callbacks, cancel, harness.clone(), automatic,
         ).await;
         match automatic {
             Some(plan) => {
@@ -580,7 +582,7 @@ pub(crate) async fn compact_request(
         .api_time_ms
         .fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);
     let last_usage = summary_provider.last_usage.into_inner().unwrap();
-    let result = match result {
+    let mut result = match result {
         Ok(result) => result,
         Err(error) => {
             *retry_usage = last_usage;
@@ -594,25 +596,7 @@ pub(crate) async fn compact_request(
             &[],
         ));
     }
-    check_cancel(cancel)?;
-    let candidate = session.profile.active().map(|owner| {
-        let recovery = callbacks.recovery_layout.into_inner().unwrap();
-        let mut next = owner.lock().unwrap().compacted(&result.origins, recovery);
-        // Local dialogue recovery may remove media blocks and shift host text ranges.
-        next.retain(|&index, _| match result.origins.get(index) {
-            Some(Some(super::MessageOrigin::History { index: old })) => {
-                messages[*old]["content"].as_array().map(Vec::len) == result.messages[index]["content"].as_array().map(Vec::len)
-            }
-            _ => true,
-        });
-        (owner, next)
-    });
-    let metadata = candidate.as_ref().and_then(|(_, next)| crate::core::input_profile::checkpoint(next, result.messages.len()));
-    if let Err(error) = session
-        .owner
-        .compact_observed(&result.messages, &result.summary, metadata)
-        .await
-    {
+    if let Err(error) = super::checkpoint::commit(session, &mut result, &plan, &callbacks.recovery_layout).await {
         if cancel.is_cancelled() {
             return Err(error);
         }
@@ -621,9 +605,6 @@ pub(crate) async fn compact_request(
             crate::harness::TextId::ContextCompactionCheckpointFailed,
             &[("error", error.as_harness_message())],
         ));
-    }
-    if let Some((owner, next)) = candidate {
-        owner.lock().unwrap().install(next);
     }
     *messages = result.messages.clone();
     session.owner.history_replaced(messages).await?;
@@ -655,7 +636,7 @@ pub(crate) async fn compact_request(
         tokens_freed = result.tokens_freed,
         "Context compacted"
     );
-    let mut boundary = json!({"type":"system","subtype":"compact_boundary","summary":result.summary,"compact_metadata":{"trigger":trigger.name(),"pre_tokens":pre_tokens},"session_id":session.session_id,"uuid":uuid::Uuid::new_v4().to_string()});
+    let mut boundary = super::checkpoint::boundary(&session.session_id, trigger.name(), pre_tokens, &result.summary);
     if let Some(usage) = last_usage {
         usage.tag(&mut boundary, None);
     }

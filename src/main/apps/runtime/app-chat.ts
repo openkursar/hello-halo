@@ -140,6 +140,7 @@ import type { CapabilityMode, CapabilityPolicy } from '../../../shared/apps/capa
 import type { TeamRequestOrigin, TeamTriggerContext } from '../../../shared/apps/team-types'
 import type { AvailableSkill } from '../../../shared/apps/app-types'
 import { createFileSendMcpServer } from './im-channels/file-send-mcp'
+import { imagesForVision } from './im-channels/inbound-image'
 import { mergeConfigWithDefaults } from './config-defaults'
 import { tmpdir as osTmpdir } from 'os'
 import { createNotifyToolServer } from './notify-tool'
@@ -1633,8 +1634,11 @@ async function runAppChatTurn(
       return false
     }
     const input = (fallback?.contextBlock ?? '') + text
-    return { ...(engineId === 'halo' && isInputProfileEnabled() ? { engineId, attachmentLength: fallback?.contextBlock.length } : {}),
-      text: applied?.enforced || opensWithWithheldSkill(input, withheldSkills) ? inertCommandText(input) : input, images: fallback ? undefined : liveImages }
+    return {
+      ...(engineId === 'halo' && isInputProfileEnabled() ? { engineId, attachmentLength: fallback?.contextBlock.length } : {}),
+      text: applied?.enforced || opensWithWithheldSkill(input, withheldSkills) ? inertCommandText(input) : input,
+      images: fallback ? undefined : imagesForVision(liveImages),
+    }
   })
   stampTurnIdentity()
 
@@ -1858,13 +1862,14 @@ async function runAppChatTurn(
     // Member status is derived from the ledger registered above, so the pulse
     // must follow that write — an earlier one re-reads the member as idle.
     const startedTeamSession = parseTeamSessionKey(conversationId)
+    let recoverExecution: (() => void) | undefined
     if (startedTeamSession) {
       const runtime = getActiveTeamRuntime()
       runtime?.noteMemberStatusChanged(startedTeamSession.teamId, startedTeamSession.appId)
       // Opens the window this turn's board writes and messages are counted in,
       // so the report at the other end can say the member filed nothing without
       // guessing (see apps/runtime/team/turn-report.ts).
-      runtime?.noteMemberTurnStarted({ ...startedTeamSession, correlationId: teamContext?.correlationId })
+      recoverExecution = runtime?.noteMemberTurnStarted({ ...startedTeamSession, correlationId: teamContext?.correlationId })
     }
 
     // Set thinking tokens dynamically
@@ -1928,7 +1933,11 @@ async function runAppChatTurn(
       profile.add('environment', notices)
       profile.append(message, describeAppInput(request))
     }
-    const messageContent = buildMessageContent(outbound, imageFallback ? undefined : images)
+    const inlineImages = imageFallback ? undefined : images
+    const messageContent = buildMessageContent(
+      outbound,
+      inlineImages?.length && modelAcceptsImages(credentials) ? imagesForVision(inlineImages) : inlineImages
+    )
     const ranges = typeof messageContent === 'string' || messageContent[0]?.type === 'text' ? profile?.result(outbound) : undefined
 
     if (!sessionLease.isCurrent) throw new Error('The acquired session is no longer available')
@@ -2039,6 +2048,7 @@ async function runAppChatTurn(
     }
 
     await round.done
+    if (round.succeeded && sessionLease.isCurrent && !turnContext.start.cancelled && !turnContext.start.stoppedBy) recoverExecution?.()
     while (hasPendingSessionInput(conversationId)) await sink.observeLiveTurn({}).done
 
     // A reply the person receives in Halo. IM replies are counted when the

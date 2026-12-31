@@ -22,6 +22,7 @@ import { getHaloDir, getTempSpacePath, getSpacesDir, resolveClaudeConfigDir } fr
 import { canonicalPath, isPathWithin } from '../foundation/path-containment'
 import { v4 as uuidv4 } from 'uuid'
 import { getAppManager } from './app-bridge'
+import { clearSpaceCategories } from './conversation-categories.service'
 import { getTaskStateService } from '../platform/task-state'
 import { resolveMemoryLayout, type MemoryLayout } from '../platform/memory'
 import { resolveMemorySettings, sanitizeMemorySettings, type MemorySettings, type ResolvedMemorySettings } from '../../shared/types/memory'
@@ -663,6 +664,7 @@ export async function forgetSpace(spaceId: string): Promise<boolean> {
   } catch {
     return false
   }
+  clearSpaceCategories(spaceId)
   console.log(`[Space] Forgot unreachable space ${spaceId} (path: ${entry.path})`)
   return true
 }
@@ -715,6 +717,7 @@ export async function deleteSpace(spaceId: string): Promise<boolean> {
   }
 
   getRegistry().delete(spaceId)
+  clearSpaceCategories(spaceId)
   // Another write during the app cleanup above may have put the entry back on disk.
   try { persistIndex(getRegistry()) } catch { /* logged in persistIndex */ }
 

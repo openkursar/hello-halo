@@ -120,6 +120,10 @@ export function createCollaborationCompactionScript(trigger: 'manual' | 'auto') 
         const result = request.toolResults.find(result => result.id === id)
         if (!result) return call(request, 'spawn_agent', { name: `Compaction Checker ${index}`, prompt: `COMPACTION_MEMBER_${index}: Retain private reference ${references[index]}. Wait for follow-up work.` }, id)
         if (!created[index]) created[index] = collaboratorReceipt(result)
+        // The member's first turn-end delivery can supersede the next setup call.
+        if (!request.text.includes(`COMPACTION_MEMBER_READY_${index}`)) {
+          return { text: 'Waiting for the collaborator to confirm its assignment.' }
+        }
       }
       const reserved = request.toolResults.find(result => result.id === 'compact-reserved')
       if (!reserved) return call(request, 'spawn_agent', { name: 'all', prompt: 'Do not create this reserved collaborator.' }, 'compact-reserved')
@@ -133,9 +137,7 @@ export function createCollaborationCompactionScript(trigger: 'manual' | 'auto') 
       const finding = request.toolResults.find(result => result.id === 'compact-finding')
       if (!finding) return call(request, 'team_post_finding', { content: 'Both retained collaborators own independent evidence.', ref: compactionFinding }, 'compact-finding')
       if (finding.error) return fail(finding.text)
-      // A member session can still appear idle before its first turn starts.
-      const ready = references.every((_, index) => request.text.includes(`COMPACTION_MEMBER_READY_${index}`))
-      return { text: ready ? compactionReady : 'Waiting for both collaborators to confirm their assignments.' }
+      return { text: compactionReady }
     } catch (error) { return fail(String(error)) }
   }
   return { reply, errors, created, recovered, sourceRequests, memberRequests,

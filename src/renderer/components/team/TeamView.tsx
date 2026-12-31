@@ -42,7 +42,7 @@ const TeamTaskProgress = lazy(() => import('./TeamTaskProgress').then(module => 
  */
 export function TeamView({ detail: teamDetail, onBack, spaceEntry = false, openFile }: { detail: TeamDetail; onBack?: () => void; spaceEntry?: boolean; openFile?: OpenOutput }) {
   if (teamDetail.legacyCoordinator) return <LegacyTeamView detail={teamDetail} onBack={onBack} spaceEntry={spaceEntry} />
-  if (teamDetail.team.ephemeral) return <CollabTeamView detail={teamDetail} onBack={spaceEntry ? undefined : onBack ?? (() => useTeamStore.getState().selectTeam(null))} openFile={openFile} />
+  if (teamDetail.team.ephemeral) return <CollabTeamView detail={teamDetail} spaceEntry={spaceEntry} onBack={onBack ?? (() => useTeamStore.getState().selectTeam(null))} openFile={openFile} />
   return <Suspense fallback={<TeamPageLoading />}>
     <TeamDetailPage detail={teamDetail} onBack={onBack} openFile={openFile} />
   </Suspense>
@@ -51,18 +51,18 @@ export function TeamView({ detail: teamDetail, onBack, spaceEntry = false, openF
 const NO_REVEAL = () => {}
 
 /** A temporary collaboration: the team progress of its one task, keep-as-team included. */
-function CollabTeamView({ detail, onBack, openFile }: { detail: TeamDetail; onBack?: () => void; openFile?: OpenOutput }) {
+function CollabTeamView({ detail, spaceEntry, onBack, openFile }: { detail: TeamDetail; spaceEntry: boolean; onBack: () => void; openFile?: OpenOutput }) {
   const { t } = useTranslation()
   const conversations = useTeamView(view => view.conversations)
   const loading = useTeamView(view => view.isLoadingConversations)
   const memory = useRef<TeamTaskViewMemory>({}).current
   const task = conversations.find(item => item.kind === 'collab') ?? null
   return <div className="flex h-full min-h-0 flex-col">
-    {onBack && <div className="flex shrink-0 items-center px-3 py-2">
+    {!spaceEntry && <div className="flex shrink-0 items-center px-3 py-2">
       <button onClick={onBack} aria-label={t('Back to teams')} className="rounded-lg p-2 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><ArrowLeft size={18} /></button>
     </div>}
     <div className="min-h-0 flex-1">
-      {task ? <Suspense fallback={<TeamPageLoading />}><TeamTaskProgress spaceId={detail.team.owningSpaceId} epochId={task.epochId} teamDetail={detail} memory={memory} onRevealHandled={NO_REVEAL} openFile={openFile} /></Suspense>
+      {task ? <Suspense fallback={<TeamPageLoading />}><TeamTaskProgress inTeamDetails={!spaceEntry} spaceId={detail.team.owningSpaceId} epochId={task.epochId} teamDetail={detail} memory={memory} onRevealHandled={NO_REVEAL} openFile={openFile} /></Suspense>
         : loading ? <TeamPageLoading />
           : <p role="status" className="p-6 text-sm text-muted-foreground">{t('This collaboration’s conversation is unavailable.')}</p>}
     </div>

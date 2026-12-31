@@ -127,7 +127,7 @@ function CollabMembers({ spaceId, collab, teamDetail, task, onOpenMember }: Coll
     <TaskMemberSelector temporary roster={detail.roster} selectedAppId={null} ownedAppIds={memberIds}
       waitingAppIds={new Set(pending.map(item => item.appId))} workingAppIds={working}
       progress={progress && { progress, leadAppId: detail.team.leadAppId ?? null, outputCount: task.artifactCount ?? 0, onAnswer: openRoom }}
-      onActivity={activityId => openProgress(activityId ? { activityId } : undefined)}
+      onOverview={() => openProgress({ page: 'overview' })} onActivity={activityId => openProgress(activityId ? { activityId } : undefined)}
       onSelect={member => onOpenMember(member.appId)} onProfile={appId => openProgress({ profileAppId: appId })} />
   </div>
 }
@@ -141,6 +141,6 @@ function CollabMemberRoom({ spaceId, collab, teamDetail, task, appId, focus, onS
   return <Suspense fallback={<MemberFallback onReturn={onReturn} />}><TaskRoom homepageConversation returnToMain={onReturn} detail={detail} task={task} selectedAppId={appId} boardState={boardState} tasks={[]}
     decisionTarget={focus?.entryId} decisionSeq={focus?.seq}
     onSelectMember={member => onSelect(member.appId)} onCreated={() => {}} onTask={() => {}}
-    onActivity={activityId => openProgress(activityId ? { activityId } : undefined)} onExecution={memberAppId => openProgress({ memberAppId })}
+    onOverview={() => openProgress({ page: 'overview' })} onActivity={activityId => openProgress(activityId ? { activityId } : undefined)} onExecution={memberAppId => openProgress({ memberAppId })}
     onProfile={profileAppId => openProgress({ profileAppId })} /></Suspense>
 }

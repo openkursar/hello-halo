@@ -373,7 +373,18 @@ conversation within budget, without tool payloads or reasoning. A reminder
 identifies missing information and directs the model to verify past effects.
 The same attachment reconciliation, size checks and durable checkpoint apply.
 Refusal, budget, authentication, cancellation and storage errors are not reasons
-to drop evidence. Manual and standalone compaction do not use this fallback.
+to drop evidence. Manual and standalone compaction do not use this summary-failure fallback.
+
+A persistent session also checks the encoded checkpoint independently of tokens.
+Only a pre-append size refusal permits local fitting: omit earlier copies of
+identical inline images first, then older images only as needed. Tool-result
+images keep their call and result wrappers. If images cannot make enough room,
+reuse the local rebuild with the completed handover and current inputs. There
+is no additional model, tool or hook execution. Journal-backed forks and anchored
+resumes apply the same byte check before accepting work, retaining the last
+answer as well as the request when rebuilding. A reduced inheritance emits one
+automatic compaction notice with its first work turn. Callback-owned checkpoints
+remain strict; an external error cannot authorize retrying a write.
 
 History installation follows net-size reduction and the owner's asynchronous
 `onCompact` checkpoint. Invalid or ineffective summaries cannot replace history.

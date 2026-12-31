@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react'
 
 /** Both row menus and their portaled submenu form a single dismissal boundary. */
-export function useRowMenu(anchor: HTMLElement | null, menu: RefObject<HTMLDivElement>, close: () => void, placement: 'bottom-end' | 'right' = 'bottom-end') {
+export function useRowMenu(anchor: HTMLElement | null, menu: RefObject<HTMLDivElement>, close: () => void, placement: 'bottom-end' | 'right' | 'more-space' = 'bottom-end') {
   const dismiss = useRef(close)
   dismiss.current = close
   useLayoutEffect(() => {
@@ -10,15 +10,18 @@ export function useRowMenu(anchor: HTMLElement | null, menu: RefObject<HTMLDivEl
     const place = () => {
       if (!anchor.isConnected) { dismiss.current(); return }
       const rect = anchor.getBoundingClientRect()
+      const below = window.innerHeight - rect.bottom - 12
+      const above = rect.top - 12
+      if (placement === 'more-space') root.style.setProperty('--row-menu-space', `${Math.max(0, above, below)}px`)
       const { width, height } = root.getBoundingClientRect()
       const beside = placement === 'right' && rect.right + 8 + width <= window.innerWidth - 8
       const left = beside ? rect.right + 8 : rect.right - width
-      const below = window.innerHeight - rect.bottom - 12
-      const above = rect.top - 12
       let top = rect.bottom + 4
       if (beside) {
         root.style.removeProperty('--row-menu-space')
         top = rect.top + (rect.height - height) / 2
+      } else if (placement === 'more-space') {
+        if (above > below) top = rect.top - height - 4
       } else if (placement === 'right') {
         root.style.setProperty('--row-menu-space', `${Math.max(above, below)}px`)
         if (height > below && above > below) top = rect.top - height - 4

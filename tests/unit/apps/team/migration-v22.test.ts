@@ -126,24 +126,37 @@ const execution: ParticipantExecution = {
 }
 
 describe('team naming and task history compatibility', () => {
-  it.each(['naming', 'indexes', 'arrivals', 'reserved', 'unfinished'] as const)('upgrades the %s layout without losing names or task access', layout => {
+  it.each([
+    { version: 30, named: true }, { version: 30, named: false },
+    { version: 31, named: false }, { version: 32, named: false }, { version: 33, named: false },
+    { version: 34, named: false }, { version: 34, named: true },
+  ])('upgrades v$version (naming flags: $named) without losing names or task access', ({ version, named }) => {
     const { manager, db } = populatedLegacyDatabase()
-    const target = { naming: 29, indexes: 30, arrivals: 31, reserved: 32, unfinished: 33 }[layout]
+    const target = named ? version - 1 : version
     manager.runMigrations(db, MIGRATION_NAMESPACE, migrations.filter(step => step.version <= target))
-    if (layout === 'naming') {
+    if (named) {
       db.exec(`ALTER TABLE teams ADD COLUMN owner_named INTEGER;
         ALTER TABLE team_members ADD COLUMN owner_named INTEGER;
         UPDATE teams SET owner_named = 1 WHERE id = 'standing';
-        UPDATE team_members SET owner_named = 0 WHERE app_id = 'lead';
-        UPDATE _migrations SET version = 30 WHERE namespace = 'app_team'`)
+        UPDATE team_members SET owner_named = 0 WHERE app_id = 'lead'`)
+      db.prepare('UPDATE _migrations SET version = ? WHERE namespace = ?').run(version, MIGRATION_NAMESPACE)
     }
+    const sidebarIndexes = db.prepare(`SELECT name FROM sqlite_schema WHERE type = 'index'
+      AND name IN ('idx_epochs_sidebar_sources', 'idx_activity_decisions') ORDER BY name`).pluck()
+    const expectedIndexes = ['idx_activity_decisions', 'idx_epochs_sidebar_sources']
+    expect(sidebarIndexes.all()).toEqual(version === 34 && !named ? expectedIndexes : [])
     db.exec("UPDATE team_activity SET status = 'undelivered' WHERE id = 'activity'")
     manager.runMigrations(db, MIGRATION_NAMESPACE, migrations)
     const store = new TeamStore(db)
     expect(store.listActivityOfFailedEpochs('standing', ['standing-work']).map(row => row.id)).toEqual(['activity'])
     expect(store.getTaskTitles([{ teamId: 'standing', epochId: 'standing-work' }, { teamId: 'source', epochId: 'standing-work' }])).toEqual(['Unfinished research', undefined])
-    expect(db.prepare("SELECT owner_named FROM teams WHERE id = 'standing'").pluck().get()).toBe(layout === 'naming' ? 1 : null)
-    expect(db.prepare("SELECT owner_named FROM team_members WHERE app_id = 'lead'").pluck().get()).toBe(layout === 'naming' ? 0 : null)
+    expect(db.prepare("SELECT owner_named FROM teams WHERE id = 'standing'").pluck().get()).toBe(named ? 1 : null)
+    expect(db.prepare("SELECT owner_named FROM team_members WHERE app_id = 'lead'").pluck().get()).toBe(named ? 0 : null)
+    expect(sidebarIndexes.all()).toEqual(expectedIndexes)
+    const source = { teamId: 'standing', source: 'schedule' as const }
+    const live = () => ({ active: [], stuck: [], waiting: [], others: [] })
+    const page = store.listTaskSources({ spaceId: 'space', sidebar: true, source }, [], undefined, live, 10)
+    expect(page.epochs.map(row => row.id)).toEqual(['standing-history'])
     expect(db.prepare("SELECT id FROM team_epochs INDEXED BY idx_epochs_finished WHERE end_reason IN ('completed', 'ended')").pluck().all()).toEqual(['standing-history'])
     expect(db.pragma('foreign_key_check')).toEqual([])
   })
@@ -157,7 +170,7 @@ describe('temporary participant migrations on populated v21 storage', () => {
 
     manager.runMigrations(db, MIGRATION_NAMESPACE, migrations)
 
-    expect(db.prepare('SELECT version FROM _migrations WHERE namespace = ?').get(MIGRATION_NAMESPACE)).toEqual({ version: 34 })
+    expect(db.prepare('SELECT version FROM _migrations WHERE namespace = ?').get(MIGRATION_NAMESPACE)).toEqual({ version: 35 })
     // The reporting migration only adds defaulted columns; every legacy value stays.
     expect(withoutReportingColumns(legacySnapshot(db))).toEqual(before)
     for (const table of addedTables) expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual([])

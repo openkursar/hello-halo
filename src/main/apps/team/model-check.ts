@@ -2,7 +2,7 @@ import { canCheckModel, openMemberFailures } from '../../../shared/apps/team-fai
 import { isRemoteMember, parseSpaceCoordinatorAppId } from '../../../shared/apps/team-types'
 import type { TeamStore } from './types'
 
-export interface ModelCheck {
+interface ModelCheck {
   teamId: string
   epochId: string
   appId: string
@@ -12,7 +12,7 @@ export interface ModelCheck {
 interface ModelCheckDeps {
   store: TeamStore
   checkLocal?: (appId: string) => Promise<boolean>
-  checkRemote?: (check: ModelCheck, owner: string) => Promise<boolean>
+  onVerified(item: ModelCheck): void
   busy(teamId: string, epochId: string): ReadonlySet<string>
 }
 
@@ -26,17 +26,20 @@ export function createModelChecks(deps: ModelCheckDeps) {
     const items: ModelCheck[] = []
     for (const failure of failures.values()) {
       const { appId, activityId } = failure
-      if (canCheckModel(failure) && !parseSpaceCoordinatorAppId(appId) && deps.store.getMember(teamId, appId)) {
-        items.push({ teamId, epochId, appId, activityId })
-      }
+      if (!canCheckModel(failure) || parseSpaceCoordinatorAppId(appId)) continue
+      const member = deps.store.getMember(teamId, appId)
+      if (member && !isRemoteMember(member)) items.push({ teamId, epochId, appId, activityId })
     }
     return items
   }
 
-  function check(item: ModelCheck, localOnly: boolean): Promise<boolean> {
+  function check(item: ModelCheck): Promise<boolean> {
     const { teamId, epochId, appId, activityId } = item
     const member = deps.store.getMember(teamId, appId)
-    if (!member || (localOnly && isRemoteMember(member))) return Promise.resolve(false)
+    if (!member || isRemoteMember(member)) {
+      console.warn(`[TeamModel] Not a local member team=${teamId} epoch=${epochId} app=${appId}`)
+      return Promise.resolve(false)
+    }
     const key = JSON.stringify([teamId, epochId, appId, activityId, member.ownerNodeId])
     const existing = pending.get(key)
     if (existing) return existing
@@ -45,9 +48,7 @@ export function createModelChecks(deps: ModelCheckDeps) {
       return Promise.resolve(false)
     }
     const request = (async () => {
-      const ok = isRemoteMember(member)
-        ? member.ownerNodeId && await deps.checkRemote?.(item, member.ownerNodeId)
-        : await deps.checkLocal?.(appId)
+      const ok = await deps.checkLocal?.(appId)
       const current = deps.store.getMember(teamId, appId)
       return !!ok && !!current && current.ownerNodeId === member.ownerNodeId &&
         candidates(teamId, epochId).some(row => row.appId === appId && row.activityId === activityId)
@@ -71,12 +72,25 @@ export function createModelChecks(deps: ModelCheckDeps) {
         console.warn(`[TeamModel] Stale or duplicate failure selection team=${teamId} epoch=${epochId}`)
         return false
       }
-      const results = await Promise.all(selected.map(item => check(item, false)))
+      const owners = selected.map(item => deps.store.getMember(teamId, item.appId)?.ownerNodeId)
+      const results = await Promise.all(selected.map(check))
+      if (!results.some(Boolean)) return false
+
+      // A fast probe can become stale while the rest of the batch is running.
+      const current = new Set(candidates(teamId, epochId).map(item => item.activityId))
+      selected.forEach((item, index) => {
+        if (!results[index] || !current.has(item.activityId)) return
+        if (deps.store.getMember(teamId, item.appId)?.ownerNodeId !== owners[index]) {
+          console.warn(`[TeamModel] Owner changed during check team=${teamId} epoch=${epochId} app=${item.appId}`)
+          return
+        }
+        try {
+          deps.onVerified(item)
+        } catch {
+          console.warn(`[TeamModel] Could not dismiss verified alert team=${teamId} epoch=${epochId} activity=${item.activityId}`)
+        }
+      })
       return results.every(Boolean)
-    },
-    async serveModelCheck(item: ModelCheck, localOnly: boolean) {
-      const eligible = candidates(item.teamId, item.epochId).some(row => row.appId === item.appId && row.activityId === item.activityId)
-      return eligible && check(item, localOnly)
     },
   }
 }

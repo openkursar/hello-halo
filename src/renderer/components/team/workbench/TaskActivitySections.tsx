@@ -36,11 +36,14 @@ export function TaskMemberExecutions({ roster, epochId, onOpen }: { roster: Rost
   return <section><h3 className="mb-2 text-xs font-medium">{t('Member executions')}</h3><div className="grid grid-cols-1 gap-2 sm:grid-cols-2">{roster.map(member => <button key={member.appId} onClick={() => onOpen(member.appId)} className="flex min-h-11 items-center gap-2 rounded-lg border border-border p-2 text-left text-xs hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><AutomationAvatar name={member.memberName} size={22} /><span className="min-w-0 flex-1 truncate">{member.memberName}</span>{member.busy?.some(row => row.epochId === epochId) && <span className="h-2 w-2 rounded-full bg-primary" />}<ArrowRight size={13} /></button>)}</div></section>
 }
 
-export function TaskMemberExecution({ detail, task, member, homepageConversation }: { detail: TeamDetail; task: TeamConversation; member: RosterMember; homepageConversation: boolean }) {
+export function TaskMemberExecution({ detail, task, member, homepageConversation, renderTurnAction }: {
+  detail: TeamDetail; task: TeamConversation; member: RosterMember; homepageConversation: boolean
+  renderTurnAction?: (turnId: number) => React.ReactNode
+}) {
   return <>
     <div><h2 className="text-base font-semibold">{member.memberName}</h2><p className="mt-1 text-xs text-muted-foreground">{task.label}</p></div>
     <TeamTurnView.Provider value={{ name: member.memberName, local: member.sameMachine === true }}>
-      <TaskExecutionView homepageConversation={homepageConversation} key={member.appId} teamId={detail.team.id} epochId={task.epochId} appId={member.appId} spaceId={member.spaceId ?? ''} remote={member.sameMachine === false} />
+      <TaskExecutionView homepageConversation={homepageConversation} renderTurnAction={renderTurnAction} key={member.appId} teamId={detail.team.id} epochId={task.epochId} appId={member.appId} spaceId={member.spaceId ?? ''} remote={member.sameMachine === false} />
     </TeamTurnView.Provider>
   </>
 }

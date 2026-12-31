@@ -525,8 +525,10 @@ export interface TaskItem {
 
   /** Present when source === 'team' — a team task that needs the user. */
   teamId?: string;
+  teamMemberCount?: number;
   /** Present when source === 'team': the task (`teamTaskKey(teamId, epochId)`). */
   epochId?: string;
+  dismissibleFailure?: import('../../shared/apps/team-types').TeamIgnoreFailureInput;
 }
 
 // Full conversation with messages

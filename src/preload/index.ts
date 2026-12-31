@@ -40,6 +40,7 @@ import { cliConfigRpc } from '../shared/rpc/contracts/cli-config.contract'
 import { imChannelsRpc } from '../shared/rpc/contracts/im-channels.contract'
 import { weixinIlinkRpc } from '../shared/rpc/contracts/weixin-ilink.contract'
 import { conversationRpc } from '../shared/rpc/contracts/conversation.contract'
+import type { CategoryEvent } from '../shared/types/conversation-categories'
 import { tlonRpc } from '../shared/rpc/contracts/tlon.contract'
 import { spaceRpc } from '../shared/rpc/contracts/space.contract'
 import { storeRpc } from '../shared/rpc/contracts/store.contract'
@@ -243,6 +244,10 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   forgetSpace: (spaceId: string) => Promise<IpcResponse>
 
   // Conversation
+  setCategoryViews: RpcClient<typeof conversationRpc>['setCategoryViews']
+  getConversationCategories: RpcClient<typeof conversationRpc>['getConversationCategories']
+  saveConversationCategories: RpcClient<typeof conversationRpc>['saveConversationCategories']
+  onConversationCategoriesChanged: (callback: (event: CategoryEvent) => void) => () => void
   listConversations: (spaceId: string) => Promise<IpcResponse>
   createConversation: (spaceId: string, title?: string, reasoningEffort?: ReasoningEffortLevel, options?: { ephemeral?: boolean }) => Promise<IpcResponse>
   getConversation: (spaceId: string, conversationId: string, options?: { fromMessageId?: string }) => Promise<IpcResponse>
@@ -797,6 +802,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
   teamChatMessages: (input: { appId: string; spaceId: string; teamId: string; epochId: string; sinceSeq?: number }) => Promise<IpcResponse>
   /** Run history (epochs), newest first. */
   teamListEpochs: (teamId: string) => Promise<IpcResponse>
+  teamIgnoreFailure: (input: import('../shared/apps/team-types').TeamIgnoreFailureInput) => Promise<IpcResponse>
   teamCheckModels: (input: import('../shared/apps/team-types').TeamModelCheckInput) => Promise<IpcResponse<boolean>>
   /** Tasks/findings/members snapshot for one past run. */
   teamEpochBoard: (input: { teamId: string; epochId: string }) => Promise<IpcResponse>
@@ -1036,6 +1042,7 @@ const api: HaloAPI = {
 
   // Conversation
   ...bindRpc(conversationRpc),
+  onConversationCategoriesChanged: (callback) => createEventListener('conversation:categories-changed', callback),
 
   // Agent (derived from agentRpc contract)
   ...bindRpc(agentRpc),
@@ -1270,6 +1277,7 @@ const api: HaloAPI = {
   teamRemoveTrigger: (input) => ipcRenderer.invoke(TEAM_IPC.removeTrigger, input),
   teamChatMessages: (input) => ipcRenderer.invoke('team:chat-messages', input),
   teamListEpochs: (teamId) => ipcRenderer.invoke('team:list-epochs', teamId),
+  teamIgnoreFailure: (input) => ipcRenderer.invoke(TEAM_IPC.ignoreFailure, input),
   teamCheckModels: (input) => ipcRenderer.invoke('team:check-models', input),
   teamEpochBoard: (input) => ipcRenderer.invoke('team:epoch-board', input),
   teamEpochRoster: (input) => ipcRenderer.invoke('team:epoch-roster', input),

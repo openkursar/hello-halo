@@ -553,7 +553,12 @@ the same. Nowhere did "who contacted whom" exist as a fact.
   themselves; a person's words are never on it. The bus keys this on
   `fromAppId === null` (see below), and `PostActivityInput.actorAppId` is
   non-nullable so the rule cannot be broken by accident: there is no way to
-  file an act with no actor.
+  file an act with no actor. A shared failure dismissal uses the same storage and
+  replication as an act but is not part of a member's report or board digest:
+  its actor is the affected member and its reference is the exact failure.
+  A team session captures the prior execution failure before dispatch. Only a
+  clean engine result can retire it, never a stop, a partial reply, a pending
+  question or a delivery receipt. Recovery is neither a reply nor task completion.
 - **Content, not sentences.** A row stores the task title / message first line in
   `subject` plus the kind; the renderer composes the localized sentence and the
   digest composes an agent-facing one. Full message text is kept in `body` and is

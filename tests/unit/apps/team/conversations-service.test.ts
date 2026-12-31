@@ -29,6 +29,7 @@ import { createTeamService } from '../../../../src/main/apps/team/service'
 import type { TeamServiceDeps, PendingEscalationRecord } from '../../../../src/main/apps/team/service'
 import type { Team, TeamMember, TeamEpoch, RosterBusyEntry, EpochEndReason } from '../../../../src/shared/apps/team-types'
 import { nativeConversationChatKey, memberChatKey, spaceCollabChatKey } from '../../../../src/shared/apps/im-keys'
+import { openMemberFailures } from '../../../../src/shared/apps/team-failures'
 
 const SPACE = 'space-a'
 const TEAM_ID = 'team-1'
@@ -98,6 +99,13 @@ describe('TeamService — conversations + pending escalations', () => {
 
   function buildDeps(): TeamServiceDeps {
     const runtime = makeRuntime(store, busyByApp)
+    const board = runtime.blackboard as NonNullable<ReturnType<TeamServiceDeps['getRuntime']>>['blackboard']
+    board.postActivity = input => {
+      const activityId = randomUUID()
+      store.insertActivity({ targetAppId: null, body: null, refId: null, correlationId: null, status: null,
+        ...input, id: activityId, createdAt: 30 })
+      return { activityId }
+    }
     return {
       store,
       appManager: {
@@ -171,6 +179,92 @@ describe('TeamService — conversations + pending escalations', () => {
     expect(svc.listNativeTasks({ spaceId: 'other' }).items).toEqual([])
     expect(() => svc.listNativeTasks({ spaceId: 'other', cursor: page.nextCursor! })).toThrow('cursor')
     expect(() => svc.listNativeTasks({ spaceId: SPACE, limit: 0 })).toThrow('limit')
+  })
+
+  it('keeps IM and scheduled work out of ordinary pages, including runs with follow-ups', () => {
+    const svc = build()
+    const base = { teamId: TEAM_ID, endedAt: null, endReason: null, summary: null }
+    for (const [id, chatKey] of [['chat', 'native:a'], ['im', 'wecom:group:room'], ['other', 'unknown:other:chat'], ['member', 'direct:m'], ['space', 'space:c']]) {
+      store.insertEpoch({ ...base, id, lifecycle: 'conversation', chatKey, startedAt: 10 }, 'manual')
+    }
+    for (const id of ['auto', 'follow', 'event', 'http', 'manual']) {
+      store.insertEpoch({ ...base, id, lifecycle: 'run', startedAt: id === 'follow' ? 100 : 20 }, id === 'event' || id === 'http' || id === 'manual' ? id : 'schedule')
+      if (id === 'follow' || id === 'event') store.markRunHumanTurn(id, 101)
+    }
+    const query = { spaceId: SPACE, scope: 'mine' as const, sidebar: true as const, limit: 1 }
+    const stats = vi.spyOn(store, 'getConversationStats')
+    const page = svc.listNativeTasks(query)
+    expect(page.items.map(item => item.epochId)).toEqual(['event'])
+    expect(stats.mock.calls.map(call => call[2])).toEqual([['event']])
+    expect(page.sources).toEqual(expect.arrayContaining([
+      { teamId: TEAM_ID, source: 'im', count: 1, lastActivityAt: 10, state: 'idle' },
+      { teamId: TEAM_ID, source: 'schedule', count: 2, lastActivityAt: 100, state: 'idle' },
+    ]))
+    const next = svc.listNativeTasks({ ...query, cursor: page.nextCursor! })
+    expect(next.items.map(item => item.epochId)).toEqual(['chat'])
+    expect(next.sources).toBeUndefined()
+    expect(next.nextCursor).toBeNull()
+    const candidates = { ...query, sidebarCandidates: true as const, limit: 2 }
+    const first = svc.listNativeTasks(candidates)
+    expect(first.items.map(item => item.epochId)).toEqual(['follow', 'auto'])
+    expect(first.sources).toBeUndefined()
+    const last = svc.listNativeTasks({ ...candidates, cursor: first.nextCursor! })
+    expect(last.items.map(item => item.epochId)).toEqual(['im'])
+    expect(last.nextCursor).toBeNull()
+    expect(() => svc.listNativeTasks({ ...query, cursor: first.nextCursor! })).toThrow('cursor')
+    expect(svc.listNativeTasks({ ...candidates, spaceId: 'other' }).items).toEqual([])
+    const epochIds = ['im', 'auto', 'follow', 'member', 'space', 'manual', 'http']
+    const exact = svc.listNativeTasks({ ...query, epochIds, limit: 100 })
+    expect(exact.items.map(item => item.epochId)).toEqual(['follow', 'auto', 'im'])
+    expect(exact.items.at(-1)).toMatchObject({ kind: 'im', readonly: true })
+    expect(exact.sources).toBeUndefined()
+    expect(svc.listNativeTasks({ spaceId: SPACE, epochIds }).items.map(item => item.epochId)).toEqual(['follow'])
+    expect(svc.listNativeTasks({ ...query, spaceId: 'other' }).sources).toEqual([])
+  })
+
+  it('refreshes only requested visible headings without re-reading ordinary tasks', async () => {
+    const svc = build()
+    const ordinary = await svc.openConversation(TEAM_ID, 'First', MEMBER_APP)
+    const template = store.getTeamById(TEAM_ID)!
+    store.insertTeam({ ...template, id: 'other', name: 'Other team', leadAppId: null })
+    store.insertTeam({ ...template, id: 'private', owningSpaceId: 'elsewhere', leadAppId: null })
+    for (const teamId of [TEAM_ID, 'other', 'private']) {
+      store.insertEpoch({ id: `run-${teamId}`, teamId, lifecycle: 'run', startedAt: 10, endedAt: null, endReason: null, summary: null }, 'schedule')
+    }
+    const query = { spaceId: SPACE, scope: 'mine' as const, sidebar: true as const, sidebarTeamIds: ['other', 'private'] }
+    const read = vi.spyOn(store, 'listNativeTaskEpochs')
+    const members = vi.spyOn(store, 'listMembersByTeam')
+    const result = svc.listNativeTasks({ ...query, sidebarSourcesOnly: true })
+    expect(result).toMatchObject({ items: [], nextCursor: null, sources: [{ teamId: 'other', count: 1 }] })
+    expect(members.mock.calls.map(([teamId]) => teamId)).toEqual(['other'])
+    expect(read).not.toHaveBeenCalled()
+    expect(svc.listNativeTasks({ ...query, sidebarTeamIds: [] })).toMatchObject({ sources: [], items: [{ epochId: ordinary.epochId }] })
+    expect(() => svc.listNativeTasks({ ...query, epochIds: ['run-other'] })).toThrow('sidebar refresh')
+  })
+
+  it('orders independent source pages by attention and honors read times and exclusions before counting', () => {
+    const svc = build()
+    for (const [startedAt, id] of ['ask', 'done', 'lost', 'idle'].entries()) {
+      store.insertEpoch({ id, teamId: TEAM_ID, lifecycle: 'run', startedAt: startedAt + 1, endedAt: null, endReason: null, summary: null }, 'schedule')
+    }
+    pending = [{ appId: MEMBER_APP, entryId: 'entry', question: 'Proceed?', teamId: TEAM_ID, epochId: 'ask' }]
+    store.endEpoch('done', 50, 'completed', null)
+    store.touchEpoch('idle', 60)
+    store.insertActivity({ id: 'lost', teamId: TEAM_ID, epochId: 'lost', kind: 'message', actorAppId: LEAD_APP,
+      targetAppId: MEMBER_APP, subject: 'Draft', body: null, refId: null, correlationId: null, status: 'undelivered', createdAt: 100 })
+    const query = { spaceId: SPACE, scope: 'mine' as const, sidebar: true as const, limit: 2 }
+    const source = { teamId: TEAM_ID, source: 'schedule' as const }
+    expect(svc.listNativeTasks(query).sources).toMatchObject([{ count: 4, state: 'waiting' }])
+    const first = svc.listNativeTasks({ ...query, source })
+    expect(first.items.map(item => item.epochId)).toEqual(['ask', 'lost'])
+    const second = svc.listNativeTasks({ ...query, source, cursor: first.nextCursor! })
+    expect(second.items.map(item => item.epochId)).toEqual(['done', 'idle'])
+    expect(second.nextCursor).toBeNull()
+    expect(() => svc.listNativeTasks({ ...query, cursor: first.nextCursor! })).toThrow('cursor')
+    const filtered = { ...query, sidebarExclude: ['ask', 'lost'] }
+    expect(svc.listNativeTasks(filtered).sources).toMatchObject([{ count: 2, state: 'completed-unseen' }])
+    expect(svc.listNativeTasks({ ...filtered, sidebarSeen: { done: 50 } }).sources).toMatchObject([{ count: 2, state: 'idle' }])
+    expect(svc.listNativeTasks({ ...filtered, source, sidebarSince: 50 }).items.map(item => item.epochId)).toEqual(['idle', 'done'])
   })
 
   it('finds questions, failures and newly finished tasks beyond a full page of unrelated work', async () => {
@@ -350,6 +444,28 @@ describe('TeamService — conversations + pending escalations', () => {
     expect(svc.listConversations(TEAM_ID).find(c => c.epochId === epochId)?.completed).toBeFalsy()
   })
 
+  it('dismisses only the selected failure, without answering a question or restarting work', async () => {
+    const deps = buildDeps()
+    const runtime = deps.getRuntime()!
+    const svc = createTeamService(deps)
+    const { epochId } = await svc.openConversation(TEAM_ID, 'Review')
+    const { epochId: other } = await svc.openConversation(TEAM_ID, 'Other')
+    const failure = { teamId: TEAM_ID, epochId, kind: 'reply' as const, actorAppId: MEMBER_APP, targetAppId: LEAD_APP,
+      status: 'error' as const, createdAt: 10, subject: 'failed', body: null, refId: null, correlationId: null }
+    store.insertActivity({ ...failure, id: 'failed' })
+    store.insertActivity({ ...failure, id: 'question', kind: 'decision', status: 'escalation', refId: 'failed' })
+    await expect(svc.ignoreFailure(TEAM_ID, other, 'failed')).rejects.toThrow()
+    await expect(svc.ignoreFailure(TEAM_ID, epochId, 'question')).rejects.toThrow()
+    await svc.ignoreFailure(TEAM_ID, epochId, 'failed')
+    const current = () => svc.listConversations(TEAM_ID).find(row => row.epochId === epochId)!
+    expect(current().failure).toBeUndefined()
+    expect(store.listUnansweredDecisionMembers(TEAM_ID, [epochId]).get(epochId)).toContain(MEMBER_APP)
+    store.insertActivity({ ...failure, id: 'retry', createdAt: 20 })
+    await svc.ignoreFailure(TEAM_ID, epochId, 'failed')
+    expect(current().failure?.activityId).toBe('retry')
+    expect(runtime.bus.send).not.toHaveBeenCalled()
+  })
+
   it('names a failure still holding up any unfinished task, not only the current one', async () => {
     const svc = build()
     const { epochId: stuck } = await svc.openConversation(TEAM_ID, 'Stuck')
@@ -396,6 +512,51 @@ describe('TeamService — conversations + pending escalations', () => {
     expect(store.listActivityByEpoch(TEAM_ID, epochId).map(row => row.status)).toEqual(['undelivered', 'undelivered', 'ok', 'ok', 'undelivered'])
   })
 
+  it('keeps another owner’s alert visible and refuses even a mixed selection before probing', async () => {
+    const checkLocalModel = vi.fn(async () => true)
+    const svc = createTeamService({ ...buildDeps(), checkLocalModel })
+    const { epochId } = await svc.openConversation(TEAM_ID, 'Connections')
+    const member = store.getMember(TEAM_ID, MEMBER_APP)!
+    const failure = { teamId: TEAM_ID, epochId, kind: 'reply' as const, status: 'error' as const, subject: '429 quota',
+      targetAppId: null, body: null, refId: null, correlationId: null }
+    store.insertActivity({ ...failure, id: 'mine', actorAppId: LEAD_APP, createdAt: 1 })
+    store.insertActivity({ ...failure, id: 'theirs', actorAppId: MEMBER_APP, createdAt: 2 })
+    const current = () => svc.listConversations(TEAM_ID).find(row => row.epochId === epochId)!
+    expect(current().canIgnoreFailure).toBe(true)
+    const pending = svc.checkTaskModels(TEAM_ID, epochId, ['theirs'])
+    store.removeMember(TEAM_ID, MEMBER_APP)
+    store.addMember({ ...member, origin: 'remote', ownerNodeId: 'owner-2' })
+    expect(await pending).toBe(false)
+    checkLocalModel.mockClear()
+    expect(current().failure?.activityId).toBe('theirs')
+    expect(current().canIgnoreFailure).toBeUndefined()
+    await expect(svc.ignoreFailure(TEAM_ID, epochId, 'theirs')).rejects.toThrow()
+    expect(await svc.checkTaskModels(TEAM_ID, epochId, ['theirs'])).toBe(false)
+    expect(await svc.checkTaskModels(TEAM_ID, epochId, ['mine', 'theirs'])).toBe(false)
+    expect(checkLocalModel).not.toHaveBeenCalled()
+    expect(store.listFailureIgnores(TEAM_ID, epochId)).toEqual([])
+    expect(await svc.checkTaskModels(TEAM_ID, epochId, ['mine'])).toBe(true)
+    expect(current().failure?.activityId).toBe('theirs')
+  })
+
+  it('allows local temporary participants to be dismissed only in their own task, never probed', async () => {
+    const checkLocalModel = vi.fn(async () => true)
+    const svc = createTeamService({ ...buildDeps(), checkLocalModel })
+    const { epochId } = await svc.openConversation(TEAM_ID, 'Connections')
+    const { epochId: other } = await svc.openConversation(TEAM_ID, 'Other')
+    store.participants.insert({ ...store.getMember(TEAM_ID, MEMBER_APP)!, appId: 'temp', isTemporary: true, epochId, parentAppId: MEMBER_APP })
+    for (const id of [epochId, other]) store.insertActivity({ id, teamId: TEAM_ID, epochId: id, kind: 'reply', actorAppId: 'temp',
+      targetAppId: null, subject: '429 quota', body: null, refId: null, correlationId: null, status: 'error', createdAt: 1 })
+    const rows = svc.listConversations(TEAM_ID)
+    expect(rows.find(row => row.epochId === epochId)?.canIgnoreFailure).toBe(true)
+    expect(rows.find(row => row.epochId === other)?.canIgnoreFailure).toBeUndefined()
+    expect(await svc.checkTaskModels(TEAM_ID, epochId, [epochId])).toBe(false)
+    expect(checkLocalModel).not.toHaveBeenCalled()
+    await expect(svc.ignoreFailure(TEAM_ID, other, other)).rejects.toThrow()
+    await svc.ignoreFailure(TEAM_ID, epochId, epochId)
+    expect(store.listFailureIgnores(TEAM_ID, epochId)).toContainEqual(expect.objectContaining({ actorAppId: 'temp', refId: epochId, kind: 'decision' }))
+  })
+
   it('only checks on request, shares concurrent probes and leaves failed work intact', async () => {
     const checkLocalModel = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true)
     const svc = createTeamService({ ...buildDeps(), checkLocalModel })
@@ -413,18 +574,43 @@ describe('TeamService — conversations + pending escalations', () => {
     expect(current().failure?.activityId).toBe('quota')
     expect(await Promise.all([checkQuota(), checkQuota()])).toEqual([true, true])
     expect(checkLocalModel).toHaveBeenCalledTimes(2)
-    expect(current()).toMatchObject({ completed: false, failure: { activityId: 'quota' } })
+    expect(current().completed).toBe(false)
+    expect(current().failure).toBeUndefined()
+    expect(store.listFailureIgnores(TEAM_ID, epochId)).toContainEqual(expect.objectContaining({
+      subject: 'Model connection verified', refId: 'quota', actorAppId: MEMBER_APP,
+    }))
     expect(store.listActivityByEpoch(TEAM_ID, epochId).map(row => row.id)).toEqual(['business', 'quota'])
     fail('second', 3)
     const pendingCheck = svc.checkTaskModels(TEAM_ID, epochId, ['second'])
     fail('third', 4)
     expect(await pendingCheck).toBe(false)
     expect(current().failure?.activityId).toBe('third')
-    expect(await svc.serveModelCheck({ teamId: TEAM_ID, epochId, activityId: 'quota', appId: MEMBER_APP }, true)).toBe(false)
+    expect(await checkQuota()).toBe(false)
+  })
+
+  it('keeps an earlier undelivered message visible after a successful model check until explicitly ignored', async () => {
+    const svc = createTeamService({ ...buildDeps(), checkLocalModel: async () => true })
+    const { epochId } = await svc.openConversation(TEAM_ID, 'Draft', MEMBER_APP)
+    const history = () => svc.getEpochBoard(TEAM_ID, epochId)?.activities ?? []
+    const alerts = () => [
+      openMemberFailures(history(), new Set()).get(MEMBER_APP)?.activityId,
+      svc.listConversations(TEAM_ID)[0].failure?.activityId,
+      svc.listNativeTasks({ spaceId: SPACE }).items[0].failure?.activityId,
+    ]
+    store.insertActivity({ id: 'lost', teamId: TEAM_ID, epochId, kind: 'message', actorAppId: LEAD_APP, targetAppId: MEMBER_APP,
+      subject: 'Draft', body: null, refId: null, correlationId: 'request', status: 'undelivered', createdAt: 10 })
+    store.insertActivity({ id: 'quota', teamId: TEAM_ID, epochId, kind: 'reply', actorAppId: MEMBER_APP, targetAppId: LEAD_APP,
+      subject: '429 quota', body: null, refId: null, correlationId: null, status: 'error', createdAt: 20 })
+    expect(alerts()).toEqual(['quota', 'quota', 'quota'])
+    expect(await svc.checkTaskModels(TEAM_ID, epochId, ['quota'])).toBe(true)
+    expect(alerts()).toEqual(['lost', 'lost', 'lost'])
+    await svc.ignoreFailure(TEAM_ID, epochId, 'lost')
+    expect(alerts()).toEqual([undefined, undefined, undefined])
+    expect(history().map(row => [row.id, row.status])).toEqual([['lost', 'undelivered'], ['quota', 'error']])
   })
 
   it('checks only the selected failures and rejects a stale selection before probing anyone', async () => {
-    const checkLocalModel = vi.fn().mockResolvedValue(true)
+    const checkLocalModel = vi.fn(async (appId: string) => appId === MEMBER_APP)
     const svc = createTeamService({ ...buildDeps(), checkLocalModel })
     const { epochId } = await svc.openConversation(TEAM_ID, 'Connections')
     const fail = (id: string, actorAppId: string, createdAt: number) => store.insertActivity({
@@ -441,7 +627,11 @@ describe('TeamService — conversations + pending escalations', () => {
       expect(await svc.checkTaskModels(TEAM_ID, epochId, ids)).toBe(false)
     }
     expect(checkLocalModel).not.toHaveBeenCalled()
-    expect(await svc.checkTaskModels(TEAM_ID, epochId, ['replacement', 'lead'])).toBe(true)
+    expect(store.listActivityOfFailedEpochs(TEAM_ID, [epochId]).map(row => row.id)).toEqual(['lead', 'replacement'])
+    checkLocalModel.mockClear()
+    expect(await svc.checkTaskModels(TEAM_ID, epochId, ['replacement', 'lead'])).toBe(false)
+    expect(store.listActivityOfFailedEpochs(TEAM_ID, [epochId]).map(row => row.id)).toEqual(['lead'])
+    expect(svc.listNativeTasks({ spaceId: SPACE }).items.find(task => task.epochId === epochId)?.failure?.activityId).toBe('lead')
     expect(checkLocalModel).toHaveBeenCalledTimes(2)
     expect(checkLocalModel).toHaveBeenCalledWith(LEAD_APP)
     expect(checkLocalModel).toHaveBeenCalledWith(MEMBER_APP)
@@ -494,7 +684,9 @@ describe('TeamService — conversations + pending escalations', () => {
   it('projects a teammate decision as visible but not answerable on this machine', async () => {
     const svc = build()
     const { epochId } = await svc.openConversation(TEAM_ID, 'Review')
-    store.updateMemberFields(TEAM_ID, MEMBER_APP, { awaitingDecision: true })
+    const member = store.getMember(TEAM_ID, MEMBER_APP)!
+    store.removeMember(TEAM_ID, MEMBER_APP)
+    store.addMember({ ...member, origin: 'remote', ownerNodeId: 'owner-2', awaitingDecision: true })
     store.insertActivity({
       id: 'decision-request:entry-1', teamId: TEAM_ID, epochId, kind: 'decision',
       actorAppId: MEMBER_APP, targetAppId: null, subject: 'Approve?', body: 'Approve the proposed change?',
@@ -560,6 +752,21 @@ describe('TeamService — conversations + pending escalations', () => {
     })
   })
 
+  it('does not revive a closed local question when the same member awaits an answer elsewhere', async () => {
+    const svc = build()
+    const first = await svc.openConversation(TEAM_ID, 'First review')
+    const second = await svc.openConversation(TEAM_ID, 'Second review')
+    store.updateMemberFields(TEAM_ID, LEAD_APP, { awaitingDecision: true })
+    store.insertActivity({
+      id: 'request', teamId: TEAM_ID, epochId: first.epochId, kind: 'decision', actorAppId: LEAD_APP,
+      targetAppId: null, subject: 'Keep team?', body: null, refId: 'closed', correlationId: null, status: 'escalation', createdAt: 100,
+    })
+    pending = [{ appId: LEAD_APP, teamId: TEAM_ID, epochId: second.epochId, entryId: 'open', question: 'Proceed?' }]
+    const tasks = svc.listConversations(TEAM_ID)
+    expect(tasks.find(row => row.epochId === first.epochId)).toMatchObject({ waitingUser: false, waitingForMe: false })
+    expect(tasks.find(row => row.epochId === second.epochId)).toMatchObject({ waitingForMe: true, waitingMemberAppIds: [LEAD_APP] })
+  })
+
   it('merges a locally answerable decision with shared task state without duplicating its member', async () => {
     const svc = build()
     const { epochId } = await svc.openConversation(TEAM_ID, 'Local review')
@@ -617,6 +824,21 @@ describe('TeamService — conversations + pending escalations', () => {
     // The task panel reads the same busy, or it calls a task finished that the list shows running.
     const lead = svc.getEpochBoard(TEAM_ID, 'conv-joined')?.roster?.find(m => m.appId === LEAD_APP)
     expect(lead?.busy).toEqual([{ epochId: 'conv-joined', kind: 'conversation', label: 'topic' }])
+  })
+
+  it('distinguishes a run named after its team from an unnamed run in both lists', () => {
+    const svc = build()
+    store.insertEpoch({ id: 'report', teamId: TEAM_ID, lifecycle: 'run', startedAt: 1, endedAt: null, endReason: null, summary: 'Weekly report' }, 'schedule')
+    const check = (hasRunTitle: boolean) => {
+      const expected = { epochId: 'report', label: 'Team', hasRunTitle }
+      expect(svc.listConversations(TEAM_ID)).toContainEqual(expect.objectContaining(expected))
+      expect(svc.listNativeTasks({ spaceId: SPACE, sidebar: true, epochIds: ['report'] }).items[0]).toMatchObject(expected)
+    }
+    check(false)
+    svc.renameConversation(TEAM_ID, 'report', 'Team')
+    check(true)
+    svc.renameConversation(TEAM_ID, 'report', null)
+    check(false)
   })
 
   it('renameConversation relabels the session', async () => {

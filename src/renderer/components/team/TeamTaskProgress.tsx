@@ -14,7 +14,6 @@ import { openPersonTeam } from '../../utils/people-navigation'
 import { openTeamConversation } from '../../utils/team-conversation-navigation'
 import { AutomationAvatar } from '../apps/AutomationAvatar'
 import type { OpenOutput } from './TeamArtifacts'
-import { useHeldDecisions } from './detail/DecisionCard'
 import { memberOwner } from './detail/member-ui'
 import { useTaskOverview } from './detail/TaskBody'
 import { PANEL_ACTION, SectionHeading } from './detail/task-ui'
@@ -33,14 +32,16 @@ const SECTIONS: readonly Section[] = ['overview', 'history', 'members']
 
 export interface TeamTaskReveal {
   seq: number
+  page?: 'overview'
   activityId?: string
   memberAppId?: string
   profileAppId?: string
 }
 
 /** One team conversation's progress for the right canvas: an overview, with its outputs, collaboration record and members a step away. */
-export function TeamTaskProgress({ spaceId, epochId, teamDetail, memory, reveal, onRevealHandled, onLeave, openFile }: {
+export function TeamTaskProgress({ spaceId, epochId, teamDetail, memory, reveal, onRevealHandled, onLeave, openFile, inTeamDetails = false }: {
   spaceId: string; epochId: string; teamDetail: TeamDetail
+  inTeamDetails?: boolean
   /** Where the user was, so returning to the tab lands there again. */
   memory: TeamTaskViewMemory
   reveal?: TeamTaskReveal
@@ -59,10 +60,11 @@ export function TeamTaskProgress({ spaceId, epochId, teamDetail, memory, reveal,
       <button onClick={() => void useTeamStore.getState().loadConversations(teamDetail.team.id)} className="rounded px-3 py-2 text-sm text-primary">{t('Retry')}</button>
     </>}
   </div>
-  return <TaskProgress spaceId={spaceId} task={task} teamDetail={teamDetail} memory={memory} reveal={reveal} onRevealHandled={onRevealHandled} onLeave={onLeave} openFile={openFile} />
+  return <TaskProgress spaceId={spaceId} task={task} teamDetail={teamDetail} memory={memory} reveal={reveal} onRevealHandled={onRevealHandled} onLeave={onLeave} openFile={openFile} inTeamDetails={inTeamDetails} />
 }
 
-function TaskProgress({ spaceId, task, teamDetail, memory, reveal, onRevealHandled, onLeave, openFile }: {
+function TaskProgress({ spaceId, task, teamDetail, memory, reveal, onRevealHandled, onLeave, openFile, inTeamDetails }: {
+  inTeamDetails: boolean
   spaceId: string; task: TeamConversation; teamDetail: TeamDetail; memory: TeamTaskViewMemory; reveal?: TeamTaskReveal; onRevealHandled: (seq: number) => void; onLeave?: () => void; openFile?: OpenOutput
 }) {
   const { t } = useTranslation()
@@ -93,7 +95,13 @@ function TaskProgress({ spaceId, task, teamDetail, memory, reveal, onRevealHandl
   }).current
   useEffect(() => {
     if (!reveal) return
-    if (reveal.memberAppId) setExecutionMember(reveal.memberAppId)
+    if (reveal.page === 'overview') {
+      listTop.current = null
+      setExecutionMember(null)
+      setProfile(null)
+      setFocus(null)
+      setSection('overview')
+    } else if (reveal.memberAppId) setExecutionMember(reveal.memberAppId)
     else if (reveal.profileAppId) {
       setExecutionMember(null)
       setSection('members')
@@ -103,7 +111,6 @@ function TaskProgress({ spaceId, task, teamDetail, memory, reveal, onRevealHandl
   }, [reveal, showActivity])
 
   const overview = useTaskOverview(detail, task, data)
-  const held = useHeldDecisions(data.pending)
 
   // A temporary team's members show in the conversation that leads it, which only its own machine has.
   const onTalkTo = (appId: string) => {
@@ -118,11 +125,13 @@ function TaskProgress({ spaceId, task, teamDetail, memory, reveal, onRevealHandl
     if (openTeamConversation(spaceId, { teamId: detail.team.id, epochId: task.epochId, teamName: detail.team.name, label: task.label, appId })) onLeave?.()
   }
 
-  const back = (onClick: () => void, label = t('Team progress'), action?: ReactNode) => <div className="sticky top-0 z-20 -mx-4 -mt-[18px] flex h-11 items-center justify-between gap-3 bg-background px-4 sm:-mx-6 sm:-mt-[22px] sm:px-6">
+  const inspected = detail.roster.find(member => member.appId === executionMember)
+  const memberPage = !inTeamDetails && !inspected && section === 'members'
+  // Center the 44px back bar on the overview's 28px team row before it sticks.
+  const back = (onClick: () => void, label = t('Team progress'), action?: ReactNode) => <div className={`sticky top-0 z-20 -mx-4 ${memberPage ? '-mt-2' : '-mt-[18px] sm:-mt-[22px]'} flex h-11 items-center justify-between gap-3 bg-background px-4 sm:-mx-6 sm:px-6`}>
     <button onClick={onClick} className="min-w-0 truncate text-[12.5px] text-subtle-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">← {label}</button>
     {action}
   </div>
-  const inspected = detail.roster.find(member => member.appId === executionMember)
   const profiled = !inspected && section === 'members' ? detail.roster.find(member => member.appId === profile) : undefined
 
   // Back from a profile lands on the list where it was left, not at its top.
@@ -142,15 +151,10 @@ function TaskProgress({ spaceId, task, teamDetail, memory, reveal, onRevealHandl
   const owned = useMemo(() => new Set(ownedTaskMembers(detail, apps).map(member => member.appId)), [detail, apps])
   const work = memberWork(detail, overview.progress, data.tasks, overview.lastActs, t)
   const profileAction = (member: RosterMember) => {
-    if (work.progressOf.has(member.appId)) return <button onClick={() => onTalkTo(member.appId)} className={PANEL_ACTION}>
+    if (!inTeamDetails || !work.progressOf.has(member.appId)) return undefined
+    return <button onClick={() => onTalkTo(member.appId)} className={PANEL_ACTION}>
       {t('View its conversation in this task')}<span aria-hidden="true">↗</span>
     </button>
-    // Outside this task there is no conversation here to show; one of my own can still be talked to.
-    if (task.kind === 'collab' || !owned.has(member.appId)) return undefined
-    const chat = () => {
-      if (openTeamConversation(spaceId, { teamId: detail.team.id, epochId: null, teamName: detail.team.name, appId: member.appId })) onLeave?.()
-    }
-    return <button onClick={chat} className={PANEL_ACTION}>{t('Chat with {{name}}', { name: progressMemberName(detail.roster, member.appId, t) })}<span aria-hidden="true">↗</span></button>
   }
   // Editing a member belongs to the team page; a temporary team has none.
   const manage = (appId: string) => task.kind !== 'collab' && owned.has(appId)
@@ -162,7 +166,7 @@ function TaskProgress({ spaceId, task, teamDetail, memory, reveal, onRevealHandl
     {/* The overview and members are laid out in columns and use extra width; the collaboration
         record and a member's run read like a conversation and keep a reading width.
         The sticky back bar's height, so sticky content below it stops underneath instead of behind it. */}
-    <div className={`mx-auto ${!inspected && !profiled && section !== 'history' ? 'max-w-5xl' : 'max-w-3xl'} px-4 pb-8 pt-[18px] [--page-sticky-top:2.75rem] sm:px-6 sm:pb-10 sm:pt-[22px]`}>
+    <div className={`mx-auto ${inspected || section === 'history' || (profiled && inTeamDetails) ? 'max-w-3xl' : 'max-w-5xl'} px-4 pb-8 pt-[18px] [--page-sticky-top:2.75rem] sm:px-6 sm:pb-10 sm:pt-[22px]`}>
       {data.failed && <div role="alert" className="mb-3 flex items-start gap-2 rounded-xl bg-destructive/5 p-3 text-xs text-destructive"><AlertCircle size={15} className="shrink-0" /><span className="flex-1">{t('Could not load conversation history.')}</span><button onClick={data.retry} className="inline-flex shrink-0 items-center gap-1 rounded hover:underline"><RefreshCw size={12} />{t('Retry')}</button></div>}
       {inspected ? <>
         {back(() => setExecutionMember(null))}
@@ -170,7 +174,7 @@ function TaskProgress({ spaceId, task, teamDetail, memory, reveal, onRevealHandl
       </> : profiled ? <>
         {back(() => setProfile(null), t('Members'), profileAction(profiled))}
         <MemberProfile detail={detail} member={profiled} work={work} onManage={manage(profiled.appId)} />
-      </> : section === 'overview' ? <TeamTaskOverview detail={detail} task={task} taskSpaceId={spaceId} data={data} overview={overview} held={held} open={open} setOpen={setOpen}
+      </> : section === 'overview' ? <TeamTaskOverview detail={detail} task={task} taskSpaceId={spaceId} data={data} overview={overview} open={open} setOpen={setOpen}
         onTalkTo={onTalkTo} onOpenExchange={id => showActivity(id, Date.now())} onGo={setSection} />
         : <>
           {back(() => setSection('overview'))}

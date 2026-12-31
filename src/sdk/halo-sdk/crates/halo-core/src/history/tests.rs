@@ -1304,6 +1304,31 @@ async fn page_and_fork_limits_fail_without_publishing_an_incomplete_copy() {
 }
 
 #[tokio::test]
+async fn checkpoint_limit_includes_the_last_byte_and_round_trips_at_the_boundary() {
+    let directory = Directory::new();
+    let config = options(&directory.0);
+    let path = super::transcript_path("exact", &config);
+    let journal = super::Journal::new("exact", &config).await.unwrap();
+    let state = crate::core::tool_context::State::new(&[], &json!({"services":{}}), 32768, 100000.0, &[], false).unwrap();
+    let messages = [state.recovery_message(), json!({"role":"user","content":"精确计数\n\""})];
+    let origins = json!([[1, {"v":1,"ranges":[{"block":0,"start":0,"end":2,"category":"user"}]}]]);
+    journal.checkpoint(&messages, "").await.unwrap();
+    assert!(std::fs::read_to_string(&path).unwrap().starts_with("{\"toolContextVersion\":2,"));
+    let overhead = std::fs::metadata(&path).unwrap().len() as usize;
+    let mut summary = "x".repeat(super::MAX_CHECKPOINT_BYTES - overhead + 1);
+    let error = journal.checkpoint_observed(&messages, &summary, Some(origins.clone())).await.unwrap_err();
+    assert_eq!(super::Journal::checkpoint_excess(&error), Some(1));
+    assert!(journal.has_complete_history().await);
+    assert_eq!(std::fs::metadata(&path).unwrap().len() as usize, overhead);
+    summary.pop();
+    journal.checkpoint_observed(&messages, &summary, Some(origins)).await.unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len() as usize, overhead + super::MAX_CHECKPOINT_BYTES);
+    let report = super::read_report(&path, None).await.unwrap();
+    assert_eq!(report.damaged, 0);
+    assert_eq!(report.messages, messages);
+}
+
+#[tokio::test]
 async fn checkpoint_limits_refuse_before_appending_and_allow_a_later_write() {
     let directory = Directory::new();
     let journal = super::Journal::new("checkpoint-limits", &options(&directory.0))

@@ -48,6 +48,7 @@ import type {
   TeamTriggerContext,
 } from '../../../../shared/apps/team-types'
 import { buildTeamSessionKey, isRemoteMember, memberDisplayName, TEAM_DEFAULT_TURN_TIMEOUT_MS } from '../../../../shared/apps/team-types'
+import { EXECUTION_RECOVERY_PREFIX, isFailureIgnoredRecord } from '../../../../shared/apps/team-failures'
 import type { SchedulerService } from '../../../platform/scheduler'
 import { parseTeamSessionKey, parseTeamChatKey } from '../../../../shared/apps/im-keys'
 import type { ImSessionContext } from '../im-channels/im-prompt'
@@ -233,9 +234,10 @@ export interface TeamRuntime {
   /**
    * A member's team-channel turn began on this machine. Opens the window its
    * acts are counted in, so the turn-end report can tell "filed nothing" apart
-   * from "was not watched" (see `turn-report.ts`).
+   * from "was not watched" (see `turn-report.ts`). Only a clean engine result
+   * may call the returned function to retire a failure seen before dispatch.
    */
-  noteMemberTurnStarted(params: { appId: string; teamId: string; epochId: string; correlationId?: string }): void
+  noteMemberTurnStarted(params: { appId: string; teamId: string; epochId: string; correlationId?: string }): (() => void) | undefined
   /**
    * Stop the turn a member is running, wherever that member runs. Resolves with
    * whether one was actually running; rejects only when the member's machine
@@ -621,7 +623,7 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
   const blackboard: Blackboard = {
     ...routedBlackboard,
     postActivity: (input) => {
-      turnReport.noteAct(input)
+      if (!isFailureIgnoredRecord(input)) turnReport.noteAct(input)
       return routedBlackboard.postActivity(input)
     },
   }
@@ -697,7 +699,29 @@ export function createTeamRuntime(deps: CreateTeamRuntimeDeps): TeamRuntime {
     getObservableStatus: (teamId) => orchestration!.getObservableStatus(teamId),
     getMemberBusy: (appId, teamId) => orchestration!.getMemberBusy(appId, teamId),
     noteMemberStatusChanged: (teamId, appId) => orchestration!.noteMemberStatusChanged(teamId, appId),
-    noteMemberTurnStarted: (params) => { orchestration!.noteMemberTurnStarted(params); turnReport.noteTurnStarted(params) },
+    noteMemberTurnStarted: (params) => {
+      orchestration!.noteMemberTurnStarted(params)
+      turnReport.noteTurnStarted(params)
+      const { teamId, epochId, appId } = params
+      try {
+        const refId = store.getOpenExecutionFailure(teamId, epochId, appId)
+        if (!refId) return
+        return () => {
+          try {
+            if (store.getFailureMember(teamId, epochId, refId, 'recover') !== appId) {
+              console.warn(`${LOG_TAG} Recovery skipped for unavailable or read-only task: team=${teamId} epoch=${epochId} failure=${refId}`)
+              return
+            }
+            blackboard.postActivity({ teamId, epochId, actorAppId: appId, kind: 'decision', status: null,
+              subject: 'Member execution recovered', refId, correlationId: EXECUTION_RECOVERY_PREFIX + refId })
+          } catch (error) {
+            console.warn(`${LOG_TAG} Could not retire execution failure: team=${teamId} epoch=${epochId} failure=${refId}`, error)
+          }
+        }
+      } catch (error) {
+        console.warn(`${LOG_TAG} Could not check prior execution failure: team=${teamId} epoch=${epochId} app=${appId}`, error)
+      }
+    },
     stopMemberTurn: ({ appId, teamId, epochId, controller, expectedRequestId }) => session.stopTeamSession(appId, teamId, epochId, controller, expectedRequestId),
     holdSessionAfterStop: (sessionKey) => bus.holdSession(sessionKey).map(({ envelope, trigger }) => ({
       text: envelope.body,

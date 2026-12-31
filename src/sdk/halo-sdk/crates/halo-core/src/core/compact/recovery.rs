@@ -99,15 +99,19 @@ impl RecoveryPlan<'_> {
         {
             return result;
         }
-        self.reduce(None, reason).await
+        self.reduce(None, reason, false).await
     }
 
     pub async fn minimal_request(&self) -> Result<CompactResult> {
-        self.reduce(None, "repeated_overflow").await
+        self.reduce(None, "repeated_overflow", false).await
     }
 
     pub async fn with_summary(&self, summary: &str) -> Result<CompactResult> {
-        self.reduce(Some(summary), "ineffective_summary").await
+        self.reduce(Some(summary), "ineffective_summary", false).await
+    }
+
+    pub(super) async fn for_checkpoint(&self, summary: Option<&str>) -> Result<CompactResult> {
+        self.reduce(summary, "checkpoint_size", summary.is_none()).await
     }
 
     fn notice(&self, summary: Option<&str>, start: usize) -> Value {
@@ -151,7 +155,7 @@ impl RecoveryPlan<'_> {
         json!({"role":"user","isMeta":true,"content":text})
     }
 
-    async fn reduce(&self, summary: Option<&str>, reason: &str) -> Result<CompactResult> {
+    async fn reduce(&self, summary: Option<&str>, reason: &str, keep_answer: bool) -> Result<CompactResult> {
         check_cancel(self.cancel)?;
         let start = self.current_input_start().ok_or_else(unavailable)?;
         let original = estimate_message_tokens(self.history);
@@ -163,8 +167,9 @@ impl RecoveryPlan<'_> {
         let mut base = CompactCandidate::created(vec![self.notice(summary, start)]);
         base.extend_attachments(self.attachments);
         let insert_at = base.messages.len();
+        // Unlike a live turn, inherited history can end in a completed answer.
         for (offset, message) in self.history[start..].iter().enumerate() {
-            if user_input(message) {
+            if user_input(message) || (keep_answer && message["role"] == "assistant") {
                 if let Some(input) = dialogue(message, true) {
                     base.push(
                         input,

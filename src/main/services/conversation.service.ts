@@ -20,6 +20,7 @@ import { isReasoningEffortLevel, type ReasoningEffortLevel } from '../../shared/
 import { getHaloSpace, getRegisteredSpaceLocation, getSpace, hasSpace, listSpaces, touchSpaceActivity } from './space.service'
 import { getSeedKBIds } from './tlon'
 import { getConfig } from '../foundation/config.service'
+import { createStampedLru } from '../platform/file-cache'
 import type { EngineId } from '../../shared/types/engine'
 import { GROUP_MODEL_ID } from '../../shared/types/ai-sources'
 import { isEngineSessionBinding, sameEngineSessionState, type EngineSessionBinding, type EngineSessionState, type EngineHandoffHistory } from '../../shared/types/engine-session'
@@ -271,8 +272,8 @@ function cachedWrite(
   conversationsDir: string,
   spaceId: string
 ): void {
-  cachePut(conversationId, conversation, filePath, conversationsDir, spaceId)
   atomicWriteFileSync(filePath, JSON.stringify(conversation, null, 2))
+  cachePut(conversationId, conversation, filePath, conversationsDir, spaceId)
 }
 
 // ============================================================================
@@ -330,6 +331,7 @@ function flushIndexWrites(conversationsDir: string): void {
 
   clearTimeout(pending.timer)
   pendingIndexWrites.delete(conversationsDir)
+  if (!pending.entries.size) return
 
   if (!hasSpace(pending.spaceId)) {
     console.warn(`[Conversation] Pending index writes discarded for an unregistered space: space=${pending.spaceId}, entries=${pending.entries.size}`)
@@ -453,8 +455,8 @@ function readIndex(conversationsDir: string): ConversationIndex | null {
     const content = readFileSync(indexPath, 'utf-8')
     const index: ConversationIndex = JSON.parse(content)
 
-    if (index.version !== INDEX_VERSION) {
-      console.log(`[Conversation] Index version mismatch (${index.version} vs ${INDEX_VERSION}), will rebuild`)
+    if (index.version !== INDEX_VERSION || !Array.isArray(index.conversations) || index.conversations.some(meta => typeof meta?.id !== 'string')) {
+      console.warn(`[Conversation] Invalid index or version (${index.version} vs ${INDEX_VERSION}), will rebuild`)
       return null
     }
 
@@ -465,7 +467,7 @@ function readIndex(conversationsDir: string): ConversationIndex | null {
   }
 }
 
-function writeIndex(conversationsDir: string, conversations: ConversationMeta[]): void {
+function writeIndex(conversationsDir: string, conversations: ConversationMeta[]): boolean {
   const indexPath = getIndexPath(conversationsDir)
 
   const index: ConversationIndex = {
@@ -476,9 +478,15 @@ function writeIndex(conversationsDir: string, conversations: ConversationMeta[])
 
   try {
     atomicWriteFileSync(indexPath, JSON.stringify(index, null, 2))
-    console.log(`[Conversation] Index written with ${conversations.length} conversations`)
+    return true
   } catch (error) {
-    console.error('[Conversation] Failed to write index:', error)
+    console.error('[Conversation] Failed to write index; discarding stale projection:', error)
+    try {
+      rmSync(indexPath, { force: true })
+    } catch (discardError) {
+      console.error('[Conversation] Failed to invalidate stale index:', discardError)
+    }
+    return false
   }
 }
 
@@ -517,34 +525,22 @@ function toMeta(conversation: Conversation): ConversationMeta {
   return meta
 }
 
-/**
- * Toggle starred status on a conversation.
- * Updates both the conversation file and the index.
- */
+type StarListener = (spaceId: string, conversationId: string, starred: boolean, updatedAt: string) => void
+const starListeners = new Set<StarListener>()
+
+/** Committed changes only, including those made through generic updates. */
+export function onConversationStarChanged(listener: StarListener): () => void {
+  starListeners.add(listener)
+  return () => starListeners.delete(listener)
+}
+
 export function toggleStarConversation(
   spaceId: string,
   conversationId: string,
   starred: boolean
 ): ConversationMeta | null {
-  const result = cachedRead(spaceId, conversationId)
-  if (!result) return null
-
-  const { conversation, filePath, conversationsDir } = result
-
-  conversation.starred = starred || undefined  // Don't persist false, just remove the key
-  conversation.updatedAt = new Date().toISOString()
-
-  cachedWrite(conversationId, conversation, filePath, conversationsDir, spaceId)
-
-  const meta = toMeta(conversation)
-  // Star toggle should be reflected immediately in the list.
-  // Clear any pending debounced entry for this conversation to prevent stale meta
-  // from overwriting the star state when the debounce timer fires.
-  const pending = pendingIndexWrites.get(conversationsDir)
-  if (pending) pending.entries.delete(conversationId)
-  updateIndexEntry(conversationsDir, spaceId, conversationId, meta)
-
-  return meta
+  const conversation = updateConversation(spaceId, conversationId, { starred })
+  return conversation ? toMeta(conversation) : null
 }
 
 /**
@@ -583,16 +579,41 @@ function fullScanConversations(conversationsDir: string, spaceId: string): Conve
   return metas
 }
 
+const scheduledRebuilds = new Set<string>()
+const indexRebuiltListeners = new Set<(spaceId: string) => void>()
+
+export function onConversationIndexRebuilt(listener: (spaceId: string) => void): () => void {
+  indexRebuiltListeners.add(listener)
+  return () => indexRebuiltListeners.delete(listener)
+}
+
+function saveRebuiltIndex(conversationsDir: string, spaceId: string, metas: ConversationMeta[]): boolean {
+  if (!writeIndex(conversationsDir, metas)) return false
+  for (const listener of indexRebuiltListeners) {
+    try { listener(spaceId) }
+    catch (error) { console.warn('[Conversation] Index rebuild observer failed', { spaceId, error }) }
+  }
+  return true
+}
+
 function rebuildIndexAsync(conversationsDir: string, spaceId: string): void {
+  if (scheduledRebuilds.has(conversationsDir)) return
+  scheduledRebuilds.add(conversationsDir)
   setImmediate(() => {
+    scheduledRebuilds.delete(conversationsDir)
     if (!hasSpace(spaceId)) {
       console.warn(`[Conversation] Index rebuild discarded for an unregistered space: space=${spaceId}`)
       return
     }
     try {
       const metas = fullScanConversations(conversationsDir, spaceId)
-      writeIndex(conversationsDir, metas)
-      console.log(`[Conversation] Index rebuilt asynchronously`)
+      if (saveRebuiltIndex(conversationsDir, spaceId, metas)) {
+        const pending = pendingIndexWrites.get(conversationsDir)
+        if (pending) {
+          clearTimeout(pending.timer)
+          pendingIndexWrites.delete(conversationsDir)
+        }
+      }
     } catch (error) {
       console.error('[Conversation] Failed to rebuild index:', error)
     }
@@ -608,6 +629,7 @@ function updateIndexEntry(
   const index = readIndex(conversationsDir)
 
   if (!index) {
+    debouncedUpdateIndexEntry(conversationsDir, spaceId, conversationId, meta)
     rebuildIndexAsync(conversationsDir, spaceId)
     return
   }
@@ -626,7 +648,12 @@ function updateIndexEntry(
 
   index.conversations.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
 
-  writeIndex(conversationsDir, index.conversations)
+  if (writeIndex(conversationsDir, index.conversations)) {
+    pendingIndexWrites.get(conversationsDir)?.entries.delete(conversationId)
+  } else {
+    debouncedUpdateIndexEntry(conversationsDir, spaceId, conversationId, meta)
+    rebuildIndexAsync(conversationsDir, spaceId)
+  }
 }
 
 // ============================================================================
@@ -781,6 +808,88 @@ export async function getConversationLabels(spaceId: string, requests: readonly 
   return { titles, previews, deleted }
 }
 
+// Preserve index order for the unfiled prefix. A replaced file invalidates both projections.
+const organizationIndexes = createStampedLru<{ spaceId: string; activity: Map<string, string>; pins: Set<string> }>({
+  maxEntries: 4, maxWeight: 4 * 1024 * 1024
+})
+
+function isChatId(id: string): boolean {
+  return typeof id === 'string' && !!id && !/[\\/\0]/.test(id) && !id.includes('..')
+    && isConversationFile(`${id}.json`) && isSpaceConversationId(id)
+}
+
+function isListableChat(meta: ConversationMeta, spaceId: string): boolean {
+  return meta.spaceId === spaceId && !meta.ephemeral && isChatId(meta.id)
+}
+
+/** Missing metadata is not deletion proof. Only the regular list/rebuild path scans transcripts. */
+function organizationMetadata(spaceId: string) {
+  const space = getSpace(spaceId)
+  if (!space || space.isMissing) return undefined
+  const dir = conversationsDirOf(space)
+  const writes = pendingIndexWrites.get(dir)
+  const pending = writes?.spaceId === spaceId ? writes.entries : undefined
+  const index = organizationIndexes.get(getIndexPath(dir), () => {
+    const stored = readIndex(dir)
+    if (!stored) return null
+    const activity = new Map<string, string>()
+    const pins = new Set<string>()
+    for (const meta of stored.conversations) {
+      if (!isListableChat(meta, spaceId)) continue
+      activity.set(meta.id, meta.updatedAt ?? '')
+      if (meta.starred) pins.add(meta.id)
+    }
+    return { spaceId, activity, pins }
+  })
+  return { stored: index?.spaceId === spaceId ? index : undefined, pending }
+}
+
+/** Merge only the pending changes; the on-disk prefix stays lazy. */
+export function getOrganizationChatIndex(spaceId: string) {
+  const metadata = organizationMetadata(spaceId)
+  if (!metadata) return undefined
+  const { stored, pending } = metadata
+  const pins = new Set(stored?.pins)
+  let size = stored?.activity.size ?? 0
+  const updates = new Map<string, string>()
+  for (const [id, meta] of pending ?? []) {
+    if (stored?.activity.has(id)) size--
+    pins.delete(id)
+    if (meta && isListableChat(meta, spaceId)) {
+      size++
+      updates.set(id, meta.updatedAt)
+      if (meta.starred) pins.add(id)
+    }
+  }
+  return {
+    unresolved: !stored, size, pins, updates,
+    activity: (id: string) => pending?.has(id) ? updates.get(id) : stored?.activity.get(id),
+    *unchanged() {
+      if (!stored) return
+      for (const [id, updatedAt] of stored.activity) {
+        if (!pending?.has(id)) yield [id, updatedAt] as const
+      }
+    }
+  }
+}
+
+export function getOrganizationChats(spaceId: string, ids: string[]): Map<string, boolean> {
+  const result = new Map<string, boolean>()
+  if (!ids.length) return result
+  const metadata = organizationMetadata(spaceId)
+  if (!metadata) return result
+  const { stored, pending } = metadata
+  for (const id of ids) {
+    const meta = pending?.get(id)
+    if (meta !== undefined) {
+      if (meta && isListableChat(meta, spaceId)) result.set(id, !!meta.starred)
+    } else if (stored?.activity.has(id)) {
+      result.set(id, stored.pins.has(id))
+    }
+  }
+  return result
+}
+
 // List all conversations for a space (returns lightweight metadata)
 export function listConversations(spaceId: string): ConversationMeta[] {
   const conversationsDir = getConversationsDir(spaceId)
@@ -814,7 +923,7 @@ export function listConversations(spaceId: string): ConversationMeta[] {
   const metas = fullScanConversations(conversationsDir, spaceId)
 
   if (metas.length > 0) {
-    writeIndex(conversationsDir, metas)
+    saveRebuiltIndex(conversationsDir, spaceId, metas)
   }
 
   return metas.filter(meta => !meta.ephemeral)
@@ -1081,10 +1190,34 @@ export function updateConversation(
     const { engineBinding: _binding, sessionId: _sessionId, engineRoutingVersion: _routingVersion, engineId: _origin, ...editable } = updates
     updates = editable
   }
+  if ('starred' in updates && !isChatId(conversationId)) {
+    console.warn('[Conversation] Pin refused for an invalid conversation ID', { spaceId })
+    return null
+  }
+  if ('id' in updates || 'spaceId' in updates || 'ephemeral' in updates) {
+    console.warn('[Conversation] Ignored identity fields in a generic update', { spaceId, conversationId })
+    const { id: _id, spaceId: _space, ephemeral: _ephemeral, ...editable } = updates
+    updates = editable
+  }
   const result = cachedRead(spaceId, conversationId)
   if (!result) return null
 
   const { conversation, filePath, conversationsDir } = result
+
+  if ('starred' in updates) {
+    if (typeof updates.starred !== 'boolean') throw new TypeError('Expected a boolean starred value')
+    if (conversation.id !== conversationId || !isListableChat(conversation, spaceId)) {
+      console.warn('[Conversation] Pin refused for a non-listable chat', { spaceId, conversationId })
+      return null
+    }
+    if (updates.starred === !!conversation.starred) {
+      const { starred: _unchanged, ...rest } = updates
+      if (!Object.keys(rest).length) return conversation
+      updates = rest
+    } else {
+      updates = { ...updates, starred: updates.starred || undefined }
+    }
+  }
 
   // A thinking level must be a ladder level; anything else is dropped here so
   // it can never be stored.
@@ -1107,8 +1240,17 @@ export function updateConversation(
     updatedAt: levelOnly ? conversation.updatedAt : new Date().toISOString()
   }
 
+  const meta = toMeta(updated)
   cachedWrite(conversationId, updated, filePath, conversationsDir, spaceId)
-  debouncedUpdateIndexEntry(conversationsDir, spaceId, conversationId, toMeta(updated))
+  if ('starred' in updates) {
+    updateIndexEntry(conversationsDir, spaceId, conversationId, meta)
+    for (const listener of starListeners) {
+      try { listener(spaceId, conversationId, !!updated.starred, updated.updatedAt) }
+      catch (error) { console.warn('[Conversation] Star observer failed', { spaceId, conversationId, error }) }
+    }
+  } else {
+    debouncedUpdateIndexEntry(conversationsDir, spaceId, conversationId, meta)
+  }
   if (updated.title !== conversation.title) {
     for (const listener of titleListeners) {
       try { listener(spaceId, conversationId, updated.title) }
@@ -1366,8 +1508,10 @@ export function onConversationDeleted(listener: ConversationDeletedListener): ()
  * Delete a conversation and its associated thoughts file.
  */
 export function deleteConversation(spaceId: string, conversationId: string): boolean {
-  // Reject path traversal — conversationId is used as a filename segment below.
-  if (conversationId.includes('..')) return false
+  if (!isChatId(conversationId)) {
+    console.warn('[Conversation] Delete refused for an invalid conversation ID', { spaceId })
+    return false
+  }
 
   const conversationsDir = getConversationsDir(spaceId)
   const filePath = join(conversationsDir, `${conversationId}.json`)
@@ -1403,11 +1547,6 @@ export function deleteConversation(spaceId: string, conversationId: string): boo
       }
     }
 
-    // Use immediate index update for deletes (user expects instant feedback).
-    // Clear any pending debounced entry to prevent the deleted conversation
-    // from being written back into the index when the debounce timer fires.
-    const pending = pendingIndexWrites.get(conversationsDir)
-    if (pending) pending.entries.delete(conversationId)
     updateIndexEntry(conversationsDir, spaceId, conversationId, null)
 
     for (const listener of conversationDeletedListeners) {

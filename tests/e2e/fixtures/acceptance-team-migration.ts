@@ -7,7 +7,7 @@ import Database from 'better-sqlite3'
 
 export const teamTables = ['teams', 'team_members', 'team_edges', 'blackboard_tasks', 'blackboard_findings', 'team_epochs', 'team_triggers', 'team_checks', 'team_activity', 'team_tool_audit'] as const
 export const legacyTeamVersion = 19
-export const currentTeamVersion = 34
+export const currentTeamVersion = 35
 /** Columns appended by migrations after the frozen checkpoint; rows that predate them hold NULL. */
 export const columnsAddedSinceFrozen: Partial<Record<typeof teamTables[number], readonly string[]>> = {
   teams: ['saved_team_id', 'roster_revision', 'owner_named'],

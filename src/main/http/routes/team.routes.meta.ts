@@ -16,6 +16,8 @@ export const MODULE: RouteModuleMeta = {
   file: 'team',
   routes: {
     'GET /api/teams/native-tasks': { expose: 'internal' },
+    'POST /api/teams/native-tasks': { expose: 'internal' },
+    'POST /api/teams/:teamId/epochs/:epochId/ignore-failure': { expose: 'internal' },
     'POST /api/teams/:teamId/epochs/:epochId/check-models': { expose: 'internal' },
     'GET /api/teams': {
       expose: 'ai',

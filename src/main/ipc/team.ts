@@ -16,6 +16,7 @@ import type {
   TeamListNativeTasksInput,
   TeamArchiveInput,
   TeamConversationQuery,
+  TeamIgnoreFailureInput,
   TeamModelCheckInput,
   UpdateTeamInput,
   TeamMemberInput,
@@ -255,6 +256,10 @@ export function registerTeamIpc(): void {
   // ── team:list-epochs — run history (newest first) ─────────────────────────
   ipcMain.handle('team:list-epochs', async (_e, teamId: string) =>
     handle('team:list-epochs', (s) => s.listEpochs(teamId))
+  )
+
+  ipcMain.handle(TEAM_IPC.ignoreFailure, async (_e, input: TeamIgnoreFailureInput) =>
+    handle(TEAM_IPC.ignoreFailure, (s) => s.ignoreFailure(input.teamId, input.epochId, input.activityId))
   )
 
   ipcMain.handle('team:check-models', async (_e, input: TeamModelCheckInput) =>

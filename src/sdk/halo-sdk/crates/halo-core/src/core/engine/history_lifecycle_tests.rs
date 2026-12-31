@@ -153,7 +153,7 @@ impl Fixture {
                     };
                     self.session.callback_response(id, value, None).unwrap();
                 }
-                "event" => {
+                "event" | "usage" => {
                     if let Some(id) = envelope["eventId"].as_str() {
                         self.session.event_consumed(id, None);
                     }
@@ -345,6 +345,85 @@ async fn failed_first_origin_append_does_not_install_call_in_live_history() {
     assert!(!history.to_string().contains("\"id\":\"two\""));
     fixture.session.close();
     drop(fixture);
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn oversized_inherited_tool_work_keeps_the_last_exchange_and_explicit_anchor() {
+    let directory = std::env::temp_dir().join(format!("halo-history-fork-{}", uuid::Uuid::new_v4()));
+    let first = Fixture::new(directory.clone(), true, json!({})).await;
+    let session = first.session.id().to_owned();
+    let path = first.path.clone();
+    let journal = first.session.transcript.lock().unwrap().clone().unwrap();
+    let mut provider = first.options["provider"].clone();
+    provider["capabilities"]["imageInput"] = json!(true);
+    let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png",
+        "data":format!("iVBORw0KGgoA{}", "A".repeat(2048))}});
+    let keeps_image = |messages: &[Value]| {
+        assert_eq!(messages.iter().flat_map(|m| m["content"].as_array().into_iter().flatten())
+            .filter(|block| **block == image).count(), 1);
+    };
+    let state = crate::core::tool_context::State::new(&[], &json!({"services":{}}), 32768, 100000.0, &[], false).unwrap();
+    let origin = json!({"v":1,"ranges":[{"block":0,"start":0,"end":5,"category":"knowledge"}]});
+    for (id, message) in [
+        ("baseline", state.recovery_message()),
+        ("old-call", json!({"role":"assistant","content":[{"type":"tool_use","name":"Read","id":"old","input":{}}]})),
+        ("old-result", json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"old","content":"done"}]})),
+        ("task", json!({"role":"user","content":[{"type":"text","text":"Check this report once."},image]})),
+        ("call", json!({"role":"assistant","content":[{"type":"tool_use","name":"Read","id":"read","input":{"file_path":"report"}}]})),
+        ("result", json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"read","content":"x".repeat(17 * 1024 * 1024)}]})),
+        ("answer", json!({"role":"assistant","content":"Verified receipt CEDAR-19."})),
+        ("later", json!({"role":"user","content":"OUTSIDE_ANCHOR"})),
+    ] {
+        let role = message["role"].as_str().unwrap().to_owned();
+        let metadata = (id == "task").then(|| origin.clone());
+        journal.append_observed(&role, message, id, None, true, metadata).await.unwrap();
+    }
+    first.close().await;
+    let original = std::fs::read(&path).unwrap();
+    let mut child = Fixture::new(directory.clone(), true, json!({
+        "resume": session, "resumeSessionAt":"answer", "forkSession":true, "strictResume":true, "provider":provider, "inputProfile":true,
+    })).await;
+    let child_id = child.session.id().to_owned();
+    assert_ne!(session, child_id);
+    assert!(child.requests.is_empty());
+    let checkpoint = crate::history::read_report(&child.path, None).await.unwrap();
+    assert!(checkpoint.tool_context && !checkpoint.tool_context_damaged);
+    assert!(!checkpoint.messages.iter().any(|m| m["content"] == ""));
+    keeps_image(&checkpoint.messages);
+    let task = checkpoint.messages.iter().position(|m| m["content"][0]["text"] == "Check this report once.").unwrap();
+    assert_eq!(child.session.profile.recorded(task), Some(origin.clone()));
+    let records = child.journal_records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["inputOrigins"], json!([[0, {"v":1,"text":"summary"}], [task, origin]]));
+    child.turn("What was the receipt?").await;
+    assert_eq!(child.requests.len(), 1);
+    keeps_image(child.requests[0]["messages"].as_array().unwrap());
+    let text = child.requests[0]["messages"].to_string();
+    assert!(text.contains("Check this report once.") && text.contains("Verified receipt CEDAR-19."));
+    assert!(!text.contains("OUTSIDE_ANCHOR"));
+    assert!(text.contains("omitted") && text.len() < 10000);
+    assert_eq!(child.calls, 0);
+    child.close().await;
+    let mut reopened = Fixture::new(directory.clone(), true, json!({"resume":child_id,"strictResume":true,"provider":provider,"inputProfile":true})).await;
+    assert_eq!(reopened.session.profile.recorded(task), Some(origin));
+    reopened.turn("Continue.").await;
+    keeps_image(reopened.requests[0]["messages"].as_array().unwrap());
+    let text = reopened.requests[0]["messages"].to_string();
+    assert!(text.contains("Verified receipt CEDAR-19.") && text.contains("What was the receipt?"));
+    assert!(!text.contains("OUTSIDE_ANCHOR"));
+    reopened.close().await;
+    let mut clearing = Fixture::new(directory.clone(), true, json!({
+        "resume": session, "forkSession":true, "strictResume":true,
+    })).await;
+    clearing.turn("/clear").await;
+    assert_eq!(clearing.results[0]["is_error"], false);
+    assert!(clearing.requests.is_empty());
+    clearing.turn("Start after clear.").await;
+    assert_eq!(clearing.requests.len(), 1);
+    assert!(!clearing.requests[0]["messages"].to_string().contains("CEDAR-19"));
+    assert!(std::fs::read(&path).unwrap() == original);
+    clearing.close().await;
     std::fs::remove_dir_all(directory).unwrap();
 }
 

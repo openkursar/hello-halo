@@ -1,62 +1,10 @@
 import { ChevronRight } from 'lucide-react'
 import { DndContext, MouseSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors } from '@dnd-kit/core'
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
+import type { ReactNode } from 'react'
 import { useTranslation } from '../../i18n'
 import { cn } from '../../lib/utils'
 import { TaskStatusDot } from '../pulse/TaskStatusDot'
-import type { CategoryLine, SourceConversations } from './conversation-category-model'
-import { formatRowTime } from './conversation-row-format'
-import { useRowMenu } from './useRowMenu'
-
-const locationStyle = 'ml-[30px] flex w-fit max-w-[calc(100%-30px)] items-center rounded-sm px-2 py-1 text-left text-[11px] leading-4 text-faint-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'
-const pageSize = 40
-
-export function SourceLocationRow({ conversations, onMenuChange, onOpen }: {
-  conversations: SourceConversations
-  onMenuChange: (open: boolean) => void
-  onOpen: (key: string) => void
-}) {
-  const { t } = useTranslation()
-  const { pinned, filed } = conversations
-  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
-  const [limit, setLimit] = useState(pageSize)
-  const menu = useRef<HTMLDivElement>(null)
-  const close = () => setAnchor(null)
-  useRowMenu(anchor, menu, close, 'right')
-  useLayoutEffect(() => {
-    if (!anchor) return
-    onMenuChange(true)
-    return () => onMenuChange(false)
-  }, [anchor, onMenuChange])
-  const count = pinned.length + filed.length
-  const label = t('View categorized conversations')
-  return <>
-    <button type="button" className={locationStyle} title={label} aria-expanded={!!anchor} aria-haspopup="menu"
-      onClick={event => { setLimit(pageSize); setAnchor(anchor ? null : event.currentTarget) }}>
-      <span className="truncate">{t('{{count}} categorized', { count })}</span>
-    </button>
-    {anchor && createPortal(<div ref={menu} role="menu" aria-label={label} data-category-layer=""
-      className="no-drag fixed z-[9999] max-h-[min(22rem,calc(100dvh-16px),var(--row-menu-space,100dvh))] w-64 max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-lg border border-border-faint bg-popover p-1 text-popover-foreground shadow-soft"
-      onKeyDown={event => { if (event.key === 'Tab') { close(); anchor.focus({ preventScroll: true }) } }}>
-      {pinned.slice(0, limit).concat(filed.slice(0, Math.max(0, limit - pinned.length))).map(item => (
-        <button type="button" role="menuitem" key={item.key} onClick={() => { close(); onOpen(item.key) }}
-          className="block w-full rounded-sm px-2.5 py-2 text-left hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none">
-          <span className="flex items-center gap-2">
-            <span className="min-w-0 flex-1 truncate text-[13px] font-normal leading-5 text-foreground" title={item.title}>{item.title}</span>
-            {!!item.lastActivityAt && <span className="shrink-0 text-[11px] leading-4 tabular-nums text-faint-foreground">{formatRowTime(item.lastActivityAt, t)}</span>}
-          </span>
-          <span className="mt-0.5 block truncate text-[11px] leading-4 text-faint-foreground" title={item.categoryName}>
-            {item.pinned ? t('Pinned') : t('Categorized')}
-            {item.categoryName && ` · ${item.categoryName}`}
-          </span>
-        </button>
-      ))}
-      {count > limit && <button type="button" role="menuitem" className="ml-0.5 block w-fit max-w-[calc(100%-2px)] rounded-sm px-2 py-2 text-left text-xs text-muted-foreground hover:bg-secondary focus-visible:bg-secondary"
-        onClick={() => setLimit(limit + pageSize)}>{t('Show more')}</button>}
-    </div>, document.body)}
-  </>
-}
+import type { CategoryLine } from './conversation-category-model'
 
 export function ManageCategories({ onClick }: { onClick: () => void }) {
   const { t } = useTranslation()

@@ -12,6 +12,8 @@ references:
   - .agents/skills/halo-dev/ARCHITECTURE.md
   - src/main/apps/runtime/dispatch-inbound.ts
   - src/shared/types/im-channel.ts
+  - src/main/apps/runtime/DESIGN.md
+  - tests/e2e/specs/acceptance-im-continuation.spec.ts
 promises:
   route:
     en: Sender, channel instance and chat identity determine the conversation and reply destination.
@@ -22,6 +24,9 @@ promises:
   delivery:
     en: Rapid or repeated inbound messages are handled once with their intended order and permissions.
     zh: 快速或重复入站消息按预期顺序和权限处理，不重复执行。
+  continue-in-client:
+    en: When a conversation has too many images to copy in full, I can keep working in a separate client chat with the latest images and earlier results, without repeating completed actions or changing the original conversation.
+    zh: 图片太多而无法全部复制时，我仍能在独立的客户端对话中接着使用最近的图片和已有结果，不会重复执行已完成的操作，也不改变原对话。
 scenarios:
   - id: channels.conversations.routes
     title:
@@ -68,6 +73,33 @@ scenarios:
     expected:
       - en: The AI receives intended input once and replies remain associated with the same chat.
         zh: AI 只接收一次预期输入，回复仍关联原聊天。
+  - id: channels.conversations.fork-image-history
+    title:
+      en: Continue an image-heavy WeCom conversation in the client and reopen it
+      zh: 将含大量图片的企微对话复制到客户端，重启后继续追问
+    verifies: [continue-in-client, route]
+    platforms: *a1
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: In an isolated owner chat, the digital human reads ten PNG files including one duplicate and writes a receipt. The original recorded images exceed 16 MiB even without the duplicate.
+        zh: 在隔离的主人单聊里，数字人读取十个 PNG 文件（其中一张重复）并写入回执。即使扣除重复图片，原始历史中的图片数据仍超过 16 MiB。
+    steps:
+      - en: Update the receipt after the inspection, restart Halo, open the WeCom record and choose Continue in client. Ask once to use the latest image without changing the receipt.
+        zh: 检查结束后更新回执，重启 Halo，打开企微记录并选择在客户端继续。发送一次追问，要求使用最新图片且不改回执。
+      - en: Restart Halo again, reopen the digital human's local chat and ask which batch the report covers.
+        zh: 再次重启 Halo，重开该数字人的本地对话，追问报告对应哪个批次。
+    expected:
+      - en: The local copy opens without an error or confirmation. Its saved context fits within 16 MiB, omitting the earlier duplicate and the oldest image while keeping recent images and all tool receipts. Both replies use that context, including after restart, with no tool replay or extra send.
+        zh: 本地副本无需确认即可继续，无报错。可恢复的上下文不超过 16 MiB，略去重复图片的早期副本及最老的图片，保留近期图片和全部工具回执。重启前后均用这份上下文回答，无需重发，不会重跑工具。
+      - en: The local conversation keeps both exchanges. The updated receipt and original WeCom history remain unchanged, and no local reply goes back to WeCom.
+        zh: 本地对话保留两轮问答，更新后的回执和原企微历史不变，本地回复不会发回企微。
+    notes:
+      en: The application uses a loopback WeCom peer and scripted model. Real Read results exercise existing history independently of inbound image processing. This does not verify attachment downloads or a live service.
+      zh: 真实应用连接本机模拟的企微和模型端点。用真实读取工具的图片结果验证已有历史，独立于入站图片处理，不验证附件下载或真实服务。
   - id: channels.conversations.clear
     title:
       en: Clear a channel conversation

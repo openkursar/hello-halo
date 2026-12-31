@@ -32,6 +32,8 @@ import type {
   TeamActivity,
   TeamToolAudit,
   TeamOutputFilter,
+  TeamListNativeTasksInput,
+  TeamTaskSourceSummary,
 } from '../../../shared/apps/team-types'
 import type { OwnerNaming } from '../../services/analytics/reporting-names'
 import type { TeamParticipants } from './participants'
@@ -186,6 +188,7 @@ export interface BlackboardFindingRow {
 
 /** Row shape from the `team_activity` table (migration v12). */
 export interface TeamActivityRow {
+  failure_ignored?: number
   id: string
   team_id: string
   epoch_id: string
@@ -286,6 +289,7 @@ export interface TaskPatch {
 
 /** Narrows a native task listing to the work that concerns one viewer. */
 export interface NativeTaskScope {
+  sidebarCandidates?: true
   /** Viewer identity stamped on `task_created_by`; null when unknown. */
   viewer: string | null
   /** Tasks the viewer only took part in count when active at or after this time (ms). */
@@ -395,14 +399,15 @@ export interface TeamStore {
    * members of this node that rejoined and took back a duty retained when they
    * left, which the office does not have yet. `departed`: members of this node
    * that left the office since it was joined; a roster still listing one is
-   * behind, so it neither takes that duty back nor uses it up.
+   * behind, so it neither takes that duty back nor uses it up. `rosterChanged`
+   * distinguishes membership and display changes from run-state refreshes.
    */
   materializeJoinedOffice(input: {
     hostNodeId: string
     selfNodeId: string
     snapshot: JoinedOfficeSnapshot
     departed?: ReadonlySet<string>
-  }): { dutiesRestored: string[] }
+  }): { dutiesRestored: string[]; rosterChanged: boolean }
   /**
    * The transient per-member runtime status (appId → working/idle/...) captured
    * from the last materialized roster snapshot of a joined office. Run-state is a
@@ -469,15 +474,27 @@ export interface TeamStore {
   insertActivity(activity: TeamActivity): void
   /** Remove one act by id (no-op if absent). Rollback of a rejected shadow write. */
   deleteActivity(activityId: string): void
+  getOpenExecutionFailure(teamId: string, epochId: string, appId: string): string | undefined
+  getFailureMember(teamId: string, epochId: string, activityId: string, action?: 'dismiss' | 'recover'): string | null
+  /** Latest ignored failure and its decision per member, including outside the recent window. */
+  listFailureIgnores(teamId: string, epochId: string): TeamActivity[]
   listActivityByEpoch(teamId: string, epochId: string): TeamActivity[]
   listRecentActivityByEpoch(teamId: string, epochId: string, limit: number): TeamActivity[]
   /** Acts of an epoch created strictly after `sinceCreatedAt`, oldest first. */
   listActivityByEpochSince(teamId: string, epochId: string, sinceCreatedAt: number): TeamActivity[]
   /** Unanswered requests on the shared record, grouped by open task. */
   listUnansweredDecisionMembers(teamId: string, epochIds?: string[]): Map<string, string[]>
-  listActivityOfFailedEpochs(teamId: string, epochIds: string[]): TeamActivity[]
+  listActivityOfFailedEpochs(teamId: string, epochIds: string[]): Array<TeamActivity & { localParticipant?: boolean }>
+  /** Exact sidebar access and local decisions, independent of recent participation and work status. */
+  inspectNativeTasks(spaceId: string, localAppIds: string[], tasks: { teamId: string; epochId: string }[],
+    pending: { teamId: string; epochId: string; appId: string }[]): { teamId: string; epochId: string; waitingForMe: number }[]
   /** Conversations people started here, and runs a person has since written into. */
-  listNativeTaskEpochs(spaceId: string, localAppIds: string[], limit: number, cursor?: { at: number; id: string }, epochIds?: string[], scope?: NativeTaskScope): TeamEpoch[]
+  listNativeTaskEpochs(spaceId: string, localAppIds: string[], limit: number, cursor?: { at: number; id: string }, epochIds?: string[], scope?: NativeTaskScope, sidebar?: boolean): TeamEpoch[]
+  listTaskSources(input: TeamListNativeTasksInput, localAppIds: string[], scope: NativeTaskScope | undefined,
+    live: (teamId: string) => { active: string[]; stuck: string[]; waiting: string[]; others: string[] },
+    limit: number, cursor?: { at: number; id: string; rank?: number }, organizationOwner?: string): {
+      sources: TeamTaskSourceSummary[]; epochs: TeamEpoch[]; lastRank?: number
+    }
   /** Which of the given digital humans took part in each given task (activity either way, board work created or taken). */
   listNativeTaskParticipation(teamId: string, epochIds: string[], appIds: string[]): NativeTaskParticipation[]
   /** `detailed` adds output counts. */

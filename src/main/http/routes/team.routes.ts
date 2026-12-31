@@ -3,6 +3,7 @@ import type { Express, Request as ExpressRequest, Response } from 'express'
 import { z } from 'zod'
 import { lstat } from 'fs/promises'
 import { issueDownloadTicket } from '../auth/download-ticket'
+import { parseTeamTaskList } from '../team-search-body'
 import { validateFilePath } from './_path-guard'
 
 type Request = ExpressRequest<Record<string, string>>
@@ -216,6 +217,24 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
         ? teams.map(({ taskSpaceIds: _spaces, hasTaskHistory: _history, ...team }) => team) : teams
       res.json({ success: true, data })
     } catch (error) {
+      res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
+  // Read markers and exclusions can exceed a URL's length limit.
+  app.post('/api/teams/native-tasks', (req, res, next) => {
+    if (getOfficeCredential(req)) {
+      console.warn('[TeamRoutes] Sidebar listing refused for office-scoped credentials')
+      res.status(403).json({ success: false, error: 'Forbidden' })
+      return
+    }
+    next()
+  }, parseTeamTaskList, (req, res) => {
+    try {
+      const service = getServiceOrFail(res)
+      if (service) res.json({ success: true, data: service.listNativeTasks(req.body) })
+    } catch (error) {
+      console.warn('[TeamRoutes] Sidebar listing failed:', error)
       res.json({ success: false, error: (error as Error).message })
     }
   })
@@ -791,6 +810,30 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
       res.json({ success: true, data: service.listEpochs(req.params.teamId) })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
+    }
+  })
+
+  if (!options.assistant) app.post('/api/teams/:teamId/epochs/:epochId/ignore-failure', async (req: Request, res: Response) => {
+    if (getOfficeCredential(req)) {
+      console.warn('[TeamRoutes] Ignoring a failure refused for office credential')
+      res.status(403).json({ success: false, error: 'Forbidden' })
+      return
+    }
+    const { teamId, epochId } = req.params
+    const activityId = req.body?.activityId
+    if (typeof activityId !== 'string' || !activityId.trim()) {
+      console.warn('[TeamRoutes] Invalid failure activity ID', { teamId, epochId })
+      res.status(400).json({ success: false, error: 'Invalid activity ID' })
+      return
+    }
+    const service = getServiceOrFail(res)
+    if (!service) return
+    try {
+      await service.ignoreFailure(teamId, epochId, activityId)
+      res.json({ success: true })
+    } catch (error) {
+      console.warn('[TeamRoutes] Could not ignore failure', { teamId, epochId }, error)
+      res.json({ success: false, error: 'Could not ignore failure' })
     }
   })
 

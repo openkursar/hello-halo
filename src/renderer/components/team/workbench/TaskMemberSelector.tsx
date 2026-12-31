@@ -32,7 +32,7 @@ export interface ConversationProgress {
  * ending in the all-members toggle, then its status, which opens the team progress.
  * `waitingAppIds` / `workingAppIds` describe this conversation only, never a member-wide flag.
  */
-export function TaskMemberSelector({ roster, selectedAppId, ownedAppIds, waitingAppIds = EMPTY, workingAppIds = EMPTY, progress, onActivity, onSelect, onAnswer, onProfile, temporary = false, insideProgress = false, checksSlot }: {
+export function TaskMemberSelector({ roster, selectedAppId, ownedAppIds, waitingAppIds = EMPTY, workingAppIds = EMPTY, progress, onActivity, onSelect, onAnswer, onOverview, onProfile, temporary = false, insideProgress = false, checksSlot }: {
   roster: readonly RosterMember[]
   selectedAppId: string | null
   ownedAppIds: readonly string[]
@@ -40,6 +40,7 @@ export function TaskMemberSelector({ roster, selectedAppId, ownedAppIds, waiting
   workingAppIds?: ReadonlySet<string>
   progress?: ConversationProgress | null
   onActivity?: (activityId?: string) => void
+  onOverview?: () => void
   onSelect: (member: RosterMember) => void
   /** Opens the decision a waiting member asked the user here. */
   onAnswer?: (appId: string) => void
@@ -154,6 +155,7 @@ export function TaskMemberSelector({ roster, selectedAppId, ownedAppIds, waiting
   const shownCard = !panelOpen && cardFor ? shown.find(member => member.appId === cardFor) : undefined
   const viewProfile = onProfile && ((member: RosterMember) => { closeCard(0); onProfile(member.appId) })
   const memberCard = (member: RosterMember) => <MemberRailCard ref={cardRef} member={member} card={cardOf(member)} onProfile={viewProfile}
+    onOverview={onOverview && (() => { closeCard(0); onOverview() })}
     onPointerEnter={() => openCard(member.appId)} onPointerLeave={event => { if (event.pointerType === 'mouse') closeCard() }}
     onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) closeCard(0) }}
     onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); closeCard(0); track.current?.querySelector<HTMLElement>(`[data-rail-item][data-app-id="${CSS.escape(member.appId)}"]`)?.focus() } }} />
@@ -265,9 +267,9 @@ export function memberCardFacts(member: RosterMember, { roster, progressOf, owne
   const role = member.role?.trim() ?? ''
   const leadRole = member.isLead && [t('Team lead'), 'Team lead'].some(name => name.toLowerCase() === role.toLowerCase())
   const kind = [member.isLead ? t('Team lead') : '', leadRole ? '' : role].filter(Boolean).join(' · ')
-  const state: { text: string; tone: string } | null = row?.state === 'waiting' ? { text: memberProgressText(row, roster, t), tone: 'bg-halo-warning' }
+  const state: { text: string; tone: string; failed?: boolean } | null = row?.state === 'waiting' ? { text: memberProgressText(row, roster, t), tone: 'bg-halo-warning' }
     : waiting.has(member.appId) ? { text: t('Waiting for you'), tone: 'bg-halo-warning' }
-      : row?.state === 'failed' ? { text: memberProgressText(row, roster, t), tone: 'bg-destructive' }
+      : row?.state === 'failed' ? { text: memberProgressText(row, roster, t), tone: 'bg-destructive', failed: true }
         // Whatever an offline member was doing is stale; the card says it is offline instead.
         : member.presence === 'offline' ? null
           : row?.state === 'working' ? { text: memberProgressText(row, roster, t), tone: 'bg-primary' }
@@ -283,17 +285,18 @@ export function memberCardFacts(member: RosterMember, { roster, progressOf, owne
   }
 }
 
-/**
- * A member's hover card on the rail: everything worth knowing about it in this team,
- * in full. With `onProfile`, the whole card, and its "View details" for the keyboard,
- * opens the member's profile.
- */
 export const MemberRailCard = forwardRef<HTMLDivElement, {
   member: RosterMember
   card: MemberCardFacts
+  onOverview?: () => void
   onProfile?: (member: RosterMember) => void
-} & Pick<HTMLAttributes<HTMLDivElement>, 'onPointerEnter' | 'onPointerLeave' | 'onBlur' | 'onKeyDown'>>(function MemberRailCard({ member, card, onProfile, ...events }, ref) {
+} & Pick<HTMLAttributes<HTMLDivElement>, 'onPointerEnter' | 'onPointerLeave' | 'onBlur' | 'onKeyDown'>>(function MemberRailCard({ member, card, onProfile, onOverview, ...events }, ref) {
   const { t } = useTranslation()
+  const stateClass = 'mt-3 flex items-start gap-2 rounded-lg bg-secondary/70 px-2.5 py-2 text-xs leading-[1.5] text-foreground'
+  const stateContent = card.state && <>
+    <i className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${card.state.tone}`} />
+    <span title={card.state.text} className="line-clamp-2 min-w-0 break-words">{card.state.text}</span>
+  </>
   const heading = 'mb-1 block text-[11px] font-medium text-faint-foreground'
   const prose = 'whitespace-pre-wrap break-words text-[12.5px] leading-[1.55] text-muted-foreground'
   return <div ref={ref} role="group" aria-label={member.memberName} data-member-card="" {...events}
@@ -311,11 +314,11 @@ export const MemberRailCard = forwardRef<HTMLDivElement, {
         {t('View details')}<ChevronRight size={13} aria-hidden="true" />
       </button>}
     </div>
-    {card.state && <div className="mt-3 flex items-start gap-2 rounded-lg bg-secondary/70 px-2.5 py-2 text-xs leading-[1.5] text-foreground">
-      <i className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${card.state.tone}`} />
-      {/* A waiting question can be a whole report; the card shows its opening, the hover title the rest. */}
-      <span title={card.state.text} className="line-clamp-2 min-w-0 break-words">{card.state.text}</span>
-    </div>}
+    {card.state?.failed && onOverview
+      ? <button type="button" aria-label={`${card.state.text} · ${t('Team progress')}`}
+          className={`${stateClass} w-full text-left transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary`}
+          onClick={event => { event.stopPropagation(); onOverview() }}>{stateContent}</button>
+      : card.state && <div className={stateClass}>{stateContent}</div>}
     {(card.duty || card.description) && <div className="member-rail-card-body">
       {card.duty && <div className="mt-3"><span className={heading}>{t('Duty in this team')}</span><p className={prose}>{card.duty}</p></div>}
       {card.description && <div className="mt-3"><span className={heading}>{t('The digital human itself')}</span><p className={prose}>{card.description}</p></div>}

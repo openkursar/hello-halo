@@ -467,7 +467,7 @@ export function SpacePage() {
         )}
 
         {/* Main content */}
-        <div ref={mainRowRef} className="relative flex-1 flex overflow-hidden">
+        <div ref={mainRowRef} className="relative flex-1 flex min-h-0 overflow-clip">
           {/* Conversation list sidebar - always visible on desktop (prototype has
               no "fully hidden" state, only the narrow icon strip, which it
               starts as beside an open canvas); the list keeps its own width and

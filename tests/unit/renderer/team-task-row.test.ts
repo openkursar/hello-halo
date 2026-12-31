@@ -6,7 +6,7 @@ import type { TeamConversation, TeamDetail } from '../../../src/shared/apps/team
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({ t: (text: string, vars?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, key) => String(vars?.[key])), i18n: { language: 'en' } }),
 }))
-import { TaskRow, taskTitle } from '../../../src/renderer/components/team/detail/task-ui'
+import { matchesSource, sourceLabel, TaskRow, taskTitle } from '../../../src/renderer/components/team/detail/task-ui'
 
 const t = ((text: string) => text) as never
 const detail = { team: { id: 't', name: 'Crew' }, roster: [], activities: [], pendingEscalations: [] } as unknown as TeamDetail
@@ -18,7 +18,13 @@ const row = (extra: Partial<TeamConversation>) => renderToStaticMarkup(createEle
 const shown = (extra: Partial<TeamConversation>) => row(extra).replace(/ title="[^"]*"/g, '')
 
 describe('task row', () => {
-  it('names a run by its summary, else by the team goal and its start, never by the team name again', () => {
+  it('keeps an explicit run title even when it matches the team name', () => {
+    const run = task({ kind: 'run', label: 'Crew', summary: 'Shipped the brief' })
+    expect(taskTitle(detail, { ...run, hasRunTitle: true }, t)).toBe('Crew')
+    expect(taskTitle(detail, { ...run, hasRunTitle: false }, t)).toBe('Shipped the brief')
+  })
+
+  it('falls back to the label for older hosts when deciding whether a run is named', () => {
     const first = taskTitle(detail, task({ kind: 'run', label: 'Crew', startedAt: new Date(2026, 10, 16, 9, 0).getTime() }), t)
     const second = taskTitle(detail, task({ kind: 'run', label: 'Crew', startedAt: new Date(2026, 10, 17, 22, 0).getTime() }), t)
     expect(first).toMatch(/^Work toward the team goal · .+/)
@@ -123,6 +129,13 @@ describe('task row', () => {
     const html = shown({ kind: 'run', label: 'Crew', completed: true, summary: 'Shipped the brief' })
     expect(html.match(/Shipped the brief/g)).toHaveLength(1)
     expect(html).not.toContain('Run manually')
-    expect(row({ kind: 'run', label: 'Crew', triggerType: 'schedule' })).toContain('Run on schedule')
+  })
+
+  it('labels and filters only scheduled runs as scheduled tasks', () => {
+    const runs = (['schedule', 'manual', 'http', 'event', undefined] as const).map(triggerType => task({ kind: 'run', triggerType }))
+    expect(runs.filter(run => matchesSource(run, 'scheduled'))).toEqual([runs[0]])
+    expect(runs.every(run => matchesSource(run, 'all'))).toBe(true)
+    expect(sourceLabel('scheduled', t)).toBe('Scheduled task')
+    expect(row(runs[0])).toContain(sourceLabel('scheduled', t))
   })
 })

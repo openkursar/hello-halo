@@ -14,6 +14,10 @@ import type { AppSpec, McpSpec } from '../spec'
 import type { InstalledApp, AppStatus, RunOutcome, AppListFilter, UpgradeStrategy } from './types'
 import { renameInTags } from '../../../shared/apps/app-tags'
 import { catalogNaming, markAppName, ownerNaming, type CatalogNaming, type OwnerNaming } from '../../services/analytics/reporting-names'
+import { Emitter } from '../../platform/event'
+
+const appLocationChanged = new Emitter<{ appId: string; deleted?: true }>()
+export const onAppLocationChanged = appLocationChanged.event
 
 // ============================================
 // SQLite Row Type (flat DB representation)
@@ -451,6 +455,7 @@ export class AppManagerStore {
       }
       this.db.prepare('UPDATE app_data_relocations SET committed = 1 WHERE app_id = ?').run(appId)
     })()
+    appLocationChanged.fire({ appId })
   }
 
   finishDataRelocation(appId: string): void {
@@ -476,6 +481,12 @@ export class AppManagerStore {
       ? this.stmtGetBySpecGlobal.get(specId) as AppRow | undefined
       : this.stmtGetBySpecAndSpace.get(specId, spaceId) as AppRow | undefined
     return row ? rowToInstalledApp(row) : null
+  }
+
+  listInstalledPeople(spaceId: string, ids: string[]): string[] {
+    return this.db.prepare(`SELECT id FROM installed_apps WHERE id IN (SELECT value FROM json_each(?))
+      AND space_id = ? AND status != 'uninstalled' AND json_extract(spec_json, '$.type') = 'automation'`)
+      .pluck().all(JSON.stringify(ids), spaceId) as string[]
   }
 
   listAppLocations(spaceId?: string): Array<{ id: string; spaceId: string; name: string; status: AppStatus }> {
@@ -662,6 +673,7 @@ export class AppManagerStore {
       id: appId,
       space_id: spaceId,
     })
+    appLocationChanged.fire({ appId })
   }
 
   /**
@@ -690,6 +702,7 @@ export class AppManagerStore {
       id: appId,
       uninstalled_at: ts,
     })
+    appLocationChanged.fire({ appId })
   }
 
   // ── Delete ─────────────────────────────────────
@@ -700,6 +713,7 @@ export class AppManagerStore {
    */
   delete(appId: string): boolean {
     const result = this.stmtDeleteById.run(appId)
+    if (result.changes) appLocationChanged.fire({ appId, deleted: true })
     return result.changes > 0
   }
 
@@ -716,7 +730,7 @@ export class AppManagerStore {
       AND NOT EXISTS (SELECT 1 FROM app_data_relocations relocation WHERE relocation.app_id = installed_apps.id)`
     const candidates = this.db.prepare(`SELECT id, json_extract(spec_json, '$.type') AS type FROM installed_apps
       WHERE ${eligible} AND id > ? ORDER BY id LIMIT 100`)
-    const prune = this.db.prepare(`DELETE FROM installed_apps WHERE ${eligible} AND id IN (SELECT value FROM json_each(?))`)
+    const prune = this.db.prepare(`DELETE FROM installed_apps WHERE ${eligible} AND id IN (SELECT value FROM json_each(?)) RETURNING id`)
     let cursor = ''
     let count = 0
     for (;;) {
@@ -724,7 +738,11 @@ export class AppManagerStore {
       if (!rows.length) return count
       const people = rows.filter(row => row.type === 'automation').map(row => row.id)
       const ids = JSON.stringify(rows.map(row => row.id))
-      count += await removePeople(people, () => prune.run(cutoff, ids).changes)
+      count += await removePeople(people, () => {
+        const removed = prune.all(cutoff, ids) as Array<{ id: string }>
+        for (const { id } of removed) appLocationChanged.fire({ appId: id, deleted: true })
+        return removed.length
+      })
       cursor = rows[rows.length - 1].id
     }
   }

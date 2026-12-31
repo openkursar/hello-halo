@@ -185,12 +185,16 @@ vi.mock('../../../../src/main/services/agent/reasoning-effort', () => ({
 vi.mock('../../../../src/main/services/agent/permission-handler', () => ({
   createCanUseTool: vi.fn(() => vi.fn()),
 }))
+const { buildMessageContent, modelAcceptsImages } = vi.hoisted(() => ({
+  buildMessageContent: vi.fn((text: string, _images?: unknown[]) => text),
+  modelAcceptsImages: vi.fn(() => false),
+}))
 vi.mock('../../../../src/main/services/agent/message-utils', () => ({
-  buildMessageContent: (text: string) => text,
+  buildMessageContent,
   formatCanvasContext: () => '',
 }))
 const { prepareNonVisionImageFallback } = vi.hoisted(() => ({ prepareNonVisionImageFallback: vi.fn((_params: unknown): any => undefined) }))
-vi.mock('../../../../src/main/services/agent/image-attachments', () => ({ prepareNonVisionImageFallback, modelAcceptsImages: () => false }))
+vi.mock('../../../../src/main/services/agent/image-attachments', () => ({ prepareNonVisionImageFallback, modelAcceptsImages }))
 vi.mock('../../../../src/main/services/agent/helpers', () => ({
   getApiCredentials: vi.fn(async () => ({ provider: 'anthropic' })),
   getApiCredentialsForSelection: vi.fn(async () => ({ provider: 'anthropic' })),
@@ -403,6 +407,7 @@ import { generatePromptInstructions } from '../../../../src/main/platform/memory
 import { describeSelfInstance, formatInstanceTag } from '../../../../src/main/apps/runtime/live-instances'
 import { setImPermissionContext, clearImPermissionContext, type ImPermissionContext } from '../../../../src/main/apps/runtime/im-permission-registry'
 import { setActiveImChannelManager } from '../../../../src/main/apps/runtime/im-channels'
+import * as inboundImages from '../../../../src/main/apps/runtime/im-channels/inbound-image'
 import { buildTeamSessionKey } from '../../../../src/shared/apps/team-types'
 import { fullCapabilityPolicy } from '../../../../src/shared/apps/capability-policy'
 import { registerToolset } from '../../../../src/main/services/agent/toolsets'
@@ -1183,6 +1188,33 @@ describe('live messages keep the current turn envelope', () => {
     } finally {
       setActiveImChannelManager(null)
       sessionRegistry.current = null
+    }
+  })
+
+  it('uses vision copies only for the model, including merged turns and live additions', async () => {
+    const original = { id: 'chart', type: 'image' as const, mediaType: 'image/png' as const, data: 'Y2hhcnQ=' }
+    const unchanged = { ...original, id: 'other', data: 'b3RoZXI=' }
+    const copy = { ...original, mediaType: 'image/jpeg' as const, data: '/9j/2Q==' }
+    const images = [original, unchanged]
+    const projection = vi.spyOn(inboundImages, 'imagesForVision').mockImplementation(items => items?.map(item => item === original ? copy : item))
+    modelAcceptsImages.mockReturnValue(true)
+    sink.writeUserMessage.mockClear()
+    try {
+      await sendAppChatMessage({
+        appId: app.id, spaceId: 'space-1', conversationId: `app-chat:${app.id}:wecom-bot:direct:owner`,
+        message: 'Compare both.', images, recordedMessages: [
+          { content: 'First', images: [original] }, { content: 'Next', images: [unchanged] },
+        ],
+      })
+      expect(buildMessageContent.mock.calls.at(-1)?.[1]).toEqual([copy, unchanged])
+      expect(sink.writeUserMessage.mock.calls.map(args => args[1])).toEqual([[original], [unchanged]])
+      const prepare = sink.setTurnIdentity.mock.calls.at(-1)![2] as (text: string, images: unknown[]) => unknown
+      expect(prepare('compare', images)).toEqual({ text: 'compare', images: [copy, unchanged] })
+      expect(images).toEqual([original, unchanged])
+      expect(prepareNonVisionImageFallback.mock.calls.at(-1)?.[0]).toMatchObject({ images })
+    } finally {
+      projection.mockRestore()
+      modelAcceptsImages.mockReturnValue(false)
     }
   })
 

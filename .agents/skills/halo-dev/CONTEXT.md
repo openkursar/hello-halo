@@ -66,10 +66,9 @@ Halo is a local-first Electron AI product with:
 
 ### 3.1 Architecture Principles
 
-- **Backend Single Source of Truth (SSOT)**: Thoughts/session real-time state is authoritative in the main process; the frontend must not persist state independently.
+- **Local-first, multi-client**: Desktop, web, mobile and future native clients connect to the user's Halo instance. Its main process owns durable business data and live session state, including thoughts. Device-specific presentation and rebuildable caches may stay local. Core behavior requires no cloud backend.
 - **BrowserWindow Safety**: Always check `!mainWindow.isDestroyed()` before accessing `mainWindow`, especially in async callbacks and event listeners.
 - **Layering**: `apps/runtime` is the orchestration boundary. New automation behavior should not bypass `apps/runtime` and `platform/*` contracts.
-- **Local-first**: No required cloud backend for core behavior.
 
 ### 3.2 Styling Principles (Non-Negotiable)
 

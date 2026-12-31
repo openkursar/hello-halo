@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 const env = vi.hoisted(() => ({
   canvas: { isOpen: true, isMaximized: false, setMaximized: vi.fn() },
-  teamGetDetail: vi.fn(), setCurrentSpace: vi.fn(), reveal: vi.fn(),
+  teamGetDetail: vi.fn(), setCurrentSpace: vi.fn(), reveal: vi.fn(), restore: vi.fn(),
   collapse: vi.fn(), select: vi.fn(), selectTeam: vi.fn(), selectApp: vi.fn(), ensureLoaded: vi.fn(),
 }))
 vi.mock('../../../src/renderer/api', () => ({ api: { teamGetDetail: env.teamGetDetail } }))
@@ -19,9 +19,8 @@ vi.mock('../../../src/renderer/stores/chat.store', () => ({ useChatStore: { getS
 vi.mock('../../../src/renderer/stores/space.store', () => ({ useSpaceStore: { getState: () => ({
   currentSpace: { id: 'space' }, spaces: [{ id: 'other' }], setCurrentSpace: env.setCurrentSpace,
 }) } }))
-vi.mock('../../../src/renderer/stores/team-chat-hidden.store', () => ({ useTeamChatHiddenStore: { getState: () => ({ restore: vi.fn() }) } }))
 vi.mock('../../../src/renderer/stores/team-chat-pins.store', () => ({ teamTaskKey: () => 'key' }))
-vi.mock('../../../src/renderer/stores/conversation-categories.store', () => ({ requestCategoryReveal: env.reveal }))
+vi.mock('../../../src/renderer/stores/conversation-categories.store', () => ({ requestCategoryReveal: env.reveal, saveOrganizationAction: env.restore }))
 vi.mock('../../../src/renderer/stores/app-chat-sessions', () => ({}))
 vi.mock('../../../src/renderer/utils/skill-command', () => ({}))
 vi.mock('../../../src/renderer/utils/store-target-space', () => ({}))
@@ -96,6 +95,7 @@ it.each([[390, false, false], [1280, true, false], [1280, false, true]] as const
       openTeamConversation('other', target)
       expect(env.collapse).toHaveBeenLastCalledWith('other')
     } else expect(env.collapse).not.toHaveBeenCalled()
+    expect(env.restore).not.toHaveBeenCalled()
     if (maximized) expect(env.canvas.setMaximized).toHaveBeenCalledWith(false)
     else expect(env.canvas.setMaximized).not.toHaveBeenCalled()
   })

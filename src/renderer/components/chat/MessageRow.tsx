@@ -215,6 +215,7 @@ export const MessageRow = memo(function MessageRow({
             <CollapsedThoughtProcess
               thoughts={processThoughts}
               messageId={message.id}
+              streamedThoughts={streamedThoughts}
               answer={message.content}
               defaultExpanded={defaultThoughtsExpanded}
               showOperations={showOperations}

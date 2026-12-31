@@ -12,6 +12,12 @@ const taskAttentionIndexes = `
     WHERE end_reason IN ('completed', 'ended');
 `
 
+const sidebarSourcesIndex = `idx_epochs_sidebar_sources ON team_epochs(team_id, lifecycle, COALESCE(last_activity_at, started_at) DESC, id DESC)
+  WHERE (lifecycle = 'run' AND trigger_type = 'schedule') OR (lifecycle = 'conversation' AND chat_key NOT GLOB 'native:*'
+    AND chat_key NOT GLOB 'direct:*' AND chat_key NOT GLOB 'space:*')`
+const activityDecisionsIndex = `idx_activity_decisions ON team_activity(team_id, status, epoch_id, ref_id, actor_app_id)
+  WHERE kind = 'decision'`
+
 export const migrations: Migration[] = [
   {
     version: 1,
@@ -643,10 +649,18 @@ export const migrations: Migration[] = [
   },
   {
     version: 34,
-    description: 'Reconcile task attention indexes and explicit team and member names',
+    description: 'Index grouped team conversations and outstanding decision lookups',
     up(db) {
-      // Two v30 layouts shipped: one added naming flags instead of the task indexes.
+      db.exec(`CREATE INDEX ${sidebarSourcesIndex}; CREATE INDEX ${activityDecisionsIndex};`)
+    }
+  },
+  {
+    version: 35,
+    description: 'Reconcile task indexes and explicit team and member names',
+    up(db) {
+      // Some v30 and v34 databases recorded naming flags instead of that version's indexes.
       db.exec(taskAttentionIndexes)
+      db.exec(`CREATE INDEX IF NOT EXISTS ${sidebarSourcesIndex}; CREATE INDEX IF NOT EXISTS ${activityDecisionsIndex};`)
       const named = db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = 'owner_named'")
       for (const table of ['teams', 'team_members']) {
         if (!named.get(table)) db.exec(`ALTER TABLE ${table} ADD COLUMN owner_named INTEGER`)

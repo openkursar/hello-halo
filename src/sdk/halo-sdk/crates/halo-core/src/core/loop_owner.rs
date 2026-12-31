@@ -76,6 +76,10 @@ pub trait LoopOwner: Send + Sync {
     async fn compact(&self, _messages: &[Value], _summary: &str) -> Result<()> {
         Ok(())
     }
+    // Only the writer can certify a size refusal occurred before any append.
+    fn checkpoint_excess(&self, _error: &crate::error::Error) -> Option<usize> {
+        None
+    }
     async fn history_replaced(&self, _messages: &[Value]) -> Result<()> {
         Ok(())
     }

@@ -22,7 +22,8 @@ import type { M2Frame, OfficeStateOp, ReplicationOp } from '../protocol-m2'
 import type { AuthorityStore, FederationStore } from '../../../federation'
 import type { TeamStore, BlackboardTask } from '../../../team'
 import type { BlackboardWriteRecord } from '../../team/blackboard'
-import { SELF_NODE_ID } from '../../../../../shared/apps/team-types'
+import { SELF_NODE_ID, type TeamActivity } from '../../../../../shared/apps/team-types'
+import { EXECUTION_RECOVERY_PREFIX, isFailureIgnoredRecord } from '../../../../../shared/apps/team-failures'
 import { createTermState, type TermState } from './term-state'
 import { createReconciler, type OwnerStatus } from './reconcile'
 import { createHandover, type Handover } from './handover'
@@ -191,7 +192,6 @@ export interface OfficeAuthority {
   ownerTenure: OwnerTenure | null
   isAuthoritySelf: () => boolean
   isPaused: () => boolean
-  canWriteForNode: (nodeId: NodeId) => boolean
   getTerm: () => number
   getCommittedSeq: () => number
   stop: () => void
@@ -262,7 +262,7 @@ export function createOfficeAuthority(deps: OfficeAuthorityDeps): OfficeAuthorit
     getAuthorityNodeId: () => termState.getAuthorityNodeId(),
     applyMemberWrite: deps.applyMemberWrite,
     applyOfficeState: deps.applyOfficeState,
-    admitMemberWrite: (frame) => {
+    admitMemberWrite: (frame, from) => {
       // A member's coordination write is admitted only if its scope allows it
       // (read-only spectators cannot write). Enforced HERE on the authority, not
       // in the UI.
@@ -279,6 +279,20 @@ export function createOfficeAuthority(deps: OfficeAuthorityDeps): OfficeAuthorit
       if (teamId !== officeId) {
         console.warn(`${LOG_TAG} member write denied: office=${officeId} team=${teamId} op=${frame.op} reason=office-mismatch`)
         return false
+      }
+      const activity = frame.payload as Partial<TeamActivity>
+      if (frame.op === 'post_activity' && isFailureIgnoredRecord(activity)) {
+        const recovery = activity.correlationId?.startsWith(EXECUTION_RECOVERY_PREFIX)
+        if (from !== frame.fromNode || from === SELF_NODE_ID || from === selfNodeId || activity.teamId !== officeId ||
+            typeof activity.epochId !== 'string' || typeof activity.actorAppId !== 'string' || typeof activity.refId !== 'string' ||
+            typeof activity.id !== 'string' || !activity.id || !Number.isSafeInteger(activity.createdAt) ||
+            typeof activity.subject !== 'string' || activity.body != null || activity.targetAppId != null) return false
+        if (teamStore.getFailureMember(teamId, activity.epochId, activity.refId, recovery ? 'recover' : 'dismiss') !== activity.actorAppId) return false
+        const member = teamStore.getMember(teamId, activity.actorAppId)
+        if (member) return member.ownerNodeId === from && scopeGate.canCoordinationWrite(teamId, activity.actorAppId)
+        // Temporary participants have no independent office write scope.
+        return !recovery && teamStore.participants.get(teamId, activity.epochId, activity.actorAppId)?.ownerNodeId === from
+          && !!resolveWritingMemberOfNode(teamId, from)
       }
       const subjectAppId =
         resolveWriteSubjectAppId(teamId, frame) ??
@@ -602,7 +616,6 @@ export function createOfficeAuthority(deps: OfficeAuthorityDeps): OfficeAuthorit
     ownerTenure,
     isAuthoritySelf: () => handover.isAuthoritySelf(),
     isPaused: () => handover.isPaused(),
-    canWriteForNode: nodeId => resolveWritingMemberOfNode(officeId, nodeId) !== null,
     getTerm: () => termState.getTerm(),
     getCommittedSeq: () => termState.getCommittedSeq(),
     stop: () => {

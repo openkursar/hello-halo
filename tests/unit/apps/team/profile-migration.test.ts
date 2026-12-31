@@ -79,6 +79,10 @@ test('an independent v19 schema keeps every team row and dependent namespace whi
     assert.equal(store.getMember('main-team', 'reviewer-person')?.delegatedPolicy?.allowChecks, false)
     const current = readTeamMigration(own.file)
     assert.equal(current.version, currentTeamVersion)
+    for (const [table, index] of [['team_epochs', 'idx_epochs_sidebar_sources'], ['team_activity', 'idx_activity_decisions']]) {
+      const migrated = own.db.prepare('SELECT 1 FROM sqlite_schema WHERE type = ? AND tbl_name = ? AND name = ?').get('index', table, index)
+      assert.ok(migrated, `Missing index after upgrade: ${index}`)
+    }
     assert.deepEqual(current.tables, expectedTeamRows(old.tables))
     assert.deepEqual(current.managerRows, old.managerRows)
     assert.deepEqual(current.namespaces, old.namespaces)

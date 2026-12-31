@@ -342,7 +342,7 @@ describe('conversation progress', () => {
   const work = (id: string, assigneeAppId: string, status: BlackboardTask['status'], updatedAt = 1) => ({ id, title: id, assigneeAppId, createdByAppId: 'lead', status, updatedAt, epochId: 'task' }) as BlackboardTask
   const base = {
     epochId: 'task', leadAppId: 'lead', activities: [] as TeamActivity[], tasks: [] as BlackboardTask[], decisions: [], waitingAppIds: [] as string[], completed: false,
-    roster: [member('lead'), member('writer'), member('analyst'), member('bystander')], participants: new Set(['lead', 'writer', 'analyst']),
+    roster: [member('lead'), member('writer'), member('analyst', { sameMachine: false }), member('bystander')], participants: new Set(['lead', 'writer', 'analyst']),
   }
   it('puts what needs the user first, then work in flight, and only covers who took part', () => {
     const progress = taskProgress({
@@ -356,6 +356,13 @@ describe('conversation progress', () => {
     expect(progress.members[1].taskTitle).toBe('draft')
     expect(progress.counts).toMatchObject({ done: 1, in_progress: 1, pending: 1 })
     expect(progress.total).toBe(3)
+  })
+  it('never turns a dismissed local request into a wait for someone else during refresh', () => {
+    const stale = { ...base, completed: true, waitingAppIds: ['lead'] }
+    expect(taskProgress(stale).finished).toBe(true)
+    const mixed = taskProgress({ ...stale, waitingAppIds: ['lead', 'analyst'] })
+    expect(mixed.members.filter(row => row.state === 'waiting').map(row => row.appId)).toEqual(['analyst'])
+    expect(progressSummary(mixed, 'lead')).toEqual({ kind: 'decision', count: 1 })
   })
   it('keeps a sealed task waiting until its last decision is answered', () => {
     const sealed = { ...base, completed: true, tasks: [work('draft', 'writer', 'done')] }

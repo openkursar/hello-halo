@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useContext, useMemo, useState } from 'react'
 import { ChevronRight, X } from 'lucide-react'
 import type { RosterMember, TeamConversation, TeamDetail } from '../../../../shared/apps/team-types'
 import { useTranslation } from '../../../i18n'
+import { TeamViewContext } from '../../../stores/team.store'
 import { AutomationAvatar } from '../../apps/AutomationAvatar'
+import { canStopImTurn, ImTurnStop } from '../ImTurnStop'
 import type { TaskActivityKind } from '../workbench/model'
 import { TaskCollaborationHistory, TaskMemberExecution } from '../workbench/TaskActivitySections'
 import { KindFilter } from '../workbench/TaskActivityTimeline'
@@ -41,11 +43,14 @@ export function CollaborationRecord({ detail, task, data, member, focus, kind, o
     reports: { ...data.reports, reports: data.reports.reports.filter(row => row.appId === member.appId) },
   } : data, [data, member])
   const recordLabel = t('Collaboration record')
+  const canvasTeam = useContext(TeamViewContext)
+  const canStop = execution && member && !canvasTeam && data.loaded && !data.failed && canStopImTurn(detail, task, member)
 
   if (execution && member) return <div className="flex h-full min-h-0 flex-col">
     <PanelBar docked={docked} backTo={recordLabel} onBack={() => setExecution(false)} onClose={onClose} />
     <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 pb-10 pt-1 sm:px-6">
-      <TaskMemberExecution detail={detail} task={task} member={member} homepageConversation={false} />
+      <TaskMemberExecution detail={detail} task={task} member={member} homepageConversation={false}
+        renderTurnAction={canStop ? turnId => <ImTurnStop key={turnId} task={task} appId={member.appId} turnId={turnId} /> : undefined} />
     </div>
   </div>
 

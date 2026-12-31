@@ -6,9 +6,41 @@
 import { describe, expect, it } from 'vitest'
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import type { Thought } from '../../../src/renderer/types'
 import { LIVE_WORK, TranscriptWorkView, WorkViewMemory, WorkViewMemoryProvider, WorkViewScope, useRememberedOpen, useWorkOpen } from '../../../src/renderer/components/chat/work-history/view-memory'
 
 describe('work view memory', () => {
+  it('reserves stable IDs before matching repeated reasoning with reconstructed IDs', () => {
+    const memory = new WorkViewMemory()
+    const view = memory.view(LIVE_WORK)
+    view.steps.set('a', false)
+    view.steps.set('b', true)
+    view.steps.set('group:b', false)
+    memory.settle('reply')
+    const step = (id: string): Thought => ({ id, type: 'thinking', content: 'Repeated', timestamp: '2026-01-01T00:00:00Z' })
+    memory.reconcileSteps('reply', [step('a'), step('b')], [step('saved-b'), step('a')])
+    expect(view.steps.get('a')).toBe(false)
+    expect(view.steps.get('saved-b')).toBe(true)
+    expect(view.steps.get('group:saved-b')).toBe(false)
+  })
+
+  it('matches duplicate rebuilt steps in order and preserves later user choices', () => {
+    const memory = new WorkViewMemory()
+    const view = memory.view(LIVE_WORK)
+    view.steps.set('a', false)
+    view.steps.set('b', true)
+    memory.settle('reply')
+    const tool = (id: string): Thought => ({ id, type: 'tool_use', toolName: 'Read', toolInput: { file_path: 'notes.md' }, content: '', timestamp: '2026-01-01T00:00:00Z' })
+    const streamed = [tool('a'), tool('b')]
+    const saved = [tool('first'), tool('second')]
+    memory.reconcileSteps('reply', streamed, saved)
+    expect(view.steps.get('first')).toBe(false)
+    expect(view.steps.get('second')).toBe(true)
+    view.steps.set('first', true)
+    memory.reconcileSteps('reply', streamed, saved)
+    expect(view.steps.get('first')).toBe(true)
+  })
+
   it('moves what was opened in the running reply to the reply it was saved as', () => {
     const memory = new WorkViewMemory()
     const live = memory.view(LIVE_WORK)

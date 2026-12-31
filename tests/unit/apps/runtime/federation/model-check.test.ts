@@ -1,30 +1,24 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createModelCheckLink } from '../../../../../src/main/apps/runtime/federation/model-check'
+import { rejectRemoteModelCheck } from '../../../../../src/main/apps/runtime/federation/model-check'
 import type { ModelCheckFrame } from '../../../../../src/main/apps/runtime/federation/protocol-m2'
 
-const item = { teamId: 't', epochId: 'e', appId: 'a', activityId: 'failure' }
+const request: ModelCheckFrame = { kind: 'model-check', officeId: 't', epochId: 'e', appId: 'a', activityId: 'failure', fromNode: 'viewer', fid: 'probe' }
 
-describe('owner-side model checks', () => {
-  it('routes a check through the host to the owner and returns only the verdict', async () => {
-    const nodes = new Map<string, ReturnType<typeof createModelCheckLink>>()
-    const owner = vi.fn(async () => true)
-    for (const node of ['viewer', 'host', 'owner']) {
-      nodes.set(node, createModelCheckLink({
-        self: () => node, authority: () => node === 'host' ? null : 'host', serves: (_, peer) => peer === 'viewer',
-        send: (office, peer, frame) => nodes.get(peer)!.receive(office, node, frame),
-        serve: node === 'owner' ? owner : request => nodes.get(node)!.request(request, 'owner'),
-      }))
+describe('legacy remote model checks', () => {
+  it('returns only a refusal to a viewer or an authority, without forwarding the probe', () => {
+    for (const from of ['viewer', 'authority']) {
+      const send = vi.fn()
+      rejectRemoteModelCheck('t', from, { ...request, fromNode: from }, 'owner', send)
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send).toHaveBeenCalledWith({ ...request, kind: 'model-result', fromNode: 'owner', reFid: 'probe', fid: expect.any(String), ok: false })
     }
-    expect(await nodes.get('viewer')!.request(item, 'owner')).toBe(true)
-    expect(owner).toHaveBeenCalledWith(item, true)
   })
-  it('rejects a forged success and an offline owner', async () => {
-    const frames: ModelCheckFrame[] = []
-    const link = createModelCheckLink({ self: () => 'host', authority: () => null, serves: () => false,
-      send: (_, __, frame) => { frames.push(frame) }, serve: async () => false })
-    const result = link.request(item, 'owner')
-    link.receive('t', 'other', { ...frames[0], kind: 'model-result', fromNode: 'other', reFid: frames[0].fid, ok: true })
-    link.close('t')
-    expect(await result).toBe(false)
+
+  it('never replies to a forged request or a result', () => {
+    const send = vi.fn()
+    rejectRemoteModelCheck('t', 'other', request, 'owner', send)
+    rejectRemoteModelCheck('other', 'viewer', request, 'owner', send)
+    rejectRemoteModelCheck('t', 'viewer', { ...request, kind: 'model-result', reFid: 'probe', ok: true }, 'owner', send)
+    expect(send).not.toHaveBeenCalled()
   })
 })

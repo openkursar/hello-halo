@@ -49,12 +49,16 @@ impl Fixture {
     }
 
     async fn with_tools(tools: &[&str]) -> Self {
+        Self::with_capabilities(tools, false).await
+    }
+
+    async fn with_capabilities(tools: &[&str], images: bool) -> Self {
         let directory =
             std::env::temp_dir().join(format!("halo-compact-persistence-{}", uuid::Uuid::new_v4()));
         tokio::fs::create_dir_all(&directory).await.unwrap();
         let options = json!({
             "provider":{"id":"fixture","name":"Fixture","__haloSdkNativeProvider":true,
-                "capabilities":{"streaming":true,"toolCalling":true,"thinking":false,"imageInput":false,
+                "capabilities":{"streaming":true,"toolCalling":true,"thinking":false,"imageInput":images,
                     "pdfInput":false,"audioInput":false,"videoInput":false,"caching":false,"systemPromptStyle":"top_level"}},
             "model":"fixture","cwd":directory,"env":{"HOME":directory,"CLAUDE_CONFIG_DIR":directory.join("state")},
             "tools":tools,"settingSources":[],"collaboration":false,"permissionMode":"bypassPermissions",
@@ -165,7 +169,7 @@ impl Fixture {
                     };
                     self.session.callback_response(id, value, None).unwrap();
                 }
-                "event" => {
+                "event" | "usage" => {
                     if let Some(id) = envelope["eventId"].as_str() {
                         self.session.event_consumed(id, None);
                     }
@@ -262,6 +266,53 @@ async fn blocked_directory_does_not_hide_a_follow_up_or_delay_shutdown() {
     fixture.close().await;
     release.send(()).unwrap();
     returned.await.unwrap();
+}
+
+#[tokio::test]
+async fn oversized_image_checkpoint_continues_the_same_turn_and_keeps_the_original_input() {
+    let mut fixture = Fixture::with_capabilities(&[], true).await;
+    fixture.turn("original task").await.assert_result(false);
+    let image = |key: &str| json!({"type":"image", "source":{"type":"base64","media_type":"image/png",
+        "data": format!("iVBORw0KGgoA{}", key.repeat(6 * 1024 * 1024))}});
+    let input = json!({"role":"user","content":[{"type":"text","text":"Compare the latest view."},
+        image("A"), image("B"), image("B")]});
+    fixture.session.profile.set(true);
+    let ranges = json!([{"block":0,"start":0,"end":7,"category":"attachment"}]);
+    fixture.session.send_with_segments(input, uuid::Uuid::new_v4().to_string(), false, Some(ranges.clone())).unwrap();
+    fixture.session.start_stream().unwrap();
+    let turn = tokio::time::timeout(Duration::from_secs(60), fixture.drain()).await.unwrap();
+    turn.assert_result(false);
+    let boundaries: Vec<_> = turn.events.iter().filter(|e| e["subtype"] == "compact_boundary").collect();
+    let attempts: Vec<_> = turn.events.iter().filter(|e| e["subtype"] == "request_attempt" && e["purpose"] == "compaction").collect();
+    assert_eq!((boundaries.len(), attempts.len()), (1, 1));
+    assert!(boundaries[0]["request_id"].is_string());
+    assert_eq!(boundaries[0]["request_id"], attempts[0]["request_id"]);
+    assert!(boundaries[0]["compact_metadata"]["post_tokens"].is_number());
+    assert_eq!(fixture.summaries.len(), 1);
+    assert_eq!(fixture.requests.len(), 2);
+    let follow_up = fixture.requests[1]["messages"].as_array().unwrap().last().unwrap();
+    let blocks = follow_up["content"].as_array().unwrap();
+    assert_eq!(blocks[0]["text"], "Compare the latest view.");
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[2]["type"], "text");
+    assert!(blocks[2]["text"].as_str().unwrap().contains("omitted"));
+    assert_eq!(blocks[3]["type"], "image");
+    assert!(blocks[3]["source"]["data"].as_str().unwrap().ends_with('B'));
+    let report = crate::history::read_report(&fixture.path, None).await.unwrap();
+    assert_eq!((report.damaged, report.omitted), (0, 0));
+    let index = report.messages.iter().position(|m| m["content"] == follow_up["content"]).unwrap();
+    assert_eq!(turn.history[index]["content"], follow_up["content"]);
+    let origin = fixture.session.profile.recorded(index).unwrap();
+    assert_eq!(origin["ranges"], ranges);
+    assert!(report.messages[0]["content"].as_str().unwrap().contains("SUMMARY_SENTINEL"));
+    let journal = tokio::fs::read_to_string(&fixture.path).await.unwrap();
+    assert_eq!(journal.matches("\"type\":\"compact_checkpoint\"").count(), 1);
+    assert!(journal.contains(&json!([index, origin]).to_string()));
+    let original = journal.lines().map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|entry| entry["type"] == "user" && entry["message"]["content"].is_array()).unwrap();
+    assert_eq!(original["message"]["content"][2]["type"], "image");
+    assert!(fixture.journal().has_complete_history().await);
+    fixture.close().await;
 }
 
 #[tokio::test]

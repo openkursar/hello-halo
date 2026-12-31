@@ -5,11 +5,13 @@ import type { ChatSlice, ChatState } from './internal'
 import { api, createEmptySpaceState } from './internal'
 import type { Conversation, ConversationMeta } from './internal'
 import { readTransition } from './task-read'
+import { listPatch, notifyStarViews, refreshStarIndex, startStarRead, starPatch } from './stars'
+import { categoryScope, saveOrganizationAction } from '../conversation-categories.store'
+import { useNotificationStore } from '../notification.store'
 import { useGoalStore } from '../goal.store'
 import { useThinkingLevelStore } from '../thinking-level.store'
 import { useGoalUiStore } from '../goal-ui.store'
 import { forgetReturnedInputs } from '../returned-inputs.store'
-import { categoryStorageKey, forgetCategoryRow } from '../conversation-categories.store'
 import { cacheConversation } from './backend/cache'
 import { deleteAppChatSession, digitalHumanSpaceId, backendFor, openOnce } from './backend'
 import i18n from '../../i18n'
@@ -38,6 +40,7 @@ async function persistKnowledgeBaseIds(
     })
   }
   writeCache(ids)
+  const stars = startStarRead(spaceId, conversationId)
   try {
     const res = await api.updateConversation(spaceId, conversationId, { knowledgeBaseIds: ids })
     if (!res.success) {
@@ -47,13 +50,15 @@ async function persistKnowledgeBaseIds(
     if (res.data && !get().conversationCache.has(conversationId)) {
       set((state) => {
         const newCache = new Map(state.conversationCache)
-        newCache.set(conversationId, res.data as Conversation)
+        newCache.set(conversationId, stars.merge(res.data as Conversation))
         return { conversationCache: newCache }
       })
     }
   } catch (err) {
     console.error('[ChatStore] persistKnowledgeBaseIds error:', err)
     writeCache(prev)
+  } finally {
+    stars.close()
   }
 }
 
@@ -83,26 +88,15 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
 
   // Load conversations for a space (returns lightweight metadata)
   loadConversations: async (spaceId) => {
+    const stars = startStarRead(spaceId)
     try {
       set({ isLoading: true })
 
       const response = await api.listConversations(spaceId)
 
       if (response.success && response.data) {
-        // Now receives ConversationMeta[] (lightweight, no messages)
         const conversations = response.data as ConversationMeta[]
-
-        set((state) => {
-          const newSpaceStates = new Map(state.spaceStates)
-          const existingState = newSpaceStates.get(spaceId) || createEmptySpaceState()
-
-          newSpaceStates.set(spaceId, {
-            ...existingState,
-            conversations
-          })
-
-          return { spaceStates: newSpaceStates }
-        })
+        set(state => listPatch(state, spaceId, stars.changes.size ? conversations.map(stars.merge) : conversations))
         return true
       }
       return false
@@ -110,6 +104,7 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
       console.error('Failed to load conversations:', error)
       return false
     } finally {
+      stars.close()
       set({ isLoading: false })
     }
   },
@@ -123,6 +118,7 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
 
     // Fire-and-forget: load each unloaded space in parallel
     for (const spaceId of unloaded) {
+      const stars = startStarRead(spaceId)
       api.listConversations(spaceId)
         .then((response) => {
           if (response.success && response.data) {
@@ -130,16 +126,12 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
             set((state) => {
               // Don't overwrite if another load already populated this space
               if (state.spaceStates.has(spaceId)) return state
-              const newSpaceStates = new Map(state.spaceStates)
-              newSpaceStates.set(spaceId, {
-                conversations,
-                currentConversationId: null
-              })
-              return { spaceStates: newSpaceStates }
+              return listPatch(state, spaceId, stars.changes.size ? conversations.map(stars.merge) : conversations)
             })
           }
         })
         .catch((err) => console.error(`[ChatStore] Preload failed for space ${spaceId}:`, err))
+        .finally(stars.close)
     }
   },
 
@@ -323,7 +315,6 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
   // Delete conversation
   deleteConversation: async (spaceId, conversationId) => {
     try {
-      const categoryKey = categoryStorageKey(spaceId)
       const response = await api.deleteConversation(spaceId, conversationId)
 
       if (response.success) {
@@ -372,7 +363,6 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
         useGoalStore.getState().forget(conversationId)
         useGoalUiStore.getState().forget(conversationId)
         forgetReturnedInputs(conversationId)
-        if (categoryKey === categoryStorageKey(spaceId)) forgetCategoryRow(spaceId, conversationId)
 
         // Deleting the last conversation would leave the space with no current
         // conversation — every consumer (sendMessage, toolsets, KB) degrades to
@@ -443,40 +433,52 @@ export const createConversationsSlice: ChatSlice<'setCurrentSpace' | 'openConver
     }
   },
 
-  // Toggle star on a conversation
-  toggleStarConversation: async (spaceId, conversationId, starred) => {
+  toggleStarConversation: async (spaceId, conversationId, starred, view) => {
+    const action = { type: 'pin', ref: { kind: 'chat', conversationId }, pinned: starred } as const
+    const stars = startStarRead(spaceId, conversationId)
     try {
-      const response = await api.toggleStarConversation(spaceId, conversationId, starred)
-      if (response.success) {
-        set((state) => {
-          // Update cache if exists
-          const newCache = new Map(state.conversationCache)
-          const cached = newCache.get(conversationId)
-          if (cached) {
-            newCache.set(conversationId, { ...cached, starred: starred || undefined })
-          }
-
-          // Update space state metadata
-          const newSpaceStates = new Map(state.spaceStates)
-          const existingState = newSpaceStates.get(spaceId)
-          if (existingState) {
-            newSpaceStates.set(spaceId, {
-              ...existingState,
-              conversations: existingState.conversations.map((c) =>
-                c.id === conversationId ? { ...c, starred: starred || undefined } : c
-              )
-            })
-          }
-
-          return { spaceStates: newSpaceStates, conversationCache: newCache }
-        })
-        return true
+      const scope = categoryScope()
+      if (scope && !view?.revision) {
+        // A failed sidebar read need not block a pin or bypass its conflict check.
+        const result = await api.getConversationCategories(spaceId, undefined, undefined, 'stars')
+        if (categoryScope() !== scope || stars.changes.has(conversationId)) {
+          console.warn('[ChatStore] Pin superseded while retrieving its version', { spaceId, conversationId })
+          return false
+        }
+        if (!result.success || !result.data || !('context' in result.data)) throw new Error('Missing pin revision')
+        view = { context: result.data.context, revision: result.data.revision }
       }
-      return false
+      if (view && 'groups' in view && view.revision) {
+        const saved = await saveOrganizationAction(spaceId, view, action)
+        if (!saved || !stars.changes.has(conversationId)) void refreshStarIndex({ getState: get, setState: set }, spaceId)
+        return saved
+      } else if (view && 'context' in view && view.revision) {
+        const result = await api.saveConversationCategories(spaceId, view.context, view.revision, { state: action })
+        if (result.success && result.data) {
+          if (!stars.changes.has(conversationId)) {
+            set(state => starPatch(state, spaceId, conversationId, starred, result.data?.delta?.updatedAt))
+            notifyStarViews(spaceId, false)
+          }
+          return true
+        }
+      } else if (!scope) {
+        // Ordinary pins are independent of enterprise sign-in.
+        const result = await api.toggleStarConversation(spaceId, conversationId, starred)
+        if (result.success && result.data) {
+          const meta = result.data as ConversationMeta
+          if (!stars.changes.has(conversationId)) set(state => starPatch(state, spaceId, conversationId, !!meta.starred, meta.updatedAt))
+          return true
+        }
+      }
     } catch (error) {
-      console.error('Failed to toggle star:', error)
-      return false
+      console.warn('[ChatStore] Pin not confirmed', { spaceId, conversationId, error })
+    } finally {
+      stars.close()
     }
+    useNotificationStore.getState().show({ title: i18n.t('Could not update conversation. Please try again.'), variant: 'warning', duration: 6000 })
+    void refreshStarIndex({ getState: get, setState: set }, spaceId)
+    notifyStarViews(spaceId, false)
+    return false
   },
 
   // Set the per-conversation model pin (Cursor-style). Persists the source +

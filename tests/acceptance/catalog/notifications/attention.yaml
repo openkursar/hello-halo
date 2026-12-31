@@ -22,6 +22,22 @@ promises:
     en: Running, waiting and pinned work remain distinguishable.
     zh: 运行中、等待处理与置顶工作能区分。
 scenarios:
+  - id: notifications.attention.ignore-team-errors
+    title:
+      en: Ignore team errors individually from Tasks
+      zh: 在任务面板逐条忽略团队报错
+    verifies: [status]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    steps:
+      - en: Open Tasks with errors from my digital humans and a teammate’s. Ignore my errors one at a time and retry a rejected item.
+        zh: 在任务面板同时查看自己和队友的数字人报错，逐条忽略自己数字人的报错，并重试被拒绝的条目。
+    expected:
+      - en: Only errors from my digital humans offer Ignore, with no bulk action. Only successfully ignored alerts disappear. The teammate’s error, pending questions and newer errors remain visible.
+        zh: 只有我的数字人的报错提供“忽略”文字按钮，不提供批量操作。仅移除忽略成功的提醒，保留队友的报错、待答问题与新增报错。
   - id: notifications.attention.team
     title:
       en: Open a pending team decision from Tasks

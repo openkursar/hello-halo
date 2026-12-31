@@ -919,6 +919,7 @@ Startup repairs only legacy split layouts before digital-human data admission.
 
 Notes:
 - **Legacy custom-path spaces**: Created before centralized storage, `path` points to the project directory with `.halo/` inside it. These continue to work without migration.
+- **Conversation organization**: `conversation:get-categories` and `conversation:save-categories` share one main-process writer over IPC and HTTP. Bootstrap supplies the current principal, source visibility checks and notifications. SQLite holds categories, assignments and personal digital-human/team pins and team hiding; ordinary stars remain in conversation JSON and its index. The writer checks bounded change history against the revision shown when an action began. `conversation:categories-changed` carries committed deltas to active views over IPC and authenticated WebSocket `category-views` subscriptions. Conditional snapshots recover gaps. Identity changes revoke all prior revisions. Folds, display preferences and team end reminders stay local.
 - **Lazy-loaded conversations**: `conversation.service.ts` uses `index.json` for fast listing; full conversation data is loaded only when entering a conversation.
 - **Thoughts separation**: Thoughts data (~97% of file size) stored in separate `.thoughts.json` files, loaded on-demand when user clicks to expand.
 

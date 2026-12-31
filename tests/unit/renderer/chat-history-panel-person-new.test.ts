@@ -48,7 +48,10 @@ vi.mock('../../../src/renderer/stores/space.store', () => {
   const state = { currentSpace: { id: 's1', name: 'Space' } }
   return { useSpaceStore: Object.assign((select: any) => select(state), { getState: () => state }) }
 })
-vi.mock('../../../src/renderer/stores/app-chat-pins.store', () => ({ useAppChatPinsStore: (select: any) => select({ toggleAppChatPin: vi.fn() }) }))
+const organization = vi.hoisted(() => ({ snapshot: { revision: 'first' }, save: vi.fn() }))
+vi.mock('../../../src/renderer/stores/conversation-categories.store', () => ({
+  useCategories: () => organization.snapshot, saveOrganizationAction: organization.save,
+}))
 vi.mock('../../../src/renderer/hooks/useAppChatConversationRows', () => ({ useAppChatConversationRows: () => env.rows }))
 vi.mock('../../../src/renderer/hooks/useTeamConversationRows', () => ({
   buildTeamGroups: () => [],
@@ -131,6 +134,17 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers() })
 
 describe('history sheet: a new conversation with a digital human', () => {
+  it('pins the exact local chat with the snapshot used by the open sheet', () => {
+    const conversationId = 'app-chat:ana:local:direct:one'
+    const menu = openRowMenu(conversationId)
+    const shown = organization.snapshot
+    organization.snapshot = { revision: 'second' }
+    click(button(menu, node => text(node) === 'Pin'))
+    expect(organization.save).toHaveBeenCalledWith('s1', shown, {
+      type: 'pin', pinned: true, ref: { kind: 'app', appId: 'ana', conversationId },
+    })
+  })
+
   it('starts another chat with that person from its row and closes the sheet', () => {
     const menu = openRowMenu('app-chat:ana:local:direct:one')
     click(button(menu, node => text(node) === 'New conversation with Ana'))

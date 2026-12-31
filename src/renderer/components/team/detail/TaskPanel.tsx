@@ -14,10 +14,10 @@ import type { TaskActivityKind } from '../workbench/model'
 import { useTaskActivity } from '../workbench/useTaskActivity'
 import { useTaskBoard } from '../workbench/useTaskBoard'
 import { CollaborationRecord } from './CollaborationRecord'
-import { useHeldDecisions } from './DecisionCard'
+import { replyToDecision } from '../team-page-host'
 import { PanelBar, PanelClose } from './PanelBar'
 import { useEndTask } from './useEndTask'
-import { imChannelName, PANEL_ACTION, taskTitle } from './task-ui'
+import { PANEL_ACTION, taskTitle } from './task-ui'
 import { TaskBody, useTaskOverview } from './TaskBody'
 
 export interface TaskPanelReveal {
@@ -80,7 +80,6 @@ export function TaskPanel({ detail: teamDetail, task, taskSpaceId, docked, memor
     memory.allMembers = record ? true : undefined
   }, [memory, open, record])
   const data = useTaskActivity(detail, task, boardState, true, openFile)
-  const held = useHeldDecisions(data.pending)
 
   const talkTo = taskMemberDestination(detail, task, taskSpaceId)
   const openAll = () => {
@@ -107,7 +106,7 @@ export function TaskPanel({ detail: teamDetail, task, taskSpaceId, docked, memor
     if (reveal.decisionId) {
       closeRecord()
       const decision = pendingRef.current.find(item => item.entryId === reveal.decisionId)
-      if (decision) held.setAnswering(decision)
+      if (decision) replyToDecision(detail, taskSpaceId, decision, task)
     } else if (reveal.activityId) showActivity(reveal.activityId, reveal.seq)
     handled.current(reveal.seq)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -117,16 +116,15 @@ export function TaskPanel({ detail: teamDetail, task, taskSpaceId, docked, memor
 
   const openConversation = () => {
     if (!taskSpaceId) return
-    openTeamConversation(taskSpaceId, { teamId: detail.team.id, epochId: task.epochId, teamName: detail.team.name, label: task.label })
+    openTeamConversation(taskSpaceId, {
+      teamId: detail.team.id, epochId: task.epochId, teamName: detail.team.name, label: task.label,
+      appId: task.kind === 'im' ? task.memberAppId ?? detail.team.leadAppId ?? undefined : undefined,
+    })
   }
   const endTask = useEndTask(detail, task, overview.stateKey)
   const actions = <div className="flex min-w-0 items-center gap-4">
-    {task.kind === 'im'
-      ? <p className="min-w-0 truncate text-right text-xs text-faint-foreground">{t('Reply in {{channel}}', { channel: imChannelName(task, t) })}</p>
-      : <>
-        {endTask.button}
-        <button onClick={openConversation} disabled={!taskSpaceId} className={PANEL_ACTION}>{t('Open conversation')}<span aria-hidden="true">↗</span></button>
-      </>}
+    {endTask.button}
+    <button onClick={openConversation} disabled={!taskSpaceId} className={PANEL_ACTION}>{task.kind === 'im' ? t('View conversation') : t('Open conversation')}<span aria-hidden="true">↗</span></button>
     {docked && <PanelClose onClose={onClose} />}
   </div>
   const title = taskTitle(detail, task, t)
@@ -161,7 +159,7 @@ export function TaskPanel({ detail: teamDetail, task, taskSpaceId, docked, memor
           {detail.team.ephemeral && <KeepTeam team={detail.team} />}
           {docked && <div className="-mr-2 flex shrink-0 items-center">{actions}</div>}
         </div>
-        <TaskBody detail={detail} task={task} taskSpaceId={taskSpaceId} data={data} overview={overview} held={held} open={open} setOpen={setOpen}
+        <TaskBody detail={detail} task={task} taskSpaceId={taskSpaceId} data={data} overview={overview} open={open} setOpen={setOpen}
           onOpenMember={openMember} onOpenAll={openAll} onOpenExchange={id => showActivity(id, Date.now())} onContinue={task.kind === 'im' || !taskSpaceId ? undefined : openConversation} />
       </div>
     </div>

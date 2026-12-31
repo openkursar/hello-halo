@@ -8,7 +8,6 @@ vi.mock('../../../src/renderer/stores/space.store', () => ({ useSpaceStore: { ge
 vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonTeam: vi.fn() }))
 vi.mock('../../../src/renderer/components/apps/AutomationAvatar', () => ({ AutomationAvatar: ({ name, size }: any) => createElement('span', { 'data-avatar': name, 'data-size': size }) }))
 vi.mock('../../../src/renderer/stores/chat.store', () => ({ useChatStore: (select: any) => select({ spaceStates: new Map(), getSession: () => ({ isGenerating: false }) }) }))
-vi.mock('../../../src/renderer/stores/team-chat-pins.store', () => ({ useTeamChatPinsStore: (select: any) => select({ togglePin: () => {} }) }))
 vi.mock('../../../src/renderer/utils/team-conversation-navigation', () => ({ openTeamConversation: () => true }))
 vi.mock('../../../src/renderer/utils/conversation-navigation', () => ({ navigateToConversation: () => {} }))
 vi.mock('../../../src/renderer/stores/team.store', () => ({ useTeamStore: (select: any) => select({ renameConversation: () => {}, openConversation: () => {} }), useMemberPresence: () => ({ reachability: 'online', ownerName: null, isRemote: false }) }))
@@ -34,7 +33,7 @@ const room = (homepageConversation: boolean, selectedTask: any = null) => render
   onSelectMember: () => {}, onCreated: () => {}, onActivity: () => {}, onTask: () => {}, onExecution: () => {},
 }))
 const row = (value: any, compact = false) => renderToStaticMarkup(createElement(TeamConversationRow, {
-  row: { avatar: { teamId: 'team', members: 0 }, ...value }, compact, spaceId: 'space', onToggle: () => {}, onRefresh: () => {},
+  row: { avatar: { teamId: 'team', members: 0 }, ...value }, compact, spaceId: 'space', onOrganize: async () => true, onToggle: () => {}, onRefresh: () => {},
 }))
 
 describe('homepage team conversation presentation', () => {

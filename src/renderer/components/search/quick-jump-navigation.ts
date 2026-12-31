@@ -1,5 +1,4 @@
 import { requestCategoryReveal } from '../../stores/conversation-categories.store'
-import { useTeamChatHiddenStore } from '../../stores/team-chat-hidden.store'
 import { navigateToAppChat, navigateToConversation } from '../../utils/conversation-navigation'
 import { openPersonActivity } from '../../utils/people-navigation'
 import { openTeamConversation } from '../../utils/team-conversation-navigation'
@@ -12,10 +11,6 @@ export function openQuickJumpConversation(item: Extract<QuickJumpItem, { type: '
         teamId: item.teamId, epochId: item.epochId, label: item.title, teamName: item.teamName,
       })
       if (!opened) return false
-      // Navigation restores the handling workspace, not the list we searched.
-      if (item.hidden && item.listSpaceId !== item.spaceId) {
-        useTeamChatHiddenStore.getState().restore(item.listSpaceId, item.rowKey)
-      }
       requestCategoryReveal(item.spaceId, item.rowKey)
       return true
     }
