@@ -124,6 +124,14 @@
     "path": "/api/spaces/:spaceId/open"
   },
   {
+    "method": "POST",
+    "path": "/api/spaces/:spaceId/conversation-categories/read"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/spaces/:spaceId/conversation-categories"
+  },
+  {
     "method": "GET",
     "path": "/api/spaces/:spaceId/conversations"
   },

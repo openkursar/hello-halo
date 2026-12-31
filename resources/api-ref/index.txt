@@ -29,6 +29,8 @@ GET    /api/spaces/$HALO_SPACE_ID/memory                           [ai]       wo
 POST   /api/spaces/$HALO_SPACE_ID/memory/consolidate               [ai]       workspace               Consolidate a space's memory now
 DELETE /api/spaces/$HALO_SPACE_ID                                  [ai]       workspace               Delete a workspace while preserving its digital humans
 POST   /api/spaces/$HALO_SPACE_ID/open                             [ai]       workspace               Get a space working directory path
+POST   /api/spaces/$HALO_SPACE_ID/conversation-categories/read     [ai]       conversation            Read sidebar categories, assignments, pins and hidden team tasks
+PATCH  /api/spaces/$HALO_SPACE_ID/conversation-categories          [ai]       conversation            Manage categories, batch move conversations, pin rows or hide and restore team tasks
 GET    /api/spaces/$HALO_SPACE_ID/conversations                    [ai]       conversation            List conversations in a space
 POST   /api/spaces/$HALO_SPACE_ID/conversations                    [ai]       conversation            Create an empty conversation
 GET    /api/spaces/$HALO_SPACE_ID/conversations/<conversationId>   [ai]       conversation            Read a conversation with its messages

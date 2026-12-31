@@ -4,7 +4,7 @@ import type { HaloAPI } from '../../../src/preload'
 import { test, expect, acceptance, sendAcceptanceMessage, waitForAcceptanceIdle } from '../fixtures/acceptance-app'
 import { replyWithModelTool } from '../fixtures/acceptance-tool-discovery'
 import { collaboratorReceipt, hasRetiredDailyTeamTool, type CollaboratorReceipt } from '../fixtures/acceptance-collaboration'
-import { seedManagedSpace } from '../fixtures/acceptance-management'
+import { seedManagedConversation, seedManagedSpace } from '../fixtures/acceptance-management'
 import { navigateToChat } from '../fixtures/helpers'
 import { initialUserInput, type ModelRequest, type ModelReply } from '../fixtures/acceptance-model'
 import { test as browserTest, snapshotUid } from '../fixtures/acceptance-browser-work'
@@ -261,6 +261,39 @@ test.describe('Operate Halo through dsh', () => {
       data: { groups: [{ name: 'local-operator-check', copies: [{ scope: 'space', spaceId: turn.spaceId }] }] },
     })
   })
+})
+
+test('Halo can file a historical conversation through the sidebar API', acceptance('chat.capabilities.sidebar-categories'), async ({ model, window }) => {
+  const chat = await seedManagedConversation(window, 'halo-temp', 'Release checklist', [{ role: 'user', content: 'Check release notes.' }])
+  const url = '$HALO_API_URL/api/spaces/halo-temp/conversation-categories'
+  const curl = 'curl -fsS -H "Authorization: Bearer $HALO_API_TOKEN" -H "Content-Type: application/json"'
+  const read = { name: 'Bash', input: { command: `${curl} -d '{}' "${url}/read"` } }
+  const script = capabilityScript([
+    { name: 'halo_api_ref', input: { group: 'conversation' } },
+    read,
+    { name: 'Bash', input: request => {
+      const { context, revision } = JSON.parse(capabilityResult(request, 1)).data
+      const patch = {
+        edit: { type: 'create', group: { id: 'new', name: 'Releases' } },
+        moves: [{ ref: { kind: 'chat', conversationId: chat.id }, expected: null, categoryId: 'new' }],
+      }
+      return { command: `${curl} -X PATCH -d '${JSON.stringify({ context, revision, patch })}' "${url}"` }
+    } },
+    read,
+  ])
+  model.respond(script.respond)
+  await navigateToChat(window)
+  const turn = await sendAcceptanceMessage(window, 'File Release checklist in a new Releases category.')
+  await waitForAcceptanceIdle(window, turn.conversationId)
+  expect(script.issues).toEqual([])
+  const final = script.requests.at(-1)!
+  expect(capabilityResult(final, 0)).toContain('/conversation-categories/read')
+  expect(capabilityResult(final, 0)).toMatch(/PATCH +\/api\/spaces\/[^/]+\/conversation-categories/)
+  const written = JSON.parse(capabilityResult(final, 2))
+  expect(written.success).toBe(true)
+  const group = written.data.delta.edit.group
+  expect(group.name).toBe('Releases')
+  expect(JSON.parse(capabilityResult(final, 3)).data.byRow[chat.id].categoryId).toBe(group.id)
 })
 
 test('Halo API is a core capability with usable scoped credentials from the first turn', acceptance('chat.capabilities.halo-api-core'), async ({ model, window }, info) => {

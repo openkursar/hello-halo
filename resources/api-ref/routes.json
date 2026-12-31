@@ -216,11 +216,13 @@
   },
   {
     "method": "POST",
-    "path": "/api/spaces/:spaceId/conversation-categories/read"
+    "path": "/api/spaces/:spaceId/conversation-categories/read",
+    "group": "conversation"
   },
   {
     "method": "PATCH",
-    "path": "/api/spaces/:spaceId/conversation-categories"
+    "path": "/api/spaces/:spaceId/conversation-categories",
+    "group": "conversation"
   },
   {
     "method": "GET",

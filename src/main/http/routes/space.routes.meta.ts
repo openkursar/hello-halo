@@ -136,8 +136,30 @@ export const MODULE: RouteModuleMeta = {
       notes: 'Returns the path only. It opens nothing — use this to find where a space keeps its files.',
     },
 
-    'POST /api/spaces/:spaceId/conversation-categories/read': { expose: 'internal' },
-    'PATCH /api/spaces/:spaceId/conversation-categories': { expose: 'internal' },
+    'POST /api/spaces/:spaceId/conversation-categories/read': {
+      expose: 'ai',
+      group: 'conversation',
+      summary: 'Read sidebar categories, assignments, pins and hidden team tasks',
+      body: '{}',
+      returns: '{success:true,data:{context,revision,groups:[{id,name,count}],byRow:{[key]:{ref,categoryId}},states?:{[key]:{ref,pinned,hidden}},nextCursor?}}',
+      notes: [
+        'Start with {}. While nextCursor exists, send {context,knownRevision:revision,cursor:nextCursor} and combine pages before assuming a row is uncategorized. For specific rows use cursor:{exact:true,refs:[...]} with context and knownRevision.',
+        'This is not a conversation list. Get titles and IDs from the conversation, digital-human or team lists. Refs: {kind:"chat",conversationId}, {kind:"app",appId,conversationId}, {kind:"team",teamId,epochId}. Row keys are conversationId or team:<teamId>:<epochId>.',
+      ].join('\n'),
+    },
+    'PATCH /api/spaces/:spaceId/conversation-categories': {
+      expose: 'ai',
+      group: 'conversation',
+      summary: 'Manage categories, batch move conversations, pin rows or hide and restore team tasks',
+      body: '{"context":"<from read>","revision":"<from read>","patch":{"edit":{"type":"create","group":{"id":"new","name":"Research"}},"moves":[{"ref":{"kind":"chat","conversationId":"<uuid>"},"expected":null,"categoryId":"new"}]}}',
+      returns: '{success:true,data:{context,revision,delta:{edit?,moves?,state?,skipped?},undo?}}',
+      notes: [
+        'Use the latest context and revision. The example creates and files together: use the temporary ID for every move, then use delta.edit.group.id. Names: up to 40 characters.',
+        'For existing categories send patch.moves alone. expected is the current category ID, categoryId the destination; null means uncategorized on either side. Max 500 distinct rows and 96 KiB per patch. On conflict re-read and preserve intervening changes.',
+        'Other patch.edit forms: {type:"rename",id,expectedName,name}, {type:"reorder",id,targetId}, {type:"remove",id,expectedName,expectedCount}. Removing a category keeps the conversations.',
+        'Send patch.state alone: {type:"pin",ref,pinned:true|false}, {type:"hide"|"restore",ref} for one team task, or {type:"restoreAll",teamId}. Tasks awaiting user input cannot be hidden. Only change pins or visibility when requested.',
+      ].join('\n'),
+    },
 
     'GET /api/spaces/:spaceId/conversations': {
       expose: 'ai',
