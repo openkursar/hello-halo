@@ -58,6 +58,29 @@ describe('static CLI skill sync', () => {
     }
   })
 
+  it('continues after a failed removal and retries the incomplete pass', async () => {
+    const { store, managed, stampPath, start, remove, add } = setup()
+    const sync = start()
+    try {
+      await add('First')
+      await add('Second', '1.0.0', secondTool)
+      await sync.afterPrepare(store.preparedCurrentToolsRevision)
+      remove.mockRejectedValueOnce(new Error('Folder locked'))
+      await store.setDisabled(firstTool, true)
+      await store.setDisabled(secondTool, true)
+      await add('Third', '1.0.0', 'com.example.third')
+      await sync.afterPrepare(store.preparedCurrentToolsRevision)
+      expect(remove).toHaveBeenCalledTimes(2)
+      expect(managed.has(remove.mock.calls[0][0])).toBe(true)
+      expect(managed.has(remove.mock.calls[1][0])).toBe(false)
+      expect(managed.has('com.example.third')).toBe(true)
+      expect(await readFile(stampPath, 'utf8')).toBe('pending\n')
+      await sync.afterPrepare(store.preparedCurrentToolsRevision)
+      expect([...managed.keys()]).toEqual(['com.example.third'])
+      expect(await readFile(stampPath, 'utf8')).not.toBe('pending\n')
+    } finally { await sync.dispose() }
+  })
+
   it('reads only the stamp header on unchanged restart and never calls the lifecycle', async () => {
     const { store, stampPath, readSnapshot, listManagedIds, start, upsert, remove, add } = setup()
     const sync = start()

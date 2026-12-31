@@ -559,6 +559,24 @@ describe('rebuild after a tool call found an MCP server gone mid-session', () =>
     vi.restoreAllMocks()
   })
 
+  it.each([init(['ocr', 'failed']), toolResults(notConnected('ocr'))])('stops offering failed OCR to live inputs until a fresh session: $type', async failure => {
+    const consumer = { isRunning: true, turn: { thoughts: [] } }
+    const options = { mcpServers: { ocr: { command: 'fixture' } } }
+    const session = await open('conv', consumer, 'halo', 'space', options)
+    const ocrAvailable = () => v2Sessions.get('conv')?.imageInput?.ocrAvailable
+    noteSessionMcpStatus('conv', session as never, init(['ocr', 'connected']))
+    noteSessionMcpStatus('conv', fakeSession() as never, failure)
+    expect(ocrAvailable()).toBe(true)
+    noteSessionMcpStatus('conv', session as never, failure)
+    expect(ocrAvailable()).toBe(false)
+    expect(sendIntoLiveTurn('conv', 'text still works', undefined, { onWithdrawn: () => {} })).toBe(true)
+    expect(session.close).not.toHaveBeenCalled()
+    consumePendingRebuild('conv')
+    closeV2Session('conv')
+    await open('conv', consumer, 'halo', 'space', options)
+    expect(ocrAvailable()).toBe(true)
+  })
+
   it('rebuilds the session before the next message once the turn that hit it ends', async () => {
     const consumer = { isRunning: true, turn: { thoughts: [] } as unknown }
     const first = await open('conv', consumer)

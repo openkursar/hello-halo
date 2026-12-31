@@ -24,6 +24,7 @@ Always design with high maintainability and modularity, aligned with long-term a
 
 **rules.**
 - Any code changes（edit/delete/move） require human confirmation and consent.
+- Database design and underlying storage changes require explicit approval from the human project owner before implementation. See [halo-dev L5](.agents/skills/halo-dev/LAWS.md).
 - Changing modules like 'services/agent' must be done very carefully, it is the underlying dependency of the whole system.
 - You must read the halo-dev specifications before writing code.
 - Follow Long-term principle

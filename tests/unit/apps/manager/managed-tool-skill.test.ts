@@ -4,20 +4,28 @@ import type { PathLike, RmOptions } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createDatabaseManager } from '../../../../src/main/platform/store/database-manager'
 import { AppManagerStore } from '../../../../src/main/apps/manager/store'
+import { createManagedToolSkillLifecycle, isSharedToolSkill } from '../../../../src/main/apps/manager/managed-tool-skill'
 import { createAppManagerService } from '../../../../src/main/apps/manager/service'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../src/main/apps/manager/migrations'
-import { readSkillPackage, writeSkillPackage } from '../../../../src/main/services/skills'
+import { discoverPersonalSkills, readSkillPackage, writeSkillPackage } from '../../../../src/main/services/skills'
+import { createSkillLibrary, subscribeToolSkillSync } from '../../../../src/main/apps/skills'
+import { Emitter } from '../../../../src/main/platform/event'
 
 vi.mock('node:os', async importOriginal => ({
   ...await importOriginal<typeof import('node:os')>(), homedir: () => globalThis.__HALO_TEST_DIR__,
 }))
 
 /** Halo quitting between writing a mark and renaming it into place: the temporary file stays where it was written. */
+const markReads = vi.hoisted(() => vi.fn())
 const crash = vi.hoisted(() => ({ nextMark: false, left: new Set<string>() }))
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>()
   return {
     ...fs,
+    readFileSync: new Proxy(fs.readFileSync, { apply(target, receiver, args) {
+      if (String(args[0]).endsWith('.halo-tool-skill.json')) markReads()
+      return Reflect.apply(target, receiver, args)
+    } }),
     renameSync: (from: PathLike, to: PathLike) => {
       if (crash.nextMark && String(to).endsWith('.halo-tool-skill.json')) {
         crash.nextMark = false
@@ -140,6 +148,81 @@ describe('managed CLI skill lifecycle', () => {
     expect(await manager.reconcileManagedToolSkill({ ...input, body: 'Newer guide' })).toBeNull()
     expect(readFileSync(join(dirname(file), 'notes.md'), 'utf8')).toBe('my notes')
     expect(readFileSync(file, 'utf8')).toBe(content('Original instructions'))
+  })
+
+  it.each(['install', 'replace'])('counts the mark before a package %s and permits a smaller retry after restart', async action => {
+    const replacing = action === 'replace'
+    if (replacing) await manager.reconcileManagedToolSkill(input)
+    const before = currentRecord()?.userOverrides.skill
+    const attachments = Array.from({ length: 1999 }, (_, i) => ({ path: `${i}.txt`, bytes: Buffer.from('x') }))
+    await expect(manager.reconcileManagedToolSkill({ ...input, attachments })).rejects.toThrow('2000 entries')
+    expect(currentRecord()?.userOverrides.skill).toEqual(before)
+    expect(existsSync(file)).toBe(replacing)
+    if (replacing) expect(readFileSync(file, 'utf8')).toBe(content(input.body))
+    expect(trash).not.toHaveBeenCalled()
+    restart()
+    expect(await manager.reconcileManagedToolSkill({ ...input, attachments: attachments.slice(0, 1) })).toBe(file)
+    expect(currentRecord().status).toBe('active')
+    expect(readFileSync(join(dirname(file), '0.txt'), 'utf8')).toBe('x')
+  })
+
+  it('can shrink a full mark even if the transitional digest would not fit', async () => {
+    const lifecycle = () => createManagedToolSkillLifecycle(store, trash, 'A')
+    const base = join(root, ...Array(5).fill('x'.repeat(160)), 'tools', input.toolId, 'bin')
+    const paths = Array.from({ length: 32 }, (_, i) => join(base, `cmd${String(i).padStart(2, '0')}`))
+    const mark = join(dirname(file), '.halo-tool-skill.json')
+    await lifecycle().reconcileManagedToolSkill({ ...input, body: 'original', dependsOn: paths })
+    const extra = Math.floor((65536 - statSync(mark).size - 8) / 64)
+    const dependsOn = paths.map(path => path + 'a'.repeat(extra))
+    for (const path of dependsOn) put(path, 'command')
+    await lifecycle().reconcileManagedToolSkill({ ...input, body: 'middle', dependsOn })
+    expect(65536 - statSync(mark).size).toBeLessThan(72)
+    restart()
+    expect(await lifecycle().reconcileManagedToolSkill({ ...input, body: 'small', dependsOn: dependsOn.slice(0, 1) })).toBe(file)
+    expect(readFileSync(file, 'utf8')).toBe(content('small'))
+    expect(isSharedToolSkill(file)).toBe(true)
+  })
+
+  it('shrinks instructions when only the completed package fits the byte limit', async () => {
+    const attachments = [{ path: 'data.txt', bytes: Buffer.alloc(32 * 1024 * 1024 - 540, 120) }]
+    const lifecycle = () => createManagedToolSkillLifecycle(store, trash, 'A')
+    await lifecycle().reconcileManagedToolSkill({ ...input, body: 'x'.repeat(80), attachments })
+    restart()
+    expect(await lifecycle().reconcileManagedToolSkill({ ...input, body: 'x', attachments })).toBe(file)
+    expect(readFileSync(file, 'utf8')).toBe(content('x'))
+    expect(statSync(join(dirname(file), 'data.txt')).size).toBe(attachments[0].bytes.length)
+    expect(isSharedToolSkill(file)).toBe(true)
+  }, 30000)
+
+  it('rejects an oversized final mark without changing the guide or ownership and permits retry', async () => {
+    const attachments = [{ path: 'data.txt', bytes: Buffer.alloc(32 * 1024 * 1024 - 10000, 120) }]
+    const paths = Array.from({ length: 32 }, (_, i) => join(root, 'x'.repeat(165), `cmd${i}`))
+    for (const path of paths) put(path, 'command')
+    const first = { ...input, attachments, dependsOn: paths.slice(0, 1) }
+    await manager.reconcileManagedToolSkill(first)
+    const mark = join(dirname(file), '.halo-tool-skill.json')
+    const original = readFileSync(mark, 'utf8')
+    const prior = currentRecord().userOverrides.skill
+    await expect(manager.reconcileManagedToolSkill({ ...first, body: 'New', dependsOn: paths })).rejects.toThrow(/limit|32 MiB/)
+    expect.soft(readFileSync(file, 'utf8')).toBe(content(input.body))
+    expect.soft(readFileSync(mark, 'utf8')).toBe(original)
+    expect.soft(currentRecord().userOverrides.skill).toEqual(prior)
+    expect.soft(isSharedToolSkill(file)).toBe(true)
+    restart()
+    expect(await manager.reconcileManagedToolSkill({ ...first, body: 'Retry' })).toBe(file)
+    expect(readFileSync(file, 'utf8')).toBe(content('Retry'))
+  }, 30000)
+
+  it('leaves attachments in place when a normal guide changes', async () => {
+    const attachments = [{ path: 'notes.md', bytes: Buffer.from('unchanged') }]
+    await manager.reconcileManagedToolSkill({ ...input, attachments })
+    const notes = join(dirname(file), 'notes.md')
+    const before = lstatSync(notes, { bigint: true })
+    await manager.reconcileManagedToolSkill({ ...input, body: 'Updated', attachments })
+    const after = lstatSync(notes, { bigint: true })
+    expect([after.ino, after.mtimeNs]).toEqual([before.ino, before.mtimeNs])
+    expect(readFileSync(file, 'utf8')).toBe(content('Updated'))
+    expect(trash).not.toHaveBeenCalled()
   })
 
   it('moves the previous folder to the trash when files beside SKILL.md change', async () => {
@@ -341,34 +424,60 @@ describe('managed CLI skill lifecycle', () => {
     expect(currentRecord().userOverrides.skill?.managedTool?.pendingDigest).toBeUndefined()
   })
 
-  it('retries a journaled trash operation after restart when there is no namesake', async () => {
+  async function withdrawWithoutTrash() {
     await manager.reconcileManagedToolSkill(input)
     trash.mockRejectedValueOnce(new Error('Trash unavailable'))
-    await expect(manager.removeManagedToolSkill(input.toolId)).rejects.toThrow('Trash unavailable')
+    await manager.removeManagedToolSkill(input.toolId)
+    expect(existsSync(dirname(file))).toBe(false)
+    return join(trash.mock.calls[0][0], 'SKILL.md')
+  }
+
+  it('withdraws the skill even without trash and retries only its staged copy after restart', async () => {
+    const staged = await withdrawWithoutTrash()
+    expect(readFileSync(staged, 'utf8')).toBe(content(input.body))
+    expect(discoverPersonalSkills(null).skills).toEqual([])
+    expect(manager.listEffectiveSkillApps('workspace')).toEqual([])
+    expect(manager.listManagedToolSkillFolders()).toEqual([])
     restart()
+    expect(manager.listManagedToolSkillIds()).toEqual([input.toolId])
     await manager.removeManagedToolSkill(input.toolId)
     expect(trash).toHaveBeenCalledTimes(2)
+    expect(trash.mock.calls[1][0]).toBe(dirname(staged))
     expect(manager.listManagedToolSkillIds()).toEqual([])
+    expect(existsSync(staged)).toBe(false)
     expect(existsSync(file)).toBe(false)
   })
 
-  it('abandons a journaled trash operation after restart when a personal namesake appeared', async () => {
-    await manager.reconcileManagedToolSkill(input)
-    trash.mockRejectedValueOnce(new Error('Trash unavailable'))
-    await expect(manager.removeManagedToolSkill(input.toolId)).rejects.toThrow('Trash unavailable')
-    const removalId = currentRecord().userOverrides.skill?.managedTool?.removalId
-    expect(removalId).toBeDefined()
+  it('can enable the same skill again without depending on trash or leaving a duplicate', async () => {
+    const staged = await withdrawWithoutTrash()
+    restart()
+    expect(await manager.reconcileManagedToolSkill(input)).toBe(file)
+    expect(trash).toHaveBeenCalledOnce()
+    expect(existsSync(staged)).toBe(false)
     expect(readFileSync(file, 'utf8')).toBe(content(input.body))
-    renameSync(dirname(file), join(dirname(dirname(file)), '.halo-managed-tool-skills', removalId!))
+    expect(manager.listManagedToolSkillFolders()).toContain(dirname(file))
+  })
+
+  it('publishes the current package rather than a withdrawn version when trash stays unavailable', async () => {
+    const staged = await withdrawWithoutTrash()
+    trash.mockRejectedValueOnce(new Error('Trash still unavailable'))
+    const next = { ...input, installId: 'd4e5f6', body: 'Updated' }
+    expect(await manager.reconcileManagedToolSkill(next)).toBe(file)
+    expect(readFileSync(file, 'utf8')).toBe(content(next.body))
+    expect(readFileSync(staged, 'utf8')).toBe(content(input.body))
+    expect(discoverPersonalSkills(null).skills.map(skill => skill.filePath)).toEqual([file])
+  })
+
+  it('abandons a journaled trash operation after restart when a personal namesake appeared', async () => {
+    const staged = await withdrawWithoutTrash()
     put(file, content(input.body))
     restart()
     expect(manager.listManagedToolSkillIds()).toEqual([input.toolId])
     await manager.removeManagedToolSkill(input.toolId)
-    expect(trash).toHaveBeenCalledTimes(1)
+    expect(trash).toHaveBeenCalledOnce()
     expect(manager.listManagedToolSkillIds()).toEqual([])
     expect(readFileSync(file, 'utf8')).toBe(content(input.body))
-    expect(readFileSync(join(dirname(dirname(file)), '.halo-managed-tool-skills', removalId!, 'SKILL.md'), 'utf8')).toBe(content(input.body))
-    rmSync(dirname(file), { recursive: true })
+    expect(readFileSync(staged, 'utf8')).toBe(content(input.body))
   })
 })
 
@@ -397,6 +506,58 @@ describe('one tool skill folder shared by every Halo installation', () => {
 
   afterEach(() => { for (const other of others.splice(0)) other.database.closeAll() })
 
+  it.each(['enable', 'cleanup', 'trash unavailable'])('rejoins another installation after failed trash: %s', async mode => {
+    const a = installation('halo-a')
+    const b = installation('halo-b')
+    await skillOf(a)
+    trash.mockRejectedValueOnce(new Error('Trash unavailable'))
+    await a.manager.removeManagedToolSkill(input.toolId)
+    const staged = join(trash.mock.calls[0][0], 'SKILL.md')
+    expect(await skillOf(b)).toBe(file)
+    const before = lstatSync(file, { bigint: true })
+    a.database.closeAll()
+    const reopened = installation('halo-a')
+    if (mode === 'cleanup') await reopened.manager.removeManagedToolSkill(input.toolId)
+    if (mode === 'trash unavailable') trash.mockRejectedValueOnce(new Error('Trash still unavailable'))
+    expect(await skillOf(reopened)).toBe(file)
+    const library = createSkillLibrary({ context: spaceId => ({
+      manager: reopened.manager, spaceId, haloDir: join(root, 'halo-a'), workDir: null, spaceDataPath: null, legacyGlobalRoots: [],
+    }), trash, openFolder: () => undefined })
+    expect(library.effectiveCatalog('test-space')).toEqual([expect.objectContaining({ name: input.name })])
+    expect(reopened.manager.listManagedToolSkillFolders()).toContain(dirname(file))
+    expect(trash.mock.calls.map(([path]) => path)).toEqual([dirname(staged), dirname(staged)])
+    const after = lstatSync(file, { bigint: true })
+    expect([after.ino, after.mtimeNs]).toEqual([before.ino, before.mtimeNs])
+    expect(readFileSync(file, 'utf8')).toBe(content(`Run ${b.launcher}`))
+    expect(Object.keys(mark().users)).toHaveLength(2)
+    expect(existsSync(staged)).toBe(mode === 'trash unavailable')
+    await b.manager.removeManagedToolSkill(input.toolId)
+    expect(existsSync(file)).toBe(true)
+    expect(Object.values(mark().users)).toEqual([[reopened.launcher]])
+  })
+
+  it.each(['personal', 'different tool', 'edited guide', 'edited attachment', 'edited staging', 'other namesake'])('preserves %s when re-enabling after failed trash', async kind => {
+    const a = installation('halo-a')
+    const b = installation('halo-b')
+    await skillOf(a)
+    trash.mockRejectedValueOnce(new Error('Trash unavailable'))
+    await a.manager.removeManagedToolSkill(input.toolId)
+    const staged = join(trash.mock.calls[0][0], 'SKILL.md')
+    if (kind === 'personal') put(file, content('Personal'))
+    else await b.manager.reconcileManagedToolSkill({ ...input, toolId: kind === 'different tool' ? 'other.cli' : input.toolId,
+      body: 'Other', dependsOn: [b.launcher], attachments: [{ path: 'extra.txt', bytes: Buffer.from('Other') }] })
+    if (kind === 'edited guide') put(file, content('Personal'))
+    if (kind === 'edited attachment') put(join(dirname(file), 'extra.txt'), 'Personal')
+    if (kind === 'edited staging') put(staged, content('Personal'))
+    if (kind === 'other namesake') put(`${dirname(file)}.md`, content('Personal'))
+    const before = readSkillPackage(file)
+    const old = readSkillPackage(staged)
+    expect(await skillOf(a)).toBeNull()
+    expect(readSkillPackage(file)).toEqual(before)
+    expect(readSkillPackage(staged)).toEqual(old)
+    expect(trash).toHaveBeenCalledOnce()
+  })
+
   it('keeps one copy: another installation with the same content uses it as it is and only adds itself to the mark', async () => {
     const a = installation('halo-a')
     const b = installation('halo-b')
@@ -411,6 +572,80 @@ describe('one tool skill folder shared by every Halo installation', () => {
     expect(readFileSync(file, 'utf8')).toBe(content(`Run ${a.launcher}`))
     expect(b.manager.listStaleToolSkills()).toEqual([])
     expect(readdirSync(join(root, '.agents', 'skills')).filter(name => !name.startsWith('.'))).toEqual([input.name])
+  })
+
+  it('reads an unchanged mark only once and notices both a replaced mark and an edited guide', async () => {
+    const a = installation('halo-a')
+    await skillOf(a)
+    const path = join(dirname(file), '.halo-tool-skill.json')
+    const original = mark()
+    markReads.mockClear()
+    for (let i = 0; i < 20; i++) expect(isSharedToolSkill(file)).toBe(true)
+    expect(markReads).toHaveBeenCalledOnce()
+    writeFileSync(path, JSON.stringify({ ...original, users: {} }))
+    expect(isSharedToolSkill(file)).toBe(false)
+    writeFileSync(path, JSON.stringify(original))
+    expect(isSharedToolSkill(file)).toBe(true)
+    writeFileSync(file, content('Personal'))
+    expect(isSharedToolSkill(file)).toBe(false)
+    expect(markReads).toHaveBeenCalledTimes(3)
+  })
+
+  it('repairs a legacy mark without rolling a shared guide back on restart', async () => {
+    const changes = new Emitter<string>()
+    async function sync(at: Installation, version: string) {
+      const describe = vi.fn(async () => ({
+        ...input, displayName: 'Example', contentKey: version, dependsOn: [at.launcher],
+        body: `${version}: ${at.launcher}`, attachments: [{ path: 'usage.md', bytes: Buffer.from(version) }],
+      }))
+      const service = subscribeToolSkillSync({
+        stampPath: `${at.launcher}.sync`, onDidChange: changes.event,
+        readSnapshot: async () => ({ revision: version, skills: [{ toolId: input.toolId, fingerprint: version, describe }] }),
+        upsert: async skill => { await at.manager.reconcileManagedToolSkill(skill) },
+        remove: id => at.manager.removeManagedToolSkill(id), listManagedIds: () => at.manager.listManagedToolSkillIds(),
+        staleToolIds: () => at.manager.listStaleToolSkills(),
+      })
+      try { await service.afterPrepare(version) } finally { await service.dispose() }
+      return describe.mock.calls.length
+    }
+    const a = installation('halo-a')
+    const b = installation('halo-b')
+    expect(await sync(a, 'v1')).toBe(1)
+    expect(await sync(b, 'v2')).toBe(1)
+    const legacy = mark()
+    delete legacy.guideStamp
+    writeFileSync(join(dirname(file), '.halo-tool-skill.json'), JSON.stringify(legacy))
+    a.database.closeAll()
+    b.database.closeAll()
+    const reopened = installation('halo-a')
+    expect.soft(await sync(reopened, 'v1')).toBe(0)
+    expect(await sync(installation('halo-b'), 'v2')).toBe(0)
+    expect.soft(readFileSync(file, 'utf8')).toBe(content(`v2: ${b.launcher}`))
+    expect.soft(readFileSync(join(dirname(file), 'usage.md'), 'utf8')).toBe('v2')
+    expect(mark()).toEqual({ ...legacy, guideStamp: expect.any(String) })
+    expect(await sync(reopened, 'v3')).toBe(1)
+    expect(readFileSync(file, 'utf8')).toBe(content(`v3: ${a.launcher}`))
+    changes.dispose()
+  })
+
+  it('repairs only the legacy mark during the stale check and never stamps a personal edit', async () => {
+    const a = installation('halo-a')
+    await skillOf(a)
+    const path = join(dirname(file), '.halo-tool-skill.json')
+    const legacy = mark()
+    delete legacy.guideStamp
+    writeFileSync(path, JSON.stringify(legacy))
+    expect(a.manager.listStaleToolSkills()).toEqual([])
+    expect(mark().guideStamp).toBeTruthy()
+    expect(a.manager.listStaleToolSkills()).toEqual([])
+    writeFileSync(path, JSON.stringify(legacy))
+    writeFileSync(file, content('Personal'))
+    expect(a.manager.listStaleToolSkills()).toEqual([])
+    expect(mark().guideStamp).toBeUndefined()
+    await skillOf(a)
+    expect(mark().guideStamp).toBeUndefined()
+    expect(readFileSync(file, 'utf8')).toBe(content('Personal'))
+    expect(a.manager.listStaleToolSkills()).toEqual([])
   })
 
   it('leaves the mark as it is when nothing changed', async () => {
@@ -491,6 +726,9 @@ describe('one tool skill folder shared by every Halo installation', () => {
     const b = installation('halo-b')
     await skillOf(a)
     await skillOf(b)
+    const legacy = mark()
+    delete legacy.guideStamp
+    writeFileSync(join(dirname(file), '.halo-tool-skill.json'), JSON.stringify(legacy))
     rmSync(a.launcher)
     expect(b.manager.listStaleToolSkills()).toEqual([input.toolId])
     await skillOf(b)

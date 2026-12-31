@@ -1244,6 +1244,20 @@ scenarios:
       en: The driver uses real HTTP, WebSocket, SQLite and process lifecycle. This evidence does not
         verify renderer interactions or physical cross-machine network behavior.
       zh: 驱动使用真实 HTTP、WebSocket、SQLite 和进程生命周期；此证据不验证界面交互或真实跨机器网络行为。
+  - id: offices.cluster.task-end
+    title:
+      en: The existing archive operation ends only the selected shared task across three nodes
+      zh: 原有归档操作只结束选中的共享任务，三端记录一致
+    verifies: [records]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: integration
+    mode: none
+    automation: automated
+    requirements: [halo-sdk]
+    expected:
+      - en: The starter, another joined participant and the host each archive a different task through the existing API. All three nodes agree on each end time, only the actor sees themselves as the ender, and an unrelated task stays open.
+        zh: 发起人、另一位加入方和主机分别通过原有接口归档不同任务。三端的每个结束时间一致，只有实际操作人看到由自己结束，另一条无关任务始终保持打开。
   - id: offices.cluster.task-rename
     title:
       en: A task rename converges across nodes

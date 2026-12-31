@@ -145,7 +145,7 @@ function assertNativeContext(script: ReturnType<typeof continuityScript>, questi
     expect(request.text).toContain(prior)
     expect(request.messages.some(message => message.role === 'assistant' && contentText(message.content).includes(reply))).toBe(true)
     const native = contentText(request.body.system) || request.messages.filter(message => ['system', 'developer'].includes(message.role)).map(message => contentText(message.content)).join('\n')
-    expect(native).toContain('You are an exceptional autonomous agent')
+    expect(native).toContain('You are a trusted partner for thinking things through and getting work done.')
   }
 }
 

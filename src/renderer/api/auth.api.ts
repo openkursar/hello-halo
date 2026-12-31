@@ -4,14 +4,13 @@
  */
 import {
   clearAuthToken,
-  connectWebSocket,
   disconnectWebSocket,
   getAuthToken,
   httpRequest,
   isCapacitor,
   isElectron,
-  setAuthToken,
 } from './_shared'
+import i18n from '../i18n'
 import type {
   ApiResponse,
 } from './_shared'
@@ -24,17 +23,16 @@ export const authApi = {
   isCapacitorMode: () => isCapacitor(),
   isAuthenticated: () => !!getAuthToken(),
 
-  login: async (token: string): Promise<ApiResponse> => {
-    if (isElectron()) {
-      return { success: true }
-    }
-
-    const result = await httpRequest<void>('POST', '/api/remote/login', { token })
-    if (result.success) {
-      setAuthToken(token)
-      connectWebSocket()
-    }
-    return result
+  // A candidate device must neither receive the active device's bearer nor expire its login on 401.
+  login: async (url: string, token: string, signal: AbortSignal): Promise<ApiResponse> => {
+    const response = await fetch(`${url}/api/remote/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit', body: JSON.stringify({ token }), signal,
+    })
+    if (response.status === 401) return { success: false, error: i18n.t('Invalid access code') }
+    if (response.status === 429) return { success: false, error: i18n.t('Too many requests') }
+    if (response.status === 200 && (await response.json())?.success === true) return { success: true }
+    return { success: false, error: i18n.t('Server is not responding correctly') }
   },
 
   logout: () => {

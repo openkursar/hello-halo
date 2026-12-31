@@ -10,7 +10,7 @@
  * so the caller can persist it to the server store.
  */
 
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useLayoutEffect, useCallback } from 'react'
 import { Wifi, QrCode, ArrowRight, Loader2, AlertCircle, X, Server, ArrowLeft } from 'lucide-react'
 import { api } from '../../api'
 import { useTranslation } from '../../i18n'
@@ -46,17 +46,12 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
 
   const scannerRef = useRef<any>(null)
   const scannerContainerRef = useRef<HTMLDivElement>(null)
-  // Tracks whether the component is still mounted; prevents setState calls
-  // on an already-unmounted component after async QR operations complete.
-  const mountedRef = useRef(true)
+  const login = useRef<AbortController | null>(null)
 
-  // Cleanup QR scanner on unmount
-  useEffect(() => {
-    return () => {
-      mountedRef.current = false
-      stopScanner()
-    }
-  }, [])
+  const cancelConnection = () => {
+    login.current?.abort()
+    setIsConnecting(false)
+  }
 
   const stopScanner = useCallback(() => {
     if (scannerRef.current) {
@@ -71,6 +66,11 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
     setIsScanning(false)
   }, [])
 
+  useLayoutEffect(() => () => {
+    login.current?.abort()
+    stopScanner()
+  }, [stopScanner])
+
   // Validate server URL format
   const isValidUrl = (url: string): boolean => {
     try {
@@ -81,37 +81,14 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
     }
   }
 
-  // Try to reach the server and derive a display name from its URL
-  const fetchServerName = async (url: string): Promise<string> => {
-    try {
-      // Use the public status endpoint (no auth required) just to confirm reachability.
-      // The status response does not include a server name, so we always fall through
-      // to the URL-based fallback below.
-      await fetch(`${url}/api/remote/status`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(5000)
-      })
-    } catch {
-      // Ignore — we'll use IP/hostname from URL as fallback
-    }
-    // Derive display name from URL host
-    try {
-      const parsed = new URL(url)
-      return parsed.hostname
-    } catch {
-      return url
-    }
-  }
-
   // Step 1: Verify server is reachable
   const handleServerSubmit = async () => {
-    let url = serverUrl.trim()
+    let url = serverUrl.trim().replace(/\/+$/, '')
     if (!url) return
 
     // Add protocol if missing
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
       url = `http://${url}`
-      setServerUrl(url)
     }
 
     if (!isValidUrl(url)) {
@@ -132,7 +109,7 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
 
       if (response.ok) {
         console.log('[ServerConnect] Server reachable, proceeding to auth')
-        api.setServerUrl(url)
+        setServerUrl(url)
 
         // Status endpoint does not expose a server name; derive it from the URL host
         setServerName(new URL(url).hostname)
@@ -150,38 +127,33 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
     }
   }
 
-  // Complete connection — called after successful auth
-  const completeConnection = (url: string, token: string, name: string) => {
-    console.log(`[ServerConnect] Connection complete: ${name} (${url})`)
-    onServerAdded({ url, token, name })
-  }
-
-  // Step 2: Authenticate with access code
-  const handleAuth = async () => {
-    const code = accessCode.trim()
-    if (!code) return
-
+  const authenticate = async (url: string, token: string, name: string) => {
+    login.current?.abort()
+    const controller = new AbortController()
+    login.current = controller
     setError(null)
     setIsConnecting(true)
-    console.log('[ServerConnect] Authenticating...')
-
     try {
-      const result = await api.login(code)
-
+      const result = await api.login(url, token, controller.signal)
+      if (controller.signal.aborted) return
       if (result.success) {
-        console.log('[ServerConnect] Authentication successful')
-        const name = serverName || await fetchServerName(serverUrl)
-        completeConnection(serverUrl, code, name)
+        onServerAdded({ url, token, name })
       } else {
-        console.warn('[ServerConnect] Auth failed:', result.error)
+        console.warn('[ServerConnect] Device login declined')
         setError(result.error || t('Invalid access code'))
       }
-    } catch (err) {
-      console.error('[ServerConnect] Auth error:', err)
+    } catch {
+      if (controller.signal.aborted) return
+      console.warn('[ServerConnect] Device login failed')
       setError(t('Authentication failed'))
     } finally {
-      setIsConnecting(false)
+      if (!controller.signal.aborted) setIsConnecting(false)
     }
+  }
+
+  const handleAuth = () => {
+    const code = accessCode.trim()
+    if (code) void authenticate(serverUrl, code, serverName)
   }
 
   // QR code scanning
@@ -215,7 +187,7 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
           aspectRatio: 1
         },
         (decodedText) => {
-          console.log('[ServerConnect] QR scanned:', decodedText)
+          if (scannerRef.current !== scanner) return
           handleQrResult(decodedText)
           stopScanner()
         },
@@ -234,73 +206,22 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
   // Parse QR code result - expected format: halo://<url>?code=<access_code>
   // or just a plain URL
   const handleQrResult = async (text: string) => {
-    console.log('[ServerConnect] Processing QR result:', text)
-
-    let url: string
-    let code: string | null = null
-
-    if (text.startsWith('halo://')) {
-      // Parse halo:// protocol
-      const withoutProto = text.replace('halo://', 'http://')
-      try {
-        const parsed = new URL(withoutProto)
-        code = parsed.searchParams.get('code')
-        parsed.searchParams.delete('code')
-        url = parsed.origin + parsed.pathname.replace(/\/$/, '')
-      } catch {
-        setError(t('Invalid QR code'))
-        setStep('server')
-        return
-      }
-    } else if (text.startsWith('http://') || text.startsWith('https://')) {
-      try {
-        const parsed = new URL(text)
-        code = parsed.searchParams.get('code')
-        parsed.searchParams.delete('code')
-        url = parsed.origin + parsed.pathname.replace(/\/$/, '')
-      } catch {
-        setError(t('Invalid QR code'))
-        setStep('server')
-        return
-      }
-    } else {
+    const address = text.replace(/^halo:\/\//, 'http://')
+    if (!isValidUrl(address)) {
+      console.warn('[ServerConnect] Invalid device QR code')
       setError(t('Invalid QR code'))
       setStep('server')
       return
     }
-
+    const parsed = new URL(address)
+    const code = parsed.searchParams.get('code')
+    const url = parsed.origin + parsed.pathname.replace(/\/+$/, '')
+    const name = parsed.hostname
     setServerUrl(url)
-    api.setServerUrl(url)
-
-    // Fetch server name — guard every post-await setState against unmount
-    const name = await fetchServerName(url)
-    if (!mountedRef.current) return
     setServerName(name)
-
-    if (code) {
-      // Auto-authenticate
-      setAccessCode(code)
-      setStep('auth')
-      setIsConnecting(true)
-
-      try {
-        const result = await api.login(code)
-        if (!mountedRef.current) return
-        if (result.success) {
-          console.log('[ServerConnect] QR auth successful')
-          completeConnection(url, code, name)
-        } else {
-          setError(result.error || t('Invalid access code'))
-          setIsConnecting(false)
-        }
-      } catch {
-        if (!mountedRef.current) return
-        setError(t('Authentication failed'))
-        setIsConnecting(false)
-      }
-    } else {
-      setStep('auth')
-    }
+    setAccessCode(code ?? '')
+    setStep('auth')
+    if (code) await authenticate(url, code, name)
   }
 
   // Handle Enter key in inputs
@@ -318,7 +239,7 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
         {onBack && (
           <div className="absolute top-0 left-0 p-4 safe-area-top" style={{ paddingTop: 'max(16px, var(--sat))' }}>
             <button
-              onClick={onBack}
+              onClick={() => { cancelConnection(); onBack() }}
               className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors"
             >
               <ArrowLeft className="w-4 h-4" />
@@ -417,6 +338,7 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
             {/* QR scan button */}
             <button
               onClick={startScanner}
+              disabled={isConnecting}
               className="w-full py-3 rounded-lg border border-border bg-card text-foreground font-medium flex items-center justify-center gap-2 hover:bg-secondary/50 transition-colors"
             >
               <QrCode className="w-4 h-4" />
@@ -434,6 +356,7 @@ export function ServerConnect({ onServerAdded, onBack }: ServerConnectProps) {
               <span className="text-sm text-foreground truncate flex-1">{serverUrl}</span>
               <button
                 onClick={() => {
+                  cancelConnection()
                   setStep('server')
                   setAccessCode('')
                   setError(null)

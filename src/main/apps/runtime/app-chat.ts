@@ -74,7 +74,7 @@ import type { ContentReference } from '../../../shared/types/content-reference'
 import { messageSummaryText } from '../../../shared/content-reference'
 import { titleFromFirstMessage } from '../../../shared/conversation-title'
 import { prepareWorkspaceNotice } from './workspace-notice'
-import { prepareNonVisionImageFallback } from '../../services/agent/image-attachments'
+import { modelAcceptsImages, prepareNonVisionImageFallback } from '../../services/agent/image-attachments'
 import {
   closeV2Session,
   getConsumerHandle,
@@ -139,6 +139,7 @@ import type { CapabilityMode, CapabilityPolicy } from '../../../shared/apps/capa
 import type { TeamRequestOrigin, TeamTriggerContext } from '../../../shared/apps/team-types'
 import type { AvailableSkill } from '../../../shared/apps/app-types'
 import { createFileSendMcpServer } from './im-channels/file-send-mcp'
+import { imagesForVision } from './im-channels/inbound-image'
 import { mergeConfigWithDefaults } from './config-defaults'
 import { tmpdir as osTmpdir } from 'os'
 import { createNotifyToolServer } from './notify-tool'
@@ -203,8 +204,9 @@ import { getPendingConversationInputIds } from '../../services/conversation-inte
 import { holdConversationAfterStop } from '../../services/conversation-interop'
 import { getKnowledgeReadDirsForApp } from '../../services/tlon'
 import { getImStreamHandle, clearImStreamHandle } from './im-stream-registry'
-import { createAppChatDelivery, isPersonRequest, reportAdmittedCommunication } from './app-chat-delivery'
+import { createAppChatDelivery, createChatInputReceipts, isPersonRequest, reportAdmittedCommunication, trackChatInput } from './app-chat-delivery'
 import { awaitWorkspaceDrain, pendingWorkspaceChange, pendingWorkspaceRecovery } from './workspace-admission'
+
 export { getAppChatConversationId, buildImSessionKey }
 
 // ============================================
@@ -248,6 +250,8 @@ const turnSenders = new Map<string, ImPermissionContext | undefined>()
 export interface AppChatRequest {
   /** Host-assigned identity for a human input, carried through admission and queuing. */
   collaborationRequestId?: string
+  /** The mailbox dispatched only due reminders with no existing assignment or channel authority. */
+  reminderOnly?: boolean
   /** One logical message's identity, retained across queueing and redelivery. */
   messageId?: string
   /** The client path this message actually arrived through, set by the transport. */
@@ -256,8 +260,15 @@ export interface AppChatRequest {
   internalAssistantResult?: boolean
   /** Set only by authenticated input adapters; never copied from client request fields. */
   humanInput?: boolean
+  /** Host-resolved author for a direct team input. For display, not permissions. */
+  teamInputAuthor?: import('../../../shared/types/transcript').TeamInputAuthor
   /** Reports mailbox admission, independently of the model turn's eventual result. */
   onAdmitted?: (disposition: import('../../platform/turn-gate').DeliverDisposition) => void
+  /** A client waiting for this input needs its outcome independently of the model reply. */
+  trackInput?: boolean
+  onInputRecorded?: (correlationId: string) => void
+  onInputRejected?: () => void
+  onWithdrawn?: () => void
   /** App ID */
   appId: string
   /** Space ID (where the App is installed) */
@@ -304,6 +315,7 @@ export interface AppChatRequest {
    * written, possibly nothing.
    */
   onReply?: (finalContent: string, ending?: AppChatTurnEnding) => boolean | void
+  replyOnEmpty?: boolean
   /**
    * The final response text for a caller that needs the answer but delivers it
    * nowhere. Unlike `onReply`, it fires even when this message joined a turn
@@ -574,12 +586,40 @@ interface ChatTurnContext {
 
 let chatDelivery: ReturnType<typeof createAppChatDelivery> | undefined
 
+let remoteReceipts: ReturnType<typeof createChatInputReceipts> | undefined
+
+/** Look up a final outcome for an authorized remote conversation. */
+export function readRemoteChatInputReceipt(key: import('../../../shared/apps/app-types').AppChatInputKey) {
+  return remoteReceipts?.read(key)
+}
+
+export function remoteChatInputStatus(key: import('../../../shared/apps/app-types').AppChatInputKey) {
+  if (remoteReceipts?.isPending(key)) return 'pending'
+  return readRemoteChatInputReceipt(key)?.status ?? 'unconfirmed'
+}
+
 export function disposeAppChatDelivery(): void {
   chatDelivery?.dispose()
   chatDelivery = undefined
+  remoteReceipts = undefined
 }
 
 export function sendAppChatMessage(request: AppChatRequest): Promise<void> {
+  if (request.trackInput && request.teamContext && request.conversationId) {
+    const receipts = request.clientChannel === 'desktop' ? undefined : (remoteReceipts ??= createChatInputReceipts())
+    receipts?.begin(request.conversationId, request.teamContext.correlationId)
+    return trackChatInput(request, submitAppChatMessage, receipt => {
+      if (!receipts) sendToRenderer('app:chat-receipt', receipt)
+      else {
+        receipts.remember(receipt)
+        broadcastToAll('app:chat-receipt', receipt)
+      }
+    })
+  }
+  return submitAppChatMessage(request)
+}
+
+function submitAppChatMessage(request: AppChatRequest): Promise<void> {
   const changing = pendingWorkspaceRecovery() ?? pendingWorkspaceChange(request.appId)
   if (changing) {
     const start = request.turnStart
@@ -594,7 +634,7 @@ export function sendAppChatMessage(request: AppChatRequest): Promise<void> {
       emitAgentEvent('agent:complete', request.spaceId, conversationId, { type: 'complete', duration: 0 })
       return Promise.resolve()
     }
-    return afterWorkspaceMaintenance(request, changing, sendAppChatMessage)
+    return afterWorkspaceMaintenance(request, changing, submitAppChatMessage)
   }
   try { assertCollaborationDelivery(request) } catch (error) { return Promise.reject(error) }
   const human = request.humanInput === true || ((!request.teamContext || request.teamContext.personalChat || (request.teamContext.kind ?? 'human_message') === 'human_message')
@@ -634,6 +674,16 @@ export function sendAppChatMessage(request: AppChatRequest): Promise<void> {
   }
   chatDelivery ??= createAppChatDelivery(startAppChatMessage)
   return chatDelivery.send(request)
+}
+
+/**
+ * Take back the owner's message still waiting behind the running turn of
+ * `conversationId`. False once it is no longer waiting (its turn began).
+ */
+export function withdrawWaitingAppChatMessage(conversationId: string, selector: string | { correlationId: string }): boolean {
+  const taken = chatDelivery?.withdraw(conversationId, selector) ?? false
+  console.log(`[AppChat] Withdraw waiting message: conversation=${conversationId} taken=${taken}`)
+  return taken
 }
 
 function assertCollaborationDelivery(request: AppChatRequest): void {
@@ -801,6 +851,12 @@ async function runAppChatTurn(
   const sourceRequest = sourceProvenance?.source === 'team-message'
     ? sourceProvenance.metadata?.requestId : undefined
   let teamRequestId = request.collaborationRequestId ?? teamContext?.requestId ?? (typeof sourceRequest === 'string' ? sourceRequest : undefined)
+  // A native reminder starts new work, not a continuation of the cancelled request.
+  if (request.reminderOnly && !teamRequestId && !permCtx && !turnContext.start.cancelled
+    && parseNativeChatKey(conversationId)?.appId === appId && participants?.sourceState(conversationId).stopped) {
+    teamRequestId = randomUUID()
+    participants.beginRequest(conversationId, teamRequestId)
+  }
   let reportAllowed = () => true
   if (teamContext && participants) {
     assertCollaborationDelivery(request)
@@ -1171,7 +1227,6 @@ async function runAppChatTurn(
     ...buildBaseToolset({
       spaceId,
       exclude: [...(disposableMember ? ['halo-apps' as const] : []), ...webSearch.servers],
-      omitSkillManagement: permCtx?.isOwner === false || Boolean(origin),
     }),
     'ocr': createOcrMcpServer(),
     ...(servesOwner && !delegation && !disabledMcpIds.has(IMAGE_SERVER_ID) ? buildImageTools(workDir, dbMcpServers) : {}),
@@ -1543,12 +1598,27 @@ async function runAppChatTurn(
       ? resolveParticipantExecution(participantStore, manager, teamContext.teamId, teamContext.epochId, appId)?.app : null)
     return !!current && !!isImEnvelopeCurrent() && permissionEnvelope(current) === configurationAtStart
   }, (text, liveImages) => {
+    const imageCount = liveImages?.length ?? 0
+    const needsFallback = imageCount > 0 && !modelAcceptsImages(credentials)
+    const refusal = needsFallback && (applied?.enforced
+      ? 'permission boundary enforced'
+      : !v2Sessions.get(conversationId)?.imageInput?.ocrAvailable ? 'session OCR unavailable' : undefined)
+    if (refusal) {
+      console.warn(`[AppChat] Live image addition refused: conversation=${conversationId} reason=${refusal}`)
+      return false
+    }
     const fallback = prepareNonVisionImageFallback({
-      scope: { spaceId, conversationId, workDir }, credentials, images: liveImages,
+      scope: { spaceId, conversationId, workDir }, credentials, images: liveImages, liveInput: true,
     })
-    if (applied?.enforced && fallback?.filePaths.length) return false
+    if (needsFallback && (!fallback || fallback.filePaths.length !== imageCount)) {
+      console.warn(`[AppChat] Live image addition refused: conversation=${conversationId} reason=incomplete image preparation`)
+      return false
+    }
     const input = (fallback?.contextBlock ?? '') + text
-    return { text: applied?.enforced || opensWithWithheldSkill(input, withheldSkills) ? inertCommandText(input) : input, images: fallback ? undefined : liveImages }
+    return {
+      text: applied?.enforced || opensWithWithheldSkill(input, withheldSkills) ? inertCommandText(input) : input,
+      images: fallback ? undefined : imagesForVision(liveImages),
+    }
   })
   stampTurnIdentity()
 
@@ -1635,19 +1705,23 @@ async function runAppChatTurn(
     if (userMessageRecorded) return
     userMessageRecorded = true
     if (request.inputRecorded) return
+    const recorded = (record: TranscriptMessage, correlationId?: string) => {
+      userRecords.push(record)
+      if (request.onInputRecorded && correlationId && sink.getRecordedInputIds([record])[0]) request.onInputRecorded(correlationId)
+    }
     if (request.recordedMessages) {
       for (const original of request.recordedMessages) {
-        userRecords.push(sink.writeUserMessage(original.content, original.images, original.teamOrigin, original.provenance, original.references))
+        recorded(sink.writeUserMessage(original.content, original.images, original.teamOrigin, original.provenance, original.references), original.teamOrigin?.correlationId)
       }
       return
     }
-    userRecords.push(sink.writeUserMessage(
+    recorded(sink.writeUserMessage(
       request.recorded?.content ?? message,
       images,
-      teamContext ? { kind: teamContext.kind ?? 'human_message', correlationId: teamContext.correlationId } : undefined,
+      teamContext ? { kind: teamContext.kind ?? 'human_message', correlationId: teamContext.correlationId, author: request.teamInputAuthor } : undefined,
       request.recorded?.provenance,
       request.references
-    ))
+    ), teamContext?.correlationId)
   }
   // Held back on its way by a person's stop: its sender decides what becomes of
   // it; a person's own words with nobody to tell stay in the record, marked.
@@ -1766,13 +1840,14 @@ async function runAppChatTurn(
     // Member status is derived from the ledger registered above, so the pulse
     // must follow that write — an earlier one re-reads the member as idle.
     const startedTeamSession = parseTeamSessionKey(conversationId)
+    let recoverExecution: (() => void) | undefined
     if (startedTeamSession) {
       const runtime = getActiveTeamRuntime()
       runtime?.noteMemberStatusChanged(startedTeamSession.teamId, startedTeamSession.appId)
       // Opens the window this turn's board writes and messages are counted in,
       // so the report at the other end can say the member filed nothing without
       // guessing (see apps/runtime/team/turn-report.ts).
-      runtime?.noteMemberTurnStarted({ ...startedTeamSession, correlationId: teamContext?.correlationId })
+      recoverExecution = runtime?.noteMemberTurnStarted({ ...startedTeamSession, correlationId: teamContext?.correlationId })
     }
 
     // Set thinking tokens dynamically
@@ -1824,9 +1899,10 @@ async function runAppChatTurn(
 
     const messageText = memoryPreamble + turnText
     // A borrowed turn's message never runs as a command, nor runs a skill the turn may not load (turn-skills).
+    const inlineImages = imageFallback ? undefined : images
     const messageContent = buildMessageContent(
       applied?.enforced || opensWithWithheldSkill(messageText, withheldSkills) ? inertCommandText(messageText) : messageText,
-      imageFallback ? undefined : images
+      inlineImages?.length && modelAcceptsImages(credentials) ? imagesForVision(inlineImages) : inlineImages
     )
 
     if (!sessionLease.isCurrent) throw new Error('The acquired session is no longer available')
@@ -1845,6 +1921,7 @@ async function runAppChatTurn(
     catch (error) { deliveryRefusal = error instanceof Error ? error.message : String(error) }
     if (deliveryRefusal || !reportAllowed() || request.canStart?.() === false) {
       console.warn(`[AppChat][${appId}] Deferred message discarded before dispatch: conversation=${conversationId} reason=${deliveryRefusal ?? 'source request no longer active'}`)
+      request.onInputRejected?.()
       endStoppedOnTheWay()
       return
     }
@@ -1857,6 +1934,7 @@ async function runAppChatTurn(
     round = sink.beginRound({
       onProgress, onWorkProgress: request.onWorkProgress, onMessageAccepted, onResult: request.onResult,
       readTeamTurnTimeoutMs: request.readTeamTurnTimeoutMs,
+      replyOnEmpty: request.replyOnEmpty,
       onReply: (content, ending) => {
         finalReply = content
         // Answered with what was written, but its team hears of a failure.
@@ -1911,6 +1989,7 @@ async function runAppChatTurn(
     }
 
     await round.done
+    if (round.succeeded && sessionLease.isCurrent && !turnContext.start.cancelled && !turnContext.start.stoppedBy) recoverExecution?.()
     while (hasPendingSessionInput(conversationId)) await sink.observeLiveTurn({}).done
 
     // A reply the person receives in Halo. IM replies are counted when the
@@ -2042,10 +2121,12 @@ async function runAppChatTurn(
           triggerKind: teamContext?.personalChat ? 'human_message' : teamContext?.kind ?? 'human_message',
           ...(servedOrigin ? { origin: servedOrigin } : {}),
           ...(teamRequestId ? { requestId: teamRequestId } : {}),
+          // Every turn's closing words: the lead's answer to a person is what the
+          // task-end notification shows; the lead's report ignores human turns.
+          ...(finalReply ? { finalReply } : {}),
           ...(teamContext?.kind && teamContext.kind !== 'human_message' && !teamContext.personalChat ? {
             requestSummary: message.replace(/^\[[^\]\n]+\]\s*/, ''),
             requestFromAppId: teamContext.fromAppId,
-            finalReply,
           } : {}),
         }, { report: (!request.internalAssistantResult || !!participant
           || request.recordedMessages?.some(input => input.provenance?.source !== 'team-message'

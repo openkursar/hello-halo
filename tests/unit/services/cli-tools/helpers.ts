@@ -12,6 +12,36 @@ import { strToU8, unzipSync, zipSync } from 'fflate'
 
 export type Files = Record<string, string | Uint8Array>
 
+// Minimal headers exercise the target checks, not the OS loader.
+export function nativeImage(platform: string, arm: boolean): Buffer {
+  const data = Buffer.alloc(512)
+  if (platform === 'linux') {
+    data.set([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1])
+    data.writeUInt16LE(3, 16)
+    data.writeUInt16LE(arm ? 183 : 62, 18)
+    data.writeBigUInt64LE(256n, 24)
+    data.writeBigUInt64LE(64n, 32)
+    data.writeUInt16LE(56, 54)
+    data.writeUInt16LE(1, 56)
+  } else if (platform === 'darwin') {
+    data.writeUInt32LE(0xfeedfacf)
+    data.writeUInt32LE(arm ? 0x0100000c : 0x01000007, 4)
+    data.writeUInt32LE(2, 12)
+    data.writeUInt32LE(1, 16)
+    data.writeUInt32LE(72, 20)
+  } else {
+    data.write('MZ')
+    data.writeUInt32LE(128, 60)
+    data.write('PE', 128)
+    data.writeUInt16LE(arm ? 0xaa64 : 0x8664, 132)
+    data.writeUInt16LE(1, 134)
+    data.writeUInt16LE(240, 148)
+    data.writeUInt16LE(2, 150)
+    data.writeUInt16LE(0x20b, 152)
+  }
+  return data
+}
+
 /** Same canonical listing as payload.ts, computed independently from memory. */
 export function integrityOfFiles(payload: Files): string {
   const lines = Object.keys(payload).sort().map(path => {

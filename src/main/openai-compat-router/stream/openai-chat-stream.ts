@@ -8,80 +8,42 @@ import type { Response as ExpressResponse } from 'express'
 import {
   BaseStreamHandler,
   OPENAI_CHAT_STOP_REASON_MAP,
-  type StreamHandlerOptions
+  type StreamContext
 } from './base-stream-handler'
-import { safeJsonParse } from '../utils'
 import { normalizeOpenAIUsage } from '../converters/response/usage'
-import type { OpenAIChatChunk, OpenAIChatAnnotation, AnthropicStopReason } from '../types'
+import { indexChatCalls } from './chat-tool-indices'
+import type { OpenAIChatChunk, OpenAIChatAnnotation, OpenAIChatToolCallDelta } from '../types'
 
 export class OpenAIChatStreamHandler extends BaseStreamHandler {
   // Track <think> tag state for providers that use XML-style thinking
   private inThinkTag = false
-  private thinkBuffer = ''
 
-  constructor(res: ExpressResponse, options: StreamHandlerOptions = {}) {
-    super(res, options)
+  processStream(stream: unknown): Promise<void> {
+    return this.consumeStream(stream, frame => {
+      if (frame.event === 'error' || frame.data.type === 'error' || frame.data.type === 'response.failed' || frame.data.error) {
+        const usage = normalizeOpenAIUsage((frame.data as unknown as OpenAIChatChunk).usage)
+        if (usage) this.updateUsage(usage)
+        this.providerFailure(frame.data)
+        return
+      }
+      this.processChunk(frame.data as unknown as OpenAIChatChunk)
+    })
   }
 
-  /**
-   * Process OpenAI Chat Completions stream
-   */
-  async processStream(stream: unknown): Promise<void> {
-    if (!stream) {
-      this.writer.sendError(502, 'api_error', 'Empty stream from provider')
-      return
-    }
-
-    const decoder = new TextDecoder()
-    let buffer = ''
-
-    try {
-      const nodeStream = this.streamToNodeReadable(stream)
-
-      for await (const chunk of nodeStream) {
-        if (this.isFinished) break
-
-        buffer += decoder.decode(chunk as any, { stream: true })
-        const { lines, remaining } = this.parseSSELines(buffer)
-        buffer = remaining
-
-        for (const line of lines) {
-          if (this.isFinished) break
-
-          const { data, isDone } = this.parseSSEData(line)
-          if (isDone) {
-            this.markStreamCompleted()
-            continue
-          }
-          if (!data) continue
-
-          if (this.debug) {
-            console.log('[OpenAIChatStream] Received:', data.slice(0, 200))
-          }
-
-          const chunkJson = safeJsonParse<OpenAIChatChunk>(data)
-          if (!chunkJson) continue
-
-          this.processChunk(chunkJson)
-        }
-      }
-    } catch (error) {
-      this.handleStreamError(error)
-    } finally {
-      await this.finishMessage()
-    }
+  protected override isSettlement(data: Record<string, unknown>): boolean {
+    const { choices, usage } = data as unknown as OpenAIChatChunk
+    if (choices == null || (Array.isArray(choices) && !choices.length)) return !!usage
+    if (!Array.isArray(choices) || choices.length !== 1) return false
+    const choice = choices[0]
+    if ((!choice?.finish_reason || choice.finish_reason === 'null') && !usage) return false
+    return Object.entries(choice?.delta ?? {}).every(([key, value]) =>
+      (key === 'role' && value === 'assistant') || value == null || value === '' || (Array.isArray(value) && !value.length))
   }
 
   /**
    * Process a single chunk from the stream
    */
   private processChunk(chunk: OpenAIChatChunk): void {
-    // Handle provider error
-    if ((chunk as any).error) {
-      this.writeError(JSON.stringify((chunk as any).error))
-      return
-    }
-
     // Update model if provided
     if (chunk.model) {
       this.updateModel(chunk.model)
@@ -99,8 +61,17 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
     // Process choice
     const choice = chunk.choices?.[0]
     if (!choice) return
+    if ((choice.index != null && choice.index !== 0 && choice.index !== '0') || chunk.choices.length > 1) {
+      this.rejectTool('ambiguous_choice')
+      return
+    }
 
     const delta = choice.delta
+    const text = Array.isArray(delta?.content) && !delta.content.length ? '' : delta?.content
+    if (text != null && typeof text !== 'string') return this.rejectTool('invalid_text_delta')
+    // Text and citations can close a tool. Apply all changes to existing calls before either can do so.
+    const opening = delta?.tool_calls == null ? undefined : this.prepareToolCalls(delta.tool_calls)
+    if (this.isFinished) return
 
     // Process reasoning/thinking content
     // Priority: reasoning > reasoning_content (both are string fields)
@@ -124,27 +95,29 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
     }
 
     // Process text content (with <think> tag detection)
-    if (delta?.content !== undefined && delta?.content !== null && delta?.content !== '') {
-      this.processTextWithThinkTags(delta.content)
-    }
+    if (text) this.processTextWithThinkTags(text)
 
     // Process annotations (web search results)
     if (delta?.annotations?.length) {
       this.processAnnotations(delta.annotations)
     }
 
-    // Process tool calls
-    if (delta?.tool_calls) {
-      this.processToolCalls(delta.tool_calls)
+    if (opening) {
+      for (const [index, { id, name, args, structured }] of opening) {
+        if (this.startToolUseBlock(index, id, name) < 0) return
+        this.writeToolInputDelta(index, args)
+        if (structured) this.toolCallMap.get(index)!.sealed = true
+      }
     }
 
     // Record stop reason but do not terminate the loop here: providers such as
     // LiteLLM emit the terminal usage frame in a separate chunk AFTER the
     // finish_reason chunk. Stream termination is driven by SSE `[DONE]` or
     // upstream EOF instead.
-    if (choice.finish_reason) {
+    if (choice.finish_reason && choice.finish_reason !== 'null') {
       const stopReason = OPENAI_CHAT_STOP_REASON_MAP[choice.finish_reason] || 'end_turn'
       this.setStopReason(stopReason)
+      this.awaitingUsage = Object.hasOwn(OPENAI_CHAT_STOP_REASON_MAP, choice.finish_reason)
     }
   }
 
@@ -211,47 +184,62 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
     this.writeWebSearchResult(toolUseId, results)
   }
 
-  /**
-   * Process tool calls
-   */
-  private processToolCalls(
-    toolCalls: Array<{
-      index?: number
-      id?: string
-      type?: string
-      function?: { name?: string; arguments?: string }
-    }>
-  ): void {
-    const processedIndices = new Set<number>()
-
-    for (const toolCall of toolCalls) {
-      if (this.isFinished) break
-
-      const toolIndex = toolCall.index ?? 0
-      if (processedIndices.has(toolIndex)) continue
-      processedIndices.add(toolIndex)
-
-      // Check if this is a new tool call or update to existing
-      if (!this.toolIndexToBlock.has(toolIndex)) {
-        // New tool call
-        const toolId = toolCall.id || `call_${Date.now()}_${toolIndex}`
-        const toolName = toolCall.function?.name || `tool_${toolIndex}`
-
-        this.startToolUseBlock(toolIndex, toolId, toolName)
-      } else if (toolCall.id && toolCall.function?.name) {
-        // Update tool info if we have real values
-        const state = this.toolCallMap.get(toolIndex)
-        if (state && state.id.startsWith('call_') && state.name.startsWith('tool_')) {
-          state.id = toolCall.id
-          state.name = toolCall.function.name
-        }
-      }
-
-      // Write arguments delta
-      if (toolCall.function?.arguments) {
-        this.writeToolInputDelta(toolIndex, toolCall.function.arguments)
-      }
+  private prepareToolCalls(calls: OpenAIChatToolCallDelta[]) {
+    if (!Array.isArray(calls) || (this.state.stopReason && calls.length)) {
+      this.rejectTool('invalid_tool_batch')
+      return
     }
+    const indexed = indexChatCalls(calls, this.toolCallMap)
+    if (!indexed) return this.rejectTool('ambiguous_tool_delta')
+    // An index identifies a call, not a fragment. Fold the entire event before opening another block.
+    const fragments = new Map<number, { id: string; name: string; args: string; structured: boolean }>()
+    for (const call of indexed) {
+      if ((call.type != null && call.type !== '' && call.type !== 'function') ||
+          (call.function != null && (typeof call.function !== 'object' || Array.isArray(call.function)))) {
+        this.rejectTool('invalid_tool_delta')
+        return
+      }
+      const index = call.index
+      const id = call.id ?? ''
+      const name = call.function?.name ?? ''
+      const args = call.function?.arguments ?? ''
+      const prior = fragments.get(index)
+      if (!Number.isSafeInteger(index) || index < 0 || typeof id !== 'string' || typeof name !== 'string' ||
+          (id && (!id.trim() || (prior?.id && prior.id !== id))) || (name && (!name.trim() || (prior?.name && prior.name !== name)))) {
+        this.rejectTool('tool_identity_conflict')
+        return
+      }
+      const structured = typeof args !== 'string'
+      if ((structured && (typeof args !== 'object' || Array.isArray(args) || prior?.args || this.toolCallMap.get(index)?.arguments)) ||
+          (prior?.structured && args !== '')) {
+        this.rejectTool('invalid_tool_delta')
+        return
+      }
+      fragments.set(index, {
+        id: id || prior?.id || '', name: name || prior?.name || '',
+        args: (prior?.args ?? '') + (structured ? JSON.stringify(args) : args),
+        structured: structured || !!prior?.structured
+      })
+    }
+    for (const [index, { id, name, args, structured }] of fragments) {
+      const tool = this.toolCallMap.get(index)
+      if (!tool) continue
+      if (!this.matchTool(index, id, name)) return
+      this.writeToolInputDelta(index, args)
+      if (this.isFinished) return
+      if (structured) tool.sealed = true
+      fragments.delete(index)
+    }
+    const openingIds = fragments.size > 1 ? new Set<string>() : undefined
+    for (const { id } of fragments.values()) {
+      if (!id) continue
+      if (this.toolIds.has(id) || openingIds?.has(id)) {
+        this.rejectTool('tool_identity_conflict')
+        return
+      }
+      openingIds?.add(id)
+    }
+    return fragments
   }
 }
 
@@ -267,8 +255,9 @@ export async function streamOpenAIChatToAnthropic(
   res: ExpressResponse,
   model?: string,
   debug = false,
-  estimateInputTokens?: () => Promise<number>
+  estimateInputTokens?: () => Promise<number>,
+  context?: StreamContext
 ): Promise<void> {
-  const handler = new OpenAIChatStreamHandler(res, { model, debug, estimateInputTokens })
+  const handler = new OpenAIChatStreamHandler(res, { model, debug, estimateInputTokens, ...context })
   await handler.processStream(stream)
 }

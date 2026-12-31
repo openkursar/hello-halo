@@ -11,7 +11,7 @@ references:
   - src/renderer/components/apps/SkillInfoCard.tsx
   - src/renderer/components/store/StoreUpdateDialog.tsx
 promises:
-  install: An explicit global marketplace installation creates one complete maintained package in Halo's private skill directory with the selected source identity, not a personal manual-import copy.
+  install: An explicit global marketplace installation creates one complete maintained package in the global skills folder with the selected source identity, not a personal manual-import copy.
   save: Saving instructions requires confirmation. Cancelling keeps the unsaved draft and original package; confirming persists current instructions without changing the version or supporting files.
   keep: Keeping the current customized version ignores only that offered version, hides its update badge and retains the complete saved package and disabled state; a later version can still notify.
   replace: Explicit replacement adopts the entire new package, removes obsolete supporting files and reports the actual installed version. The same installation and disabled state survive restart while unrelated controls remain unchanged.
@@ -31,13 +31,13 @@ scenarios:
       - During this test only, serve a controlled loopback registry with real split index documents, spec.yaml and separately downloaded text files. Before application startup, preconfigure only this trusted fixture source in the disposable profile and disable other sources; verify the production registry service reports that exact source after startup.
     steps:
       - Open Digital Humans, Capability library and Skills, then Install from Marketplace. Open the controlled skill card, choose Add, select Global in the install dialog and explicitly Install.
-      - Inspect the private package and installation source metadata. Edit its instructions in the real editor, cancel the Save confirmation once, verify the draft and original package, then confirm Save and disable the skill through its detail action.
+      - Inspect the installed package and installation source metadata. Edit its instructions in the real editor, cancel the Save confirmation once, verify the draft and original package, then confirm Save and disable the skill through its detail action.
       - Publish version two only in the controlled registry with revised instructions and reference text, one added text resource and one removed resource. Refresh and check updates through production APIs, then refresh the actual store UI and reopen the installed skill.
       - Open Update to v2.0.0, inspect the customization warning and choose Keep current version. Compare the retained package, disabled status and version one with the saved snapshot, and verify no apply request was sent.
       - Verify the version-two badge is gone, publish version three and refresh. Open Update to v3.0.0 and choose Replace with new version. Read the apply response, notification and refreshed detail without leaving it, then check the list badge.
       - Restart the same isolated profile. Open the disabled skill, read version-three instructions and verify source identity, unique installation, cleared customization, complete package, absent obsolete resource and unchanged legacy controls.
     expected:
-      - Installation downloads the selected version's spec.yaml and every declared text file, creates exactly one global store installation in the private UUID directory and creates no corresponding personal skill directory.
+      - Installation downloads the selected version's spec.yaml and every declared text file, creates exactly one global store installation under `.agents/skills/<slug>` and leaves no duplicate in the retired private directory.
       - Save cancellation sends no save request, preserves every original file and retains the draft. One confirmed save changes only the instructions, marks the maintained package customized and leaves version one intact.
       - Keep current version neither applies a force update nor advances the recorded or displayed version; all saved instructions and supporting files remain at version one and the skill remains paused.
       - Replace with new version is the explicit overwrite decision, not an assumed second confirmation. Its response, notification and open detail agree on version three and the complete author package; customization is cleared rather than permanently treating the author version as a user edit.

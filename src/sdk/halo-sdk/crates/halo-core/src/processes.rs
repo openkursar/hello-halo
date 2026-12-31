@@ -14,6 +14,8 @@ use tokio_util::sync::CancellationToken;
 struct ChildState {
     child: Child,
     waiters: Vec<Waker>,
+    #[cfg(unix)]
+    group_kill_sent: bool,
     #[cfg(windows)]
     stopping_by_handle: bool,
 }
@@ -144,22 +146,36 @@ fn kill_windows_tree(root: u32, pids: &[u32]) -> std::io::Result<()> {
     Err(error)
 }
 
-fn signal(state: &mut ChildState, pid: u32, group: bool, force: bool) {
+#[cfg(unix)]
+fn signal_unix(state: &ChildState, pid: u32, group: bool, force: bool) -> bool {
     if state.child.id().is_none() || pid == 0 || pid == std::process::id() {
-        return;
+        return false;
     }
+    let target = if group { -(pid as i32) } else { pid as i32 };
+    if unsafe { libc::kill(target, if force { libc::SIGKILL } else { libc::SIGTERM }) } == 0 {
+        return true;
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() != Some(libc::ESRCH) {
+        tracing::warn!(pid,error=%error,"Owned process termination failed");
+    }
+    false
+}
+
+fn signal(state: &mut ChildState, pid: u32, group: bool, force: bool) {
     #[cfg(unix)]
-    unsafe {
-        let target = if group { -(pid as i32) } else { pid as i32 };
-        if libc::kill(target, if force { libc::SIGKILL } else { libc::SIGTERM }) != 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                tracing::warn!(pid,error=%error,"Owned process termination failed");
-            }
+    {
+        // macOS can return EPERM for a second kill of a group awaiting reaping.
+        if group && force && std::mem::take(&mut state.group_kill_sent) {
+            return;
         }
+        signal_unix(state, pid, group, force);
     }
     #[cfg(windows)]
     {
+        if state.child.id().is_none() || pid == 0 || pid == std::process::id() {
+            return;
+        }
         if state.stopping_by_handle {
             if let Err(error) = state.child.start_kill() {
                 tracing::warn!(pid, error=%error, "Owned shell root termination failed");
@@ -252,6 +268,8 @@ impl OwnedProcesses {
         let child = Arc::new(Mutex::new(ChildState {
             child,
             waiters: Vec::new(),
+            #[cfg(unix)]
+            group_kill_sent: false,
             #[cfg(windows)]
             stopping_by_handle: false,
         }));
@@ -367,6 +385,9 @@ impl OwnedProcesses {
         }
     }
     fn signal(&self, pid: u32, generation: u64, force: bool) {
+        self.with_child(pid, generation, |state, group| signal(state, pid, group, force));
+    }
+    fn with_child(&self, pid: u32, generation: u64, action: impl FnOnce(&mut ChildState, bool)) {
         let entries = self
             .entries
             .lock()
@@ -375,15 +396,8 @@ impl OwnedProcesses {
             .get(&pid)
             .filter(|entry| entry.generation == generation)
         {
-            signal(
-                &mut process
-                    .child
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()),
-                pid,
-                process.group,
-                force,
-            );
+            let mut state = process.child.lock().unwrap_or_else(|error| error.into_inner());
+            action(&mut state, process.group);
         }
     }
 }
@@ -448,6 +462,18 @@ impl OwnedProcess {
             result
         })
         .await
+    }
+    #[cfg(unix)]
+    pub(crate) fn signal_group_before_reap(&self) {
+        if self.group {
+            if let Some(owner) = self.owner.upgrade() {
+                owner.with_child(self.pid, self.generation, |state, group| {
+                    if group && !state.group_kill_sent {
+                        state.group_kill_sent = signal_unix(state, self.pid, group, true);
+                    }
+                });
+            }
+        }
     }
     pub(crate) async fn terminate(&self, force: bool) {
         let Some(owner) = self.owner.upgrade() else {

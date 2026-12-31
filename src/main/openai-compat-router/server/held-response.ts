@@ -6,6 +6,7 @@
  */
 
 import type { Response as ExpressResponse } from 'express'
+import { MODEL_RESPONSE_INTEGRITY } from '../../../shared/constants/model-response-integrity'
 import { StreamCommitDetector, judgeMessageReply } from './commit-detector'
 
 export type HeldFailure =
@@ -52,7 +53,7 @@ export class HeldResponse {
   /** The object handlers write to. */
   readonly response: ExpressResponse
 
-  private state: 'holding' | 'committed' | 'failed' | 'abandoned' = 'holding'
+  private state: 'holding' | 'committed' | 'failed' | 'abandoned' | 'destroyed' = 'holding'
   private settle!: (outcome: HeldOutcome) => void
   private statusCode = 200
   private refuseRetry?: boolean
@@ -83,6 +84,8 @@ export class HeldResponse {
     }
   }
 
+  get isHolding(): boolean { return this.state === 'holding' }
+
   /** End the attempt as a failure the handler did not report itself. */
   fail(failure: HeldFailure): void {
     if (this.state !== 'holding') return
@@ -106,6 +109,18 @@ export class HeldResponse {
     this.finishHolding()
     this.settle({ kind: 'abandoned' })
     this.emitClose()
+  }
+
+  private destroy(): void {
+    if (this.state === 'holding') {
+      this.fail({ cause: 'stream-error', message: MODEL_RESPONSE_INTEGRITY.damaged })
+    } else if (this.state === 'committed') {
+      this.state = 'destroyed'
+      this.ended = true
+      this.real.off('close', this.onRealClose)
+      this.emitClose()
+      this.real.destroy()
+    }
   }
 
   private createStandIn(): ExpressResponse {
@@ -141,13 +156,29 @@ export class HeldResponse {
         headers.forEach((value, name) => { self.seen.set(name.toLowerCase(), value) })
       },
       noteRetryDecision(refused: boolean) { self.refuseRetry = refused },
-      write(chunk: unknown) { return self.write(chunk) },
-      end(chunk?: unknown) { self.end(chunk); return standIn },
+      destroy() { self.destroy(); return standIn },
+      write(chunk: unknown) {
+        try {
+          return self.write(chunk)
+        } catch (error) {
+          self.destroy()
+          throw error
+        }
+      },
+      end(chunk?: unknown) {
+        try {
+          self.end(chunk)
+        } catch (error) {
+          self.destroy()
+          throw error
+        }
+        return standIn
+      },
       json(body: unknown) {
         if (self.state === 'committed') { self.real.json(body); return standIn }
         self.headers.set('content-type', 'application/json')
         self.seen.set('content-type', 'application/json')
-        self.end(JSON.stringify(body))
+        standIn.end(JSON.stringify(body))
         return standIn
       },
       on(event: string, listener: Listener) {
@@ -234,19 +265,25 @@ export class HeldResponse {
   commit(): void {
     if (this.state !== 'holding') return
     this.state = 'committed'
+    const chunks = this.chunks
     this.finishHolding()
-    this.real.status(this.statusCode)
-    for (const [name, value] of this.headers) this.real.setHeader(name, value)
-    for (const chunk of this.chunks) this.real.write(chunk)
-    this.chunks = []
-    if (this.ended) this.real.end()
+    // A flush can fail after exposing part of the reply. The member is already final.
     this.settle({ kind: 'committed' })
+    try {
+      this.real.status(this.statusCode)
+      for (const [name, value] of this.headers) this.real.setHeader(name, value)
+      for (const chunk of chunks) this.real.write(chunk)
+      if (this.ended) this.real.end()
+    } catch (error) {
+      this.destroy()
+      throw error
+    }
   }
 
   private finishHolding(): void {
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
-    this.chunks = this.state === 'committed' ? this.chunks : []
+    this.chunks = []
     this.heldBytes = 0
     if (this.state !== 'committed') this.real.off('close', this.onRealClose)
   }

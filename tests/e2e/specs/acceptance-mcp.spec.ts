@@ -2,9 +2,9 @@ import type { HaloAPI } from '../../../src/preload'
 import { test, expect, acceptance, sendAcceptanceMessage, waitForAcceptanceIdle } from '../fixtures/acceptance-app'
 import { startAcceptanceMcp } from '../fixtures/acceptance-mcp'
 import { replyWithModelTool } from '../fixtures/acceptance-tool-discovery'
-import { navigateToApps, navigateToChat } from '../fixtures/helpers'
+import { navigateToChat } from '../fixtures/helpers'
 import { ON_DEMAND_SCRIPTED_MODEL, SCRIPTED_MODEL } from '../fixtures/acceptance-scripted-model'
-import { installMcpConnection, openMcpLibrary } from '../fixtures/acceptance-mcp-recovery'
+import { installMcpConnection, mcpConnections, openMcpLibrary } from '../fixtures/acceptance-mcp-recovery'
 import type { ModelRequest } from '../fixtures/acceptance-model'
 import { installRemoteLoopbackGuard, readRemoteLoopbackGuard } from '../fixtures/acceptance-remote-lifecycle'
 import { seedLegacyMcpToolChoices } from '../fixtures/acceptance-mcp-context'
@@ -37,21 +37,20 @@ test('an MCP connection installed through the UI executes real tools and reports
     throw new Error(`Unexpected MCP scenario model request ${request.sequence}`)
   })
   try {
-    await navigateToApps(window)
-    await window.getByRole('button', { name: 'Capability library', exact: true }).click()
-    await window.getByRole('button', { name: 'MCP connections', exact: true }).click()
-    await window.getByRole('button', { name: 'Manual Add MCP', exact: true }).click()
-    const dialog = window.getByRole('dialog', { name: 'Add connection', exact: true })
-    await dialog.getByPlaceholder('e.g. my-mcp-server', { exact: true }).fill('Acceptance echo')
-    await dialog.locator('select:has(option[value="streamable-http"])').selectOption('streamable-http')
-    await dialog.getByPlaceholder('https://...', { exact: true }).fill(service.url)
-    await dialog.getByRole('button', { name: 'Create connection', exact: true }).click()
-    await expect(dialog.getByText('Connections saved.', { exact: true })).toBeVisible()
-    await dialog.getByRole('button', { name: 'Test connection', exact: true }).click()
-    await expect(dialog.getByRole('status')).toHaveText('Connected')
+    const connection = await installMcpConnection(window, 'Acceptance echo', service.url)
     expect(service.requests.some(request => request.method === 'initialize')).toBe(true)
     expect(service.requests.some(request => request.method === 'tools/list')).toBe(true)
-    await dialog.getByRole('button', { name: 'Done', exact: true }).click()
+    await window.getByRole('heading', { name: 'Acceptance echo', exact: true, level: 3 }).click()
+    const settings = window.getByRole('heading', { name: 'Halo SDK tool loading', exact: true }).locator('..')
+    const loading = settings.getByLabel('Tool loading', { exact: true })
+    await expect(loading).toHaveValue('eager')
+    await loading.selectOption('deferred')
+    await settings.getByRole('button', { name: 'Save', exact: true }).click()
+    const confirmation = window.getByRole('dialog', { name: 'Save shared resource changes?', exact: true })
+    await confirmation.getByRole('button', { name: 'Confirm change', exact: true }).click()
+    await expect(confirmation).toHaveCount(0)
+    await expect.poll(async () => (await mcpConnections(window)).find(app => app.id === connection.id)?.userOverrides.mcpContext?.loading)
+      .toBe('deferred')
 
     await navigateToChat(window)
     const success = await sendAcceptanceMessage(window, 'Use the connected service successfully.')
@@ -68,9 +67,7 @@ test('an MCP connection installed through the UI executes real tools and reports
     await waitForAcceptanceIdle(window, failure.conversationId)
     expect(service.calls).toEqual([{ value: 'original-request', failed: false }, { value: 'failing-request', failed: true }])
 
-    await navigateToApps(window)
-    await window.getByRole('button', { name: 'Capability library', exact: true }).click()
-    await window.getByRole('button', { name: 'MCP connections', exact: true }).click()
+    await openMcpLibrary(window)
     await window.getByRole('heading', { name: 'Acceptance echo', exact: true, level: 3 }).click()
     const configuration = window.getByRole('heading', { name: 'Configuration', exact: true }).locator('..')
     service.setAvailable(false)

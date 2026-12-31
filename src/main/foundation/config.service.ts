@@ -1442,6 +1442,17 @@ let configReadFailed = false
 let configReadFailures = 0
 
 let projectMcpEnabled = false
+let taskCompletionNotificationsEnabled = false
+
+function syncRuntimeFlags(config: HaloConfig): void {
+  projectMcpEnabled = config.agent?.includeProjectMcp === true
+  taskCompletionNotificationsEnabled = config.notifications?.taskComplete === true
+}
+
+/** Work changes must not read and decrypt the configuration on every event. */
+export function areTaskCompletionNotificationsEnabled(): boolean {
+  return taskCompletionNotificationsEnabled
+}
 
 /** Current project MCP opt-in, refreshed by ordinary config reads and persisted writes. */
 export function isProjectMcpEnabled(): boolean {
@@ -1454,7 +1465,7 @@ export function getConfig(): HaloConfig {
 
   if (!existsSync(configPath)) {
     configReadFailed = false
-    projectMcpEnabled = false
+    syncRuntimeFlags(DEFAULT_CONFIG)
     syncSourceCredentialsGenerations(DEFAULT_CONFIG.aiSources)
     return DEFAULT_CONFIG
   }
@@ -1509,11 +1520,11 @@ export function getConfig(): HaloConfig {
     }
     configReadFailed = false
     syncSourceCredentialsGenerations(aiSources)
-    projectMcpEnabled = merged.agent?.includeProjectMcp === true
+    syncRuntimeFlags(merged)
     return merged
   } catch (error) {
     configReadFailed = true
-    projectMcpEnabled = false
+    syncRuntimeFlags(DEFAULT_CONFIG)
     configReadFailures++
     console.error('Failed to read config:', error)
     return DEFAULT_CONFIG
@@ -1684,7 +1695,7 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   const tmpPath = `${configPath}.tmp`
   writeFileSync(tmpPath, JSON.stringify(toWrite, null, 2))
   renameSync(tmpPath, configPath)
-  projectMcpEnabled = newConfig.agent?.includeProjectMcp === true
+  syncRuntimeFlags(newConfig)
 
   if (config.aiSources !== undefined) {
     for (const handler of aiSourcesConfigChangeHandlers) {

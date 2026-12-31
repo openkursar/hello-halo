@@ -1,256 +1,133 @@
-/**
- * Git Bash Installer Service - Download and install Portable Git for Windows
- *
- * Downloads Portable Git from mirrors (China-friendly) and extracts it locally.
- * This allows Windows users without Git to use Claude Code's shell features.
- */
-
 import { app } from 'electron'
-import { createWriteStream, existsSync, mkdirSync, readdirSync, unlinkSync } from 'fs'
-import { join } from 'path'
+import { execFile } from 'child_process'
+import { createHash } from 'crypto'
+import { createReadStream, createWriteStream, existsSync } from 'fs'
+import { mkdir, mkdtemp, rm } from 'fs/promises'
 import https from 'https'
-import http from 'http'
-import { execSync } from 'child_process'
-import { getAppLocalGitBashDir } from './detection'
+import { join } from 'path'
+import { pipeline } from 'stream/promises'
+import { promisify } from 'util'
+import portableGit from '../../../../resources/portable-git.json'
+import { getAppLocalGitBashDir, hasPortableBash } from './detection'
 
-// Portable Git version to download
-const PORTABLE_GIT_VERSION = '2.47.1'
+const { version, archiveSha256 } = portableGit
+const filename = `PortableGit-${version}-64-bit.7z.exe`
+const mirrors = [
+  'https://registry.npmmirror.com/-/binary/git-for-windows',
+  'https://mirrors.huaweicloud.com/git-for-windows',
+  'https://github.com/git-for-windows/git/releases/download'
+]
 
 export interface DownloadProgress {
   phase: 'downloading' | 'extracting' | 'configuring' | 'done' | 'error'
-  progress: number  // 0-100
+  progress: number
   message: string
   error?: string
 }
 
 export type ProgressCallback = (progress: DownloadProgress) => void
 
-/**
- * Get download sources for Portable Git
- * Uses China-friendly mirrors first, then GitHub as fallback
- */
-function getDownloadSources(arch: '64' | '32'): string[] {
-  const filename = `PortableGit-${PORTABLE_GIT_VERSION}-${arch}-bit.7z.exe`
-  const version = `v${PORTABLE_GIT_VERSION}.windows.1`
-
-  return [
-    // China-friendly mirrors (faster in mainland)
-    `https://registry.npmmirror.com/-/binary/git-for-windows/${version}/${filename}`,
-    `https://mirrors.huaweicloud.com/git-for-windows/${version}/${filename}`,
-    // GitHub as fallback (may be slow in China)
-    `https://github.com/git-for-windows/git/releases/download/${version}/${filename}`
-  ]
+async function verifyArchive(file: string): Promise<void> {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(file)) hash.update(chunk)
+  if (hash.digest('hex') !== archiveSha256) throw new Error('Portable Git archive failed integrity verification')
 }
 
-/**
- * Locate the Portable Git archive bundled with the app (Windows builds only).
- * Bundled by prepare-binaries.mjs + win.extraResources so installation works
- * on offline/intranet machines. Matched by pattern so version bumps in the
- * build pipeline need no change here.
- */
-function findBundledPortableGit(): string | null {
-  const dir = app.isPackaged
-    ? join(process.resourcesPath, 'git-bash')
-    : join(app.getAppPath(), 'resources', 'git-bash')
-
-  try {
-    const archive = readdirSync(dir).find(f => /^PortableGit-.+\.7z\.exe$/.test(f))
-    return archive ? join(dir, archive) : null
-  } catch {
-    return null
-  }
-}
-
-/**
- * Download and install Portable Git
- *
- * Prefers the archive bundled in the app's resources (offline-capable);
- * falls back to online download when no bundled archive is present.
- *
- * @param onProgress - Callback for progress updates
- * @returns Installation result with path or error
- */
-export async function downloadAndInstallGitBash(
-  onProgress: ProgressCallback
-): Promise<{ success: boolean; path?: string; error?: string }> {
-  const arch = process.arch === 'x64' ? '64' : '32'
-  const sources = getDownloadSources(arch)
-  const tempDir = app.getPath('temp')
-  const tempFile = join(tempDir, `PortableGit-${arch}.7z.exe`)
-  const installDir = getAppLocalGitBashDir()
-
-  const bundledArchive = findBundledPortableGit()
-  const archivePath = bundledArchive ?? tempFile
-
-  try {
-    // Phase 1: Obtain archive (bundled copy skips the network entirely)
-    if (bundledArchive) {
-      console.log(`[GitBash] Using bundled archive: ${bundledArchive}`)
-    } else {
-      onProgress({ phase: 'downloading', progress: 0, message: 'Connecting to download server...' })
-
-      let downloaded = false
-      let lastError = ''
-
-      for (let i = 0; i < sources.length; i++) {
-        const url = sources[i]
-        try {
-          console.log(`[GitBash] Trying download source ${i + 1}/${sources.length}: ${url}`)
-          await downloadFile(url, tempFile, (percent) => {
-            onProgress({
-              phase: 'downloading',
-              progress: percent,
-              message: `Downloading command execution environment... ${percent}%`
-            })
-          })
-          downloaded = true
-          console.log('[GitBash] Download completed successfully')
-          break
-        } catch (e) {
-          lastError = e instanceof Error ? e.message : String(e)
-          console.log(`[GitBash] Download source ${url} failed: ${lastError}, trying next...`)
-        }
-      }
-
-      if (!downloaded) {
-        throw new Error(`All download sources failed: ${lastError}`)
-      }
-    }
-
-    // Phase 2: Extract and install
-    onProgress({ phase: 'extracting', progress: 0, message: 'Installing...' })
-
-    // Ensure install directory exists
-    if (!existsSync(installDir)) {
-      mkdirSync(installDir, { recursive: true })
-    }
-
-    // Silent extraction (-y auto confirm, -o output directory)
-    // PortableGit-*.7z.exe is a self-extracting archive
-    console.log(`[GitBash] Extracting to: ${installDir}`)
-    execSync(`"${archivePath}" -y -o"${installDir}"`, {
-      windowsHide: true,
-      timeout: 180000  // 3 minutes timeout for extraction
-    })
-
-    onProgress({ phase: 'extracting', progress: 100, message: 'Installation complete' })
-
-    // Phase 3: Configure
-    onProgress({ phase: 'configuring', progress: 0, message: 'Configuring environment...' })
-
-    const bashPath = join(installDir, 'bin', 'bash.exe')
-    if (!existsSync(bashPath)) {
-      throw new Error('Installation completed but bash.exe not found, extraction may have failed')
-    }
-
-    // Clean up temp file (never the bundled archive)
-    try {
-      if (!bundledArchive) {
-        unlinkSync(tempFile)
-        console.log('[GitBash] Temp file cleaned up')
-      }
-    } catch {
-      // Ignore cleanup errors
-    }
-
-    onProgress({ phase: 'done', progress: 100, message: 'Initialization complete' })
-
-    console.log(`[GitBash] Installation completed: ${bashPath}`)
-    return { success: true, path: bashPath }
-
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    console.error('[GitBash] Installation failed:', errorMsg)
-
-    onProgress({
-      phase: 'error',
-      progress: 0,
-      message: 'Initialization failed',
-      error: errorMsg
-    })
-
-    // Clean up temp file on error
-    try {
-      if (existsSync(tempFile)) unlinkSync(tempFile)
-    } catch {
-      // Ignore cleanup errors
-    }
-
-    return { success: false, error: errorMsg }
-  }
-}
-
-/**
- * Download a file from URL with progress callback
- */
-function downloadFile(
-  url: string,
-  destPath: string,
-  onProgress: (percent: number) => void
-): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const protocol = url.startsWith('https') ? https : http
-
-    const request = protocol.get(url, { timeout: 30000 }, (response) => {
-      // Handle redirects
-      if (response.statusCode === 301 || response.statusCode === 302) {
-        const redirectUrl = response.headers.location
-        if (redirectUrl) {
-          console.log(`[GitBash] Following redirect to: ${redirectUrl}`)
-          downloadFile(redirectUrl, destPath, onProgress).then(resolve).catch(reject)
-          return
-        }
-      }
-
-      if (response.statusCode !== 200) {
-        reject(new Error(`HTTP ${response.statusCode}`))
-        return
-      }
-
-      const totalSize = parseInt(response.headers['content-length'] || '0', 10)
-      let downloadedSize = 0
-
-      const file = createWriteStream(destPath)
-
-      response.on('data', (chunk) => {
-        downloadedSize += chunk.length
-        if (totalSize > 0) {
-          const percent = Math.round((downloadedSize / totalSize) * 100)
-          onProgress(percent)
-        }
-      })
-
-      response.pipe(file)
-
-      file.on('finish', () => {
-        file.close()
-        resolve()
-      })
-
-      file.on('error', (err) => {
-        file.close()
-        reject(err)
-      })
-    })
-
-    request.on('error', reject)
-    request.on('timeout', () => {
-      request.destroy()
-      reject(new Error('Download timed out'))
-    })
+async function downloadFile(url: URL, file: string, progress: ProgressCallback, redirects = 0): Promise<void> {
+  if (redirects > 5 || url.protocol !== 'https:') throw new Error('Invalid Portable Git download redirect')
+  const response = await new Promise<import('http').IncomingMessage>((resolve, reject) => {
+    const request = https.get(url, { timeout: 30000 }, resolve)
+    request.once('error', reject)
+    request.once('timeout', () => request.destroy(new Error('Download timed out')))
   })
+  const status = response.statusCode ?? 0
+  if (status !== 200) {
+    response.destroy()
+    const location = response.headers.location
+    if (location && [301, 302, 303, 307, 308].includes(status)) {
+      return downloadFile(new URL(location, url), file, progress, redirects + 1)
+    }
+    throw new Error(`HTTP ${status}`)
+  }
+
+  const total = Number(response.headers['content-length'])
+  let received = 0
+  let previous = -1
+  response.on('data', chunk => {
+    received += chunk.length
+    if (received > 128 * 1024 * 1024) {
+      response.destroy(new Error('Portable Git download exceeds size limit'))
+      return
+    }
+    const percent = total > 0 ? Math.floor(received / total * 100) : 0
+    if (percent !== previous) {
+      previous = percent
+      progress({ phase: 'downloading', progress: percent, message: `Downloading command execution environment... ${percent}%` })
+    }
+  })
+  await pipeline(response, createWriteStream(file, { flags: 'wx' }))
 }
 
-/**
- * Get estimated download size for display
- */
+// Only development builds or a damaged installation need interactive recovery.
+export async function downloadAndInstallGitBash(onProgress: ProgressCallback): Promise<{
+  success: boolean; path?: string; error?: string
+}> {
+  let scratch: string | undefined
+  try {
+    if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Portable Git requires Windows x64')
+    const resources = app.isPackaged ? process.resourcesPath : join(app.getAppPath(), 'resources')
+    const local = join(resources, 'git-bash', filename)
+    let archive: string | undefined
+    if (existsSync(local)) {
+      try {
+        await verifyArchive(local)
+        archive = local
+      } catch (error) {
+        console.warn('[GitBash] Ignoring unusable local recovery archive:', error)
+      }
+    }
+    if (!archive) {
+      scratch = await mkdtemp(join(app.getPath('temp'), 'halo-git-'))
+      onProgress({ phase: 'downloading', progress: 0, message: 'Connecting to download server...' })
+      for (const [index, mirror] of mirrors.entries()) {
+        const url = new URL(`${mirror}/v${version}.windows.1/${filename}`)
+        const candidate = join(scratch, `${index}-${filename}`)
+        try {
+          await downloadFile(url, candidate, onProgress)
+          await verifyArchive(candidate)
+          archive = candidate
+          break
+        } catch (error) {
+          if (index === mirrors.length - 1) throw error
+          console.warn(`[GitBash] Recovery download from ${url.host} failed; trying next source`, error)
+        }
+      }
+    }
+
+    if (!archive) throw new Error('No verified Portable Git archive available')
+    const root = getAppLocalGitBashDir()
+    onProgress({ phase: 'extracting', progress: 0, message: 'Installing...' })
+    await mkdir(root, { recursive: true })
+    await promisify(execFile)(archive, ['-y', `-o${root}`], { windowsHide: true, timeout: 180000 })
+    if (!hasPortableBash(root)) throw new Error('Portable Git extraction is incomplete')
+    onProgress({ phase: 'done', progress: 100, message: 'Initialization complete' })
+    return { success: true, path: join(root, 'bin', 'bash.exe') }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error('[GitBash] Recovery failed:', message)
+    onProgress({ phase: 'error', progress: 0, message: 'Initialization failed', error: message })
+    return { success: false, error: message }
+  } finally {
+    if (scratch) await rm(scratch, { force: true, recursive: true, maxRetries: 2 }).catch(error => {
+      console.warn('[GitBash] Failed to clean up the recovery download:', error)
+    })
+  }
+}
+
 export function getEstimatedDownloadSize(): string {
-  return '~50MB'
+  return '~60MB'
 }
 
-/**
- * Get Portable Git version
- */
 export function getPortableGitVersion(): string {
-  return PORTABLE_GIT_VERSION
+  return version
 }

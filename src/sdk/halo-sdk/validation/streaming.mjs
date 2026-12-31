@@ -46,7 +46,21 @@ async function run(mode, scenario = 'overlap') {
   const tailMs = scenario === 'overlap' ? 160 : 0;
   const toolMs = scenario === 'overlap' ? 220 : scenario === 'cancel' ? 1000 : 40;
   const names = scenario === 'barrier' ? ['ReadFixture', 'WriteFixture', 'ReadFixture', 'ReadFixture']
-    : Array(4).fill('ReadFixture');
+    : scenario === 'hooks' ? ['Read', 'Grep', 'Write', 'Bash'] : Array(4).fill('ReadFixture');
+  const hookCalls = [];
+  let releaseRead;
+  const grepStarted = scenario === 'hooks' ? new Promise(resolve => {
+    releaseRead = resolve;
+    controller.signal.addEventListener('abort', resolve, { once: true });
+  }) : undefined;
+  const recordHook = async input => {
+    hookCalls.push({ event: input.hook_event_name, name: input.tool_name, id: input.tool_use_id, active });
+    return {};
+  };
+  const hooks = scenario === 'hooks' ? {
+    PreToolUse: ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].map(matcher => ({ matcher, hooks: [recordHook] })),
+    PostToolUse: [{ matcher: 'Bash', hooks: [recordHook] }],
+  } : undefined;
 
   const makeTool = (name, safe) => ({
     name, description: 'Offline validation fixture.', permissionLevel: safe ? 'readonly' : 'write',
@@ -64,6 +78,8 @@ async function run(mode, scenario = 'overlap') {
       events.push({ type: 'start', index: input.index, atMs: elapsed(started) });
       if (scenario === 'cancel' && calls.length === 2) controller.abort(new Error('Fixture cancellation'));
       try {
+        if (grepStarted && name === 'Read') await grepStarted;
+        if (grepStarted && name === 'Grep') releaseRead();
         await delay(toolMs, undefined, { signal: context.abortSignal });
         events.push({ type: 'finish', index: input.index, atMs: elapsed(started) });
         return { content: `done:${input.index}`, isError: false };
@@ -114,14 +130,16 @@ async function run(mode, scenario = 'overlap') {
   try {
     const config = resolveQueryConfig({
       cwd: directory, model: 'offline-script', systemPrompt: 'Run the supplied fixture.',
-      settingSources: [], env: {}, abortController: controller, permissionMode: 'default',
+      settingSources: [], env: {}, abortController: controller, permissionMode: 'default', hooks,
       maxTurns: 3, thinking: { type: 'disabled' }, includePartialMessages: true,
       turnEndChecks: { openWork: false, completion: false },
       canUseTool: async (_name, input) => { permissions++; return { behavior: 'allow', updatedInput: input }; },
     });
+    const tools = scenario === 'hooks'
+      ? [makeTool('Read', true), makeTool('Grep', true), makeTool('Write', false), makeTool('Bash', false)]
+      : [makeTool('ReadFixture', true), makeTool('WriteFixture', false)];
     const messages = [];
-    for await (const message of queryLoop(config, provider,
-      [makeTool('ReadFixture', true), makeTool('WriteFixture', false)], 'Run the fixture.')) messages.push(message);
+    for await (const message of queryLoop(config, provider, tools, 'Run the fixture.')) messages.push(message);
     const results = messages.filter(message => message.type === 'result');
     assert.equal(results.length, 1, 'Exactly one terminal result is required');
     assert.equal(active, 0, 'A tool remained active after completion');
@@ -138,13 +156,19 @@ async function run(mode, scenario = 'overlap') {
       assert.deepEqual(calls, [0, 1, 2, 3]);
       assert.equal(events.filter(event => event.type === 'finish').length, 4);
       assert(maximumActive >= 2, 'Safe tool calls were serialized');
+      if (scenario === 'hooks') {
+        assert.deepEqual(hookCalls, [
+          { event: 'PreToolUse', name: 'Write', id: 'call-2', active: 0 },
+          { event: 'PostToolUse', name: 'Bash', id: 'call-3', active: 0 },
+        ]);
+      }
       if (mode === 'streaming' && scenario === 'overlap') {
         assert(events[0].atMs < streamEndMs, 'No tool started before the response ended');
       }
       if (mode === 'buffered') assert(events[0].atMs >= streamEndMs);
     }
     return { wallMs: elapsed(started), apiMs: results[0].duration_api_ms, requests, permissions,
-      maximumActive, executionOrder: calls, streamEndMs, events };
+      maximumActive, executionOrder: calls, streamEndMs, events, ...(hooks ? { hookCalls } : {}) };
   } finally {
     clearTimeout(timeout);
     controller.abort();
@@ -183,7 +207,8 @@ const report = {
   medianWallMs: { streaming: streamingMs, buffered: bufferedMs },
   improvementPercent: Math.round((1 - streamingMs / bufferedMs) * 1000) / 10,
   samples,
-  checks: { exclusiveBarrier: await run('streaming', 'barrier'), cancellation: await run('streaming', 'cancel') },
+  checks: { exclusiveBarrier: await run('streaming', 'barrier'), cancellation: await run('streaming', 'cancel'),
+    scopedHooks: await run('streaming', 'hooks') },
 };
 if (values.output) await writeFile(values.output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
 console.log(JSON.stringify(report, null, 2));

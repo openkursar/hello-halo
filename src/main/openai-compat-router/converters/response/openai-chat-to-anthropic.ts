@@ -16,6 +16,9 @@ import {
   openAIChatTextToAnthropicText
 } from '../content-blocks'
 
+import { validateToolCalls } from '../tool-input'
+import { providerErrorMessage, type ProviderCredentials } from '../../utils/provider-error'
+import { MODEL_RESPONSE_INTEGRITY } from '../../../../shared/constants/model-response-integrity'
 import { generateMessageId, generateServerToolUseId } from '../../utils'
 
 import { createEmptyUsage, normalizeOpenAIUsage } from './usage'
@@ -165,11 +168,15 @@ export function createAnthropicErrorResponse(message: string): AnthropicMessageR
  */
 export function convertOpenAIChatToAnthropic(
   openaiResponse: OpenAIChatResponse,
-  requestModel?: string
+  requestModel?: string,
+  credentials?: ProviderCredentials
 ): AnthropicMessageResponse {
   if (!openaiResponse) {
     return createAnthropicErrorResponse('Empty response from provider')
   }
+
+  const envelope = openaiResponse as OpenAIChatResponse & { type?: string; error?: unknown }
+  if (envelope.error || envelope.type === 'error') throw new Error(providerErrorMessage(envelope, credentials))
 
   const choice = openaiResponse.choices?.[0]
   if (!choice) {
@@ -196,11 +203,13 @@ export function convertOpenAIChatToAnthropic(
   }
 
   // Convert tool calls
-  if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
+  if (message.tool_calls != null) {
+    if (!Array.isArray(message.tool_calls)) throw new Error(MODEL_RESPONSE_INTEGRITY.inconsistent)
     for (const toolCall of message.tool_calls) {
-      if (!toolCall?.function) continue
+      if (!toolCall?.function) throw new Error(MODEL_RESPONSE_INTEGRITY.inconsistent)
       content.push(openAIChatToolCallToAnthropicToolUse(toolCall))
     }
+    validateToolCalls(content)
   }
 
   // Extract thinking/reasoning content

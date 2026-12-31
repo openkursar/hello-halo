@@ -345,7 +345,19 @@ export function assertSkillRevision(filePath: string, revision: string): void {
 }
 
 export function readSkillPackage(filePath: string): SkillPackage {
+  return readPackage(scanTree(locationOf(filePath)))
+}
+
+/** Room for a replacement mark in this verified tree, including directories and incidental files. */
+export function readMarkedSkillPackage(filePath: string) {
   const tree = scanTree(locationOf(filePath))
+  const pkg = readPackage(tree)
+  const mark = tree.entries.find(entry => entry.path === HALO_SKILL_MARK)
+  const markBytes = !mark && tree.entries.length >= MAX_ENTRIES ? 0 : MAX_BYTES - tree.bytes + (mark?.stat.size ?? 0)
+  return { pkg, markBytes }
+}
+
+function readPackage(tree: Tree): SkillPackage {
   regularTree(tree)
   const files: Record<string, string> = Object.create(null)
   const assets: SkillAssets = Object.create(null)
@@ -451,6 +463,10 @@ function writeBytes(path: string, bytes: Buffer, mode: number): void {
 }
 
 export function prepareSkillPackage(files: Record<string, string>, assets?: SkillAssets): Map<string, Buffer> {
+  return preparePackage(files, assets, false).contents
+}
+
+function preparePackage(files: Record<string, string>, assets: SkillAssets | undefined, marked: boolean) {
   if (!files || typeof files !== 'object' || Array.isArray(files) ||
     (assets !== undefined && (!assets || typeof assets !== 'object' || Array.isArray(assets)))) {
     throw new Error('Invalid skill package')
@@ -487,8 +503,9 @@ export function prepareSkillPackage(files: Record<string, string>, assets?: Skil
   for (const path in files) if (Object.hasOwn(files, path)) append(path, files[path], false)
   for (const path in assets) if (Object.hasOwn(assets, path)) append(path, assets[path], true)
   if (!contents.has('SKILL.md')) throw new Error('Skill package is missing SKILL.md')
+  if (marked) registerPath(HALO_SKILL_MARK, paths, filePaths, true)
   if (paths.size > MAX_ENTRIES) throw new Error('Skill package exceeds 2000 entries')
-  return contents
+  return { contents, total }
 }
 
 function prepareModes(input: SkillPackage['modes'], contents: Map<string, Buffer>): Map<string, number> {
@@ -507,7 +524,8 @@ function prepareModes(input: SkillPackage['modes'], contents: Map<string, Buffer
   return modes
 }
 
-function stagePackage(path: string, directory: boolean, contents: Map<string, Buffer>, original?: Tree, suppliedModes = new Map<string, number>()): void {
+function stagePackage(path: string, directory: boolean, contents: Map<string, Buffer>, original: Tree | undefined,
+  suppliedModes: Map<string, number>, marked?: { makeMark: MakeMark; total: number }): void {
   if (!directory) {
     if (contents.size !== 1) throw new Error('A flat skill cannot contain supporting files')
     writeBytes(path, contents.get('SKILL.md')!, suppliedModes.get('SKILL.md') ?? original?.target.mode ?? 0o644)
@@ -516,6 +534,14 @@ function stagePackage(path: string, directory: boolean, contents: Map<string, Bu
   fs.mkdirSync(path, { mode: 0o700 })
   const modes = new Map(original?.entries.map(entry => [entry.path, entry.stat.mode]))
   for (const [name, mode] of suppliedModes) modes.set(name, mode)
+  if (marked) {
+    const guide = join(path, 'SKILL.md')
+    writeBytes(guide, contents.get('SKILL.md')!, 0o644)
+    const mark = Buffer.from(marked.makeMark(fs.lstatSync(guide, { bigint: true })), 'utf8')
+    if (marked.total + mark.length > MAX_BYTES) throw new Error('Skill package exceeds 32 MiB')
+    writeBytes(join(path, HALO_SKILL_MARK), mark, 0o644)
+    contents.delete('SKILL.md')
+  }
   for (const [name, bytes] of contents) {
     const destination = join(path, name)
     fs.mkdirSync(dirname(destination), { recursive: true, mode: 0o700 })
@@ -570,9 +596,22 @@ export function writeSkillPackage(
   expectedRevision?: string,
   modes?: SkillPackage['modes']
 ): void {
+  writePackage(filePath, files, assets, { expectedRevision, modes })
+}
+
+type MakeMark = (guide: fs.BigIntStats) => string
+
+/** The mark needs the staged guide's identity, but shares the package's entry and byte limits. */
+export function writeMarkedSkillPackage(filePath: string, pkg: Pick<SkillPackage, 'files' | 'assets'>, makeMark: MakeMark): void {
+  writePackage(filePath, pkg.files, pkg.assets, { makeMark })
+}
+
+function writePackage(filePath: string, files: Record<string, string>, assets: SkillAssets | undefined,
+  { expectedRevision, modes, makeMark }: { expectedRevision?: string; modes?: SkillPackage['modes']; makeMark?: MakeMark }): void {
   mutate('replace package', filePath, mutation => {
     const selected = locationOf(filePath)
-    const contents = prepareSkillPackage(files, assets)
+    if (makeMark && !selected.directory) throw new Error('A flat skill cannot carry a mark')
+    const { contents, total } = preparePackage(files, assets, !!makeMark)
     const suppliedModes = prepareModes(modes, contents)
     const parent = safeDirectory(dirname(selected.root), true)
     const location = relocatedLocation(selected, join(parent.path, basename(selected.root)))
@@ -583,7 +622,7 @@ export function writeSkillPackage(
     } else requireAbsent(location.root)
     const work = workspace(parent, mutation)
     const stage = join(work, 'package')
-    stagePackage(stage, location.directory, contents, original, suppliedModes)
+    stagePackage(stage, location.directory, contents, original, suppliedModes, makeMark ? { makeMark, total } : undefined)
     checkParent(parent)
     if (!original) {
       publishStage(stage, location.root, location.directory)

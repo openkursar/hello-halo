@@ -1,38 +1,32 @@
 #!/usr/bin/env node
 
-/**
- * Materialize the bundled Office library runtime.
- *
- * Installs the locked set of pure-JS packages declared in
- * runtimes/office/package.json into resources/office-runtime/node_modules,
- * which ships as an extraResource and is exposed to agent sessions via the
- * halo-node shim + NODE_PATH (src/main/services/office-runtime/).
- *
- * Hard rule: the runtime must stay pure JS. Any .node binary in the install
- * tree fails the script — a native module would silently break the bundle on
- * every platform except the build host.
- *
- * Usage:
- *   node runtimes/office/build.mjs           # skip when up to date
- *   node runtimes/office/build.mjs --force   # always rebuild
- */
+// Keep one CommonJS entry per library on halo-node's NODE_PATH. Shipping the
+// npm tree itself costs thousands of file creations on Windows.
 
 import fs from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { execFileSync, execSync } from 'node:child_process'
+import { createRequire, isBuiltin } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { tokenizer } from 'acorn'
+import esbuild from 'esbuild'
 import distributionPolicy from '../../scripts/lib/distribution-policy.cjs'
 import pinnedBuildAsset from '../../scripts/lib/pinned-build-asset.cjs'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const PROJECT_ROOT = path.resolve(__dirname, '..', '..')
-const STAGING_DIR = __dirname
+const require = createRequire(import.meta.url)
+const STAGING_DIR = path.dirname(fileURLToPath(import.meta.url))
+const PROJECT_ROOT = path.resolve(STAGING_DIR, '..', '..')
 const OUTPUT_DIR = path.join(PROJECT_ROOT, 'resources', 'office-runtime')
+const OUTPUT_MODULES = path.join(OUTPUT_DIR, 'node_modules')
 const STAMP_FILE = path.join(OUTPUT_DIR, '.stamp')
+const NOTICES_FILE = path.join(OUTPUT_DIR, 'THIRD-PARTY-NOTICES.txt')
+const SUPPLEMENT = fs.readFileSync(path.join(STAGING_DIR, 'supplemental-notices.txt'), 'utf8')
 const FONTS_DIR = path.join(OUTPUT_DIR, 'fonts')
 // Survives clean builds that wipe OUTPUT_DIR, so fonts download only once.
 const FONT_CACHE_DIR = path.join(STAGING_DIR, '.font-cache')
+const packages = require('./package.json').dependencies
+const lock = require('./package-lock.json')
 
 /**
  * Bundled fonts, pinned by release tag + sha256. Noto Sans SC ships so PDF
@@ -54,65 +48,20 @@ const FONT_ASSETS = [
 ]
 
 const log = (msg) => console.log(`[office-runtime] ${msg}`)
-const fail = (msg) => {
-  console.error(`[office-runtime] ERROR: ${msg}`)
-  process.exit(1)
-}
 
-/**
- * Directory/file names that are dead weight at runtime. Pruned per-package to
- * keep the bundle small; require() never touches any of these.
- */
-const PRUNE_DIR_NAMES = new Set([
-  'test', 'tests', '__tests__', 'spec', 'example', 'examples', 'demo', 'demos',
-  'doc', 'docs', 'coverage', '.github', 'benchmark', 'benchmarks',
-])
-const PRUNE_FILE_SUFFIXES = ['.map', '.md', '.markdown', '.ts.orig']
-const PRUNE_FILE_NAMES = new Set([
-  '.npmignore', '.eslintrc', '.eslintrc.json', '.eslintrc.js', '.prettierrc',
-  '.travis.yml', '.editorconfig', 'CHANGELOG', 'HISTORY', 'AUTHORS',
-])
-// Keep licences: 'license'/'licence' files stay so redistribution terms ship.
-const KEEP_FILE_PATTERN = /^(licen[cs]e|notice)/i
-
-/**
- * Per-package prunes for a require()-only runtime: browser bundles, ESM
- * duplicates and legacy typings that the CJS entry never touches. Paths are
- * relative to the package root and tied to the locked versions — revisit when
- * bumping a version in runtimes/office/package.json. The require smoke test
- * at the end of this script catches a prune that breaks an entry point.
- */
-const PACKAGE_PRUNE_PATHS = {
-  'pdf-lib': ['dist', 'es', 'ts3.4', 'src', 'yarn.lock'], // main: cjs/index.js
-  'exceljs': ['dist'], // main: excel.js -> lib/; dist/ is browser-only bundles
-  'pptxgenjs': ['dist/pptxgen.es.js', 'dist/pptxgen.bundle.js', 'dist/pptxgen.min.js'],
-  'docx': ['dist/index.mjs', 'dist/index.umd.cjs'], // require path is dist/index.cjs
-  // main: dist/fontkit.umd.js; ES builds, minified duplicates and the raw es/ tree are unused
-  '@pdf-lib/fontkit': ['dist/fontkit.es.js', 'dist/fontkit.es.min.js', 'dist/fontkit.umd.min.js', 'es'],
-  '@types': ['.'], // type packages are dev-time only
-}
-
-function walk(dir, onEntry) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const abs = path.join(dir, entry.name)
-    if (onEntry(abs, entry) === false) continue
-    if (entry.isDirectory()) walk(abs, onEntry)
-  }
-}
-
-function lockfileHash() {
-  const lock = fs.readFileSync(path.join(STAGING_DIR, 'package-lock.json'))
-  return createHash('sha256').update(lock)
+function buildHash() {
+  return createHash('sha256').update(esbuild.version).update(SUPPLEMENT)
+    .update(fs.readFileSync(path.join(STAGING_DIR, 'package.json')))
+    .update(fs.readFileSync(path.join(STAGING_DIR, 'package-lock.json')))
     .update(fs.readFileSync(fileURLToPath(import.meta.url)))
     .update(fs.readFileSync(path.join(PROJECT_ROOT, 'scripts/lib/distribution-policy.cjs'))).digest('hex')
 }
 
 function isUpToDate() {
-  try {
-    return fs.readFileSync(STAMP_FILE, 'utf8').trim() === lockfileHash()
-  } catch {
-    return false
-  }
+  return fs.existsSync(STAMP_FILE) && fs.readFileSync(STAMP_FILE, 'utf8').trim() === buildHash()
+    && fs.existsSync(path.join(OUTPUT_DIR, 'manifest.json')) && fs.existsSync(NOTICES_FILE)
+    && Object.keys(packages).every(name => fs.existsSync(path.join(OUTPUT_MODULES, name, 'index.cjs'))
+      && fs.existsSync(path.join(OUTPUT_MODULES, name, 'package.json')))
 }
 
 function installStaging() {
@@ -123,95 +72,116 @@ function installStaging() {
   })
 }
 
-function assertPureJs(modulesDir) {
-  const offenders = []
-  walk(modulesDir, (abs, entry) => {
-    if (entry.isFile() && (abs.endsWith('.node') || entry.name === 'binding.gyp')) {
-      offenders.push(path.relative(modulesDir, abs))
+function assertPureJs() {
+  const files = fs.readdirSync(path.join(STAGING_DIR, 'node_modules'), { recursive: true })
+  const native = files.filter(file => file.endsWith('.node') || path.basename(file) === 'binding.gyp')
+  if (native.length) throw new Error(`Office runtime requires pure JS, found: ${native.join(', ')}`)
+}
+
+// esbuild preserves /*! and @license but some upstream bundles use ordinary
+// block comments or consecutive // lines for entire third-party licenses.
+function embeddedNotices(inputs) {
+  const sections = []
+  const marker = /copyright\s+(?!information)|\(c\)\s*\d{4}|\blicen[cs]e\b|permission is hereby|all rights reserved/i
+  for (const input of Object.keys(inputs).sort()) {
+    if (!/\.[cm]?js$/.test(input)) continue
+    const source = fs.readFileSync(path.join(STAGING_DIR, input), 'utf8')
+    if (!marker.test(source)) continue
+    const comments = []
+    const tokens = tokenizer(source, {
+      ecmaVersion: 'latest',
+      onComment(block, _text, start, end) {
+        const previous = comments.at(-1)
+        if (!block && previous && !previous.block && /^\r?\n[\t ]*$/.test(source.slice(previous.end, start))) {
+          previous.end = end
+        } else comments.push({ block, start, end })
+      },
+    })
+    while (tokens.getToken().type.label !== 'eof') { /* collect comments */ }
+    const notices = new Set(comments.map(({ start, end }) => source.slice(start, end)).filter(text => marker.test(text)))
+    if (notices.size) sections.push([input, ...notices].join('\n\n'))
+  }
+  return sections
+}
+
+function writeNotices(inputs) {
+  const sections = [SUPPLEMENT]
+  for (const key of Object.keys(lock.packages)) {
+    if (!key) continue
+    const dir = path.join(STAGING_DIR, key)
+    const { name, version, license, author } = require(path.join(dir, 'package.json'))
+    const files = fs.readdirSync(dir, { recursive: true }).sort()
+    const texts = files.filter(file => !file.startsWith(`node_modules${path.sep}`)
+      && /^(licen[cs]e|notice|copying|copyright)/i.test(path.basename(file)))
+      .map(file => fs.readFileSync(path.join(dir, file), 'utf8'))
+    if (!texts.length) {
+      // Some packages publish their license only as the final README section.
+      const readme = files.find(file => /^readme\b/i.test(file))
+      const section = readme && fs.readFileSync(path.join(dir, readme), 'utf8').match(/^#+\s*licen[cs]e\s*\n[\s\S]*/im)
+      if (section) texts.push(section[0])
+      if (!section?.[0].includes('Permission is hereby granted') && !SUPPLEMENT.includes(`${name}@${version}`)) {
+        throw new Error(`Missing Office redistribution terms for ${name}@${version}`)
+      }
+      if (author) texts.unshift(author.name ?? author)
     }
+    sections.push([`${name}@${version} ${license ?? ''}`.trim(), ...texts].join('\n'))
+  }
+  const embedded = embeddedNotices(inputs).join('\n\n')
+  for (const attribution of ['Copyright (c) 2012 Niklas von Hertzen', 'Copyright 2013 Google Inc.', 'Copyright Joyent, Inc.']) {
+    if (!embedded.includes(attribution)) throw new Error(`Missing embedded Office attribution: ${attribution}`)
+  }
+  fs.writeFileSync(NOTICES_FILE, [...sections, embedded].join('\n\n'))
+}
+
+async function bundleLibraries() {
+  // Resolve as require(), not import: docx and others publish different entry points.
+  const entries = Object.fromEntries(Object.keys(packages).map(name => [`${name}/index`, require.resolve(name)]))
+  const { metafile } = await esbuild.build({
+    absWorkingDir: STAGING_DIR,
+    entryPoints: entries,
+    outdir: OUTPUT_MODULES,
+    outExtension: { '.js': '.cjs' },
+    bundle: true,
+    platform: 'node',
+    target: 'node22',
+    format: 'cjs',
+    minifyWhitespace: true,
+    legalComments: 'inline',
+    metafile: true,
   })
-  if (offenders.length > 0) {
-    fail(
-      `Native module artifacts found — the office runtime must be pure JS:\n  ` +
-      offenders.join('\n  ')
-    )
+  for (const input of Object.keys(metafile.inputs)) {
+    if (!/^node_modules[\\/]/.test(input)) throw new Error(`Office bundle used a dependency outside its lock: ${input}`)
   }
-}
-
-/**
- * True when `dir` is a package root, i.e. its parent is a node_modules dir or
- * an npm scope dir directly under one. Junk-dir pruning is restricted to
- * package roots: deeper directories named "doc"/"test"/... can be real source
- * (exceljs ships its workbook code under lib/doc/).
- */
-function isPackageRoot(dir) {
-  const parent = path.dirname(dir)
-  if (path.basename(parent) === 'node_modules') return true
-  return path.basename(parent).startsWith('@') &&
-    path.basename(path.dirname(parent)) === 'node_modules'
-}
-
-function prune(modulesDir) {
-  let removed = 0
-  const dirsToRemove = []
-  walk(modulesDir, (abs, entry) => {
-    const name = entry.name
-    if (entry.isDirectory()) {
-      // npm's .bin symlinks are absolute paths into this staging checkout;
-      // copied as-is into resources/, they point outside the app bundle and
-      // fail macOS codesign verification. require() never touches them.
-      if (name === '.bin') {
-        dirsToRemove.push(abs)
-        return false
-      }
-      if (PRUNE_DIR_NAMES.has(name.toLowerCase()) && isPackageRoot(path.dirname(abs))) {
-        dirsToRemove.push(abs)
-        return false // do not descend; will be removed wholesale
-      }
-      return
-    }
-    if (KEEP_FILE_PATTERN.test(name)) return
-    const lower = name.toLowerCase()
-    if (
-      PRUNE_FILE_SUFFIXES.some((s) => lower.endsWith(s)) ||
-      PRUNE_FILE_NAMES.has(name) ||
-      PRUNE_FILE_NAMES.has(name.replace(/\.(md|txt)$/i, ''))
-    ) {
-      fs.rmSync(abs, { force: true })
-      removed++
-    }
-  })
-  for (const dir of dirsToRemove) {
-    fs.rmSync(dir, { recursive: true, force: true })
-    removed++
-  }
-  for (const [pkg, subPaths] of Object.entries(PACKAGE_PRUNE_PATHS)) {
-    for (const sub of subPaths) {
-      const target = sub === '.' ? path.join(modulesDir, pkg) : path.join(modulesDir, pkg, sub)
-      if (fs.existsSync(target)) {
-        fs.rmSync(target, { recursive: true, force: true })
-        removed++
-      }
+  for (const [file, output] of Object.entries(metafile.outputs)) {
+    for (const dependency of output.imports) {
+      if (!isBuiltin(dependency.path)) throw new Error(`${file} needs an unbundled dependency: ${dependency.path}`)
     }
   }
-  log(`Pruned ${removed} junk files/dirs`)
+  for (const [name, version] of Object.entries(packages)) {
+    const installed = require(path.join(STAGING_DIR, 'node_modules', name, 'package.json'))
+    if (installed.version !== version) throw new Error(`Expected ${name}@${version}, installed ${installed.version}`)
+    const metadata = { name, version, license: installed.license, main: 'index.cjs' }
+    fs.writeFileSync(path.join(OUTPUT_MODULES, name, 'package.json'), JSON.stringify(metadata, null, 2))
+  }
+  return metafile.inputs
 }
 
-/**
- * require() every top-level package from the output tree with the host node.
- * Catches over-pruning and broken installs before anything ships.
- */
-function smokeTest(outModules) {
-  const pkg = JSON.parse(fs.readFileSync(path.join(STAGING_DIR, 'package.json'), 'utf8'))
-  const names = Object.keys(pkg.dependencies ?? {})
-  const script = names.map((n) => `require(${JSON.stringify(n)});`).join('') + 'console.log("ok");'
-  // No shell: cmd.exe does not treat single quotes as quoting.
-  const out = execFileSync(process.execPath, ['-e', script], {
-    env: { ...process.env, NODE_PATH: outModules },
-    encoding: 'utf8',
-  }).trim()
-  if (out !== 'ok') fail(`require smoke test produced unexpected output: ${out}`)
-  log(`Smoke test passed: ${names.join(', ')}`)
+function smokeTest() {
+  // Start beside the output, never beside the source dependencies. PDF.js loads lazily.
+  const script = `
+    const path = require('node:path')
+    for (const name of ${JSON.stringify(Object.keys(packages))}) {
+      if (require.resolve(name) !== path.resolve('node_modules', name, 'index.cjs')) {
+        throw new Error('Office runtime resolved outside the bundle: ' + name)
+      }
+      require(name)
+    }
+    require('unpdf').getResolvedPDFJS().then(pdfjs => {
+      if (typeof pdfjs.getDocument !== 'function') throw new Error('Missing PDF.js parser')
+    })
+  `
+  execFileSync(process.execPath, ['--unhandled-rejections=strict', '-e', script], { cwd: OUTPUT_DIR, stdio: 'inherit' })
+  log(`Smoke test passed: ${Object.keys(packages).join(', ')}`)
 }
 
 /**
@@ -221,7 +191,7 @@ function smokeTest(outModules) {
  * optional for development, and packaging (scripts/beforePack.cjs) refuses to
  * ship without them.
  */
-async function ensureFonts() {
+function ensureFonts() {
   fs.mkdirSync(FONTS_DIR, { recursive: true })
   for (const { file, url, sha256 } of FONT_ASSETS) {
     try {
@@ -232,62 +202,30 @@ async function ensureFonts() {
   }
 }
 
-function dirSizeMb(dir) {
-  let bytes = 0
-  walk(dir, (abs, entry) => {
-    if (entry.isFile()) bytes += fs.statSync(abs).size
-  })
-  return (bytes / 1024 / 1024).toFixed(1)
-}
-
-function writeManifest() {
-  const pkg = JSON.parse(fs.readFileSync(path.join(STAGING_DIR, 'package.json'), 'utf8'))
-  const lock = JSON.parse(fs.readFileSync(path.join(STAGING_DIR, 'package-lock.json'), 'utf8'))
-  const packages = {}
-  for (const name of Object.keys(pkg.dependencies ?? {})) {
-    packages[name] = lock.packages?.[`node_modules/${name}`]?.version ?? pkg.dependencies[name]
-  }
-  const fonts = FONT_ASSETS.map((f) => f.file)
-  fs.writeFileSync(
-    path.join(OUTPUT_DIR, 'manifest.json'),
-    JSON.stringify({ version: 1, generatedAt: new Date().toISOString(), packages, fonts }, null, 2)
-  )
-}
-
 async function main() {
-  const force = process.argv.includes('--force')
-
-  if (!fs.existsSync(path.join(STAGING_DIR, 'package-lock.json'))) {
-    fail('runtimes/office/package-lock.json missing — commit a lockfile first.')
-  }
-
-  await ensureFonts()
-
-  if (!force && isUpToDate() && fs.existsSync(path.join(OUTPUT_DIR, 'node_modules'))) {
-    log('Up to date (lockfile unchanged) — skipping. Use --force to rebuild.')
+  ensureFonts()
+  if (!process.argv.includes('--force') && isUpToDate()) {
+    log('Up to date — skipping. Use --force to rebuild.')
     return
   }
 
   installStaging()
+  assertPureJs()
+  fs.rmSync(STAMP_FILE, { force: true })
+  fs.rmSync(OUTPUT_MODULES, { recursive: true, force: true })
+  const inputs = await bundleLibraries()
+  writeNotices(inputs)
+  distributionPolicy.sanitizeStaging(OUTPUT_MODULES)
+  const { files } = distributionPolicy.assertTree(OUTPUT_MODULES)
+  smokeTest()
 
-  const stagedModules = path.join(STAGING_DIR, 'node_modules')
-  assertPureJs(stagedModules)
-  prune(stagedModules)
-  // Re-check after prune: pruning must never be the reason a .node slipped by.
-  assertPureJs(stagedModules)
-
-  const outModules = path.join(OUTPUT_DIR, 'node_modules')
-  fs.rmSync(outModules, { recursive: true, force: true })
-  fs.mkdirSync(OUTPUT_DIR, { recursive: true })
-  fs.cpSync(stagedModules, outModules, { recursive: true })
-
-  const cleanup = distributionPolicy.sanitizeStaging(outModules)
-  log(`Distribution cleanup: removed=${cleanup.removed}, transformed=${cleanup.transformed}`)
-  distributionPolicy.assertTree(outModules)
-  smokeTest(outModules)
-  writeManifest()
-  fs.writeFileSync(STAMP_FILE, lockfileHash())
-  log(`Done: ${outModules} (${dirSizeMb(outModules)} MB modules + ${dirSizeMb(FONTS_DIR)} MB fonts)`)
+  const fonts = FONT_ASSETS.map(asset => asset.file)
+  fs.writeFileSync(
+    path.join(OUTPUT_DIR, 'manifest.json'),
+    JSON.stringify({ version: 1, generatedAt: new Date().toISOString(), packages, fonts }, null, 2)
+  )
+  fs.writeFileSync(STAMP_FILE, buildHash())
+  log(`Done: ${files} module files in ${OUTPUT_MODULES}`)
 }
 
 await main()

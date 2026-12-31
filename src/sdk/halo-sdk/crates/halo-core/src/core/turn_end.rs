@@ -2,7 +2,27 @@ use serde_json::Value;
 
 #[derive(Default)]
 pub(crate) struct CheckMemory {
-    pub(crate) asked: Option<String>,
+    state: Option<String>,
+    acknowledged: bool,
+}
+
+impl CheckMemory {
+    pub(crate) fn queue(&mut self, key: &str, worked: bool, active_goal: bool) -> bool {
+        if self.state.as_deref() == Some(key) {
+            // Tool use alone does not tie a later request to an old checklist.
+            if !worked || (self.acknowledged && !active_goal) {
+                return false;
+            }
+        } else {
+            self.state = Some(key.to_owned());
+        }
+        self.acknowledged = false;
+        true
+    }
+
+    pub(crate) fn acknowledge(&mut self) {
+        self.acknowledged = true;
+    }
 }
 
 #[derive(Default)]

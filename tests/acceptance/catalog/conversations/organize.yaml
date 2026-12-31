@@ -13,11 +13,15 @@ references:
   - src/renderer/components/chat/ConversationList.tsx
   - tests/e2e/specs/spaces.spec.ts
   - tests/e2e/specs/acceptance-conversations.spec.ts
+  - tests/e2e/specs/acceptance-conversation-categories.spec.ts
   - tests/e2e/specs/acceptance-conversation-title.spec.ts
   - tests/e2e/specs/acceptance-person-chat-entry.spec.ts
   - src/renderer/utils/conversation-navigation.ts
   - src/main/apps/runtime/im-session-registry.ts
 promises:
+  categories:
+    en: My categories are separate by account and workspace. Desktop and web share names, order and conversation assignments but remember folds independently. A conversation appears once, keeps its category while pinned and retains its history when I remove a category.
+    zh: 分类按账号和空间隔离。桌面端和网页端共享分类名称、顺序和会话归属，各端分别记住折叠状态。每条会话只出现一次，置顶时保留分类，删除分类不删除会话记录。
   identity:
     en: A new conversation has independent history and a blank composer.
     zh: 新对话拥有独立记录与空白输入框。
@@ -55,6 +59,283 @@ scenarios:
     expected:
       - en: The new composer is blank and the old history remains in the original.
         zh: 新输入框为空，旧记录仍属于原对话。
+  - id: conversations.organize.category
+    title:
+      en: Keep a category across restart and pinning, then remove it without losing history
+      zh: 重启和置顶后分类仍在，删除分类不丢历史
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    preconditions:
+      - en: An isolated workspace contains two conversations and no saved server categories. The desktop still has a category from an older local version.
+        zh: 隔离空间已有两条对话，服务端没有分类，桌面端仍留有旧版本的本机分类。
+    steps:
+      - en: In one conversation’s menu, hover over Move to category and choose New category. Name the category and confirm.
+        zh: 打开一条对话的菜单，悬停「移到分类」，选择「新建分类」，输入名称并确认。
+      - en: Collapse and reopen Categories. Hover over the individual category, fold it and move away. Restart with the other conversation open, unfold the category, pin and unpin the filed conversation.
+        zh: 收起再展开「分类」分区，悬停小分类，折叠后移开鼠标。在另一条对话打开时重启，展开小分类、置顶和取消置顶归类的对话。
+      - en: In Manage categories, choose New category, type a name and press Escape. Start again, try a duplicate, correct it and save with the check mark. Delete the new category, first cancelling with Escape, then confirming.
+        zh: 在「管理分类」点「新建分类」，输入名称后按 Esc。再试一次，输入重名，修正后点对勾保存。删除新分类时先按 Esc 取消，再次点击删除并确认。
+      - en: Check that the confirmation says only the category will be deleted and its one conversation will be kept. Confirm deletion and reopen the original conversation.
+        zh: 核对提示「只删除分类，关联的 1 条会话都会保留。」确认删除分类，重新打开原对话。
+    expected:
+      - en: The old local category is neither displayed nor imported. Hovering keeps the original menu visible and opens a submenu with only New category. Choosing it opens the name field, and confirming moves the conversation into the new category.
+        zh: 旧本机分类不显示，也不自动导入。悬停时保留原菜单，右侧子菜单只显示「新建分类」。点击后才出现名称输入框，确认后该对话自动移入新分类。
+      - en: Manage categories appears only on the Categories heading, never on Conversations. The section and its button appear with the first category and disappear when the last one is deleted. Folding the whole section preserves each category’s own fold state.
+        zh: 「管理分类」只显示在「分类」标题旁，不出现在「对话」标题旁。创建首个分类时，分区和按钮一起出现；删除最后一个分类时，两者一起消失。整体收起再展开保留各小分类的开合状态。
+      - en: A folded category keeps its right-pointing arrow visible after the pointer leaves and after restart. An expanded category shows a down arrow on hover or keyboard focus. On touchscreens the arrow stays visible. The title does not shift.
+        zh: 小分类收起后，移开鼠标或重启仍显示右侧的向右箭头。展开后仅在悬停或键盘聚焦时显示向下箭头。触屏上箭头常显，标题位置不动。
+      - en: New category focuses an inline field at the end of the list. Escape discards the draft, a duplicate shows an error, and saving appends one category. Deletion asks for confirmation above the still-visible manager with Cancel focused. Escape dismisses only the confirmation.
+        zh: 新建时在列表末尾直接输入，Esc 放弃草稿，重名有提示，保存后仅追加一个分类。删除时保留管理列表，在上方显示确认框，默认聚焦取消，Esc 只关闭确认框。
+      - en: The fold survives restart, pinning shows exactly one copy, and unpinning returns that copy to the category. Removing the category restores the original row with both histories intact.
+        zh: 重启保留折叠状态，置顶后只有一行，取消置顶回原分类。删除分类后对话回到原列表，两条历史均完整。
+  - id: conversations.organize.category-window
+    title:
+      en: Expand a large category and select conversations across searches
+      zh: 展开大分类并跨搜索选择对话
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    preconditions:
+      - en: An isolated workspace has 210 conversations in one category and a separate open conversation.
+        zh: 隔离空间中同一分类有 210 条对话，另有一条打开的独立对话。
+    steps:
+      - en: Open the workspace, expand the next ten rows, then search for two older titles separately in bulk organization and move both into a new category.
+        zh: 打开空间，展开下十条，在批量整理中分别搜索两个较早的标题，勾选并移入同一个新分类。
+    expected:
+      - en: The category initially offers 200 more rows, then 190 more. Both selected conversations appear in the new category and disappear when it is folded.
+        zh: 分类开始时还可展开 200 条，展开后剩 190 条。两条勾选的对话都出现在新分类中，折叠新分类后两条都不再显示。
+  - id: conversations.organize.category-shared
+    title:
+      en: Share a workspace category between desktop and web without sharing folds
+      zh: 桌面和网页共享空间分类，折叠状态各自保留
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [chromium-browser]
+    preconditions:
+      - en: The desktop workspace has two conversations. A fresh browser can connect to the same host.
+        zh: 桌面端空间内有两条会话，独立浏览器可以连接同一台主机。
+    steps:
+      - en: Open the same workspace on both clients. File one conversation in a new category on desktop and fold it.
+        zh: 两端同时打开同一空间。桌面端新建分类并移入一条会话，收起分类。
+      - en: Fold and reopen the category in the browser, then rename it there. Do not reload either client.
+        zh: 网页端收起再展开分类，然后改名。两端均不刷新页面。
+      - en: Remove the conversation from its category on desktop. File it in a different new category on web, then undo the desktop removal.
+        zh: 桌面端把会话移出分类，网页端把它移入另一个新分类，再在桌面端撤销刚才的移出操作。
+      - en: Fold both categories in the browser and disconnect it. Remove the conversation from its new category on desktop and reconnect the browser.
+        zh: 网页端折叠两个分类后断线。桌面端把会话移出新分类，再恢复网页端连接。
+    expected:
+      - en: The new category appears expanded in the browser. Folding it hides only the filed conversation.
+        zh: 网页端自动显示新分类，初始为展开状态，折叠后只隐藏归入该分类的会话。
+      - en: Desktop automatically shows the new name but remains folded. Expanding it reveals the original conversation once.
+        zh: 桌面端自动显示新名称且仍保持折叠，展开后原会话只出现一次。
+      - en: Undo reports one skipped conversation and leaves the newer web assignment intact. Small edits do not reload the entire category list, and the browser submits only the rename when changing a name.
+        zh: 撤销提示已跳过一条会话，不覆盖网页端较新的会话归属。小改动不重新加载全部分类，网页端改名只提交本次改名操作。
+      - en: On reconnect the browser refreshes the workspace snapshot and shows the conversation outside the two still-folded categories.
+        zh: 重连后网页端补取空间分类快照，两个分类仍保持折叠，移出的会话重新可见。
+  - id: conversations.organize.shared-sources
+    title:
+      en: Keep a mixed category and personal task visibility in sync on desktop and web
+      zh: 桌面与网页同步混合分类和个人任务可见性
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [chromium-browser]
+    preconditions:
+      - en: Desktop and an independent browser open the same workspace with an ordinary chat, a native person conversation and a team task.
+        zh: 桌面与独立浏览器打开同一空间，空间内有普通会话、数字人原生会话和团队任务。
+    steps:
+      - en: File all three together on desktop. Fold and reopen the category on web, pin the team task on web and hide it on desktop. Restore it explicitly on web.
+        zh: 桌面端将三类会话放进同一个分类。网页折叠并重新展开分类，置顶团队任务，桌面隐藏任务，网页显式恢复。
+    expected:
+      - en: Each client shows each row once. Folding is local. Hiding removes the pin on both clients. Restoring puts the unpinned task back in its original category without affecting the other rows.
+        zh: 每端每条会话只有一个主位置，折叠只在本端生效。隐藏同步取消置顶，恢复后任务回到原分类且不再置顶，不影响其他会话。
+  - id: conversations.organize.category-rename
+    title:
+      en: Rename a category in the list without losing my place
+      zh: 在管理列表原地改名，保留当前位置
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: A scrollable category list includes a folded category with a conversation.
+        zh: 分类列表可以滚动，其中一个折叠的分类包含会话。
+    steps:
+      - en: Scroll to the category and click its pencil. Change the name, click blank space, then press Escape. Repeat and cancel with the row’s cross.
+        zh: 滚动到该分类，点铅笔，修改名称后点击空白处，再按 Esc。再次改名后点行内的 ×。
+      - en: Filter the list. Try a name already in use outside the results, correct it and save with Enter. Edit another row and save with the check mark. Reopen the workspace.
+        zh: 筛选分类。输入筛选结果之外已有的名称，修正后按 Enter 保存。再改另一行，点对勾保存。重新打开空间。
+    expected:
+      - en: The original name is selected in its row. The list stays open and in place. Clicking blank space never saves. Either cancel action restores the original name without closing the manager.
+        zh: 原名在当前行全选，管理列表保持打开、位置不跳动。点击空白不保存，两种取消方式都恢复原名且不关闭弹窗。
+      - en: A duplicate shows an error below the input and keeps the draft. Saving preserves the search. The sidebar and manager show the saved names without changing order, folds or membership.
+        zh: 重名时在输入框下提示并保留草稿。保存保留搜索条件。侧栏和管理列表显示新名称，顺序、折叠状态和会话归属不变。
+  - id: conversations.organize.category-order
+    title:
+      en: Reorder categories without moving their conversations
+      zh: 调整分类顺序，不改变会话归属
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: The workspace has seven categories. The first is folded and contains a conversation.
+        zh: 当前空间有七个分类，第一个分类已折叠，包含一条会话。
+    steps:
+      - en: Open Manage categories. Drag the first handle to seventh place with a mouse, then move it back with touch. Scroll using a category name. Filter the list, then clear the filter.
+        zh: 打开「管理分类」。用鼠标拖动首行把手到第七位，再用触屏拖回来。滑动名称滚动列表。搜索分类后清空搜索。
+      - en: Focus a handle, press Space, move with the arrow keys and cancel with Escape. Repeat and drop with Space. Close with the top-right Close button and reopen after restarting.
+        zh: 聚焦把手，按空格拿起，用方向键移动后按 Esc 取消。再次移动并按空格放下。点右上角关闭，重启后重新打开。
+    expected:
+      - en: The manager says only I see my categories. It shows no conversation counts or default limit. The top right has only Close.
+        zh: 管理页标题下只提示「分类仅自己可见。」，不显示会话数量和默认展示上限，右上角只保留关闭按钮。
+      - en: Only the handle starts a drag. Filtering disables reordering and explains that clearing the search restores it. Cancelling a drag keeps the dialog open and the previous order intact.
+        zh: 只有把手能发起拖动，筛选时禁用排序并提示清空搜索后可调整顺序。取消拖动后弹窗仍打开，原顺序不变。
+      - en: Dropping saves the order immediately, without a Done button. The sidebar and manager agree after restart, including which five come first. The conversation and fold stay with the same category.
+        zh: 放下立即保存，不需要点「完成」。重启后侧栏与管理列表顺序一致，默认展示新的前五个分类。会话和折叠状态跟随原分类。
+  - id: conversations.organize.mixed-category
+    title:
+      en: Organize team, person and ordinary conversations together
+      zh: 混合整理团队任务、数字人会话和普通对话
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: Two workspaces are available and the first has all three conversation types and six categories.
+        zh: 有两个空间，第一个包含三类会话和六个分类。
+    steps:
+      - en: Pin a conversation. Compare the expanded list with its icon strip, then reopen the list and jump to Categories in a short window.
+        zh: 置顶一条会话，对比展开列表与收起后的图标顺序，再展开列表，在较矮的窗口中点击停靠的「分类」。
+      - en: Open Manage categories and choose Organize conversations in bulk immediately to the left of New category at the bottom right.
+        zh: 打开「管理分类」，点击右下角「新建分类」左侧的「批量整理会话」。
+      - en: Select across filters, move to the sixth category, undo, then drag into a folded category. Hide and restore a team task, jump by category name and switch workspaces.
+        zh: 跨筛选选择后移入第六个分类并撤销，再拖入折叠分类。隐藏并恢复团队任务，按分类名跳转，再切换空间。
+    expected:
+      - en: The list and strip follow Pinned, Digital Humans, Teams, Categories, Conversations. Jumping to Categories brings the first category into view below the stacked headings.
+        zh: 列表与图标条都按「已置顶、数字人、团队、分类、对话」排列。点击停靠的「分类」后，首个分类显示在停靠标题下方。
+      - en: In categories and Pinned, digital-human and team conversations show a 14px source avatar centered in the original 18px clickable area. Group avatars remain 20px. Titles stay in place and ordinary conversations have no source avatar.
+        zh: 分类和置顶里的数字人、团队会话用 14px 头像标识来源，居中放在原有的 18px 点击区内。分组头像仍为 20px。标题位置不变，普通对话不显示来源头像。
+      - en: Dragging leaves the category folded; explicit navigation reveals the target. Original team and person entry points remain usable and the other workspace is unchanged.
+        zh: 拖入后分类保持折叠，主动跳转会定位到目标。团队和数字人的原入口仍可使用，另一个空间不变。
+  - id: conversations.organize.category-attention
+    title:
+      en: Reach a conversation needing attention in a category behind More
+      zh: 从更多分类旁的提醒点进入需关注的会话
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: Seven categories exist. The sixth has an error and the seventh has a conversation waiting for the user. Only the first five categories are shown.
+        zh: 已有七个分类，第六个有出错的会话，第七个有等待本人处理的会话。当前只显示前五个分类。
+    steps:
+      - en: Hover over the dot next to “More categories”. Click the text, then “Show less”, then the dot. Resolve the waiting item and check again with the remaining categories collapsed.
+        zh: 悬停「更多分类」旁的圆点。点文字展开，再点「收起」，然后点击圆点。处理等待项后，再次查看收起的分类。
+    expected:
+      - en: “More categories” shows no remaining category count. Expanding changes the label to “Show less” without switching conversations.
+        zh: 「更多分类」不显示剩余分类数量。展开后文字变为「收起」，不切换会话。
+      - en: A single dot immediately follows the text, matching the highest-priority conversation’s status. The number of conversations needing attention is available only on hover and to screen readers.
+        zh: 文字后紧跟一个与最高优先级会话状态一致的圆点。需关注的会话数量仅在悬停提示和读屏名称中提供。
+      - en: Activating the dot opens the waiting conversation before the error. After the waiting item is resolved, the dot reflects the error. No dot remains when nothing behind More needs attention.
+        zh: 点击圆点优先打开等待本人处理的会话，处理后圆点改为提示错误。更多分类里没有需关注的会话时不显示圆点。
+  - id: conversations.organize.team-destinations
+    title:
+      en: Find team conversations after moving them out of the team list
+      zh: 从团队原位置找回已归类或置顶的会话
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: An ordinary conversation is open. One team has two visible conversations and a hidden one, and another has never had a task.
+        zh: 当前打开普通对话。一个团队有两条可见会话和一条隐藏会话，另一个团队从未发起任务。
+    steps:
+      - en: Expand both teams. Move the two visible conversations into the same folded category one at a time. After each move, expand the categorized count and click Show less. Expand it again and choose a conversation.
+        zh: 展开两个团队，逐条把两条可见会话移入同一折叠分类。每次移动后都点「已归类」展开，再点「收起」。最后重新展开并选择会话。
+      - en: Move one conversation to another category, pin it and inspect the inline list. Pin both, fold Pinned and use the same list to open the second conversation. Unpin it.
+        zh: 将一条会话移到另一分类、置顶，再看原地展开的列表。将两条都置顶，折叠「已置顶」，从同一入口选择第二条会话，再取消其置顶。
+    expected:
+      - en: Only the unused team offers to start its first task. The count reads “Categorized 1” after the first move and “Categorized 2” after the second. It counts distinct conversations, not categories. Pinning a filed conversation leaves the count at two.
+        zh: 只有从未发起任务的团队提示发起第一个任务。移走第一条后显示「已归类 1」，第二条后显示「已归类 2」。数字是不重复的会话总数，不是分类数。将已归类会话置顶后仍为 2 条。
+      - en: The list shows this team’s pins first, then its other categorized conversations. A conversation with both states appears once. Only its hover card shows Pinned and its category name. Unpinning returns it to the category and changes the hover label to Categorized. Hidden conversations stay out of this list and retain their separate recovery action.
+        zh: 列表先列本团队置顶的会话，再列其余已归类会话。同时置顶和归类的会话只出现一次，仅在悬停浮层标注「已置顶 · 分类名」。取消置顶后回到原分类，浮层标注变为「已归类 · 分类名」。隐藏会话不进此列表，保留独立恢复入口。
+      - en: Even when all conversations are pinned, expanding or collapsing the list does not jump to a destination, expand other sections or change chats. Choosing a conversation opens it and reveals its sidebar row.
+        zh: 即使会话全部置顶，展开或收起列表也不跳转、不展开其他分区、不切换对话。选中会话后才打开并定位对应行。
+  - id: conversations.organize.source-pagination
+    title:
+      en: Find categorized conversations before and after expanding a person or team list
+      zh: 从数字人和团队的分页列表中查看已归类的会话
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: A digital human and a team each have 38 unfiled conversations, a pinned one and two filed in a shared category.
+        zh: 一个数字人和一个团队各有 38 条未归类会话、1 条置顶会话，另各有 2 条会话归入同一个分类。
+    steps:
+      - en: For each source, click “3 categorized” after the first ten rows. Hover over the conversations and compare their More menus with ordinary tasks. Expand the ordinary list fully, show less, then fold and reopen the source. Choose a categorized conversation.
+        zh: 分别展开数字人和团队，在首批 10 条后点击「已归类 3 条」。悬停查看会话，对比其右侧「…」菜单与普通任务的菜单。逐次展开普通列表直到全部显示，点击收起，折叠并重新展开来源，再选择一条已归类会话。
+      - en: Remove all custom categories. Check both counts, then pin every conversation. Expand both counts, show more twice in one list and collapse it. Reopen it, reach the last pin in each list and choose it. Unpin all conversations.
+        zh: 删除全部自定义分类，查看两个来源入口，再将全部会话置顶。展开两个入口，在其中一个列表连续点两次「更多」后收起。重新展开，分别查看并选择各列表最后一条，最后取消全部置顶。
+    expected:
+      - en: Each expanded source has one “3 categorized” button immediately below the ordinary paging controls, outside the page count. Its pinned conversation appears first, followed by the two filed conversations. Each row has the same More menu on the right as an ordinary task. Folding the source hides the button.
+        zh: 每个展开的来源在普通列表分页按钮下方只有一个「已归类 3 条」，不占分页名额。展开后先列本来源的置顶会话，再列两条已归类会话。每行右侧都有与普通任务相同的「…」菜单。折叠来源时入口隐藏。
+      - en: Both counts use 11px text without an arrow. Conversations appear inline below the count, ten at first and ten more per click until all 41 are visible without duplicates. Show less stays beside Show more and remains when the last page is reached. One click folds the entire list without changing the other source. Reopening starts at ten.
+        zh: 两个入口都用 11px 文字，不带箭头。会话在入口下方原地展开，先显示 10 条，每点一次「更多」再显示 10 条，直到全部 41 条显示且不重复。「更多」旁始终有「收起」，最后一批显示后仍可收起。点一次收起整个列表，不影响另一来源。再次展开从 10 条开始。
+      - en: Titles align with ordinary tasks in a single line, with the activity time or date visible on the right even for long titles. Only the hover card shows the pinned or categorized label and category name. Each expanded list has exactly one Show less button at its end.
+        zh: 标题与普通任务左对齐，单行显示，长标题截断后右侧时间或日期仍可见。置顶或归类状态和分类名只在悬停浮层中展示。每个展开的列表只在末尾显示一个「收起」。
+      - en: The same count and inline list remain for pins alone, with or without ordinary rows. Selecting a row opens that conversation. The count disappears when nothing is pinned or categorized.
+        zh: 无自定义分类时，只要有置顶，不论是否还有普通会话，都保留同一入口和列表。选中后打开对应会话。没有置顶或归类会话后入口消失。
+  - id: conversations.organize.hidden-tasks
+    title:
+      en: Browse and restore hidden team tasks inline
+      zh: 原地查看并恢复团队隐藏任务
+    verifies: [categories]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: planned
+    preconditions:
+      - en: One team has 21 hidden tasks and an expanded categorized list. Another team also has a hidden task.
+        zh: 一个团队有 21 条隐藏任务，已展开「已归类」列表。另一团队也有隐藏任务。
+    steps:
+      - en: Expand Hidden tasks, show more twice and collapse it. Reopen without a search field or visible restore buttons. Choose Restore from one task’s More menu, then Restore all from the hidden list’s More menu.
+        zh: 展开「已隐藏」，点两次「更多」后收起。再次展开，没有搜索框和常驻恢复按钮。从一条任务的「…」菜单选择「恢复」，再从「已隐藏」的「…」菜单恢复全部。
+    expected:
+      - en: Hidden tasks uses the same 11px text as the categorized count. Tasks appear inline without a dialog, in batches of 10, 10 and 1. Show less is available after every batch and folds all hidden rows at once without collapsing categorized conversations.
+        zh: 「已隐藏」和「已归类」入口同为 11px。隐藏任务在原地分三批显示 10、10、1 条，不打开弹窗。每批底部均可点「收起」一次收起全部隐藏任务，不影响已归类列表。
+      - en: Before restoring, open a hidden task from the list and from search, including across spaces. Both entries say Hidden. The task opens without changing either space’s hidden list or the count of 21.
+        zh: 恢复前，分别从列表和搜索打开隐藏任务，包括跨空间打开。两处均提示「已隐藏」。任务正常打开，两个空间的隐藏列表不变，原团队仍有 21 条隐藏任务。
+      - en: Restoring one result leaves 20 hidden tasks. Restore all includes tasks beyond the first ten. The empty entry disappears and the other team’s task remains hidden.
+        zh: 恢复一条后还剩 20 条隐藏任务。「全部恢复」包括首批 10 条之外的任务。全部恢复后该入口消失，另一团队的任务仍隐藏。
   - id: conversations.organize.person-continue
     title:
       en: Continue the latest chat with a person from Chat

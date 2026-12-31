@@ -59,6 +59,25 @@ beforeEach(() => {
 
 const authorized = () => ({ Authorization: `Bearer ${token}` })
 
+it('allows mobile PATCH preflight only for category writes and still requires authentication', async () => {
+  const endpoint = `${baseUrl}/api/spaces/halo-temp/conversation-categories`
+  const preflight = (url: string) => fetch(url, {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'http://localhost',
+      'Access-Control-Request-Method': 'PATCH',
+      'Access-Control-Request-Headers': 'authorization,content-type',
+    },
+  })
+  const response = await preflight(endpoint)
+  expect(response.status).toBe(200)
+  expect(response.headers.get('access-control-allow-origin')).toBe('*')
+  expect(response.headers.get('access-control-allow-methods')).toContain('PATCH')
+  expect(response.headers.get('access-control-allow-headers')?.toLowerCase().split(/,\s*/)).toEqual(expect.arrayContaining(['authorization', 'content-type']))
+  expect((await preflight(`${endpoint}/read`)).headers.get('access-control-allow-methods')).not.toContain('PATCH')
+  expect((await fetch(endpoint, { method: 'PATCH' })).status).toBe(401)
+})
+
 describe('API fallback', () => {
   it.each(['GET', 'POST', 'DELETE'])('answers an unknown %s API path with a JSON 404', async method => {
     const response = await fetch(`${baseUrl}/api/not-a-route/nested?x=1`, { method, headers: authorized() })

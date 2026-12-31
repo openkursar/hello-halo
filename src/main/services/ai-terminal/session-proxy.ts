@@ -18,7 +18,6 @@ import type {
   TerminalReadResult,
   TerminalRunState,
   TerminalSearchResult,
-  TerminalWaitOutcome,
   TerminalWriteResult
 } from '../../../shared/types/terminal'
 import { ptyHostNotify, ptyHostRequest } from './host'
@@ -44,9 +43,9 @@ export class TerminalSessionProxy {
     return this.info.state
   }
 
-  async write(input: string, timeoutMs = DEFAULT_WRITE_TIMEOUT_MS, submit = true): Promise<TerminalWriteResult> {
+  async write(input: string, timeoutMs = DEFAULT_WRITE_TIMEOUT_MS, submit = true, signal?: AbortSignal): Promise<TerminalWriteResult> {
     this.info.lastActivityAt = Date.now()
-    return ptyHostRequest({ type: 'write', sessionId: this.id, input, timeoutMs, submit }, timeoutMs)
+    return ptyHostRequest({ type: 'write', sessionId: this.id, input, timeoutMs, submit }, timeoutMs, signal)
   }
 
   async read(mode: TerminalReadMode, opts: { lines?: number; offset?: number } = {}): Promise<TerminalReadResult> {
@@ -57,13 +56,8 @@ export class TerminalSessionProxy {
     return ptyHostRequest({ type: 'search', sessionId: this.id, pattern, context })
   }
 
-  /**
-   * Wait for `text` in output produced after this call, as ONE worker-side RPC
-   * (the poll loop runs next to the buffer, not chattily over IPC). Returns the
-   * outcome plus ready-to-render context output.
-   */
-  async waitFor(text: string, timeoutMs: number): Promise<{ outcome: TerminalWaitOutcome; content: string }> {
-    return ptyHostRequest({ type: 'wait-for', sessionId: this.id, text, timeoutMs }, timeoutMs)
+  async waitFor(text: string, timeoutMs: number, signal?: AbortSignal) {
+    return ptyHostRequest({ type: 'wait-for', sessionId: this.id, text, timeoutMs }, timeoutMs, signal)
   }
 
   async getReplay(): Promise<{ info: TerminalInfo; data: string }> {
@@ -78,10 +72,10 @@ export class TerminalSessionProxy {
   }
 
   /** Raw input passthrough (user keyboard). Fire-and-forget. */
-  input(data: string): void {
+  input(data: string, person: boolean): void {
     if (this.info.state === 'exited') return
     this.info.lastActivityAt = Date.now()
-    ptyHostNotify({ type: 'input', sessionId: this.id, data })
+    ptyHostNotify({ type: 'input', sessionId: this.id, data, person })
   }
 
   resize(cols: number, rows: number): void {

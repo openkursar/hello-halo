@@ -19,7 +19,7 @@ export function placeUnder(rect: SelectionRect, width: number, height: number): 
   const left = Math.max(EDGE, Math.min(centerX - width / 2, window.innerWidth - width - EDGE))
   let top = rect.bottom + GAP
   if (top + height > window.innerHeight - EDGE) top = rect.top - GAP - height
-  return { left, top: Math.max(EDGE, top) }
+  return { left, top: Math.max(EDGE, Math.min(top, window.innerHeight - height - EDGE)) }
 }
 
 interface SelectionBarProps {

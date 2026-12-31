@@ -101,8 +101,8 @@ vi.mock('../../../src/renderer/stores/chat.store', () => ({
   useChatStore: Object.assign((select: (state: typeof chatState) => unknown) => select(chatState), { getState: () => chatState }),
   reconcileTranscript: (_cached: unknown[], fresh: unknown[]) => ({ messages: fresh, keptOlder: false }),
 }))
-vi.mock('../../../src/renderer/stores/team.store', () => ({ useTeamStore: { getState: () => ({}) } }))
-vi.mock('../../../src/renderer/stores/apps-page.store', () => ({ useAppsPageStore: { getState: () => ({}) } }))
+const openPersonTeam = vi.hoisted(() => vi.fn())
+vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonTeam }))
 vi.mock('../../../src/renderer/stores/engine.store', () => ({ useEngineCapabilities: () => ({}) }))
 vi.mock('../../../src/renderer/components/chat/MessageList', () => ({ MessageList: function MessageList() { return null } }))
 vi.mock('../../../src/renderer/components/chat/ScrollToBottomButton', () => ({ ScrollToBottomButton: () => null }))
@@ -168,11 +168,15 @@ describe('opening an IM chat in Halo', () => {
     expect(chatState.recoverRunningTurn).toHaveBeenLastCalledWith('app-chat:dh:wecom-bot:group:sales-group')
   })
 
-  it('leaves a chat the team handles alone', () => {
-    new Runner().render(() => ImChatView({
-      appId: 'dh', spaceId: 'space-1', session: { ...session, teamContext: { teamId: 'team-1', epochId: 'epoch-1' } },
+  it('opens the exact team task behind an IM chat without resuming a personal chat', () => {
+    const teamContext = { teamId: 'team-1', epochId: 'epoch-1' }
+    const tree = new Runner().render(() => ImChatView({
+      appId: 'dh', spaceId: 'space-1', session: { ...session, teamContext },
     }))
-
+    const [open] = findAll(tree, node => node.type === 'button' && node.props.children === 'Open team task')
+    const click = open.props.onClick as () => void
+    click()
+    expect(openPersonTeam).toHaveBeenCalledWith(teamContext)
     expect(chatState.recoverRunningTurn).not.toHaveBeenCalled()
   })
 })

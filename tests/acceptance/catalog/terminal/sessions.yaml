@@ -25,6 +25,9 @@ promises:
   output:
     en: The terminal presents real command output and input reaches the same session.
     zh: 终端显示真实输出，输入送达同一会话。
+  responsive:
+    en: A new chat message or a person taking over ends the AI's wait without stopping the shared program or forwarding the person's keystrokes in the wake-up.
+    zh: 追问或接管终端会结束 AI 的等待，不停止共享程序，也不在唤醒通知中转发键盘输入。
 scenarios:
   - id: terminal.sessions.interact
     title:
@@ -55,6 +58,24 @@ scenarios:
     expected:
       - en: Both sides observe the same live session and ordered output.
         zh: 双方观察同一活动会话及有序输出。
+  - id: terminal.sessions.wake
+    title:
+      en: Reach the AI while it waits for a prompt that never arrives
+      zh: 等不到终端提示时仍可向 AI 追问或接管
+    verifies: [responsive, output]
+    platforms: [darwin, win32]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: *terminal_requirements
+    notes: *terminal_evidence
+    steps:
+      - en: Ask the AI to wait on a real interactive program. Send a follow-up in chat. During a second wait, type in the terminal.
+        zh: 让 AI 在真实交互程序上等待。在聊天中追问，第二次等待时直接在终端输入。
+    expected:
+      - en: Each wait yields before its deadline. The follow-up reaches the next model step once, keyboard input reaches only the same program, and that program remains usable.
+        zh: 两次等待均在超时前结束。下一步模型请求只收到一次追问。按键传给原程序，唤醒结果不含输入内容，程序仍可用。
   - id: terminal.sessions.keep
     title:
       en: Change my mind about closing a terminal the AI used

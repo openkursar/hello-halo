@@ -128,7 +128,7 @@ export interface FederationCoordinatorDeps {
    * third node and it never arrived. It must stay distinguishable from a turn
    * that ran and produced nothing, or the original sender is told it was answered.
    */
-  onWake?: (request: SerializedWakeRequest, receipts: WakeReceiptSink) => Promise<{ finalMessage: string | null; undelivered?: { reason: string } }> | void
+  onWake?: (request: SerializedWakeRequest, receipts: WakeReceiptSink, from: NodeId) => Promise<{ finalMessage: string | null; undelivered?: { reason: string } }> | void
   onReceiptWait?: (correlationId: string, ms: number, from: NodeId) => void
   /** Current authority, including after an election; queried again while metadata catches up. */
   getWakeAuthority?: () => NodeId | null
@@ -152,13 +152,8 @@ export interface FederationCoordinatorDeps {
    * is dropped (an office that does not relay activity).
    */
   onStreamFrames?: (batch: StreamFramesFrame) => void
-  /**
-   * Host role: the office roster changed (a node joined / membership shifted).
-   * Bootstrap wires this to emit a `team:updated` UI event so the authority's
-   * renderer re-fetches the roster + relationship graph. Set on the host
-   * coordinator (and, on the joiner, after a roster is materialized).
-   */
-  onRosterChanged?: (officeId: string) => void
+  /** A full wire snapshot can carry a new run without changing the roster. */
+  onRosterChanged?: (officeId: string, change: 'members' | 'work') => void
   /**
    * Host role: a join actually added members to the office roster. Distinct
    * from `onRosterChanged`, which also fires for runtime status updates; this
@@ -605,6 +600,7 @@ export function createFederationCoordinator(
   // with `roster-request`, gets the full roster.
   let rosterVersion = 0
   let lastStructural: string | null = null
+  let lastEpochId: string | undefined
   let lastRuntime = new Map<string, string>()
   let lastStatus: string | undefined
 
@@ -618,7 +614,7 @@ export function createFederationCoordinator(
     const runtime = new Map<string, MemberRuntimeSnap>()
     const structural = JSON.stringify({
       ...snapshot,
-      team: { ...snapshot.team, status: undefined },
+      team: { ...snapshot.team, status: undefined, epochId: undefined },
       members: snapshot.members.map((m) => {
         runtime.set(m.appId, {
           appId: m.appId,
@@ -640,7 +636,8 @@ export function createFederationCoordinator(
     // No periodic full resend: a peer that missed a change sees the version
     // mismatch on the next status (the run-state liveness re-projection keeps
     // sending them) and asks for the roster itself.
-    const full = forceFull || structural !== lastStructural
+    const rosterChanged = structural !== lastStructural
+    const full = forceFull || rosterChanged || snapshot.team.epochId !== lastEpochId
     // Nothing changed: the re-projection is a liveness re-baseline, an empty
     // status naming the current version (a peer that missed a change sees the
     // mismatch and asks for the roster).
@@ -663,9 +660,10 @@ export function createFederationCoordinator(
     }
     if (unchanged) return false
     lastStructural = structural
+    lastEpochId = snapshot.team.epochId
     lastRuntime = runtimeKeys
     lastStatus = snapshot.team.status
-    onRosterChanged?.(officeId)
+    onRosterChanged?.(officeId, rosterChanged ? 'members' : 'work')
     return full
   }
 
@@ -1023,7 +1021,7 @@ export function createFederationCoordinator(
     console.log(`${LOG_TAG} wake admitted office=${officeId} app=${msg.request.appId}`)
     let running: ReturnType<NonNullable<FederationCoordinatorDeps['onWake']>>
     const receipts = receiptSink(from, msg.correlationId, msg.request.acceptsReceiptWait === true)
-    try { running = onWake!(msg.request, receipts) } catch (error) {
+    try { running = onWake!(msg.request, receipts, from) } catch (error) {
       receipts.complete({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
       return
     }

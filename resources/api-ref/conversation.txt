@@ -2,8 +2,9 @@
 covers: start a new turn of work, stop or cancel whatever is currently
         running, see what is still running, list and read conversations and
         the reasoning behind a message, rename, star and delete them, see
-        which toolsets a conversation has open. Chats with a digital human are
-        not here — see digital-human.
+        which toolsets a conversation has open. Organize sidebar categories
+        and pins across chats, digital-human chats and team tasks; hide or
+        restore team tasks. For digital-human chat content see digital-human.
 not here:
   chatting with a digital human -> digital-human
   files produced during a conversation -> workspace
@@ -19,6 +20,8 @@ operations on this page:
   GET    /api/agent/sessions                                         List conversations Halo is currently working on
   POST   /api/agent/stop                                             Stop whatever Halo is currently doing in a conversation
   POST   /api/agent/toolsets/list                                    List the capabilities with manual controls in a conversation
+  PATCH  /api/spaces/$HALO_SPACE_ID/conversation-categories          Manage categories, batch move conversations, pin rows or hide and restore team tasks
+  POST   /api/spaces/$HALO_SPACE_ID/conversation-categories/read     Read sidebar categories, assignments, pins and hidden team tasks
   GET    /api/spaces/$HALO_SPACE_ID/conversations                    List conversations in a space
   POST   /api/spaces/$HALO_SPACE_ID/conversations                    Create an empty conversation
   GET    /api/spaces/$HALO_SPACE_ID/conversations/<conversationId>   Read a conversation with its messages
@@ -67,6 +70,28 @@ POST   /api/agent/toolsets/list                                    List the capa
      # out: {success:true,data:[{id:string,displayName:string,summary:string,open:boolean}]}
      # note: Read-only capability inventory. Core capabilities are already available and have no loading switch. The agent may activate other listed capabilities through request_toolset without a human enablement step.
      # note: For your own session you need its conversationId; GET /api/agent/sessions lists the ones generating right now, which includes yours.
+
+PATCH  /api/spaces/$HALO_SPACE_ID/conversation-categories          Manage categories, batch move conversations, pin rows or hide and restore team tasks
+     curl -sX PATCH "$HALO_API_URL/api/spaces/$HALO_SPACE_ID/conversation-categories" \
+          -H "Authorization: Bearer $HALO_API_TOKEN" \
+          -H "Content-Type: application/json" \
+          -d '{"context":"<from read>","revision":"<from read>","patch":{"edit":{"type":"create","group":{"id":"new","name":"Research"}},"moves":[{"ref":{"kind":"chat","conversationId":"<uuid>"},"expected":null,"categoryId":"new"}]}}'
+     # body: {"context":"<from read>","revision":"<from read>","patch":{"edit":{"type":"create","group":{"id":"new","name":"Research"}},"moves":[{"ref":{"kind":"chat","conversationId":"<uuid>"},"expected":null,"categoryId":"new"}]}}
+     # out: {success:true,data:{context,revision,delta:{edit?,moves?,state?,skipped?},undo?}}
+     # note: Use the latest context and revision. The example creates and files together: use the temporary ID for every move, then use delta.edit.group.id. Names: up to 40 characters.
+     # note: For existing categories send patch.moves alone. expected is the current category ID, categoryId the destination; null means uncategorized on either side. Max 500 distinct rows and 96 KiB per patch. On conflict re-read and preserve intervening changes.
+     # note: Other patch.edit forms: {type:"rename",id,expectedName,name}, {type:"reorder",id,targetId}, {type:"remove",id,expectedName,expectedCount}. Removing a category keeps the conversations.
+     # note: Send patch.state alone: {type:"pin",ref,pinned:true|false}, {type:"hide"|"restore",ref} for one team task, or {type:"restoreAll",teamId}. Tasks awaiting user input cannot be hidden. Only change pins or visibility when requested.
+
+POST   /api/spaces/$HALO_SPACE_ID/conversation-categories/read     Read sidebar categories, assignments, pins and hidden team tasks
+     curl -sX POST "$HALO_API_URL/api/spaces/$HALO_SPACE_ID/conversation-categories/read" \
+          -H "Authorization: Bearer $HALO_API_TOKEN" \
+          -H "Content-Type: application/json" \
+          -d '{}'
+     # body: {}
+     # out: {success:true,data:{context,revision,groups:[{id,name,count}],byRow:{[key]:{ref,categoryId}},states?:{[key]:{ref,pinned,hidden}},nextCursor?}}
+     # note: Start with {}. While nextCursor exists, send {context,knownRevision:revision,cursor:nextCursor} and combine pages before assuming a row is uncategorized. For specific rows use cursor:{exact:true,refs:[...]} with context and knownRevision.
+     # note: This is not a conversation list. Get titles and IDs from the conversation, digital-human or team lists. Refs: {kind:"chat",conversationId}, {kind:"app",appId,conversationId}, {kind:"team",teamId,epochId}. Row keys are conversationId or team:<teamId>:<epochId>.
 
 GET    /api/spaces/$HALO_SPACE_ID/conversations                    List conversations in a space
      curl -s "$HALO_API_URL/api/spaces/$HALO_SPACE_ID/conversations" -H "Authorization: Bearer $HALO_API_TOKEN"

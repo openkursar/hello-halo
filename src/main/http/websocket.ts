@@ -14,6 +14,7 @@ import { getTeamStore } from '../apps/team'
 import { parseTeamSessionKey } from '../../shared/apps/im-keys'
 import { shouldDeliverAgentEvent } from '../../shared/agent-event-visibility'
 import { clearDetailConversations, setDetailConversations } from '../services/conversation-detail'
+import { categoryContext } from '../services/conversation-categories.service'
 import { isServerMode } from '../foundation/runtime-mode'
 
 // The credential a client authenticated with. Drives per-credential event
@@ -54,6 +55,7 @@ interface WebSocketClient {
   id: string
   ws: WebSocket
   authenticated: boolean
+  categoryViews?: { context: string; spaces: Set<string> }
   browserAttachments?: Map<string, { viewerId: string; detach?: () => void }>
   /** Socket address captured at upgrade time — feeds the auth lockout counters */
   ip: string
@@ -356,11 +358,11 @@ function handleClientMessage(
     case 'auth': {
       releaseBrowserAttachments(client)
       const token: unknown = message.payload?.token
-      // An office token is verified independently from the remote-control PIN.
+      // Roster re-entry can send an empty invite on both legs. Neither is a password attempt.
+      const wantsFederation = message.payload?.federation === true
       if (typeof token === 'string' && parseCredentialType(token) === 'office-member') {
         const cred = verifyOfficeCredential(token)
         if (cred) {
-          const wantsFederation = message.payload?.federation === true
           const proof: unknown = message.payload?.proof
 
           if (wantsFederation && !proof) {
@@ -415,10 +417,10 @@ function handleClientMessage(
           console.log(`[WS] Client ${client.id} authenticated (office viewer)`)
           break
         }
-      } else if (typeof token === 'string' && authenticateWebSocket(token, client.ip)) {
+      } else if (!wantsFederation && typeof token === 'string' && authenticateWebSocket(token, client.ip)) {
         client.authenticated = true
         client.credential = { type: 'remote-control' }
-        sendToClient(client, { type: 'auth:success', payload: { browserLive: true, browserCredentials: isServerMode() } })
+        sendToClient(client, { type: 'auth:success', payload: { browserLive: true, browserCredentials: isServerMode(), liveImages: true } })
         console.log(`[WS] Client ${client.id} authenticated successfully`)
         break
       }
@@ -428,7 +430,7 @@ function handleClientMessage(
       // PROVEN identity is already an admitted node of the office in the local
       // ledger. Never a first admission: an identity with no node row is refused.
       if (
-        message.payload?.federation === true &&
+        wantsFederation &&
         typeof message.payload?.officeId === 'string' &&
         message.payload.officeId
       ) {
@@ -472,6 +474,18 @@ function handleClientMessage(
       break
     }
 
+    case 'category-views': {
+      const { spaces } = message.payload ?? {}
+      if (!client.authenticated || client.credential?.type !== 'remote-control' ||
+          !Array.isArray(spaces) || spaces.length > 100 || !spaces.every(id => typeof id === 'string' && id.length <= 1024)) {
+        console.warn('[WS] Refused invalid or unauthorized category subscription', client.id)
+        break
+      }
+      const context = categoryContext()
+      client.categoryViews = context ? { context, spaces: new Set(spaces) } : undefined
+      sendToClient(client, { type: 'event', channel: 'conversation:categories-changed', data: { spaceId: '', revision: '', context } })
+      break
+    }
     case 'subscribe':
       // Subscribe to conversation events (requires authentication)
       if (!client.authenticated) {
@@ -731,6 +745,23 @@ function recordClientDetail(client: WebSocketClient): void {
 function sendToClient(client: WebSocketClient, message: object): void {
   if (client.ws.readyState === WebSocket.OPEN) {
     client.ws.send(JSON.stringify(message))
+  }
+}
+
+export function broadcastCategoryChange(event: import('../../shared/types/conversation-categories').CategoryEvent) {
+  let frame: string | undefined
+  for (const client of clients.values()) {
+    if (!client.authenticated || client.credential?.type !== 'remote-control') continue
+    const view = client.categoryViews
+    if (event.reset) client.categoryViews = undefined
+    else if (!view?.spaces.has(event.spaceId) || view.context !== event.context) continue
+    if (client.ws.readyState !== WebSocket.OPEN) continue
+    frame ??= JSON.stringify({ type: 'event', channel: 'conversation:categories-changed', data: event })
+    client.ws.send(frame, error => {
+      if (!error) return
+      console.warn('[WS] Category delivery failed; reconnect required')
+      client.ws.terminate()
+    })
   }
 }
 

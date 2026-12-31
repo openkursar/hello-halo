@@ -84,7 +84,7 @@ function OrgSignInIndicator() {
 
   return (
     <div className="flex shrink-0" data-testid="org-sign-in-status" data-tone={view.tone}>
-      <ComposerDetailsPopover align="start" pinOnMouseClick label={status ? `${entry}. ${status}` : entry}
+      <ComposerDetailsPopover align="start" clickOnly label={status ? `${entry}. ${status}` : entry}
         onShow={confirmation.close}
         className={`relative flex h-8 shrink-0 items-center gap-[5px] px-[7px] sm:px-[9px] rounded-sm cursor-pointer transition-colors ease-halo ${signedIn ? 'text-muted-foreground' : 'text-faint-foreground'} hover:text-foreground hover:bg-secondary aria-expanded:bg-secondary aria-expanded:text-foreground`}
         panelClassName="w-80 rounded-xl"

@@ -19,6 +19,9 @@ function nativePdfPixels(bytes: Buffer) {
   }
   return { width: image.width, height: image.height, green, colors: colors.map(color => ({ count: color.count, x: color.x / Math.max(1, color.count), y: color.y / Math.max(1, color.count) })) }
 }
+import { test as toolTest, acceptance, sendAcceptanceMessage, waitForAcceptanceIdle } from '../fixtures/acceptance-app'
+import { modelTool } from '../fixtures/acceptance-model'
+import { shellQuote } from '../fixtures/acceptance-terminal'
 import { guestIdentity } from '../fixtures/browser-site'
 import { cropPreviewFrame } from '../fixtures/acceptance-preview-formats'
 import { test, expect } from '../fixtures/acceptance-remote-desktop'
@@ -29,26 +32,32 @@ import { clickArtifactByName } from '../../perf/lib/open-artifact'
 
 test.setTimeout(120000)
 
-test('packaged halo-node runs the actual PDF creation and extraction libraries without native canvas', managementAcceptance('capabilities.skill-runtime.pdf-libraries'), async ({ managementApp }, info) => {
-  const inventory = await assertPackagedWithoutNativeCanvas(managementApp.app)
-  const script = join(managementApp.profile, 'pdf-runtime-check.cjs')
+toolTest('packaged halo-node runs the actual PDF creation and extraction libraries without native canvas', acceptance('capabilities.skill-runtime.pdf-libraries'), async ({ acceptanceApp, window, model }, info) => {
+  const inventory = await assertPackagedWithoutNativeCanvas(acceptanceApp.app)
+  const directory = join(acceptanceApp.profile, '.halo', 'temp', 'artifacts')
+  mkdirSync(directory, { recursive: true })
+  const script = join(directory, 'pdf-runtime-check.cjs')
   writeFileSync(script, `const fs = require('node:fs');\n(async () => {\n const { PDFDocument, StandardFonts } = require('pdf-lib');\n const { getDocumentProxy, extractText } = require('unpdf');\n const doc = await PDFDocument.create();\n const font = await doc.embedFont(StandardFonts.Helvetica);\n doc.addPage().drawText('Office PDF runtime 87261345.25', { font });\n const bytes = await doc.save();\n fs.writeFileSync(process.argv[2], bytes);\n const parsed = await getDocumentProxy(bytes);\n try { const result = await extractText(parsed, { mergePages: true }); if (!result.text.includes('Office PDF runtime 87261345.25')) throw new Error('PDF extraction lost generated text'); console.log(JSON.stringify({ pages: parsed.numPages, text: result.text, pdfLib: require.resolve('pdf-lib'), unpdf: require.resolve('unpdf') })); } finally { await parsed.loadingTask.destroy(); }\n})().catch(error => { console.error(error); process.exitCode = 1; });\n`)
-  const output = join(managementApp.profile, 'office-runtime-output.pdf')
-  const result = await managementApp.app.evaluate(async ({ app }, input) => {
-    const path = process.getBuiltinModule('node:path') as typeof import('node:path')
-    const fs = process.getBuiltinModule('node:fs') as typeof import('node:fs')
-    const child = process.getBuiltinModule('node:child_process') as typeof import('node:child_process')
-    const shim = path.join(app.getPath('userData'), 'office-runtime', 'bin', process.platform === 'win32' ? 'halo-node.cmd' : 'halo-node')
-    if (!fs.existsSync(shim)) throw new Error('The application did not generate its actual halo-node shim')
-    if (process.platform === 'win32') throw new Error('Windows cmd shim execution needs the controlled Git Bash fixture; no passing fallback is allowed')
-    const env = { ...process.env, NODE_PATH: '', HOME: input.profile, USERPROFILE: input.profile }
-    return await new Promise<string>((resolve, reject) => child.execFile(shim, [input.script, input.output], { env, cwd: input.profile, timeout: 30000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => error ? reject(new Error(`Actual office shim failed: ${error.message}; ${stderr}`)) : resolve(stdout)))
-  }, { script, output, profile: managementApp.profile })
-  const observation = JSON.parse(result.trim())
+  const output = join(directory, 'office-runtime-output.pdf')
+  const runtime = await acceptanceApp.app.evaluate(({ app }) => ({ userData: app.getPath('userData'), resources: process.resourcesPath }))
+  const shim = join(runtime.userData, 'office-runtime', 'bin', 'halo-node')
+  const command = `unset NODE_PATH; ${shellQuote(shim)} ${shellQuote(script)} ${shellQuote(output)}`
+  let receipt: { text: string; error: boolean } | undefined
+  model.respond(request => {
+    receipt = request.toolResults.find(result => result.id === 'generate-pdf')
+    if (receipt) return { text: 'PDF command finished.' }
+    return { tools: [modelTool(request, 'Bash', { command }, 'generate-pdf')] }
+  })
+  await navigateToChat(window)
+  const turn = await sendAcceptanceMessage(window, 'Generate and read back the test PDF using the packaged document libraries.')
+  await waitForAcceptanceIdle(window, turn.conversationId)
+  expect(receipt?.error, receipt?.text).toBe(false)
+  const observation = JSON.parse(receipt!.text.trim())
   expect(observation.pages).toBe(1)
   expect(observation.text).toContain('Office PDF runtime 87261345.25')
-  expect(observation.pdfLib).toContain('office-runtime')
-  expect(observation.unpdf).toContain('office-runtime')
+  const modules = join(runtime.resources, 'office-runtime', 'node_modules')
+  expect(observation.pdfLib.startsWith(join(modules, 'pdf-lib') + '/')).toBe(true)
+  expect(observation.unpdf.startsWith(join(modules, 'unpdf') + '/')).toBe(true)
   const { getDocumentProxy, extractText } = await import('unpdf')
   const parsed = await getDocumentProxy(new Uint8Array(readFileSync(output)))
   try { expect((await extractText(parsed, { mergePages: true })).text).toContain('Office PDF runtime 87261345.25') }

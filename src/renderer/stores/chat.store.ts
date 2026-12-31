@@ -17,8 +17,10 @@ import type { MemoryPressureLevel } from '../../shared/types/memory-pressure'
 import { PULSE_READ_GRACE_PERIOD_MS } from './chat/internal'
 import type { ChatState, SpaceState, SessionState } from './chat/internal'
 import type { Conversation, ConversationMeta, SessionInitInfo, PulseItem, TaskStatus } from './chat/internal'
+import type { ConversationTaskStatus } from '../types'
 import { createGettersSlice } from './chat/getters'
 import { createConversationsSlice } from './chat/conversations'
+import { starPatch, refreshStarIndex, notifyStarViews } from './chat/stars'
 import { createMessagingSlice } from './chat/messaging'
 import { createAgentEventsSlice } from './chat/agent-events'
 import { createSessionSlice } from './chat/session'
@@ -28,7 +30,7 @@ import { selectActiveConversationId, selectActiveSession } from './chat/active'
 
 export { selectActiveConversationId, selectActiveConversation, selectActiveSession } from './chat/active'
 export { conversationKind, digitalHumanAppId } from './chat/backend'
-export type { ChatState } from './chat/internal'
+export type { ChatState, TeamChatTarget } from './chat/internal'
 export { holdOpenThoughts } from './chat/open-thoughts'
 
 export const useChatStore = create<ChatState>((set, get) => ({
@@ -58,6 +60,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
   ...createSessionSlice(set, get),
   ...createAppChatSelectionSlice(set, get),
 }))
+
+/** Called by the organization subscription after ordering an ordinary pin event. */
+export function applyConversationStar(spaceId: string, id: string, pinned: boolean, updatedAt?: string) {
+  useChatStore.setState(state => starPatch(state, spaceId, id, pinned, updatedAt))
+  notifyStarViews(spaceId, false)
+}
+
+/** Reconcile only the visible workspace and workspaces retained by an open task panel. */
+export function refreshConversationStars(spaceId?: string) {
+  const active = useChatStore.getState().currentSpaceId
+  if (active && (!spaceId || spaceId === active)) void refreshStarIndex(useChatStore, active)
+  notifyStarViews(spaceId, true)
+}
 
 // ==========================================
 // Derived Pulse State — recalculates only when pulse-relevant fields change.
@@ -195,7 +210,8 @@ function _computePulseItems(state: ChatState): PulseItem[] {
     'generating': 1,
     'completed-unseen': 2,
     'error': 3,
-    'idle': 4
+    'waiting-others': 4,
+    'idle': 5
   }
   items.sort((a, b) => {
     const pa = priorityOrder[a.status]
@@ -343,7 +359,7 @@ export function useIsGenerating(): boolean {
 export function deriveTaskStatus(
   session: SessionState | undefined,
   hasUnseenCompletion: boolean
-): TaskStatus {
+): ConversationTaskStatus {
   if (session) {
     if (session.pendingToolApproval || session.pendingQuestion?.status === 'active') return 'waiting'
     if (session.error && session.errorType !== 'interrupted' && !session.errorSeen) return 'error'

@@ -17,7 +17,6 @@
 import { existsSync, mkdirSync, appendFileSync, readFileSync, writeFileSync, fstatSync, statSync, copyFileSync, linkSync, readdirSync, readSync, rmSync, renameSync } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
-import type { TeamTriggerContext } from '../../../shared/apps/team-types'
 import type { LiveInputOutcome } from '../../../shared/types/agent-input'
 import { isEngineSessionBinding, isEngineSessionRouting, sameEngineSessionState, type EngineSessionBinding, type EngineSessionRouting, type EngineSessionState, type EngineHandoffHistory } from '../../../shared/types/engine-session'
 import { isEngineId, type EngineId } from '../../../shared/types/engine'
@@ -32,6 +31,7 @@ import type {
   TranscriptProvenance,
 } from '../../../shared/types/transcript'
 import { pageTranscript, withThoughtsUnloaded } from '../../../shared/transcript'
+import { readReminderTurn } from '../../../shared/apps/conversation-reminders'
 import type { TranscriptUpdate, TranscriptUpdateMessage } from '../../../shared/transcript-update'
 import { createStampedLru } from '../../platform/file-cache'
 import { convertEventsToTranscript, type ConvertedTranscript, type ConvertOptions, type StoredEvent, type TranscriptChanges, type TranscriptCheckpoint, type TranscriptSeed } from './session-transcript'
@@ -64,7 +64,7 @@ export interface SessionWriter {
   writeTrigger(
     content: string,
     images?: ImageAttachment[],
-    teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'>,
+    teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin,
     provenance?: TranscriptProvenance,
     references?: ContentReference[]
   ): WrittenTrigger | void
@@ -172,7 +172,7 @@ export function openSessionWriter(spacePath: string, appId: string, runId: strin
         _isTrigger: true,
         _inputId: inputId,
         ...(teamOrigin ? { _teamOrigin: teamOrigin } : {}),
-        ...(provenance ? { _source: provenance.source } : {}),
+        ...(provenance ? { _source: provenance.source } : readReminderTurn(content) ? { _source: 'direct' as const } : {}),
         ...(provenance?.metadata ? { _metadata: provenance.metadata } : {}),
         ...(references && references.length > 0 ? { _references: references } : {}),
         message: { role: 'user', content: blocks },

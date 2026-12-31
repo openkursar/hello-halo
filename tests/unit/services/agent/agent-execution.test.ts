@@ -185,6 +185,16 @@ describe('delegated work that outlives the engine turn', () => {
     expect(session.streamCalls()).toBe(2)
   })
 
+  it('does not accept a previous result when the next input gets an empty stream', async () => {
+    const { execution } = open()
+    const session = makeSession([[result()], []])
+    execution.bind(session)
+    await expect(execution.submit('go', {
+      onMessage: () => { session.sendIntoLiveTurn('one more thing') },
+    })).rejects.toThrow('without a final result')
+    expect(session.streamCalls()).toBe(2)
+  })
+
   it('surfaces an unreadable work state instead of calling the execution complete', async () => {
     const { host, state } = makeHost()
     useHost({ open: request => ({ ...host.open(request), hasPending: () => { throw new Error('runtime unavailable') } }) })

@@ -264,6 +264,25 @@ describe('resolveDshOptions session host environment', () => {
     expect(buildDshLaunchSpec.mock.calls[0][0]).not.toHaveProperty('cliToolsBinDir')
   })
 
+  it('forwards only a complete session grant alongside the mounted Operate Halo server', async () => {
+    const grant = { HALO_API_URL: 'http://127.0.0.1:4791', HALO_API_TOKEN: 'test-grant', HALO_SPACE_ID: 'space-a' }
+    const options = { cwd: '/work', apiCredentials: credentials(), sessionHostEnv: { WEBCLI_HOST_TOKEN: 'browser' } }
+    const mcpServers = { 'halo-api-ref': createSdkMcpServer({ name: 'halo-api-ref' }) }
+    for (const [servers, env, expected] of [
+      [mcpServers, { ...grant, UNRELATED: 'outside' }, grant],
+      [{}, grant, {}],
+      [mcpServers, { ...grant, HALO_API_TOKEN: '' }, {}],
+      [mcpServers, { ...grant, HALO_SPACE_ID: undefined }, {}],
+    ] as const) {
+      const resolved = await resolveDshOptions({ ...options, mcpServers: servers, env })
+      try {
+        expect(buildDshLaunchSpec.mock.calls.at(-1)![0].sessionEnv).toEqual({ ...options.sessionHostEnv, ...expected })
+      } finally {
+        await resolved.mcpBridge?.close()
+      }
+    }
+  })
+
   it('passes none when nothing was lent', async () => {
     await resolveDshOptions({ cwd: '/work', apiCredentials: credentials(), env: { EC_BROKER_COMMAND: '["inherited"]' } })
     expect(buildDshLaunchSpec.mock.calls[0][0]).not.toHaveProperty('sessionEnv')

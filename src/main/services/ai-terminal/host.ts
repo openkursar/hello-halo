@@ -142,15 +142,27 @@ export function ptyHostNotify(msg: PtyHostNotification): void {
  */
 export function ptyHostRequest<T extends PtyHostRequest['type']>(
   msg: Omit<Extract<PtyHostRequest, { type: T }>, 'requestId'> & { type: T },
-  budgetMs?: number
+  budgetMs?: number,
+  signal?: AbortSignal
 ): Promise<PtyHostResponsePayloads[T]> {
+  signal?.throwIfAborted()
   const host = ensureHost()
   const requestId = `req-${++requestSeq}-${Date.now().toString(36)}`
   const timeoutMs = budgetMs !== undefined ? budgetMs + REQUEST_TIMEOUT_MARGIN_MS : REQUEST_TIMEOUT_MS
 
-  return new Promise<PtyHostResponsePayloads[T]>((resolve, reject) => {
+  const cancelWait = () => {
+    if (host !== hostProcess || !host.connected || !pending.has(requestId)) return
+    if (!('sessionId' in msg) || typeof msg.sessionId !== 'string') return
+    ptyHostNotify({
+      type: 'cancel-wait', sessionId: msg.sessionId, waitId: requestId,
+      reason: signal?.reason === 'live-input' ? 'live-input' : 'cancelled'
+    })
+  }
+  const result = new Promise<PtyHostResponsePayloads[T]>((resolve, reject) => {
     const timer = setTimeout(() => {
+      if (signal && !signal.aborted) cancelWait()
       pending.delete(requestId)
+      console.warn(`[PtyHost] Worker request timed out: ${msg.type} (${requestId})`)
       reject(new Error(`Pty host request timed out: ${msg.type}`))
     }, timeoutMs)
 
@@ -162,6 +174,9 @@ export function ptyHostRequest<T extends PtyHostRequest['type']>(
 
     host.send({ ...msg, requestId } as unknown as MainToPtyHostMessage)
   })
+  if (!signal) return result
+  signal.addEventListener('abort', cancelWait, { once: true })
+  return result.finally(() => signal.removeEventListener('abort', cancelWait))
 }
 
 /** Shutdown the worker gracefully (app teardown). */
