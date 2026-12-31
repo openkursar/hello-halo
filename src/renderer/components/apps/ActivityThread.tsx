@@ -5,7 +5,8 @@ import { useAppsPageStore } from '../../stores/apps-page.store'
 import { usePeopleViewStore } from '../../stores/people-view.store'
 import { useTranslation } from '../../i18n'
 import { api } from '../../api'
-import { ActivityEntryCard } from './ActivityEntryCard'
+import { ActivityEntryCard, QuietRunRow } from './ActivityEntryCard'
+import { useActivityRuns } from './useActivityRuns'
 import { ActivitySource } from './ActivitySource'
 import { EscalationCard } from './EscalationCard'
 import { BlockedCard } from './BlockedCard'
@@ -23,7 +24,8 @@ export function ActivityThread({ appId }: { appId: string }) {
   const [pendingLoading, setPendingLoading] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [stopError, setStopError] = useState(false)
-  const hasMore = useAppsStore(store => store.activityHasMore[appId])
+  const runHistory = useActivityRuns(appId)
+  const moreEntries = useAppsStore(store => store.activityHasMore[appId])
   const failed = useAppsStore(store => store.activityErrors[appId])
   const focusEntry = usePeopleViewStore(view => view.focusEntry)
   const [focusError, setFocusError] = useState(false)
@@ -74,16 +76,28 @@ export function ActivityThread({ appId }: { appId: string }) {
   const visiblePending = active.slice(0, pendingLimit)
   const focusedPending = active.find(entry => entry.id === focusedId)
   if (focusedPending && !visiblePending.some(entry => entry.id === focusedPending.id)) visiblePending.unshift(focusedPending)
-  const newCount = historySnapshot ? entries.filter(entry => !historySnapshot.includes(entry.id)).length : 0
-  const history = entries.filter(entry => !historySnapshot || historySnapshot.includes(entry.id)).filter(entry => !active.some(item => item.id === entry.id)).filter(entry => source === 'all' || activitySourceKind(entry) === source)
+  const showRuns = source === 'all' || source === 'automation'
+  const hasMore = moreEntries || (showRuns && runHistory.hasMore)
+  const reported = new Set(entries.map(entry => entry.runId))
+  const quiet = showRuns ? runHistory.runs.filter(run =>
+    run.status === 'ok' && run.summary == null && !reported.has(run.runId)
+  ) : []
+  const timeline = [
+    ...entries.filter(entry => !active.some(item => item.id === entry.id) && (source === 'all' || activitySourceKind(entry) === source))
+      .map(entry => ({ id: entry.id, ts: entry.ts, entry })),
+    ...quiet.map(run => ({ id: `run:${run.runId}`, ts: run.startedAt, run })),
+  ].sort((a, b) => b.ts - a.ts)
+  const visible = historySnapshot && new Set(historySnapshot)
+  const history = visible ? timeline.filter(item => visible.has(item.id)) : timeline
+  const newCount = timeline.length - history.length
   const busy = state?.status === 'running' || state?.status === 'queued'
-  return <div ref={scroll} onScroll={event => { usePeopleViewStore.getState().saveScroll(`activity:${appId}`, event.currentTarget.scrollTop); if (event.currentTarget.scrollTop > 100) setHistorySnapshot(current => current ?? entries.map(entry => entry.id)) }} className="h-full overflow-y-auto px-6 py-4 sm:px-10 sm:py-6">
+  return <div ref={scroll} onScroll={event => { usePeopleViewStore.getState().saveScroll(`activity:${appId}`, event.currentTarget.scrollTop); if (event.currentTarget.scrollTop > 100) setHistorySnapshot(current => current ?? timeline.map(item => item.id)) }} className="h-full overflow-y-auto px-6 py-4 sm:px-10 sm:py-6">
     <div>
       <main className="min-w-0">
-        <RunsSummaryBand appId={appId} />
+        <RunsSummaryBand appId={appId} runs={runHistory.runs.slice(0, 7)} />
         {focusError && <p role="alert" className="mb-4 text-sm text-halo-warning">{t('This activity is unavailable. Other work remains accessible.')}</p>}
         {initialLoading && <p role="status" className="mb-4 text-sm text-muted-foreground">{t('Loading work…')}</p>}
-        {failed && <div role="alert" className="mb-5 rounded-lg border border-destructive/30 p-3 text-sm text-destructive">{t('Some work records could not be loaded.')} <button onClick={() => void refresh()} className="underline">{t('Retry')}</button></div>}
+        {(failed || runHistory.failed) && <div role="alert" className="mb-5 rounded-lg border border-destructive/30 p-3 text-sm text-destructive">{t('Some work records could not be loaded.')} <button onClick={() => { void refresh(); void runHistory.reload() }} className="underline">{t('Retry')}</button></div>}
         <section className="mb-7" aria-label={t('Needs you')}><h2 className="mb-4 text-base font-medium">{t('Needs you')} <span className="ml-2 text-sm text-muted-foreground">{(state?.pendingDecisionCount ?? active.length) + (state?.blocked ? 1 : 0)}</span></h2>
           {state?.blocked && <div className="mb-3"><BlockedCard appId={appId} reason={state.blocked} message={state.lastError} onResumed={() => void refresh()} /></div>}
           {!active.length && !state?.blocked && !failed && !initialLoading && <p className="rounded-xl border border-dashed border-border-soft p-5 text-sm text-muted-foreground">{t('Nothing is waiting for you.')}</p>}
@@ -95,12 +109,14 @@ export function ActivityThread({ appId }: { appId: string }) {
         <PersonTeamWork appId={appId} />
         <section><div className="mb-5 flex flex-wrap items-center justify-between gap-3"><h2 className="text-base font-medium">{t('Recent activity')}</h2><div className="relative"><select aria-label={t('Activity source')} value={source} onChange={event => { setSource(event.target.value); setHistorySnapshot(null) }} className="min-h-9 appearance-none rounded-lg border border-border bg-background pl-3 pr-9 text-xs"><option value="all">{t('All sources')}</option><option value="team">{t('Teams')}</option><option value="automation">{t('Independent executions')}</option><option value="chat">{t('Conversations')}</option><option value="upgrade">{t('Version updates')}</option><option value="unknown">{t('Unknown source')}</option></select><ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" /></div></div>
           {newCount > 0 && <button onClick={() => setHistorySnapshot(null)} className="mb-4 min-h-9 rounded-lg border border-primary/20 px-3 text-xs text-primary">{t('Show {{count}} new updates', { count: newCount })}</button>}
-          {!initialLoading && !history.length && <p className="py-5 text-sm text-muted-foreground">{t('No activity to display.')}</p>}
+          {!initialLoading && !runHistory.loading && !history.length && !failed && !runHistory.failed && <p className="py-5 text-sm text-muted-foreground">{t('No activity to display.')}</p>}
           {history.length > 0 && <div className="relative">
             <div className="timeline-rail absolute left-[9px] top-3 bottom-0 pointer-events-none" aria-hidden />
-            {history.map((entry, index) => <ActivityEntryCard key={entry.id} entry={entry} appId={appId} isLast={index === history.length - 1 && !hasMore} />)}
+            {history.map((item, index) => 'run' in item
+              ? <QuietRunRow key={item.id} run={item.run} />
+              : <ActivityEntryCard key={item.id} entry={item.entry} appId={appId} isLast={index === history.length - 1 && !hasMore} />)}
           </div>}
-          {hasMore && <button disabled={loading} onClick={async () => { setLoading(true); try { await useAppsStore.getState().loadMoreActivity(appId); setHistorySnapshot(null) } finally { setLoading(false) } }} className="min-h-10 w-full rounded-lg border border-border text-sm disabled:opacity-50">{loading ? t('Loading…') : t('Load more activity')}</button>}
+          {hasMore && <button disabled={loading || runHistory.loading} onClick={async () => { setLoading(true); try { await Promise.all([useAppsStore.getState().loadMoreActivity(appId), showRuns && runHistory.loadMore()]); setHistorySnapshot(null) } finally { setLoading(false) } }} className="min-h-10 w-full rounded-lg border border-border text-sm disabled:opacity-50">{loading ? t('Loading…') : t('Load more activity')}</button>}
         </section>
       </main>
     </div>

@@ -142,6 +142,14 @@
       "provider"
     ]
   },
+  "providers.http.image_omitted": {
+    "text": "[Image omitted to fit the request size limit.]",
+    "slots": []
+  },
+  "providers.http.payload_too_large": {
+    "text": "The Anthropic request cannot fit the configured {bytes}-byte limit. Reduce the input size or increase the request limit.",
+    "slots": ["bytes"]
+  },
   "providers.http.error": {
     "text": "{provider} API error ({status}): {reason}",
     "slots": [

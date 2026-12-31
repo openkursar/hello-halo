@@ -29,6 +29,8 @@ describe('roster egress by version (host)', () => {
   let manager: FederationManager
   let received: Map<string, FederationMessage[]>
   let status: Record<string, TeamMemberRuntimeStatus>
+  let epochId: string | undefined
+  const onRosterChanged = vi.fn()
 
   beforeEach(() => {
     dbManager = createDatabaseManager(':memory:')
@@ -44,7 +46,10 @@ describe('roster egress by version (host)', () => {
     teamStore.addMember({ teamId: OFFICE, appId: 'host-member', memberName: 'h', role: 'r', isLead: false, aiProvisioned: false, addedAt: now })
     received = new Map([[`c-${NEW}`, []], [`c-${OLD}`, []]])
     status = {}
+    epochId = undefined
     manager = createFederationManager({
+      onRosterChanged,
+      getCurrentRunEpoch: () => epochId ? { teamId: OFFICE, epochId } : null,
       hostSend: (clientId, frame) => {
         received.get(clientId)?.push(frame)
         return true
@@ -84,6 +89,19 @@ describe('roster egress by version (host)', () => {
       vi.useRealTimers()
     }
   }
+
+  it('updates the host in place even when the run requires a full snapshot', () => {
+    expect(onRosterChanged).toHaveBeenLastCalledWith(OFFICE, 'members')
+    onRosterChanged.mockClear()
+    status['host-member'] = 'working'
+    refresh()
+    epochId = 'run'
+    refresh()
+    epochId = undefined
+    manager.broadcastRosterFor(OFFICE)
+    expect(received.get(`c-${NEW}`)!.map(frame => frame.kind)).toEqual(['member-status', 'roster', 'roster'])
+    expect(onRosterChanged.mock.calls).toEqual([[OFFICE, 'work'], [OFFICE, 'work'], [OFFICE, 'work']])
+  })
 
   it('run-state change: every joiner gets only the changed member', () => {
     status['host-member'] = 'working'
@@ -173,7 +191,9 @@ describe('joined office: member-status by version (manager)', () => {
     teamStore.insertTeam({ id: OFFICE, name: 'o', owningSpaceId: 's', goal: 'g', leadAppId: null,
       memberSourcing: 'manual', collabMode: 'structured', escalationRouting: 'user', status: 'idle',
       currentEpochId: null, createdAt: Date.now(), updatedAt: Date.now(), hostNodeId: HOST })
+    const onRosterChanged = vi.fn()
     const joiner = createFederationManager({
+      onRosterChanged,
       hostSend: () => false,
       hostListOfficeClients: () => [],
       federationStore: new FederationStore(db),
@@ -199,6 +219,13 @@ describe('joined office: member-status by version (manager)', () => {
     // A status on a version this node never saw (one was lost) is not applied.
     joiner.deliverInbound(OFFICE, { kind: 'member-status', officeId: OFFICE, baseVersion: 9, version: 10, members: [{ appId: 'm1', status: 'idle' }] }, HOST)
     expect(teamStore.getJoinedMemberStatuses(OFFICE).get('m1')).toBe('working')
+    expect(onRosterChanged.mock.calls).toEqual([[OFFICE, 'members'], [OFFICE, 'work']])
+    const running = { ...roster.snapshot, team: { ...roster.snapshot.team, epochId: 'run' } }
+    joiner.deliverInbound(OFFICE, { ...roster, version: 10, snapshot: running }, HOST)
+    expect(onRosterChanged).toHaveBeenLastCalledWith(OFFICE, 'work')
+    const transferred = { ...running, members: running.members.map(member => ({ ...member, ownerNodeId: NEW })) }
+    joiner.deliverInbound(OFFICE, { ...roster, version: 11, snapshot: transferred }, HOST)
+    expect(onRosterChanged).toHaveBeenLastCalledWith(OFFICE, 'members')
     joiner.stopAll()
     shutdownFederationStore()
     dbm.closeAll()

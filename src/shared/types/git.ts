@@ -38,6 +38,8 @@ export interface GitRepositoryRecordFailure {
 }
 
 export interface GitRepositoryEntry extends GitRepositoryPath {
+  /** Explicitly opened, non-default path. Removal affects only the picker. */
+  removable?: boolean
   /** Remembered path, not proof that the repository is currently accessible. */
   remembered: boolean
 }
@@ -218,6 +220,7 @@ export type GitErrorCode =
   | 'GIT_UNAVAILABLE'
   /** Not a repository of this space (any more). */
   | 'GIT_NOT_A_REPOSITORY'
+  | 'GIT_REPOSITORY_GONE'
   /** A malformed request: path outside the repository, bad revision syntax, bad shape. */
   | 'GIT_INVALID_ARGUMENT'
   /** The branch or commit to compare with does not exist. */

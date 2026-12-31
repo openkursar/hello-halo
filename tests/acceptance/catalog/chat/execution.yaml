@@ -10,6 +10,7 @@ story:
 basis: documented
 references:
   - src/main/services/agent/DESIGN.md
+  - src/sdk/halo-sdk/crates/halo-core/src/core/DESIGN.md
   - src/renderer/components/chat/ChatView.tsx
   - tests/e2e/specs/chat.spec.ts
   - tests/e2e/specs/acceptance-chat-recovery.spec.ts
@@ -31,14 +32,17 @@ promises:
     en: Ordinary work appends to model history without automatically clearing old tool results or silently trimming conversation records. Near the input limit, summarization makes room before the next work request. If a proactive summary remains unusable after bounded repair, work may continue with the intact history while the estimated request remains below input capacity; a server overflow starts bounded recovery rather than silent trimming.
     zh: 日常工作只追加模型历史，不自动清空旧工具结果或悄悄裁剪对话记录。接近输入上限时先总结腾出空间；主动总结经有界修复仍不可用，但请求估算仍低于输入容量时，可保留完整历史继续工作。服务端超窗触发有界恢复，不悄悄裁剪历史。
   compact-safety:
-    en: A summary cannot run tools or replace live context before its checkpoint is saved. Invalid summaries are repaired within a bounded attempt budget without executing tools. Storage failure or exhausted recovery preserves the previous context and reports failure rather than claiming the work finished.
-    zh: 总结不能执行工具，也不能在检查点保存之前替换活动上下文。无效总结会在有界次数内修复，期间不执行工具。存储失败或恢复耗尽时保留之前的上下文，并报告失败，而非声称工作完成。
+    en: A summary cannot run tools. No replacement takes effect before its checkpoint is saved. Storage failure or exhausted recovery preserves the previous context and reports failure rather than claiming the work finished.
+    zh: 总结不能执行工具，替换上下文前必须先保存检查点。存储失败或恢复耗尽时保留之前的上下文，并报告失败，而非声称工作完成。
+  compact-fallback:
+    en: If a valid summary with recent history saves no space or still exceeds capacity, Halo first keeps the summary, the previous exchange and my current input without the tool steps. An empty, truncated or tool-calling summary gets one repair attempt. If that fails and the full request cannot proceed, Halo continues from recent dialogue and my input when they fit, without asking me to resend. The original conversation stays available.
+    zh: 有效摘要加近期历史未能缩减上下文或仍然超限时，Halo 优先保留摘要、上一轮问答和我当前的输入，不带工具过程。空摘要、截断或调用工具的摘要重试一次。重试仍失败且原请求不能继续时，只要近期对话和当前输入能放下，Halo 就接着回答，无需我重发，原始对话仍可查阅。
   compact-recovery:
     en: Reducing active context retains the original disk transcript, and a reopened session continues from the saved summary and recent work.
     zh: 缩减活动上下文时保留磁盘上的原始记录，重新打开的会话从已保存的总结及近期工作继续。
   output-allowance:
-    en: A large output ceiling does not consume the input working budget. Halo SDK adjusts work output to remaining estimated context without reducing effective thinking; a small work ceiling does not starve internal summaries. A clear output-only parameter-range rejection can lower and retry a request once before content starts, without rewriting saved settings, replaying tools or treating unrelated errors as context overflows.
-    zh: 较大的输出上限不会耗尽输入工作预算。Halo SDK 按估算剩余上下文调整工作输出，不降低有效思考；较小工作上限不会饿死内部总结。明确的纯输出参数范围拒绝，可在尚未产生内容时降低额度并重试一次；不改写保存设置、不重放工具，也不将无关错误视为上下文超窗。
+    en: A large output ceiling does not consume the input working budget. Halo SDK adjusts work output to remaining estimated context without reducing effective thinking. Summaries respect the user’s output ceiling and preserve history if a complete summary cannot fit. A clear output-only parameter-range rejection can lower and retry a request once before content starts, without rewriting saved settings, replaying tools or treating unrelated errors as context overflows.
+    zh: 较大的输出上限不会耗尽输入工作预算。Halo SDK 按估算剩余上下文调整工作输出，不降低有效思考。总结遵守用户设定的输出上限，无法完整总结时保留原始记录。明确的纯输出参数范围拒绝，可在尚未产生内容时降低额度并重试一次；不改写保存设置、不重放工具，也不将无关错误视为上下文超窗。
 scenarios:
   - id: chat.execution.stop-resume
     title:
@@ -236,8 +240,28 @@ scenarios:
       - While checkpoint persistence is pending, reduced history is not installed, no compact boundary is emitted, and no next work request starts.
       - After persistence succeeds, the continuation uses the saved candidate with a net reduction in complete-request size and retains recent tool calls and results together. A useful summary is not rejected merely for missing the preferred 55 percent target.
     notes: Integration through public queryLoop, provider and persistence callbacks from the built SDK. The controlled owner writes a checkpoint to an isolated file; actual SDK session persistence and reopening are verified separately. No Electron UI, real tokenizer, cache-hit measurement or live summary quality is established.
+  - id: chat.execution.compact-space-recovery
+    title:
+      en: Get an answer in the same space chat after two empty summaries
+      zh: 连续两次摘要为空后，空间聊天仍自动回答原问题
+    verifies: [context-continuity, compact-fallback]
+    platforms: *a1
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - A space chat uses Halo SDK and a local scripted model. A file in the isolated workspace contains a batch ID and a long inspection record.
+    steps:
+      - Ask for the batch ID from the file, then ask once for the same ID without an explanation.
+      - Reject the follow-up request as too large and return empty completions for both summary attempts.
+    expected:
+      - The same chat displays the answer without an error or another send. Each question and answer appears once in the saved conversation. The original file observation is still available in the first reply's work history.
+      - After one changed summary retry the next work request is smaller than the rejected request. It includes the previous question and answer and the current question once, without the file call or its output.
+    notes: The local endpoint inspects serialized requests. Request bytes measure reduction for this fixture, not a live provider's token count or answer quality.
   - id: chat.execution.compact-not-installed
-    title: Refuse an unsafe or unsaved summary without continuing from it
+    title: Refuse an unsaved summary or local recovery without continuing from it
     verifies:
       - compact-safety
     platforms: *a1
@@ -251,9 +275,10 @@ scenarios:
     preconditions:
       - Work has reached estimated input capacity after a completed tool exchange, so continuing without successful recovery is not permitted.
     steps:
-      - Refuse the asynchronous checkpoint write, or keep returning a tool call through the bounded summary repair.
+      - Return a valid summary or return a tool call on both summary attempts. Refuse the asynchronous checkpoint write in either case.
     expected:
-      - The turn reports failure, does not install reduced history or emit a compact boundary, and sends no further work request.
+      - After two tool-calling summaries, the checkpoint candidate keeps the pending request without the tool exchange or the rejected summary call.
+      - Each failed write stops the turn without installing reduced history, emitting a compact boundary or sending another work request.
       - Original history is retained and the tool requested by the summary is never executed.
     notes: Standalone built-SDK integration. The checkpoint failure is supplied through the public owner callback, not a real disk-full fault. UI error presentation and storage-device durability are not covered.
   - id: chat.execution.compact-auto-recovery
@@ -294,7 +319,7 @@ scenarios:
     steps:
       - Run the public SDK with a scripted provider enforcing the relevant request capacity, allowing valid summary responses and final continuation.
     expected:
-      - A thinking configuration accepted by ordinary work is not rejected locally before the summary provider can normalize it.
+      - With 10000 thinking tokens requested and an 8192-token output ceiling, both the summary and the continued work use the same effective 8191-token thinking budget and respect the 8192-token ceiling.
       - An oversized merge recovers within the existing request bound by reducing output reservation or shortening the ordered handovers; no source segment is silently discarded.
       - The original task and latest user constraints remain present, every successful summary response is accounted once and recovery terminates within its bound.
     notes: Built public-SDK integration with scripted responses. Provider wire normalization is additionally covered by SDK serialization tests, not claimed as a live-provider observation here.
@@ -302,7 +327,7 @@ scenarios:
     title:
       en: Continue work with large or small output ceilings and explicit output refusals
       zh: 大小输出上限及明确输出拒绝不妨碍安全继续工作
-    verifies: [output-allowance, context-continuity, compact-safety, budget]
+    verifies: [output-allowance, context-continuity, compact-safety, compact-fallback, budget]
     platforms: *a1
     profiles: [fast, regression]
     evidence: integration
@@ -310,15 +335,17 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     variants:
-      budget: [large-ceiling, small-work-ceiling, explicit-output-range, unrelated-error, partial-content]
+      budget: [large-ceiling, small-work-ceiling, explicit-output-range, bracketed-output-range, unrelated-error, partial-content]
     preconditions:
       - An isolated built-SDK conversation uses a 150000-token working context and a 320000-token output ceiling, a 300-token work ceiling, or a provider that explicitly refuses the output range before any content. Negative variants refuse an unrelated parameter or fail after starting content.
     steps:
       - Run the original task through the public SDK and observe work and summary requests, checkpoints and the unchanged supplied configuration.
+      - For the bracketed range variant, finish one tool call and have the provider reject the next request before streaming with HTTP 400, code 1210, and an explicit max_tokens range of 1 to 131072.
     expected:
-      - A large ceiling does not trigger unnecessary maintenance on ordinary history; near capacity, bounded summarization precedes continuation with input plus output within the declared working window.
-      - A small work ceiling still permits a useful bounded summary, while work requests remain below that ceiling. Effective thinking, system instructions and tool definitions remain unchanged across the summary.
+      - A large ceiling does not trigger unnecessary maintenance on ordinary history. Near capacity, a provider rejection of oversized summary input leads to bounded recovery without losing records or lowering thinking. The resumed work request fits the declared window.
+      - A 300-token ceiling holds for both summaries and work. A complete summary allows continuation with the same effective thinking, system instructions and tools. If the summary is truncated twice and the full request cannot proceed, the saved recovery omits the incomplete summary and the original task continues within the same limit. Both rejected summaries count toward usage and the supplied history stays intact.
       - Only an explicit output-only range refusal before content permits one corrected request. Unrelated errors and partial-content failures are not replayed. No tool returned by a summary executes, and rejected attempts do not install history or invent usage.
+      - A bracketed range rejection reduces only the rejected request's output allowance from 196608 to 131072. The corrected request retains the completed tool result, the tool runs once, and only successful responses contribute usage.
       - Original task constraints survive and the supplied output ceiling remains unchanged.
     notes: Built public-SDK integration with scripted responses; not live-provider limits, summary quality, application settings persistence or measured cache-hit evidence.
   - id: chat.execution.compact-resume

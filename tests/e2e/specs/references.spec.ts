@@ -14,6 +14,7 @@ import { EDITS, createGitWorkspace } from '../fixtures/git-workspace'
 import {
   ADD_TO_CHAT_KEY,
   commentCard,
+  commentOnSelection,
   commentOnWord,
   composerPill,
   diffCard,
@@ -126,8 +127,22 @@ test.describe('references', () => {
     // The diff's after side: the right-hand editor of the side-by-side layout.
     const after = card.locator('.cm-merge-b')
 
-    // A comment on the edited line: the card opens under it, then shows the note.
-    await commentOnWord(window, after.locator('.cm-line', { hasText: EDITS.appAfter }).first(), 'world', GREETING_NOTE)
+    const edited = after.locator('.cm-line', { hasText: EDITS.appAfter }).first()
+    await doubleClickWord(window, edited, 'world')
+    await expect(selectionBar(window)).toBeInViewport()
+    // Neighboring files can finish laying out after the toolbar appears.
+    const moved = await edited.evaluate(async line => {
+      const stack = line.closest<HTMLElement>('[data-diff-scroll]')!
+      const before = stack.scrollTop
+      const roomAbove = line.getBoundingClientRect().top - stack.getBoundingClientRect().top
+      const canMoveDown = before + stack.clientHeight + 8 <= stack.scrollHeight
+      stack.scrollBy(0, canMoveDown && (before < 8 || roomAbove > stack.clientHeight / 2) ? 8 : -8)
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      return stack.scrollTop !== before
+    })
+    expect(moved).toBe(true)
+    await expect(edited).toBeInViewport()
+    await commentOnSelection(window, GREETING_NOTE)
     const greeting = commentCard(window, 'Comment · line 3 · After')
     await expect(greeting).toContainText(GREETING_NOTE)
     await expect(greeting.getByRole('button', { name: 'Edit' })).toBeVisible()

@@ -15,7 +15,6 @@ import { useServerStore } from '../stores/server.store'
 import type { ServerEntry } from '../stores/server.store'
 import { useAppStore } from '../stores/app.store'
 import { api } from '../api'
-import { setAuthToken } from '../api/transport'
 import { useTranslation } from '../i18n'
 
 type ServerStatus = 'checking' | 'online' | 'offline'
@@ -182,16 +181,7 @@ export function ServerListPage({ onServerSelected, onAddServer }: ServerListPage
     console.log(`[ServerList] Connecting to: ${server.name} (${server.url})`)
 
     try {
-      // Set as active in store
       setActive(server.id)
-
-      // Set auth token for HTTP requests
-      setAuthToken(server.token)
-
-      // Disconnect existing WebSocket if any
-      api.disconnectWebSocket()
-
-      // Connect WebSocket to the selected server
       api.connectWebSocket()
 
       // Notify parent to proceed with initialization

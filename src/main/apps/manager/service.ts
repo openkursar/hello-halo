@@ -1328,6 +1328,9 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
 
     listPersonIdsByStatus(statuses) { return store.listPersonIdsByStatus(statuses) },
 
+    listInstalledPeople(spaceId, ids) { return store.listInstalledPeople(spaceId, ids) },
+    listAppLocations(spaceId) { return store.listAppLocations(spaceId) },
+
     listApps(filter?: AppListFilter): InstalledApp[] {
       return store.list(filter)
     },

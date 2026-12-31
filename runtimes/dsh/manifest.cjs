@@ -56,7 +56,6 @@ const PLUGIN_PACKAGES = [
   '@deepseek-ai/dsh-agent-default-model',
   '@deepseek-ai/dsh-agent-loop',
   '@deepseek-ai/dsh-attachment-local',
-  '@deepseek-ai/dsh-bash-local',
   '@deepseek-ai/dsh-compaction-basic',
   '@deepseek-ai/dsh-compaction-image-offload',
   '@deepseek-ai/dsh-credentials-local',
@@ -99,6 +98,7 @@ const PLUGIN_PACKAGES = [
  * relative to the project root.
  */
 const HALO_PLUGINS = [
+  { id: 'halo-bash-local', source: 'runtimes/dsh/plugins/bash-local.ts' },
   { id: 'halo-assistant-stream', source: 'runtimes/dsh/plugins/assistant-stream.ts' },
   { id: 'halo-sdk-jsonrpc-server', source: 'runtimes/dsh/plugins/sdk-jsonrpc-server.ts' },
 ];

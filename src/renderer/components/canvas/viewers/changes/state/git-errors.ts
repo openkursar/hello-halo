@@ -48,7 +48,7 @@ export function describeGitError(failure: GitFailure, t: Translate, revision?: s
 }
 
 export function repositorySelectionError(failure: GitFailure, t: Translate): string {
-  if (failure.code === 'GIT_NOT_A_REPOSITORY') return t('Choose a Git repository folder inside this space. Parent folders and folders outside the space cannot be opened.')
+  if (failure.code === 'GIT_NOT_A_REPOSITORY') return t('Could not verify this folder as a Git worktree in this space. Choose the root folder of a Git repository in this space.')
   return gitErrorMessage(failure, t)
 }
 

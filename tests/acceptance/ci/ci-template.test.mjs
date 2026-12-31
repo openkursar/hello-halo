@@ -256,6 +256,7 @@ test('local archival runs after the summary even when preparation fails, without
 
 test('the CI owner receives signals directly and finalization precedes immutable-snapshot upload', () => {
   const steps = workflow.jobs.acceptance.steps
+  assert.equal(workflow.jobs.acceptance['timeout-minutes'], 120)
   assert.equal(steps.find(step => step.id === 'execute').run, 'exec node scripts/acceptance/ci-run.mjs')
   assert.equal(steps.find(step => step.id === 'finalize').run, 'exec node scripts/acceptance/ci-finalize.mjs')
   assert.equal(steps.find(step => step.name === 'Publish successful baseline').with.path, '${{ steps.finalize.outputs.baseline-file }}')

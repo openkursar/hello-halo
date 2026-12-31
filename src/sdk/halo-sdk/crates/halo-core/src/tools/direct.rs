@@ -11,7 +11,7 @@ pub(super) fn execution_cancellation(
     name: &str,
     cancellation: CancellationToken,
 ) -> CancellationToken {
-    if ["Bash", "Grep", "WebFetch", "TaskOutput", "TaskStop"].contains(&name) {
+    if matches!(name, "Bash" | "Read" | "Glob" | "Grep" | "WebFetch" | "TaskOutput" | "TaskStop") {
         cancellation
     } else {
         CancellationToken::new()
@@ -95,6 +95,12 @@ impl DirectToolOwner {
         events: Arc<dyn EventSink>,
         cancel: CancellationToken,
     ) -> Result<Value> {
+        // Only the caller can distinguish a reused signal from cancellation after dispatch.
+        let cancel = if matches!(implementation.as_str(), "Read" | "Glob") && cancel.is_cancelled() {
+            CancellationToken::new()
+        } else {
+            cancel
+        };
         self.execute_admitted(implementation, input, context, bridge, events, cancel, None)
             .await
     }
@@ -141,10 +147,32 @@ impl DirectToolOwner {
         };
         let background =
             (context["nativeOwner"]["externalBackgroundTasks"] == true).then_some(&bridge);
+        let has_denials = ["disallowedTools", "nativeReadDenyRoots"].iter().any(|key| {
+            context[*key].as_array().is_some_and(|roots| !roots.is_empty())
+        });
+        let denials = if has_denials && matches!(implementation.as_str(), "Read" | "Glob" | "Grep") {
+            use crate::filesystem::bounded::{self, Lane};
+            let options = json!({
+                "cwd": context["cwd"], "nativeHomeDirectory": context["nativeHomeDirectory"],
+                "disallowedTools": context["disallowedTools"], "nativeReadDenyRoots": context["nativeReadDenyRoots"],
+                "nativeProcessEnv": context["nativeProcessEnv"],
+            });
+            let lane = if implementation == "Read" { Lane::Read } else { Lane::Search };
+            match bounded::run(&ctx.cancellation, lane, move |_| file::deny_roots(&options)).await {
+                Ok(denials) => denials,
+                Err(reason) => return Ok(super::failure(reason.text(&ctx.harness))),
+            }
+        } else {
+            Vec::new()
+        };
         let result = match implementation.as_str() {
             "Read" | "Write" | "Edit" => {
-                file::FileTools::new(&context, bridge)
-                    .with_output_store(self.output(&context))
+                let files = if implementation == "Read" {
+                    file::FileTools::with_denials(&context, bridge, denials)
+                } else {
+                    file::FileTools::new(&context, bridge).with_output_store(self.output(&context))
+                };
+                files
                     .execute_admitted(&implementation, &input, &ctx, admitted)
                     .await?
             }
@@ -156,14 +184,15 @@ impl DirectToolOwner {
             "TaskOutput" | "TaskStop" => {
                 shell_external::task(&implementation, &input, &ctx, background).await?
             }
-            "Glob" => search::glob(&input, &ctx, &file::deny_roots(&context)).await,
+            "Glob" => search::glob(&input, &ctx, &denials).await,
             "Grep" => {
                 search::grep(
+                    &implementation,
                     &input,
                     &ctx,
-                    &file::deny_roots(&context),
+                    &denials,
                     self.processes.clone(),
-                    &crate::core::conventions::process_environment(&context),
+                    &context,
                 )
                 .await
             }

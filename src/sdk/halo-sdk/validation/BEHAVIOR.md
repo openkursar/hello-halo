@@ -24,7 +24,26 @@ replaces the SDK's default system instructions. `--scenario=NAME` reruns one of:
 - `permission-denial`: the host denies a write and subsequent mutation or shell attempts fail the check;
 - `compaction-correction`: two real turns, with seeded historical observations between them, followed by a latest correction and an actual file write after compaction.
 
-The last case is a bounded recovery fixture, not a long-duration agent run. It
+Two opt-in scenarios use the same dispatch note. Run each separately with
+`--scenario=dispatch-status` (only the bay is requested; no archive lookup) or
+`--scenario=dispatch-confirmation` (both the bay and signed receipt are required).
+The archive is a local fixture described as slow, not a real remote lookup.
+Neither case increases the default request budget.
+
+`delivery` records milliseconds from scenario start to the first visible text
+block, successful source reads, first reported bay code after its read, and
+archive access when attempted. In the confirmation case, `bayBeforeReceipt`
+distinguishes a bay code reported before the model received the receipt from
+a combined answer. Compare `firstBayMs` with `receiptReadMs` separately: the
+host may receive a text block after a fast read finishes. Missing observations
+are absent, never zero. These are SDK
+block arrival times, not first tokens or display times. Evidence must reach a
+model request before the corresponding claim. Code matches alone do not establish
+usefulness: review `bayExcerpt` (up to 512 characters of visible text) and check
+final delivery separately.
+A correct late answer can pass; an unsupported guess or missing lookup cannot.
+
+The compaction case is a bounded recovery fixture, not a long-duration agent run. It
 closes the first session, appends explicitly synthetic tool-call/result records
 to that temporary session's documented JSONL store, then resumes through the
 public API. The report records the synthetic history size. A run that never

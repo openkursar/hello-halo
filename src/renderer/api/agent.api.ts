@@ -6,6 +6,7 @@ import type { EngineId } from '../../shared/types/engine'
 import {
   httpRequest,
   isElectron,
+  liveImageRefusal,
   sendWsMessage,
   subscribeToConversation,
 } from './_shared'
@@ -14,7 +15,7 @@ import type {
 } from './_shared'
 import type { Goal, GoalInput } from '../../shared/types/goal'
 import type { TerminalSnapshotEntry } from '../../shared/types/terminal'
-import type { AgentInjectRequest, AgentSendRequest } from '../../shared/types/agent-send'
+import type { AgentInjectRequest, AgentInjectResult, AgentSendRequest } from '../../shared/types/agent-send'
 
 export const agentApi = {
   // ===== Agent =====
@@ -87,11 +88,13 @@ export const agentApi = {
   },
 
   // Inject a mid-turn message into an active session (Agent Team mode)
-  injectMessage: async (data: AgentInjectRequest): Promise<ApiResponse> => {
+  injectMessage: async (data: AgentInjectRequest): Promise<ApiResponse<AgentInjectResult>> => {
     if (isElectron()) {
       return window.halo.injectMessage(data)
     }
-    return httpRequest('POST', '/api/agent/inject-message', { ...data })
+    const refusal = data.images?.length && liveImageRefusal()
+    if (refusal) return refusal
+    return httpRequest<AgentInjectResult>('POST', '/api/agent/inject-message', { ...data }, result => result === undefined)
   },
 
   // Test MCP server connections

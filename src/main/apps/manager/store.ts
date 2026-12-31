@@ -13,6 +13,10 @@ import type Database from 'better-sqlite3'
 import type { AppSpec, McpSpec } from '../spec'
 import type { InstalledApp, AppStatus, RunOutcome, AppListFilter, UpgradeStrategy } from './types'
 import { renameInTags } from '../../../shared/apps/app-tags'
+import { Emitter } from '../../platform/event'
+
+const appLocationChanged = new Emitter<{ appId: string; deleted?: true }>()
+export const onAppLocationChanged = appLocationChanged.event
 
 // ============================================
 // SQLite Row Type (flat DB representation)
@@ -443,6 +447,7 @@ export class AppManagerStore {
       }
       this.db.prepare('UPDATE app_data_relocations SET committed = 1 WHERE app_id = ?').run(appId)
     })()
+    appLocationChanged.fire({ appId })
   }
 
   finishDataRelocation(appId: string): void {
@@ -468,6 +473,18 @@ export class AppManagerStore {
       ? this.stmtGetBySpecGlobal.get(specId) as AppRow | undefined
       : this.stmtGetBySpecAndSpace.get(specId, spaceId) as AppRow | undefined
     return row ? rowToInstalledApp(row) : null
+  }
+
+  listInstalledPeople(spaceId: string, ids: string[]): string[] {
+    return this.db.prepare(`SELECT id FROM installed_apps WHERE id IN (SELECT value FROM json_each(?))
+      AND space_id = ? AND status != 'uninstalled' AND json_extract(spec_json, '$.type') = 'automation'`)
+      .pluck().all(JSON.stringify(ids), spaceId) as string[]
+  }
+
+  listAppLocations(spaceId?: string): Array<{ id: string; spaceId: string; name: string; status: AppStatus }> {
+    const statement = this.db.prepare(`SELECT id, space_id AS spaceId, spec_id AS name, status FROM installed_apps
+      WHERE ${spaceId === undefined ? 'space_id IS NOT NULL' : 'space_id = @spaceId'}`)
+    return statement.all({ spaceId: spaceId ?? null }) as Array<{ id: string; spaceId: string; name: string; status: AppStatus }>
   }
 
   /**
@@ -643,6 +660,7 @@ export class AppManagerStore {
       id: appId,
       space_id: spaceId,
     })
+    appLocationChanged.fire({ appId })
   }
 
   /**
@@ -671,6 +689,7 @@ export class AppManagerStore {
       id: appId,
       uninstalled_at: ts,
     })
+    appLocationChanged.fire({ appId })
   }
 
   // ── Delete ─────────────────────────────────────
@@ -681,6 +700,7 @@ export class AppManagerStore {
    */
   delete(appId: string): boolean {
     const result = this.stmtDeleteById.run(appId)
+    if (result.changes) appLocationChanged.fire({ appId, deleted: true })
     return result.changes > 0
   }
 
@@ -697,8 +717,10 @@ export class AppManagerStore {
       WHERE status = 'uninstalled' AND uninstalled_at IS NOT NULL AND uninstalled_at < ?
         AND json_extract(spec_json, '$.type') != 'skill'
         AND NOT EXISTS (SELECT 1 FROM app_data_relocations relocation WHERE relocation.app_id = installed_apps.id)
+      RETURNING id
     `)
-    const result = stmt.run(cutoff)
-    return result.changes
+    const removed = stmt.all(cutoff) as Array<{ id: string }>
+    for (const { id } of removed) appLocationChanged.fire({ appId: id, deleted: true })
+    return removed.length
   }
 }

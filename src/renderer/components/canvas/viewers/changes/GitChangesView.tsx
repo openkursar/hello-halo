@@ -637,6 +637,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
     disabled: repositoryBusy || operation !== null || busyPaths.size > 0,
     onSelectRepository: (root: string) => { void controller.selectRepository(root) },
     onOpenRepository: controller.openRepository,
+    onRemoveRepository: controller.removeRepository,
   }
   const snapshotMissing = listError?.code === 'GIT_SNAPSHOT_MISSING'
   let page: ReactNode

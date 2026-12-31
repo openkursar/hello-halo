@@ -98,6 +98,50 @@ describe('scoped pending collaboration work', () => {
     return { runtime, active, addScope }
   }
 
+  it('reports a member’s turn to the lead without filing unsent text as a reply', async () => {
+    const { runtime, addScope } = buildRuntime()
+    const { epochId } = addScope('draft')
+    const wake = vi.spyOn(runtime.bus, 'deliverRuntimeWake').mockResolvedValue('dispatched')
+    const turn = { appId: 'first', teamId: 'team', epochId }
+    runtime.blackboard.postActivity({ teamId: 'team', epochId, kind: 'message', actorAppId: 'lead', targetAppId: 'first', subject: 'Draft', correlationId: 'ask' })
+    runtime.noteMemberTurnStarted(turn)
+    runtime.noteMemberTurnEnded({ ...turn, triggerKind: 'message', requestFromAppId: 'lead', correlationId: 'ask', fate: { kind: 'ended' }, finalReply: 'Private draft' })
+    await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1))
+    expect(wake.mock.calls[0][0].envelope).toMatchObject({ toAppId: 'lead', body: expect.stringContaining('Private draft') })
+    expect(store.listActivityByEpoch('team', epochId).map(row => row.kind)).toEqual(['message'])
+    runtime.dispose?.()
+  })
+
+  it.each(['native:draft', 'inbox:group:draft'])('retires only earlier execution errors for the same member and task: %s', chatKey => {
+    const { runtime, addScope } = buildRuntime()
+    const epochId = runtime.ensureConversationEpoch('team', chatKey).id
+    const other = addScope('publish').epochId
+    const turn = { appId: 'first', teamId: 'team', epochId }
+    const failure = { teamId: 'team', epochId, actorAppId: 'first', kind: 'reply' as const, status: 'error' as const,
+      subject: 'Failed', body: null, targetAppId: 'lead', correlationId: null, refId: null }
+    store.insertActivity({ ...failure, id: 'lost', status: 'undelivered', createdAt: 1 })
+    store.insertActivity({ ...failure, id: 'earlier', createdAt: 2 })
+    store.insertActivity({ ...failure, id: 'old', status: 'timeout', createdAt: 3 })
+    store.insertActivity({ ...failure, id: 'teammate', actorAppId: 'second', createdAt: 4 })
+    store.insertActivity({ ...failure, id: 'other', epochId: other, createdAt: 5 })
+    const open = () => store.listActivityOfFailedEpochs('team', [epochId, other]).map(row => row.id)
+    expect(store.getFailureMember('team', epochId, 'old')).toBe(chatKey === 'native:draft' ? 'first' : null)
+    expect(store.getFailureMember('team', epochId, 'lost', 'recover')).toBeNull()
+    const recover = runtime.noteMemberTurnStarted(turn)
+    expect(open()).toEqual(['old', 'teammate', 'other'])
+    store.insertActivity({ ...failure, id: 'new', createdAt: 6 })
+    recover!()
+    expect(open()).toEqual(['teammate', 'other', 'new'])
+    runtime.noteMemberTurnStarted(turn)!()
+    expect(open()).toEqual(['lost', 'teammate', 'other'])
+    expect(runtime.noteMemberTurnStarted(turn)).toBeUndefined()
+    const history = store.listActivityByEpoch('team', epochId)
+    expect(history.map(row => row.id)).toEqual(['lost', 'earlier', 'old', 'teammate', 'new'])
+    expect(history.filter(row => row.executionRecovered).map(row => row.id)).toEqual(['earlier', 'old', 'new'])
+    expect(store.listFailureIgnores('team', epochId).map(row => row.refId)).toContain('new')
+    runtime.dispose?.()
+  })
+
   it('keeps the parent alive while a private descendant is working', () => {
     const { runtime, active, addScope } = buildRuntime()
     const parent = addScope('parent')

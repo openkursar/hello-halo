@@ -17,7 +17,7 @@
 import { randomUUID } from 'crypto'
 import { getTeamStore, getTeamService } from '../apps/team'
 import { nativeChatAppId, parseTeamSessionKey, resolveHttpConversationId } from '../../shared/apps/im-keys'
-import { isRemoteMember, parseSpaceCoordinatorAppId, isLegacyCoordinatorTeam, isReadonlyCollaboration } from '../../shared/apps/team-types'
+import { isRemoteMember, parseSpaceCoordinatorAppId, isLegacyCoordinatorTeam, isImTeamConversation, isReadonlyCollaboration } from '../../shared/apps/team-types'
 import type { TeamTriggerContext } from '../../shared/apps/team-types'
 
 /** An accepted target: the session to address, plus the team identity it implies. */
@@ -121,7 +121,7 @@ export function resolveAppChatSendTarget(appId: string, conversationId: unknown)
     return { ok: false, status: 409, error: 'This legacy team must be reopened by its creator in the updated client before starting new work.' }
   }
   const epoch = store.getEpochById(epochId)
-  if (team && epoch && isReadonlyCollaboration(team, epoch)) {
+  if (epoch && (isImTeamConversation(epoch) || (team && isReadonlyCollaboration(team, epoch)))) {
     console.warn(`[AppChatTarget] send refused: team=${teamId} epoch=${epochId} reason=source-task-readonly`)
     return { ok: false, status: 400, error: 'This task is read-only.' }
   }

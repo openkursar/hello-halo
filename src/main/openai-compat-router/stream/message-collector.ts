@@ -13,6 +13,8 @@
 import type { Response as ExpressResponse } from 'express'
 import type { AnthropicContentBlock, AnthropicMessageResponse, AnthropicRefusalDetails, AnthropicStopReason, AnthropicUsage } from '../types'
 import { safeJsonParse } from '../utils'
+import { toolInputObject } from '../converters/tool-input'
+import { MODEL_RESPONSE_INTEGRITY } from '../../../shared/constants/model-response-integrity'
 
 export type CollectedMessage =
   | { message: AnthropicMessageResponse }
@@ -57,6 +59,10 @@ class MessageCollector {
         return true
       },
       end: () => sink,
+      destroy: () => {
+        this.error = { type: 'api_error', message: MODEL_RESPONSE_INTEGRITY.damaged }
+        return sink
+      },
       status: () => sink,
       json: (body: { error?: { type?: string; message?: string } }) => {
         this.error = {
@@ -74,12 +80,21 @@ class MessageCollector {
     if (!this.started) {
       return { error: { type: 'api_error', message: 'Empty stream from provider' } }
     }
+    const content: AnthropicContentBlock[] = []
+    for (const { block, inputJson } of this.blocks) {
+      if (block.type === 'tool_use' && inputJson) {
+        const input = toolInputObject(inputJson)
+        if (!input) return { error: { type: 'api_error', message: MODEL_RESPONSE_INTEGRITY.invalid } }
+        block.input = input
+      }
+      content.push(block)
+    }
     const message: AnthropicMessageResponse = {
       id: this.id,
       type: 'message',
       role: 'assistant',
       model: this.model,
-      content: this.blocks.map(finalizeBlock),
+      content,
       stop_reason: this.stopReason,
       stop_sequence: this.stopSequence,
       usage: this.usage
@@ -95,7 +110,11 @@ class MessageCollector {
     for (const event of events) {
       const dataLine = event.split('\n').find((line) => line.startsWith('data:'))
       const data = dataLine && safeJsonParse<any>(dataLine.slice(5).trim())
-      if (data) this.apply(data)
+      if (!data) {
+        this.error = { type: 'api_error', message: MODEL_RESPONSE_INTEGRITY.damaged }
+        return
+      }
+      this.apply(data)
     }
   }
 
@@ -159,17 +178,4 @@ function applyDelta(collected: CollectedBlock, delta: any): void {
       if (collected.inputJson !== undefined) collected.inputJson += delta.partial_json ?? ''
       break
   }
-}
-
-/**
- * Tool input that is still not an object after the handler's repair is kept
- * as text, the same fallback the non-streaming converters use.
- */
-function finalizeBlock(collected: CollectedBlock): AnthropicContentBlock {
-  if (collected.block.type !== 'tool_use' || !collected.inputJson) return collected.block
-  const input = safeJsonParse<unknown>(collected.inputJson)
-  collected.block.input = input && typeof input === 'object' && !Array.isArray(input)
-    ? input as Record<string, unknown>
-    : { text: collected.inputJson }
-  return collected.block
 }

@@ -66,3 +66,5 @@ scenarios:
     expected:
       - en: Original usable memory remains and the incomplete attempt is reported.
         zh: 原有可用记忆保留，并说明此次未完成。
+      - en: For a recorded incomplete attempt, workspace and digital-human settings distinguish archive-only fallback, explain the reason or say it is unknown, and suggest a next step without showing raw errors. The last success time stays visible until the next success replaces it and clears the warning.
+        zh: 有未完成记录时，空间和数字人设置区分仅归档的情况，说明原因或明确告知原因未知，并给出下一步建议，不显示原始错误。已有的上次成功时间保留，下一次成功后更新时间并清除提示。

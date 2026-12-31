@@ -128,6 +128,15 @@ describe('disposed chat writers', () => {
 describe('how a turn ended, as its record keeps it', () => {
   afterEach(() => disposeAppChatSink(IM_KEY))
 
+  it('keeps unsigned incoming words distinct from local words in live records', () => {
+    const sink = makeSink()
+    const remote = sink.writeUserMessage('check', undefined, { kind: 'human_message', correlationId: 'incoming', remote: true })
+    const local = sink.writeUserMessage('check', undefined, { kind: 'human_message', correlationId: 'local' })
+    expect(remote).toMatchObject({ role: 'user', metadata: { remoteTeamInput: true } })
+    expect(remote.metadata?.teamInputAuthor).toBeUndefined()
+    expect(local.metadata?.remoteTeamInput).toBeUndefined()
+  })
+
   it.each(['retirement', 'interrupt', 'empty interrupt'] as const)('reads a confirmed team deadline on its own round only (%s)', async mode => {
     writeEvent.mockClear()
     const sink = makeSink()
@@ -444,6 +453,43 @@ describe('app-chat sink turn ownership', () => {
       hasErrorThought: true, errorThought: { type: 'error', content: reason } }))
     await expect(round.done).rejects.toThrow(reason)
     expect(onReply).not.toHaveBeenCalled()
+  })
+
+  it('closes an unanswered inbound message once even when another message joined the turn', async () => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const round = sink.beginRound({ onReply, replyOnEmpty: true })
+    sink.onTurnStart()
+    const joined = sink.observeLiveTurn({ onReply, replyOnEmpty: true })
+    feedThinkingOnly(sink)
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false }))
+    await Promise.all([round.done, joined.done])
+    expect(onReply.mock.calls).toEqual([['']])
+  })
+
+  it.each(['asked', 'stopped', 'quiet', 'no recipient'])('does not manufacture an empty reply when the turn was %s', async mode => {
+    const sink = makeSink()
+    const onReply = vi.fn()
+    const round = sink.beginRound({ onReply, replyOnEmpty: mode !== 'no recipient' })
+    sink.onTurnStart()
+    if (mode === 'asked') sink.noteAskedUser()
+    sink.onTurnComplete(makeResult({ hasMeaningfulContent: false, wasAborted: mode === 'stopped', endedQuietly: mode === 'quiet' }))
+    await round.done
+    expect(onReply).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['normal', {}, true], ['quiet', { endedQuietly: true }, true], ['partial error', { hasErrorThought: true }, false],
+    ['interrupted', { isInterrupted: true }, false], ['stopped', { wasAborted: true }, false],
+    ['step limit', { reachedMaxTurns: true }, false], ['waiting', {}, false], ['timed out', {}, false],
+  ] as const)('distinguishes a clean team result from a settled reply: %s', async (mode, flags, succeeded) => {
+    const sink = makeSink()
+    const round = sink.beginRound({ readTeamTurnTimeoutMs: () => mode === 'timed out' ? 100 : undefined })
+    sink.onTurnStart()
+    if (mode === 'waiting') sink.noteAskedUser()
+    sink.onTurnComplete(makeResult({ finalContent: mode === 'quiet' ? '' : 'Draft', ...flags }))
+    await round.done
+    expect(round.succeeded).toBe(succeeded)
   })
 
   it('resolves an aborted turn without replying — the caller stopped it on purpose', async () => {

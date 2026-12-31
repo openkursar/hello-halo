@@ -81,6 +81,16 @@ describe('artifact downloads outside the desktop window', () => {
     expect(page.clicked).toEqual([])
   })
 
+  it('requests a shared file by its publication, not a path on this machine', async () => {
+    const page = installPage('https://host.example.com/', {}, issued)
+    await artifactApi.downloadArtifact({ teamId: 'team', epochId: 'task', ref: 'out/report.pdf', name: 'report.pdf' })
+    expect(page.requests).toEqual([{
+      url: 'https://host.example.com/api/teams/team/artifacts/download-ticket', method: 'POST',
+      authorization: 'Bearer tok', body: { epochId: 'task', ref: 'out/report.pdf' },
+    }])
+    expect(page.clicked).toEqual([{ href: `https://host.example.com/api/artifacts/file/${TICKET}`, download: 'report.pdf' }])
+  })
+
   it('open nothing when the server refuses the ticket', async () => {
     const open = vi.fn()
     const page = installPage('http://localhost/', { Capacitor: { isNativePlatform: () => true }, open }, {

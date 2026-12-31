@@ -4,9 +4,7 @@
  * installed from the store, imported, or a program already on the computer.
  * It follows the skill and MCP walls: cards here, a tool's detail behind them.
  *
- * Opening the wall reads the store's catalog when it is due, which installs
- * only what the administrator delivers; everything else reads the local tool
- * store (see services/cli-tools/DESIGN.md).
+ * Opening the wall asks the store to sync if due. The overview itself is local.
  */
 
 import { useEffect, useState } from 'react'
@@ -43,7 +41,6 @@ function syncSummary(t: Translate, r: CliCatalogSyncResult): string {
   const updated = r.changed - r.installed.length
   if (updated > 0) parts.push(t('{{count}} updated', { count: updated }))
   if (r.failed.length) parts.push(t('{{count}} could not be installed', { count: r.failed.length }))
-  if (r.updates) parts.push(t('{{count}} update(s) available to install', { count: r.updates }))
   return parts.length ? parts.join(' · ') : t('Command-line tools are up to date.')
 }
 
@@ -80,23 +77,25 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
     void load()
     // Opening the wall reads the catalog when it is due; reload only if it was read.
     const sameDevice = sameDeviceCheck()
-    void api.storeSyncCliCatalog().then(res => { if (res.success && res.data && sameDevice()) void load() }, () => {})
+    void api.storeSyncCliCatalog().then(res => { if (res.success && res.data && sameDevice()) void load(res.data.changed > 0) }, () => {})
   }, [load])
 
   const syncNow = async () => {
     const sameDevice = sameDeviceCheck()
     setSyncing(true)
+    let changed = false
     try {
       const res = await api.storeSyncCliCatalog({ force: true })
       if (!sameDevice()) return
       if (res.success && res.data) {
+        changed = res.data.changed > 0
         showToast({ title: syncSummary(t, res.data), variant: res.data.failed.length ? 'warning' : 'success', duration: 5000 })
       } else {
         showToast({ title: cliCatalogErrorText(t, res.code), variant: 'error', duration: 6000 })
       }
     } finally {
       setSyncing(false)
-      if (sameDevice()) await load()
+      if (sameDevice()) await load(changed)
     }
   }
 
@@ -182,7 +181,7 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
         {overview.signature === 'broken' && (
           <div role="note" className="mb-4 flex items-start gap-2 rounded-lg border border-border-soft px-4 py-3 text-xs text-muted-foreground">
             <ShieldOff className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-            <span>{t('This build\'s signing keys cannot be used, so tools from the store cannot be installed.')}</span>
+            <span>{t('Command-line tools from the store cannot be installed because the signing keys cannot be used.')}</span>
           </div>
         )}
         {notInstalledFailures.length > 0 && (
@@ -242,8 +241,8 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
       {preview && (
         <CliImportDialog preview={preview} signatureUnchecked={overview.signature === 'off' && hasCatalog} publisherKeys={overview.signature !== 'off'}
           onClose={() => { void api.cliToolsCancelImport({ previewId: preview.previewId }); setPreview(null) }}
-          onConfirm={async makeCurrent => {
-            const res = await call(api.cliToolsConfirmImport({ previewId: preview.previewId, makeCurrent }))
+          onConfirm={async () => {
+            const res = await call(api.cliToolsConfirmImport({ previewId: preview.previewId }))
             setPreview(null)
             if (!res.ok) {
               showToast({ title: cliToolsErrorText(t, res.code, res.message), variant: 'error', duration: 6000 })
@@ -266,7 +265,12 @@ export function CliToolsWall({ onOpen, onBrowseStore }: CliToolsWallProps) {
               showToast({ title: t('Program added. The AI can run it as {{command}}.', { command: input.command }), variant: 'success', duration: 4000 })
               return null
             }
-            if (res.code === 'EXPIRED') setExternalPick(null)
+            if (res.code === 'EXPIRED') {
+              setExternalPick(null)
+              showToast({ title: cliToolsErrorText(t, res.code, res.message), variant: 'error', duration: 6000 })
+              return null
+            }
+            if (res.code === 'VERSION_CONFLICT') return t('This command name conflicts with an installed tool. Choose another name.')
             return cliToolsErrorText(t, res.code, res.message)
           }}
         />

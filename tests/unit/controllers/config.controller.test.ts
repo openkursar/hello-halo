@@ -367,13 +367,19 @@ describe('validateApi', () => {
       valid: false,
       message: 'Access denied - check API key permissions',
       detail: 'ip blacklist denied',
-      normalizedUrl: 'https://gateway.example/v1/chat/completions'
+      normalizedUrl: 'https://gateway.example/v1/responses'
     })
 
-    await expect(validateApi('sk-test-placeholder', 'https://gateway.example/v1', 'openai', 'm1')).resolves.toEqual({
+    await expect(validateApi('sk-test-placeholder', 'https://gateway.example/v1', 'responses', 'm1')).resolves.toEqual({
       success: false,
-      data: { model: undefined, normalizedUrl: 'https://gateway.example/v1/chat/completions', detail: 'ip blacklist denied' },
+      data: { model: undefined, normalizedUrl: 'https://gateway.example/v1/responses', detail: 'ip blacklist denied' },
       error: 'Access denied - check API key permissions'
+    })
+    expect(validateApiConnection).toHaveBeenCalledWith({
+      apiKey: 'sk-test-placeholder',
+      apiUrl: 'https://gateway.example/v1',
+      provider: 'responses',
+      model: 'm1'
     })
   })
 })

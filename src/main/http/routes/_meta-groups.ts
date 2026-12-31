@@ -58,7 +58,7 @@ export const GROUPS: Record<GroupId, GroupMeta> = {
       'one digital human on its own schedule': 'digital-human',
       'installing a digital human to use as a member': 'digital-human',
       'binding an IM chat to a team member': 'channels',
-      'assigning independent work inside this conversation': 'tool:spawn_agent',
+      'a temporary team for this conversation, or independent work inside it': 'tool:spawn_agent',
     },
     withheld: [
       'Invite people from other computers into a team, revoke an invite, or join a team hosted on someone else\'s computer — each one decides who can reach this machine, so the user does it from the team\'s settings in the Halo app.',
@@ -107,7 +107,6 @@ export const GROUPS: Record<GroupId, GroupMeta> = {
     notHere: {
       'configuring an installed digital human': 'digital-human',
       'knowledge collections': 'knowledge-base',
-      'installing or removing a skill': 'tool:skill_manage',
     },
     withheld: [
       'Publish something to the store, or export a digital human definition to a file — the user does both in the Halo app. Publishing is public and cannot be taken back, and an exported definition carries whatever credentials the app holds.',

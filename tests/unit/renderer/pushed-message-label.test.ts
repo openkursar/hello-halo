@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest'
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useMemo: (compute: () => unknown) => compute(),
+  useContext: () => undefined,
 }))
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({
@@ -29,7 +30,7 @@ vi.mock('../../../src/renderer/components/chat/cross-conversation', () => ({
   isCrossConversationMessage: () => false,
   isCrossConversationNotice: () => false,
 }))
-vi.mock('../../../src/renderer/components/chat/team-collab', () => ({ TeamMemberMessage: () => null, isTeamMessage: () => false }))
+vi.mock('../../../src/renderer/components/chat/team-collab', () => ({ ReplyOpeners: () => null, receivedLineKey: () => null }))
 
 import { MessageRow } from '../../../src/renderer/components/chat/MessageRow'
 import { PushedMessageLabel } from '../../../src/renderer/components/chat/PushedMessageLabel'

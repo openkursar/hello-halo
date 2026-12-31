@@ -351,7 +351,23 @@ export class BrowserContext implements BrowserContextInterface {
   private ownedViewIds: Set<string> = new Set()
   private trackedViewIds = new Set<string>()
   private reservedViewIds = new Set<string>()
+  private readonly popups = new Map<string, { contents: Electron.WebContents; requestClose: () => void; onDestroyed: () => void }>()
   private readonly pageOwner: BrowserPageOwner = {
+    popupOpened: (rootId, contents, opener, requestClose) => {
+      const id = `popup-${contents.id}`
+      const openerId = browserViewManager.getWebContents(rootId) === opener ? rootId : `popup-${opener.id}`
+      const onDestroyed = () => {
+        const selected = this.activeViewId === id
+        this.handleViewDestroyed(id)
+        this.popups.delete(id)
+        if (selected && !this.released && this.ownedViewIds.has(rootId)) {
+          const parent = this.pageContents(openerId) === opener && !opener.isDestroyed() ? openerId : rootId
+          if (this.pageContents(parent)) this.setActiveViewId(parent)
+        }
+      }
+      this.popups.set(id, { contents, requestClose, onDestroyed })
+      contents.once('destroyed', onDestroyed)
+    },
     isActive: () => !this.released,
     reserve: (viewId, background) => {
       this.ownedViewIds.add(viewId)
@@ -430,7 +446,7 @@ export class BrowserContext implements BrowserContextInterface {
 
   /** Whether the renderer may hear of this page through this context (see `openPage` for the exception). */
   isWatchable(viewId: string): boolean {
-    return this._hasUi && !backgroundOnlyViewIds.has(viewId)
+    return this._hasUi && !backgroundOnlyViewIds.has(viewId) && !this.popups.has(viewId)
   }
 
   /** How many tabs this context currently owns (diagnostics). */
@@ -515,8 +531,25 @@ export class BrowserContext implements BrowserContextInterface {
     return all.filter((s) => !automationOwnedViewIds.has(s.id))
   }
 
-  /** Whether this context may act on a view at all (see `visibleViewStates`). */
+  popupPages() {
+    return Array.from(this.popups, ([id, { contents, requestClose }]) => ({
+      id, title: contents.getTitle(), url: contents.getURL(), requestClose,
+    }))
+  }
+
+  private pageContents(viewId: string): Electron.WebContents | null {
+    const popup = this.popups.get(viewId)
+    if (popup) return popup.contents.isDestroyed() ? null : popup.contents
+    return browserViewManager.getWebContents(viewId)
+  }
+
+  private forgetPopups(): void {
+    for (const { contents, onDestroyed } of this.popups.values()) contents.off('destroyed', onDestroyed)
+    this.popups.clear()
+  }
+
   canReachView(viewId: string): boolean {
+    if (viewId.startsWith('popup-')) return this.popups.has(viewId)
     if (this._isScoped) return this.ownedViewIds.has(viewId)
     return !automationOwnedViewIds.has(viewId)
   }
@@ -596,7 +629,13 @@ export class BrowserContext implements BrowserContextInterface {
    * (automation runs) stay silent, and so does a page nothing can display.
    */
   private notifyActiveViewChange(viewId: string): void {
-    if (!this.isWatchable(viewId)) return
+    if (!this.isWatchable(viewId)) {
+      if (this.popups.has(viewId) && this.announcedView && this.conversationId) {
+        this.announcedView = null
+        emitBrowserActiveView({ conversationId: this.conversationId, spaceId: this.spaceId, viewId: null, owned: false, url: null, title: null })
+      }
+      return
+    }
     const state = browserViewManager.getState(viewId)
     const url = state?.url || null
     const title = state?.title || null
@@ -683,19 +722,18 @@ export class BrowserContext implements BrowserContextInterface {
     const target = this.pageTarget.getStore()
     if (target?.signal.aborted) throw target.signal.reason instanceof Error ? target.signal.reason : new Error('Browser operation was cancelled')
     if (target && Date.now() >= target.deadline) throw new Error('Browser operation timed out')
-    if (target) return target.version === this.operationVersion && !target.contents.isDestroyed() && browserViewManager.getWebContents(target.viewId) === target.contents ? target.contents : null
+    if (target) return target.version === this.operationVersion && !target.contents.isDestroyed() && this.pageContents(target.viewId) === target.contents ? target.contents : null
     if (!this.activeViewId) {
       console.warn('[BrowserContext] No active view ID')
       return null
     }
 
-    const state = browserViewManager.getState(this.activeViewId)
-    if (!state) {
+    if (!this.popups.has(this.activeViewId) && !browserViewManager.getState(this.activeViewId)) {
       console.warn(`[BrowserContext] No state for view: ${this.activeViewId}`)
       return null
     }
 
-    return browserViewManager.getWebContents(this.activeViewId)
+    return this.pageContents(this.activeViewId)
   }
 
   /**
@@ -820,7 +858,7 @@ export class BrowserContext implements BrowserContextInterface {
     try {
       const snapshot = await createAccessibilitySnapshot(webContents, this.sendSnapshotCommand, verbose, this.currentRedactions(webContents))
       if (navigated || this.released || webContents.isDestroyed()) throw new Error('Browser page changed while taking its snapshot')
-      if (this.activeViewId && browserViewManager.getWebContents(this.activeViewId) === webContents) {
+      if (this.activeViewId && this.pageContents(this.activeViewId) === webContents) {
         this.lastSnapshot = snapshot
         this.snapshotContents = webContents
       }
@@ -1740,7 +1778,7 @@ export class BrowserContext implements BrowserContextInterface {
     } catch (error) {
       const target = this.pageTarget.getStore()
       const delivered = downCompleted || target?.input?.isKeyPressed(keyInfo.code)
-      const originalPage = target && browserViewManager.getWebContents(target.viewId) === contents && !contents.isDestroyed()
+      const originalPage = target && this.pageContents(target.viewId) === contents && !contents.isDestroyed()
       // A submitted page can discard its key acknowledgement together with the old document.
       if (!navigating || !delivered || !originalPage || this.released || target.signal.aborted || Date.now() >= target.deadline) throw error
     } finally {
@@ -2441,6 +2479,7 @@ export class BrowserContext implements BrowserContextInterface {
     this.downloads.clear()
     for (const viewId of this.ownedViewIds) automationOwnedViewIds.delete(viewId)
     for (const viewId of this.reservedViewIds) automationOwnedViewIds.delete(viewId)
+    this.forgetPopups()
     this.ownedViewIds.clear()
     this.reservedViewIds.clear()
     this.trackedViewIds.clear()
@@ -2514,6 +2553,7 @@ export class BrowserContext implements BrowserContextInterface {
     }
     for (const viewId of this.ownedViewIds) automationOwnedViewIds.delete(viewId)
     for (const viewId of this.reservedViewIds) automationOwnedViewIds.delete(viewId)
+    this.forgetPopups()
     this.ownedViewIds.clear()
     this.reservedViewIds.clear()
     this.trackedViewIds.clear()

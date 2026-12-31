@@ -7,8 +7,8 @@ import { useNotificationStore } from '../stores/notification.store'
  * opens it instead), saying so in the app when the server cannot provide it.
  * The server's own wording goes to the log; the user gets a translated reason.
  */
-export async function downloadArtifact(filePath: string): Promise<void> {
-  const result = await api.downloadArtifact(filePath)
+export async function downloadArtifact(target: Parameters<typeof api.downloadArtifact>[0]): Promise<void> {
+  const result = await api.downloadArtifact(target)
   if (result.success) return
   console.warn('[ArtifactDownload] Download refused', { error: result.error })
   useNotificationStore.getState().show({

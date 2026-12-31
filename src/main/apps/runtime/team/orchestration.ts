@@ -34,6 +34,8 @@ import type {
   EpochOutcome,
   TeamMemberRuntimeStatus,
   TeamStatus,
+  TeamUpdatedChange,
+  TeamUpdatedEvent,
   RosterBusyEntry,
 } from '../../../../shared/apps/team-types'
 import type { TeamStore } from '../../team'
@@ -63,7 +65,7 @@ const RECORD_SUMMARY_LIMIT = 200
 
 interface TeamInputRecord {
   content: string
-  teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'>
+  teamOrigin?: import('../../../../shared/types/transcript').TeamInputOrigin
   provenance?: TranscriptProvenance
 }
 
@@ -221,8 +223,11 @@ export interface Orchestration {
   renameConversationEpoch(teamId: string, epochId: string, title: string | null): void
   /** Return the newly saved title, if the person's message named this native conversation. */
   maybeAutoNameConversation(teamId: string, epochId: string, fromHuman: boolean, message: string): string | undefined
-  /** Record activity and resume an execution scope. Only a human request may reopen archived work. */
-  noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean): boolean
+  /**
+   * An `ambient` check runs without moving the conversation up the list.
+   */
+  noteEpochTurn(teamId: string, epochId: string, fromHuman?: boolean, options?: { ambient?: boolean }): boolean
+  noteLiveHumanInput(teamId: string, epochId: string): void
   closeEpochResources(teamId: string, epochId: string, options?: { disposing?: boolean }): Promise<void>
   sealEpoch(teamId: string, endReason: EpochEndReason, summary?: string | null): Promise<void>
   /** Seal a single conversation epoch (e.g. an IM chat cleared by the user). */
@@ -272,6 +277,8 @@ export interface Orchestration {
    * the ledger write being reported, never before.
    */
   noteMemberStatusChanged(teamId: string, appId?: string): void
+  /** A periodic check was set, run or stopped: boards and lists show how many stand where. */
+  noteChecksChanged(teamId: string): void
   /**
    * Re-derive whether a member owned by THIS machine still owes its own person
    * an answer, and share the result with the office. Idempotent and safe to call
@@ -307,6 +314,7 @@ export interface Orchestration {
 }
 
 export interface OrchestrationDeps {
+  localInputAuthor?: () => import('../../../../shared/types/transcript').TeamInputAuthor
   recordLateActivity?: (input: PostActivityInput) => void
   onWorkChanged?: (teamId: string, epochId: string) => void
   hasPendingTurnReports?: (teamId: string, epochId: string) => boolean
@@ -372,8 +380,9 @@ export interface OrchestrationDeps {
    */
   hasPendingEscalation?: (appId: string, teamId: string, epochId?: string) => boolean
   /**
-   * Human name of an IM chatKey (IM session registry lookup), used when
-   * labeling a conversation a member is busy with. Absent → raw chat id.
+   * Human name of an IM chatKey (IM session registry lookup) or a collaboration
+   * room (its space conversation's title), used when labeling a conversation a
+   * member is busy with. Absent → raw chat id / the room's stored title.
    */
   describeChatKey?: (teamId: string, chatKey: string) => string | null
   /**
@@ -396,11 +405,7 @@ export interface OrchestrationDeps {
    * by the runtime factory. Absent → turns carry no digest.
    */
   renderDigest?: (teamId: string, epochId: string, viewerAppId: string) => string | null
-  /**
-   * A run or conversation was archived. Periodic checks are scoped to the thing
-   * they were set inside, so they end with it. Late-bound by the runtime factory
-   * (checks are constructed after orchestration). Never thrown into the seal path.
-   */
+  /** Withdraw durable decisions for a closed task, including those raised during teardown. */
   onTaskClosed?: (teamId: string, epochId: string) => void
   closePrivateCollaborations?: (teamId: string, epochId: string) => Promise<void>
   /**
@@ -466,7 +471,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
       // Fires after the turn that scheduled it — by then the store may be gone
       // (shutdown, team dissolved). A missed pulse is not worth an unhandled throw.
       try {
-        emitTeamUpdated(teamId)
+        emitTeamUpdated(teamId, ['status', 'work'])
       } catch (err) {
         console.error(`${LOG_TAG} coalesced status push failed:`, err)
       }
@@ -1035,7 +1040,10 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
   function recordDelivery({ envelope, trigger }: TeamDelivery, content: string): TeamInputRecord {
     const record: TeamInputRecord = {
       content,
-      teamOrigin: { kind: trigger.kind, correlationId: trigger.correlationId },
+      teamOrigin: {
+        kind: trigger.kind, correlationId: trigger.correlationId,
+        ...(trigger.kind === 'human_message' && !trigger.origin ? { author: deps.localInputAuthor?.() } : {}),
+      },
     }
     if (!trigger.kind || trigger.kind === 'human_message') return record
     const summary = envelope.body.split('\n').find((line) => line.trim())
@@ -1662,9 +1670,10 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
   ): Promise<void> {
     store.endEpoch(epochId, Date.now(), endReason, summary, outcome)
     publishEpoch(epochId)
-    // Release admission before asynchronous resource cleanup can yield.
-    forgetRun(teamId, epochId)
+    await finishArchive(teamId, epochId, endReason)
+  }
 
+  async function finishArchive(teamId: string, epochId: string, endReason: EpochEndReason): Promise<void> {
     await closeEpochResources(teamId, epochId)
 
     try {
@@ -1672,14 +1681,6 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     } catch (err) {
       console.error(`${LOG_TAG} onEpochArchived observer failed:`, err)
     }
-
-    // Escalation waiters deliberately SURVIVE the seal (P0-5): a decision the
-    // user has not made yet keeps the member marked waiting_user (and the
-    // attention chain alive) until it is answered — resumeFromEscalation clears
-    // the marker and reactivates the epoch. The persisted activity entry is the
-    // cross-restart truth; this set is only the live-window mirror.
-    clearTimeout(idleTimers.get(epochId))
-    idleTimers.delete(epochId)
   }
 
   function closeEpochResources(teamId: string, epochId: string, options?: { disposing?: boolean }): Promise<void> {
@@ -1702,8 +1703,18 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
       if (sessionKey.endsWith(`:${epochId}`)) settleDecision(correlationId, { kind: 'undelivered', reason: 'Task closed' })
     }
     bus.resetEpoch(epochId)
+    // Replication can reopen the same session keys while local admission is fenced.
+    const sealed = options?.disposing ? null : store.getEpochById(epochId)
+    function checkSeal(epoch: TeamEpoch | null): void {
+      if (sealed?.teamId === teamId && (sealed.endedAt !== null || sealed.workItem?.status === 'completed') &&
+          (epoch?.teamId !== teamId || epoch.endedAt !== sealed.endedAt || epoch.endReason !== sealed.endReason ||
+            (sealed.workItem?.status === 'completed' && epoch.workItem?.status !== 'completed'))) {
+        throw new Error(`Task changed during cleanup: team=${teamId} epoch=${epochId}`)
+      }
+    }
     const closing = Promise.resolve().then(async () => {
       const epoch = store.getEpochById(epochId)
+      checkSeal(epoch)
       // Disposal callers have already awaited descendants; normal task closure owns them here.
       if (!options?.disposing && epoch?.teamId === teamId && (epoch.endReason === 'cleared' || epoch.workItem?.status === 'completed')) {
         try { await deps.closePrivateCollaborations?.(teamId, epochId) }
@@ -1714,6 +1725,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
       }
       const failures: unknown[] = []
       for (const member of listWorkMembers(store, teamId, epochId)) {
+        if (sealed) checkSeal(store.getEpochById(epochId))
         try {
           await session.closeTeamSession(member.appId, teamId, epochId)
         } catch (error) {
@@ -1722,24 +1734,61 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
         }
       }
       if (failures.length) throw new AggregateError(failures, 'Some team sessions could not be closed. Their work was retained.')
-      const closedEpoch = store.getEpochById(epochId)
-      if (closedEpoch?.teamId === teamId && (options?.disposing || closedEpoch.endReason === 'cleared' || closedEpoch.workItem?.status === 'completed')) {
-        escalationWaiters.delete(epochId)
-        deps.onTaskClosed?.(teamId, epochId)
+    }).then(() => withdrawDecisions(true), error => {
+      try { withdrawDecisions(false) }
+      catch (withdrawalError) {
+        console.error(`${LOG_TAG} Decision withdrawal failed: team=${teamId} epoch=${epochId}`, withdrawalError)
+        throw new AggregateError([error, withdrawalError], 'Task cleanup and decision withdrawal failed.')
       }
+      throw error
     }).finally(() => { closingEpochs.delete(epochId) })
+
+    function withdrawDecisions(resourcesClosed: boolean): void {
+      const epoch = store.getEpochById(epochId)
+      if (resourcesClosed) checkSeal(epoch)
+      if (epoch?.teamId !== teamId) return
+      // A failed disposal can leave work open. A persisted business end still withdraws its decisions.
+      const terminal = epoch.endReason === 'cleared' || epoch.workItem?.status === 'completed'
+      if (!terminal && !options?.disposing) return
+      if (!resourcesClosed && (!terminal || epoch.endedAt === null)) return
+      escalationWaiters.delete(epochId)
+      deps.onTaskClosed?.(teamId, epochId)
+    }
+
     closingEpochs.set(epochId, closing)
     return closing
   }
 
-  function noteEpochTurn(teamId: string, epochId: string, fromHuman = false): boolean {
+  function recordParticipation(epoch: TeamEpoch): void {
+    if (epoch.lifecycle !== 'run' || epoch.firstHumanTurnAt != null || !store.markRunHumanTurn(epoch.id, Date.now())) return
+    // A reopening turn publishes the stamp together with the open state, never the old seal.
+    if (epoch.endedAt === null && epoch.workItem?.status !== 'completed') {
+      publishEpoch(epoch.id)
+      emitTeamUpdated(epoch.teamId)
+    }
+  }
+
+  function noteLiveHumanInput(teamId: string, epochId: string): void {
+    const epoch = store.getEpochById(epochId)
+    if (!epoch || epoch.teamId !== teamId || closingEpochs.has(epochId) || epoch.endedAt !== null || epoch.workItem?.status === 'completed') {
+      console.warn(`${LOG_TAG} Ignored live participation for missing or closed task: team=${teamId} epoch=${epochId}`)
+      return
+    }
+    recordParticipation(epoch)
+  }
+
+  function noteEpochTurn(teamId: string, epochId: string, fromHuman = false, options?: { ambient?: boolean }): boolean {
     const epoch = store.getEpochById(epochId)
     if (!epoch || epoch.teamId !== teamId) return false
     if (closingEpochs.has(epochId) || epoch.endReason === 'cleared' || (epoch.workItem?.status === 'completed' && !fromHuman)) {
       console.warn(`${LOG_TAG} Rejected turn for closed task: team=${teamId} epoch=${epochId}`)
       return false
     }
-    store.touchEpoch(epochId, Date.now())
+    // An hourly check would otherwise pull its conversation to the top of every list, every hour.
+    if (!options?.ambient) store.touchEpoch(epochId, Date.now())
+    // A run a person has written into joins their conversations from then on,
+    // on every node: the stamp travels with the epoch row.
+    if (fromHuman) recordParticipation(epoch)
     const reopeningTask = epoch.workItem?.status === 'completed'
     if (reopeningTask) store.updateWorkItem(epochId, { status: 'open' })
     // Resume activity without changing the identity of this work.
@@ -1769,7 +1818,11 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     if (epoch.endedAt !== null && endReason === 'stopped') return
 
     console.log(`${LOG_TAG} sealEpochById: team=${teamId} epoch=${epochId} reason=${endReason}`)
-    await archiveEpoch(teamId, epochId, endReason, summary, classifyEpochOutcome(teamId, epoch, endReason))
+    if (epoch.endedAt !== null && epoch.endReason === endReason && (endReason === 'completed' || endReason === 'ended')) {
+      await finishArchive(teamId, epochId, endReason)
+    } else {
+      await archiveEpoch(teamId, epochId, endReason, summary, classifyEpochOutcome(teamId, epoch, endReason))
+    }
     releaseRunActivity(teamId, epochId)
   }
 
@@ -1813,7 +1866,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     endReason: EpochEndReason = 'stopped',
     summary?: string | null
   ): Promise<void> {
-    if (endReason === 'completed' || endReason === 'cleared') escalationWaiters.delete(epochId)
+    if (endReason === 'completed' || endReason === 'ended' || endReason === 'cleared') escalationWaiters.delete(epochId)
     await sealEpochById(teamId, epochId, endReason, summary ?? null)
   }
 
@@ -2034,6 +2087,20 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
   }
 
   /**
+   * The epochs a task list marks as active, read the way the team service's
+   * conversation list reads them on the hosting node: turns in flight, working
+   * temporary collaborators, and members holding a session on the epoch.
+   */
+  function activeEpochIds(teamId: string): string[] {
+    const active = new Set(getActiveEpochIds(teamId))
+    for (const [epochId, state] of store.getParticipantWorkStates?.(teamId) ?? []) if (state.active) active.add(epochId)
+    for (const epochId of knownEpochs.get(teamId) ?? []) {
+      if (listWorkMembers(store, teamId, epochId).some(member => isSessionOccupied(buildTeamSessionKey(member.appId, teamId, epochId)))) active.add(epochId)
+    }
+    return [...active]
+  }
+
+  /**
    * The office's status as a viewer can observe it, and the ONLY place that
    * rule lives — the list read and every pushed update both come through here,
    * so a card can never disagree with the update that refreshed it.
@@ -2078,15 +2145,26 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     return member ? teamMemberAddress(member) : appId
   }
 
-  function emitTeamUpdated(teamId: string): void {
+  /**
+   * Absent `changed` tells listeners to reload everything. A member-status pulse
+   * says 'status' + 'work' and carries the epochs being served, so a task list
+   * marks its rows in place instead of reading the team again every few hundred
+   * milliseconds; membership, board and run history are untouched by it.
+   */
+  function emitTeamUpdated(teamId: string, changed?: TeamUpdatedChange[]): void {
     const team = store.getTeamById(teamId)
     // `team.status` is the persisted run status; `liveStatus` is what the card
     // shows. Without it a push would reset a working office back to idle, since
     // the row it carries knows nothing about turns run outside its own run.
-    const payload = team
-      ? { teamId, team, liveStatus: observableStatus(teamId) }
+    const payload: TeamUpdatedEvent = team
+      ? {
+        teamId, team, liveStatus: observableStatus(teamId), ...(changed ? { changed } : {}),
+        // Only the hosting node runs the work it lists; a joined node reads the host's
+        // projection, so its pulse carries no list and listeners reload instead.
+        ...(changed?.includes('work') && team.hostNodeId == null ? { activeEpochIds: activeEpochIds(teamId) } : {}),
+      }
       : { teamId, removed: true }
-    broadcastToAll(TEAM_EVENTS.updated, payload)
+    broadcastToAll(TEAM_EVENTS.updated, payload as unknown as Record<string, unknown>)
     sendToRenderer(TEAM_EVENTS.updated, payload)
   }
 
@@ -2159,6 +2237,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     renameConversationEpoch,
     maybeAutoNameConversation,
     noteEpochTurn,
+    noteLiveHumanInput,
     closeEpochResources,
     activeRunEpochId,
     recoverInterruptedRuns,
@@ -2176,6 +2255,7 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     getLastTurnTimeout: (teamId, epochId, appId) => lastTimeouts.get(buildTeamSessionKey(appId, teamId, epochId)),
     getActiveEpochIds,
     noteMemberStatusChanged: notifyMemberStatusChanged,
+    noteChecksChanged: (teamId: string) => emitTeamUpdated(teamId, ['board', 'conversations']),
     reconcileAwaitingDecision,
     resumeFromEscalation,
   }

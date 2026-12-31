@@ -14,8 +14,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { Loader2, AlertCircle, Radio, Eraser, Square } from 'lucide-react'
 import { api } from '../../api'
 import { useChatStore } from '../../stores/chat.store'
-import { useTeamStore } from '../../stores/team.store'
-import { useAppsPageStore } from '../../stores/apps-page.store'
+import { openPersonTeam } from '../../utils/people-navigation'
 import { MessageList } from '../chat/MessageList'
 import type { MessageListHandle } from '../chat/MessageList'
 import { ScrollToBottomButton } from '../chat/ScrollToBottomButton'
@@ -284,11 +283,7 @@ export function ImChatView({ appId, spaceId, session, clearKey, footerAction, en
     const destination = session.teamContext
     return <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
       <p className="text-sm">{t('This conversation is handled by the team.')}</p>
-      <button className="rounded-xl bg-primary px-4 py-2 text-sm text-primary-foreground" onClick={() => {
-        useTeamStore.getState().selectTeam(destination.teamId)
-        useTeamStore.getState().selectConversation(destination.epochId)
-        useAppsPageStore.getState().setCurrentTab('team')
-      }}>{t('Open team task')}</button>
+      <button className="rounded-xl bg-primary px-4 py-2 text-sm text-primary-foreground" onClick={() => openPersonTeam(destination)}>{t('Open team task')}</button>
     </div>
   }
 

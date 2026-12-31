@@ -43,9 +43,19 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
 })
 
 describe('holdArtifactSpace', () => {
+  it('loads on a plain-HTTP origin, which has no crypto.randomUUID', async () => {
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
+    vi.resetModules()
+    const mod: Mod = await import('../../../src/renderer/services/artifact-space-holds')
+
+    mod.holdArtifactSpace('s1')
+    expect(retainArtifactSpace).toHaveBeenCalledWith('s1', expect.stringMatching(/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/))
+  })
+
   it('retains once and releases once after the last hold and the grace period', () => {
     const a = holdArtifactSpace('s1')
     const b = holdArtifactSpace('s1')
@@ -128,5 +138,20 @@ describe('holdArtifactSpace', () => {
 
     drop()
     retainArtifactSpace.mockResolvedValue({ success: true })
+  })
+
+  it('loads and holds where crypto.randomUUID is absent (plain-HTTP remote client)', async () => {
+    vi.stubGlobal('crypto', {})
+    try {
+      vi.resetModules()
+      const mod = await import('../../../src/renderer/services/artifact-space-holds')
+      retainArtifactSpace.mockClear()
+      const drop = mod.holdArtifactSpace('s1')
+      expect(retainArtifactSpace).toHaveBeenCalledTimes(1)
+      expect(retainArtifactSpace.mock.calls[0][1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      drop()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

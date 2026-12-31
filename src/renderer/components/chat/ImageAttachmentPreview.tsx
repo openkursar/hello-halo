@@ -164,9 +164,11 @@ function formatFileSize(bytes: number): string {
 // Single image display in message bubble
 interface MessageImageProps {
   images: ImageAttachment[]
+  presentation?: 'preview' | 'chips'
 }
 
-export function MessageImages({ images }: MessageImageProps) {
+export function MessageImages({ images, presentation = 'preview' }: MessageImageProps) {
+  const { t } = useTranslation()
   const [viewerOpen, setViewerOpen] = useState(false)
   const [viewerIndex, setViewerIndex] = useState(0)
 
@@ -175,6 +177,30 @@ export function MessageImages({ images }: MessageImageProps) {
   const openViewer = (index: number) => {
     setViewerIndex(index)
     setViewerOpen(true)
+  }
+
+  if (presentation === 'chips') {
+    return (
+      <>
+        {images.map((image, index) => (
+          <button
+            key={image.id}
+            type="button"
+            title={image.name || t('Attached image')}
+            aria-haspopup="dialog"
+            onClick={() => openViewer(index)}
+            // Drawn like the compact reference chips beside it: a faint tint inline with the line of text.
+            className="inline-flex h-5 min-w-0 max-w-[min(220px,100%)] items-center gap-1 rounded bg-foreground/[0.05] px-1.5 text-xs leading-none text-muted-foreground hover:bg-foreground/[0.11] hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+          >
+            <ImageIcon size={12} className="shrink-0 text-muted-foreground" aria-hidden />
+            <span className="truncate">{image.name || t('Attached image')}</span>
+          </button>
+        ))}
+        {viewerOpen && (
+          <ImageViewer images={images} initialIndex={viewerIndex} onClose={() => setViewerOpen(false)} />
+        )}
+      </>
+    )
   }
 
   // Single image - larger display

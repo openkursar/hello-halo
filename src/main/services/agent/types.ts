@@ -64,6 +64,7 @@ export interface ApiCredentials {
   customHeaders?: Record<string, string>
   /** API type for the backend provider */
   apiType?: 'chat_completions' | 'responses' | 'anthropic_passthrough' | 'kiro'
+  autoResponses?: BackendRequestConfig['autoResponses']
   /** Force streaming mode (for providers that only support streaming) */
   forceStream?: boolean
   /** Filter sensitive content from messages (e.g., GitHub URLs) */
@@ -133,6 +134,7 @@ import type { CanvasContext } from '../../../shared/types/canvas-context'
 export interface AgentRequest {
   spaceId: string
   conversationId: string
+  expectedTurnId?: string
   message: string
   resumeSessionId?: string
   images?: ImageAttachment[]  // Optional images for multi-modal messages
@@ -303,6 +305,8 @@ export type V2SDKSession = {
  * so no toolset snapshot needs to be tracked here.
  */
 export interface V2SessionInfo {
+  /** A natural end permits late additions to fall back. A user stop invalidates them immediately. */
+  inputTurnId?: string | null
   desktopProjectTools?: boolean
   pluginSkillConversationId?: string
   engineId: EngineId
@@ -318,6 +322,8 @@ export interface V2SessionInfo {
   createdAt: number
   lastUsedAt: number
   sourceId?: string
+  /** Image handling stays bound to the running session, even if the model selection changes. */
+  imageInput?: Pick<ApiCredentials, 'model' | 'supportsVision' | 'visionOverride'> & { ocrAvailable: boolean }
   // Captured before asynchronous creation, so a racing config change stays stale.
   credentialsGeneration: number | string
   // Per-conversation credential/model fingerprint at session creation time.

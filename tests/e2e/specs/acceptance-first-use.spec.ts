@@ -1,4 +1,9 @@
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { packagedCommandEnvironment } from '../fixtures/packaged-command-environment'
 import type { Page } from '@playwright/test'
 import type { HaloAPI } from '../../../src/preload'
 import { test, expect, completeFirstPreferences, firstUseAcceptance, firstUseState } from '../fixtures/acceptance-first-use'
@@ -8,6 +13,42 @@ import { navigateToSettings } from '../fixtures/helpers'
 
 test.setTimeout(120000)
 const configuredTest = test.extend({ firstUseEngine: 'halo' as const })
+
+test.describe('First launch of a packaged Windows build', () => {
+  test.skip(process.platform !== 'win32' || !process.env.HALO_E2E_PACKAGED_APP, 'Requires a Windows package')
+
+  test('preferences and a working shell are available without installing Git', firstUseAcceptance('startup.first-use.windows-bash', 'none'), async ({ firstUseApp, window }, info) => {
+    await expect(window.getByText("Let's set things up", { exact: true })).toBeVisible({ timeout: 30000 })
+    await expect(window.getByText('First-time setup required', { exact: true })).toHaveCount(0)
+    const runtime = await firstUseApp.app.evaluate(({ app }) => ({
+      packaged: app.isPackaged, resources: process.resourcesPath, userData: app.getPath('userData')
+    }))
+    expect(runtime.packaged).toBe(true)
+    const shell = join(runtime.resources, 'git-bash', 'bin', 'bash.exe')
+    const selected = await firstUseApp.app.evaluate(() => process.env.CLAUDE_CODE_GIT_BASH_PATH)
+    const status = await window.evaluate(() => (window as unknown as { halo: HaloAPI }).halo.getGitBashStatus())
+    expect(status).toMatchObject({ success: true, data: { found: true, mockMode: false } })
+    expect(existsSync(join(runtime.userData, 'git-bash'))).toBe(false)
+    const existingGit = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'],
+      process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs'), 'C:\\Program Files', 'C:\\Program Files (x86)']
+      .some(dir => dir && join(dir, 'Git', 'bin', 'bash.exe').toLowerCase() === selected?.toLowerCase() && existsSync(selected!))
+    test.skip(existingGit, 'An existing system shell is present; use a clean Windows host')
+    expect(status.data?.path).toBe(shell)
+    expect(selected).toBe(shell)
+    const cwd = join(firstUseApp.profile, '测试 shell')
+    mkdirSync(cwd)
+    const marker = randomUUID()
+    writeFileSync(join(cwd, 'cwd.marker'), marker + '\n')
+    const env = packagedCommandEnvironment(process.env, 'system-only')
+    const command = `set -e -o pipefail; test -n "$BASH_VERSION"; git --version; /bin/sh -c 'cat cwd.marker' | grep -F ${marker}`
+    const { stdout } = await promisify(execFile)(shell, ['-lc', command], {
+      cwd, env: { ...env, HOME: firstUseApp.profile, USERPROFILE: firstUseApp.profile, CHERE_INVOKING: '1' }, windowsHide: true, timeout: 30000
+    })
+    expect(stdout).toMatch(/git version [0-9]/)
+    expect(stdout).toContain(marker)
+    await info.attach('windows-shell', { body: JSON.stringify({ usedBundledShell: selected === shell, stdout }), contentType: 'application/json' })
+  })
+})
 
 async function expectWorkspaceWithoutSetup(page: Page) {
   await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible({ timeout: 15000 })

@@ -25,7 +25,7 @@ const STUBS: Record<string, string> = {
   i18n: `export const useTranslation = () => ({ t: (key, values = {}) => key.replace(/\\{\\{(\\w+)\\}\\}/g, (_, name) => values[name] ?? '') }); export const getCurrentLanguage = () => 'en'; export default { t: key => key };`,
   'chat.store': `export const holdOpenThoughts = () => () => {};`,
   'team-collab': `export const readTeamProvenance = () => null;`,
-  ArrivalCard: `export const ArrivalCard = () => null;`,
+  ArrivalCard: `export const ArrivalCard = () => null; export const TrailingArrivals = () => null;`,
   references: `export const useFileLinkOptions = () => ({ baseDir: '/repo' });`,
   'tool-result': `import { createElement } from 'react'; export const ToolResultViewer = ({ output }) => createElement('output', null, output);`,
   NestedToolTimeline: `export const NestedToolTimeline = () => null;`,
@@ -54,23 +54,32 @@ beforeAll(async () => {
         return <ThoughtProcess thoughts={steps} isThinking={true} />;
       }
       function LongLive() {
+        const [memory] = useState(() => new WorkViewMemory());
         const read = index => ({ ...tool('t' + index, '', index), toolName: 'Read', toolInput: { file_path: 'record-' + index + '.md' } });
-        const [steps, setSteps] = useState(() => Array.from({ length: 50 }, (_, index) => read(index + 1)));
+        const [steps, setSteps] = useState(() => Array.from({ length: window.readCount }, (_, index) => read(index + 1)));
         window.addStep = () => setSteps(current => [...current, read(current.length + 1)]);
+        window.addReasoning = (id = 'r1', content = 'Live reasoning in the viewport') => setSteps(current => [...current, { id, type: 'thinking', content, isStreaming: true, timestamp: at(current.length + 1) }]);
+        window.appendReasoning = text => setSteps(current => current.map(step => step.id === 'r1' ? { ...step, content: step.content + text } : step));
+        window.finishReasoning = () => setSteps(current => [...current.map(step => step.id === 'r1' ? { ...step, isStreaming: false } : step), read(current.length + 1)]);
+        return <WorkViewMemoryProvider memory={memory}><ThoughtProcess workKey="live" thoughts={steps} isThinking={true} /></WorkViewMemoryProvider>;
+      }
+      function LiveReasoning() {
+        const [steps, setSteps] = useState([tool('t1', 'first', 1), tool('t2', 'second', 2), { id: 'r1', type: 'thinking', content: 'First reasoning', isStreaming: true, timestamp: at(3) }]);
+        window.updateReasoning = () => setSteps(current => current.map(step => step.id === 'r1' ? { ...step, content: 'Updated reasoning' } : step));
         return <ThoughtProcess thoughts={steps} isThinking={true} />;
       }
-      function Saved({ open }) {
+      function Saved({ open, empty }) {
         const [memory] = useState(() => { const memory = new WorkViewMemory(); if (open) memory.view('reply-1').open = true; return memory; });
         const load = () => { window.reads++; return new Promise(done => setTimeout(() => done([say('s1', 'Checking the edges.', 1), tool('t1', 'npm test', 2), tool('t2', 'npm run lint', 3)]), 150)); };
         return <WorkViewMemoryProvider memory={memory}>
-          <LazyCollapsedThoughtProcess messageId="reply-1" answer="Done." thoughtsSummary={{ count: 3, types: { text: 1, tool_use: 2 }, duration: 2 }} onLoadThoughts={load} />
+          <LazyCollapsedThoughtProcess messageId="reply-1" answer="Done." thoughtsSummary={empty ? { count: 1, types: { text: 1 }, duration: 2 } : { count: 3, types: { text: 1, tool_use: 2 }, duration: 2 }} onLoadThoughts={load} />
         </WorkViewMemoryProvider>;
       }
       function Narrow() {
         return <ThoughtProcess isThinking={false} thoughts={[say('s1', 'Checking.', 1), tool('t1', 'grep -rn "handOff" src/main/apps/runtime/x.ts', 2)]} />;
       }
       const scene = window.scene;
-      createRoot(document.getElementById('root')).render(scene === 'long-live' ? <LongLive /> : scene === 'live' ? <Live /> : scene === 'narrow' ? <Narrow /> : <Saved open={scene === 'reopen'} />);
+      createRoot(document.getElementById('root')).render(scene === 'reasoning' ? <LiveReasoning /> : scene === 'long-live' ? <LongLive /> : scene === 'live' ? <Live /> : scene === 'narrow' ? <Narrow /> : <Saved open={scene === 'reopen' || scene === 'empty-open'} empty={scene === 'empty-open'} />);
     `, resolveDir: root, loader: 'tsx' },
     bundle: true, write: false, format: 'iife', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [{ name: 'work-history-scenes', setup(builder) {
@@ -87,17 +96,29 @@ beforeAll(async () => {
   browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL || undefined })
 }, 60_000)
 
-async function open(scene: string, width = 1100) {
+async function open(scene: string, width = 1100, readCount = 50) {
   page = await browser.newPage({ viewport: { width, height: 800 } })
   await page.setContent(`<div id="root" style="width:${Math.min(width, 720) - 40}px;margin:20px"></div>`)
   await page.addStyleTag({ content: css })
-  await page.evaluate(value => { (window as any).scene = value }, scene)
+  await page.evaluate(values => { Object.assign(window, values) }, { scene, readCount })
   await page.addScriptTag({ content: script })
 }
 afterEach(async () => { await page?.close() })
 afterAll(async () => { await browser?.close() })
 
 describe('what the person opened stays open', () => {
+  it('shows streaming reasoning in a group and respects folding it', async () => {
+    await open('reasoning')
+    await page.getByRole('button', { name: /Working/ }).click()
+    const reasoning = page.getByRole('button', { name: /^Reasoning/ })
+    await page.locator('p', { hasText: 'First reasoning' }).waitFor()
+    await page.evaluate(() => (window as any).updateReasoning())
+    await page.locator('p', { hasText: 'Updated reasoning' }).waitFor()
+    await reasoning.click()
+    expect(await page.locator('p', { hasText: 'Updated reasoning' }).count()).toBe(0)
+    await page.evaluate(() => (window as any).updateReasoning())
+    expect(await page.locator('p', { hasText: 'Updated reasoning' }).count()).toBe(0)
+  })
   it('keeps a step they are reading in view when the next step joins it into a stretch', async () => {
     await open('live')
     await page.getByRole('button', { name: /^Executing / }).click()
@@ -137,6 +158,94 @@ describe('what the person opened stays open', () => {
     await page.getByRole('button', { name: /^Work process/ }).click()
     await page.getByRole('button', { name: /^Ran 2 commands/ }).waitFor()
     expect(await page.evaluate(() => (window as any).reads)).toBe(1)
+  })
+
+  it.each([10, 20, 49, 50, 65].flatMap(count => [1280, 390].map(width => ({ count, width }))))(
+    'follows the last reasoning line after $count reads at $width px until the reader scrolls away',
+    async ({ count, width }) => {
+      await open('long-live', width, count)
+      await page.getByRole('button', { name: /^Reading / }).click()
+      await page.getByRole('button', { name: `Read ${count} files` }).click()
+      await page.evaluate(() => (window as any).addReasoning())
+      const list = page.getByRole('group')
+      const paragraph = list.locator('p', { hasText: 'Live reasoning' })
+      const lastLineVisible = () => paragraph.evaluate(el => {
+        const viewport = el.closest('[role="group"]')!.getBoundingClientRect()
+        const text = document.createRange()
+        text.selectNodeContents(el)
+        const lines = text.getClientRects()
+        const last = lines[lines.length - 1]
+        return last.top >= viewport.top && last.bottom <= viewport.bottom
+      })
+      const append = async (marker: string) => {
+        await page.evaluate(value => (window as any).appendReasoning(value), '\nMore detail'.repeat(24) + '\n' + marker)
+        await paragraph.filter({ hasText: marker }).waitFor()
+      }
+      expect(await lastLineVisible()).toBe(true)
+      await append('First update')
+      expect(await lastLineVisible()).toBe(true)
+      await list.evaluate(el => { el.scrollTop = 30; el.dispatchEvent(new Event('scroll')) })
+      await append('While reading above')
+      expect(await list.evaluate(el => el.scrollTop)).toBe(30)
+      expect(await lastLineVisible()).toBe(false)
+      await list.evaluate(el => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event('scroll')) })
+      await append('Following again')
+      expect(await lastLineVisible()).toBe(true)
+      const row = list.getByRole('button', { name: /^Reasoning/ })
+      await row.click()
+      await page.evaluate(() => (window as any).appendReasoning(' More'))
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      expect(await row.getAttribute('aria-expanded')).toBe('false')
+      expect(await paragraph.count()).toBe(0)
+    }
+  )
+
+  it('follows new reasoning at the bottom without moving someone reading earlier steps', async () => {
+    await open('long-live')
+    await page.getByRole('button', { name: /^Reading / }).click()
+    await page.getByRole('button', { name: 'Read 50 files' }).click()
+    const list = page.getByRole('group', { name: /Read \d+ files/ })
+    await page.evaluate(() => (window as any).addReasoning())
+    const reasoning = list.locator('p', { hasText: 'Live reasoning in the viewport' })
+    await reasoning.waitFor()
+    const visible = async () => reasoning.evaluate(el => {
+      const parent = el.closest('[role="group"]')!.getBoundingClientRect()
+      const rect = el.getBoundingClientRect()
+      return rect.top < parent.bottom && rect.bottom > parent.top
+    })
+    expect(await visible()).toBe(true)
+    await page.evaluate(() => (window as any).finishReasoning())
+    await page.getByRole('button', { name: 'Read 51 files' }).waitFor()
+    expect(await visible()).toBe(true)
+    await list.evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')) })
+    await page.evaluate(() => (window as any).addStep())
+    expect(await list.evaluate(el => el.scrollTop)).toBe(0)
+  })
+
+  it('opens the next off-page reasoning independently of the folded previous step', async () => {
+    await open('long-live')
+    await page.getByRole('button', { name: /^Reading / }).click()
+    await page.getByRole('button', { name: 'Read 50 files' }).click()
+    const list = page.getByRole('group')
+    await page.evaluate(() => (window as any).addReasoning('r1', 'First step'))
+    const first = list.getByRole('button', { name: /^Reasoning.*First step/ })
+    await first.click()
+    expect(await first.getAttribute('aria-expanded')).toBe('false')
+    await page.evaluate(() => (window as any).finishReasoning())
+    await page.getByRole('button', { name: 'Read 51 files' }).waitFor()
+    await page.evaluate(() => (window as any).addReasoning('r2', 'Second step'))
+    const second = list.getByRole('button', { name: /^Reasoning.*Second step/ })
+    expect(await second.getAttribute('aria-expanded')).toBe('true')
+    await list.getByRole('button', { name: 'Back to latest' }).click()
+    expect(await first.getAttribute('aria-expanded')).toBe('false')
+    expect(await second.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('does not read work for an answer-only reply even when its view was open', async () => {
+    await open('empty-open')
+    await page.waitForTimeout(300)
+    expect(await page.evaluate(() => (window as any).reads)).toBe(0)
+    expect(await page.getByRole('button', { name: /^Work process/ }).count()).toBe(0)
   })
 
   it('reads work left open once, as soon as it is drawn again', async () => {

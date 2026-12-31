@@ -32,6 +32,47 @@ import {
 import { accountReason, gatewayRefusal, privateDiagnostics } from './gateway-refusal.fixture'
 
 describe('Codex Responses compatibility', () => {
+  describe.each(['chat_completions', 'responses'] as const)('non-streaming usage via %s', (apiType) => {
+    const chat = apiType === 'chat_completions'
+    const details = chat ? 'prompt_tokens_details' : 'input_tokens_details'
+
+    async function requestUsage(fields?: Record<string, unknown>) {
+      const counts = chat ? { prompt_tokens: 100, completion_tokens: 4 } : { input_tokens: 100, output_tokens: 4 }
+      const usage = fields && { ...counts, ...fields }
+      const body = chat
+        ? { choices: [{ message: { role: 'assistant', content: 'Hello' }, finish_reason: 'stop' }], usage }
+        : { response: { output: [{ type: 'message', content: [{ type: 'output_text', text: 'Hello' }] }], usage } }
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() }
+      proxyFetch.mockResolvedValueOnce(new Response(JSON.stringify(body)))
+      try {
+        await handleResponsesRequest({ model: 'model', input: 'Hello', stream: false }, {
+          url: chat ? 'http://127.0.0.1/chat/completions' : 'http://127.0.0.1/responses',
+          key: 'local', model: 'model', apiType,
+        }, res as any)
+        expect(res.status).not.toHaveBeenCalled()
+        return res.json.mock.calls[0][0].usage
+      } finally { proxyFetch.mockReset() }
+    }
+
+    it.each([
+      [{}, 100],
+      [{ prompt_cache_hit_tokens: 60 }, 100],
+      [{ prompt_cache_hit_tokens: 100 }, 100],
+      [{ [details]: { cached_tokens: 60 }, cache_creation_input_tokens: 12 }, 100],
+      [{ [details]: { cached_tokens: 0 }, prompt_cache_hit_tokens: 160 }, 100],
+      [{ cache_read_input_tokens: 160 }, 260],
+    ] as const)('reports inclusive input exactly once for %j', async (fields, input) => {
+      expect(await requestUsage(fields)).toEqual({ input_tokens: input, output_tokens: 4, total_tokens: input + 4 })
+    })
+
+    it('retains estimated input and output when usage is missing', async () => {
+      const usage = await requestUsage()
+      expect(usage.input_tokens).toBeGreaterThan(0)
+      expect(usage.output_tokens).toBeGreaterThan(0)
+      expect(usage.total_tokens).toBe(usage.input_tokens + usage.output_tokens)
+    })
+  })
+
   it('returns the gateway account reason without credentials or stack frames', async () => {
     const key = 'fixture-account-key'
     const res = { status: vi.fn().mockReturnThis(), json: vi.fn() }
@@ -65,6 +106,24 @@ describe('Codex Responses compatibility', () => {
       expect(JSON.stringify(warn.mock.calls)).not.toMatch(/selected-test-secret|private-test-content/)
       expect(log).not.toHaveBeenCalled()
     } finally { warn.mockRestore(); log.mockRestore() }
+  })
+
+  it.each([
+    ['https://api.openai.com/v1/responses', 'responses', undefined, true],
+    ['https://api.openai.com/v1/responses', 'responses', undefined, undefined],
+    ['https://gateway.example/v1/responses', 'responses', { include_usage: true }, undefined],
+    ['https://api.openai.com/v1/chat/completions', 'chat_completions', { include_usage: true }, undefined],
+  ] as const)('preserves usage and storage for %s (%s, usage %j, automatic %s)', async (url, apiType, expected, autoResponses) => {
+    proxyFetch.mockReset().mockResolvedValueOnce(new Response('{}', { status: 400 }))
+    try {
+      await handleResponsesRequest({ model: 'gpt-5', input: 'test', stream: true }, {
+        url, key: 'fixture-key', model: 'gpt-5', apiType, autoResponses,
+      }, { status: vi.fn().mockReturnThis(), json: vi.fn() } as any)
+      const body = JSON.parse(proxyFetch.mock.calls[0][1].body)
+      expect(body.store).toBe(autoResponses ? false : undefined)
+      expect(body.stream).toBe(true)
+      expect(body.stream_options).toEqual(expected)
+    } finally { proxyFetch.mockReset() }
   })
 
   it('keeps the legacy undefined protocol on its selected Chat Completions endpoint and model', async () => {

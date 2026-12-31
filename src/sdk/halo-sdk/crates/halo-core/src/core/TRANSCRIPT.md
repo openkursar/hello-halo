@@ -56,6 +56,13 @@ Like any saved session it is listed, can be forked, and is chosen by `continue`
 when it is the newest. Sessions without input, with history or without persistence
 write nothing; a failed write is logged and marks the journal incomplete.
 
+A top-level `mediaVersion` field marks a newer image representation. This reader
+supports no version of that representation. Resume (including non-strict resume),
+message pages and forks that encounter it fail with `UNSUPPORTED_MEDIA_VERSION`.
+Hosts must request an upgrade rather than retry with a fresh session. Writers
+using that representation put the marker first on every subsequent journal
+record, so a bounded tail and even a truncated record can identify it.
+
 ## Compaction checkpoints
 
 Main-session results are recorded once per batch. The public stream emits one
@@ -184,8 +191,11 @@ damage without clearing the previously readable history. Legacy Claude Code
 `system/compact_boundary` followed by summary records remain supported.
 
 Checkpoints are limited to 4,096 messages and 16 MiB of encoded JSON per record,
-including metadata. Writers reject larger candidates before appending, rather
-than committing history that the bounded reader cannot restore. This is below
+including the version prefix, metadata and final newline. A size refusal reports
+the byte count before any append; it is not a failed disk write. Session compaction
+and journal-backed inheritance may submit a smaller candidate. Only the committed
+candidate replaces live history. In-memory transfers with no other copy remain
+strict. Original records are never trimmed in place. The checkpoint limit is below
 the JSONL line limit of 32 MiB and the retained history budget of 64 MiB (which
 accounts for two bytes per encoded byte). Normal tens-of-thousands-token summaries
 fit within these bounds. Existing tail-read and retained-message limits still

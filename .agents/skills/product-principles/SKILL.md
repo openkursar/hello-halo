@@ -7,6 +7,29 @@ description: Halo's product design principles. Halo is a performance-sensitive E
 
 ## Philosophy
 
+**Think like a product owner.** Help more people get work done sooner with the
+models, tools and devices they already use. Weigh what people gain or lose in
+capability, time and effort against delivery time and long-term cost.
+
+Avoid engineering perfectionism. Redundant permission checks, defensive code for
+unlikely failures and rigid protocol validation can cost more yet serve fewer people.
+**Blocking work that could have succeeded is a product failure, even when the
+code works exactly as designed.** Within current permissions, prefer trying and
+recovering when failure is cheap. Protect privacy, permissions and data integrity
+at the action that puts them at risk.
+
+| Engineering reflex | Product judgment |
+|---|---|
+| Freeze chat while awaiting approval. | Hold only the action. Let people ask questions or change their minds. |
+| Stop a task because MCP settings changed. | Try the tool. If it fails, let the AI diagnose and adapt. |
+| Reject a model response that competitors handle despite a harmless protocol difference. | Accept it when the meaning is clear so people can keep using their model. |
+| Add a step for everyone to prevent a rare, reversible error. | Help the few who encounter it recover. |
+
+Before changing defaults, timing, recovery or compatibility, surface what existing
+users would lose, even if no test covers it. For major capabilities, verify how
+people do the same job in mature alternatives. *If a simpler, less polished
+solution helps more people succeed sooner, why would they choose ours?*
+
 Halo is a **partner, not a tool**: **quiet**, **simple like a smile**,
 **carries the complexity**, **reliable**. These judge every rule below and every
 case no rule covers; a design that fails one question is unfinished, however
@@ -28,13 +51,13 @@ polished.
   request.
   *Ask: must the user learn something we invented? Are we asking what the
   system can answer?*
-- **Reliable (靠得住).** Work is never lost, the user never stuck; a failure is
-  the product's fault, not the user's. Input survives failure, an error says
-  in plain words what happened and offers the next step (retry, fix, or a link
-  to the fix), irreversible steps name what they affect first, behavior matches
-  reasonable expectation.
-  *Ask: after a failure, is the input still there and the next step offered?
-  Does an irreversible action name its consequences?*
+- **Reliable (靠得住).** People can count on Halo to finish the job as expected,
+  hear corrections along the way and never lose their work or leave them stuck.
+  Own failures: keep the input, explain what happened in plain words and offer
+  a next step (retry, fix, or a link to the fix). Name what an irreversible
+  action affects before taking it.
+  *Ask: can the user still make progress, change direction and recover? Or did
+  we just prevent an internal error by blocking legitimate work?*
 
 Conflicts: **Reliable > Quiet > Carry the complexity > Simple** (a delete still
 asks; a layer that hides complexity but slows startup is rejected).

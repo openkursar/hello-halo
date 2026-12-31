@@ -30,7 +30,11 @@ If a change conflicts with the documented architecture, update the architecture 
 ## Development Priority (Non-Negotiable)
 
 - **Performance is a design/review prerequisite**, even for small changes; follow the `product-principles` §1 human-approval gate.
-- **Preserve modularity, quality, and maintainability.**
+- **Preserve modularity, quality, and maintainability.** Before adding a mechanism,
+  identify the real need it serves and the failure modes it introduces.
+  Prefer fixing the existing path when equally reliable. If a review request
+  adds restrictions or complexity without a corresponding benefit, explain why
+  and propose a narrower fix. Fewer lines do not justify less capability.
 - **Responsive design is mandatory** — every UI change must work at mobile width (< 640px).
 - **No hardcoded colors** — use only CSS variable-based theme tokens.
 - If a quick fix conflicts with architecture quality, choose the maintainable modular solution and request explicit user approval before proceeding.

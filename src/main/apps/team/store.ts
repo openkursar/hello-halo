@@ -15,15 +15,17 @@
  */
 
 import type Database from 'better-sqlite3'
+import { Emitter } from '../../platform/event'
+import { organizedTeamEpochIds, organizedTeamRows } from '../../services/conversation-organization/queries'
 import { dirname, join } from 'path'
-import { workItemFromRow, applyWorkItem, updateWorkItem } from './work-items'
+import { workItemFromRow, applyWorkItem, updateWorkItem, supersededManualEnd } from './work-items'
 import { createRetainedDuties, type RetainedDuties } from './retained-duties'
 import { createRecipientFences, type RecipientFences } from './recipient-fences'
 import { createCollaborationRequests, type CollaborationRequests } from './collaboration-requests'
 import { createCollaborationSourceBindings, type CollaborationSourceBindings } from './source-bindings'
 import { createTeamParticipants, type TeamParticipants } from './participants'
 import { getWorkMember, findWorkMember, listWorkMembers } from './work-members'
-import type { TeamWorkItem } from '../../../shared/apps/team-types'
+import type { TeamOutputFilter, TeamWorkItem } from '../../../shared/apps/team-types'
 import type { DirectoryMembership } from '../../../shared/apps/people-directory'
 import type {
   Team,
@@ -50,6 +52,8 @@ import type {
   MemberFieldUpdate,
   TaskPatch,
   TeamStore as ITeamStore,
+  NativeTaskScope,
+  NativeTaskParticipation,
 } from './types'
 import type { TeamActivity, TeamCheck, TeamDelegatedPolicy, TeamRequestOrigin, TeamToolAudit } from '../../../shared/apps/team-types'
 import type {
@@ -59,7 +63,8 @@ import type {
   TeamMemberRuntimeStatus,
   RosterBusyEntry,
 } from '../../../shared/apps/team-types'
-import { SELF_NODE_ID } from '../../../shared/apps/team-types'
+import { SELF_NODE_ID, isImTeamConversation, isReadonlyCollaboration } from '../../../shared/apps/team-types'
+import { EXECUTION_RECOVERY_PREFIX, FAILURE_IGNORE_PREFIX } from '../../../shared/apps/team-failures'
 import { capabilityPolicyFromPreset } from '../../../shared/apps/capability-policy'
 
 /**
@@ -71,6 +76,65 @@ import { capabilityPolicyFromPreset } from '../../../shared/apps/capability-poli
 const JOINED_MEMBER_POLICY_JSON = JSON.stringify(capabilityPolicyFromPreset('read_only'))
 
 const RETAINED_DUTIES_FILE = 'team-retained-duties.json'
+
+const nativeTeam = `team.ephemeral = 0
+  AND ((team.host_node_id IS NULL AND team.owning_space_id = @spaceId)
+    OR (team.host_node_id IS NOT NULL AND EXISTS (
+      SELECT 1 FROM team_members member WHERE member.team_id = team.id
+        AND (member.origin != 'remote' OR member.owner_node_id = 'SELF')
+        AND member.app_id IN (SELECT value FROM json_each(@appIds))
+    )))`
+const homeTask = `(candidate.lifecycle = 'conversation' AND candidate.chat_key GLOB 'native:*') OR (candidate.lifecycle = 'run' AND candidate.first_human_turn_at IS NOT NULL)`
+
+// Match the partial index and parseTeamChatKey, without treating an unknown namespace as IM.
+const sidebarSources = `((candidate.lifecycle = 'run' AND candidate.trigger_type = 'schedule') OR
+  (candidate.lifecycle = 'conversation' AND candidate.chat_key NOT GLOB 'native:*'
+    AND candidate.chat_key NOT GLOB 'direct:*' AND candidate.chat_key NOT GLOB 'space:*'))
+  AND (candidate.lifecycle = 'run' OR (instr(candidate.chat_key, ':') > 1 AND (
+    substr(candidate.chat_key, instr(candidate.chat_key, ':') + 1) GLOB 'group:?*' OR
+    substr(candidate.chat_key, instr(candidate.chat_key, ':') + 1) GLOB 'direct:?*')))`
+const waitingTasks = `SELECT DISTINCT member.team_id, json_extract(p.value, '$.epochId') AS epoch_id
+  FROM json_each(@pending) p CROSS JOIN team_members member
+    ON member.team_id = json_extract(p.value, '$.teamId') AND member.app_id = json_extract(p.value, '$.appId')`
+const visibleTask = `${nativeTeam} AND (${homeTask} OR (${sidebarSources}) OR (candidate.lifecycle = 'run' AND waiting.epoch_id IS NOT NULL))`
+const sidebarStates = ['waiting', 'error', 'completed-unseen', 'generating', 'waiting-others', 'idle'] as const
+
+const ignoreRecord = `kind = 'decision' AND status IS NULL AND ref_id IS NOT NULL
+  AND (correlation_id IS ('${FAILURE_IGNORE_PREFIX}' || ref_id) OR correlation_id IS ('${EXECUTION_RECOVERY_PREFIX}' || ref_id))`
+
+// Keep control records out of counts and history, before applying LIMIT.
+const visibleActivity = `kind NOT IN ('turn_recovered', 'turn_end') AND NOT (${ignoreRecord})
+  AND NOT (kind = 'reply' AND status IS 'ok' AND (ref_id IS 'turn-closing' OR body IS NOT NULL))`
+
+const failedMember = `CASE WHEN a.kind = 'reply' THEN a.actor_app_id
+  WHEN a.status = 'undelivered' THEN NULLIF(a.target_app_id, '') END`
+const failureTarget = `a.status IN ('undelivered', 'error', 'timeout') AND (${failedMember}) IS NOT NULL`
+// The decision points at the failure, not the click time: a concurrent retry can fail before the click arrives.
+const ignoredFailure = `COALESCE((
+  SELECT CASE WHEN d.correlation_id = '${EXECUTION_RECOVERY_PREFIX}' || d.ref_id THEN 2 ELSE 1 END
+  FROM team_activity d JOIN team_activity f ON f.id = d.ref_id
+  WHERE d.team_id = a.team_id AND d.epoch_id = a.epoch_id AND d.kind = 'decision' AND d.status IS NULL
+    AND d.actor_app_id = (${failedMember})
+    AND (d.correlation_id = '${FAILURE_IGNORE_PREFIX}' || d.ref_id OR (
+      d.correlation_id = '${EXECUTION_RECOVERY_PREFIX}' || d.ref_id
+      AND a.status IN ('error', 'timeout') AND f.status IN ('error', 'timeout')
+    ))
+    AND f.team_id = a.team_id AND f.epoch_id = a.epoch_id AND f.status IN ('undelivered', 'error', 'timeout')
+    AND d.actor_app_id = CASE WHEN f.kind = 'reply' THEN f.actor_app_id WHEN f.status = 'undelivered' THEN f.target_app_id END
+    AND (f.id = a.id OR f.created_at > a.created_at)
+  LIMIT 1
+), 0)`
+const activityProjection = `a.*, CASE WHEN ${failureTarget} THEN ${ignoredFailure} END AS failure_ignored`
+const openFailure = `${failureTarget} AND NOT ${ignoredFailure}
+  AND NOT EXISTS (
+    SELECT 1 FROM team_activity receipt INDEXED BY idx_activity_correlation
+    WHERE a.status = 'undelivered' AND a.correlation_id <> '' AND a.created_at > 0
+      AND receipt.correlation_id = a.correlation_id AND receipt.team_id = a.team_id AND receipt.epoch_id = a.epoch_id
+      AND receipt.actor_app_id = (${failedMember}) AND receipt.target_app_id <> ''
+      AND receipt.target_app_id = CASE WHEN a.kind = 'reply' THEN a.target_app_id ELSE a.actor_app_id END
+      AND receipt.created_at > a.created_at AND receipt.kind = 'reply' AND receipt.status = 'ok'
+      AND receipt.body IS NULL AND receipt.ref_id IS NOT 'turn-closing'
+  )`
 
 // ── Row <-> Domain Mapping ──
 
@@ -210,6 +274,7 @@ function rowToFinding(row: BlackboardFindingRow): BlackboardFinding {
 
 function rowToActivity(row: TeamActivityRow): TeamActivity {
   return {
+    ...(row.failure_ignored === 2 ? { executionRecovered: true } : row.failure_ignored ? { failureIgnored: true } : {}),
     id: row.id,
     teamId: row.team_id,
     epochId: row.epoch_id,
@@ -239,6 +304,7 @@ function rowToEpoch(row: TeamEpochRow): TeamEpoch {
     outcome: (row.outcome as TeamEpoch['outcome'] | undefined) ?? null,
     triggerType: (row.trigger_type as TeamEpoch['triggerType'] | undefined) ?? 'manual',
     lastActivityAt: row.last_activity_at ?? row.started_at,
+    firstHumanTurnAt: row.first_human_turn_at ?? null,
   }
 }
 
@@ -259,7 +325,8 @@ function rowToTrigger(row: TeamTriggerRow): TeamTrigger {
   }
 }
 
-// ── TeamStore ──
+const joinedOfficePurged = new Emitter<string>()
+export const onJoinedOfficePurged = joinedOfficePurged.event
 
 /**
  * Prepared-statement-based store for the Digital Team tables.
@@ -312,6 +379,7 @@ export class TeamStore implements ITeamStore {
   // team_activity
   private readonly stmtInsertActivity: Database.Statement
   private readonly stmtDeleteActivity: Database.Statement
+  private stmtOpenExecutionFailure?: Database.Statement
   private readonly stmtListActivityByEpoch: Database.Statement
   private readonly stmtListActivityByEpochSince: Database.Statement
   private readonly stmtListRecentActivityByEpoch: Database.Statement
@@ -327,6 +395,7 @@ export class TeamStore implements ITeamStore {
   private readonly stmtGetEpochById: Database.Statement
   private readonly stmtEndEpoch: Database.Statement
   private readonly stmtTouchEpoch: Database.Statement
+  private readonly stmtMarkRunHumanTurn: Database.Statement
   private readonly stmtReopenEpoch: Database.Statement
   private readonly stmtListEpochsByTeam: Database.Statement
   private readonly stmtGetCurrentEpochForTeam: Database.Statement
@@ -538,24 +607,24 @@ export class TeamStore implements ITeamStore {
     `)
     this.stmtDeleteActivity = db.prepare(`DELETE FROM team_activity WHERE id = ?`)
     this.stmtListActivityByEpoch = db.prepare(`
-      SELECT * FROM team_activity
-      WHERE team_id = ? AND epoch_id = ?
+      SELECT ${activityProjection} FROM team_activity a
+      WHERE team_id = ? AND epoch_id = ? AND ${visibleActivity}
       ORDER BY created_at ASC, rowid ASC
     `)
     this.stmtListActivityByEpochSince = db.prepare(`
-      SELECT * FROM team_activity
-      WHERE team_id = ? AND epoch_id = ? AND created_at > ?
+      SELECT ${activityProjection} FROM team_activity a
+      WHERE team_id = ? AND epoch_id = ? AND created_at > ? AND ${visibleActivity}
       ORDER BY created_at ASC, rowid ASC
     `)
     this.stmtListRecentActivityByEpoch = db.prepare(`
-      SELECT * FROM team_activity WHERE team_id = ? AND epoch_id = ?
+      SELECT ${activityProjection} FROM team_activity a WHERE team_id = ? AND epoch_id = ? AND ${visibleActivity}
       ORDER BY created_at DESC, id DESC LIMIT ?
     `)
     this.stmtListActivityByTeam = db.prepare(`
-      SELECT * FROM team_activity WHERE team_id = ? ORDER BY created_at ASC, rowid ASC
+      SELECT ${activityProjection} FROM team_activity a WHERE team_id = ? AND ${visibleActivity} ORDER BY created_at ASC, rowid ASC
     `)
     this.stmtCountActivityByEpoch = db.prepare(`
-      SELECT COUNT(*) AS n FROM team_activity WHERE team_id = ? AND epoch_id = ?
+      SELECT COUNT(*) AS n FROM team_activity WHERE team_id = ? AND epoch_id = ? AND ${visibleActivity}
     `)
 
     // ── team_tool_audit ───────────────────────────
@@ -585,16 +654,19 @@ export class TeamStore implements ITeamStore {
     this.stmtInsertEpoch = db.prepare(`
       INSERT INTO team_epochs (
         id, team_id, started_at, ended_at, end_reason, summary, trigger_type, lifecycle, chat_key, title, outcome,
-        last_activity_at
+        last_activity_at, first_human_turn_at
       ) VALUES (
         @id, @team_id, @started_at, @ended_at, @end_reason, @summary, @trigger_type, @lifecycle, @chat_key, @title, @outcome,
-        @last_activity_at
+        @last_activity_at, @first_human_turn_at
       )
     `)
     this.stmtGetEpochById = db.prepare(`SELECT * FROM team_epochs WHERE id = ?`)
     this.stmtEndEpoch = db.prepare(`
       UPDATE team_epochs
       SET ended_at = @ended_at, end_reason = @end_reason, summary = @summary,
+          task_status = CASE WHEN @end_reason = 'ended' THEN 'completed' ELSE task_status END,
+          task_updated_at = CASE WHEN @end_reason = 'ended' AND task_status IS NOT 'completed'
+            THEN MAX(@ended_at, COALESCE(task_updated_at, started_at) + 1) ELSE task_updated_at END,
           outcome = COALESCE(@outcome, outcome),
           last_activity_at = MAX(COALESCE(last_activity_at, 0), @ended_at)
       WHERE id = @id
@@ -605,6 +677,10 @@ export class TeamStore implements ITeamStore {
       UPDATE team_epochs
       SET last_activity_at = MAX(COALESCE(last_activity_at, 0), @at)
       WHERE id = @id
+    `)
+    this.stmtMarkRunHumanTurn = db.prepare(`
+      UPDATE team_epochs SET first_human_turn_at = @at
+      WHERE id = @id AND lifecycle = 'run' AND first_human_turn_at IS NULL
     `)
     // Reversible seal: reopen a hibernated epoch (keep summary as last snapshot).
     this.stmtReopenEpoch = db.prepare(`
@@ -620,7 +696,7 @@ export class TeamStore implements ITeamStore {
     // up separately via getOpenConversationEpoch — so they must not shadow this.
     this.stmtGetCurrentEpochForTeam = db.prepare(`
       SELECT * FROM team_epochs
-      WHERE team_id = ? AND ended_at IS NULL AND lifecycle = 'run'
+      WHERE team_id = ? AND (ended_at IS NULL OR ${supersededManualEnd}) AND lifecycle = 'run'
       ORDER BY started_at DESC
       LIMIT 1
     `)
@@ -629,18 +705,18 @@ export class TeamStore implements ITeamStore {
     // one ("later write wins", no conflict dialog).
     this.stmtGetOpenConversationEpoch = db.prepare(`
       SELECT * FROM team_epochs
-      WHERE team_id = ? AND chat_key = ? AND ended_at IS NULL AND lifecycle = 'conversation'
+      WHERE team_id = ? AND chat_key = ? AND (ended_at IS NULL OR ${supersededManualEnd}) AND lifecycle = 'conversation'
       ORDER BY started_at DESC, id DESC
       LIMIT 1
     `)
     this.stmtListOpenConversationEpochs = db.prepare(`
       SELECT * FROM team_epochs
-      WHERE team_id = ? AND ended_at IS NULL AND lifecycle = 'conversation'
+      WHERE team_id = ? AND (ended_at IS NULL OR ${supersededManualEnd}) AND lifecycle = 'conversation'
       ORDER BY started_at DESC, id DESC
     `)
     this.stmtListOpenEpochs = db.prepare(`
       SELECT * FROM team_epochs
-      WHERE team_id = ? AND ended_at IS NULL
+      WHERE team_id = ? AND (ended_at IS NULL OR ${supersededManualEnd})
       ORDER BY started_at DESC, id DESC
     `)
     this.stmtRenameEpoch = db.prepare(`UPDATE team_epochs SET title = @title WHERE id = @id`)
@@ -705,11 +781,29 @@ export class TeamStore implements ITeamStore {
     return (this.stmtListTeamsBySpace.all(spaceId) as TeamRow[]).map(rowToTeam)
   }
 
-  listStandingTeams(spaceId?: string): Team[] {
+  /**
+   * Saved teams, or those of one space. A team this machine owns belongs to its
+   * owning space; a team joined from elsewhere has no space of its own here, so
+   * it belongs to every space holding one of the digital humans brought into it
+   * (`localAppIds`: the space's installed apps) — the same rule that lists its
+   * conversations there, so a joined team shows in that space before its first one.
+   */
+  listStandingTeams(spaceId?: string, localAppIds: readonly string[] = []): Array<Team & { hasTaskHistory?: boolean }> {
     const query = spaceId
-      ? this.db.prepare('SELECT * FROM teams WHERE ephemeral = 0 AND owning_space_id = ? ORDER BY created_at DESC, id ASC').all(spaceId)
+      ? this.db.prepare(`SELECT team.*, EXISTS (
+          SELECT 1 FROM team_epochs INDEXED BY idx_epochs_native_recency WHERE team_id = team.id
+            AND ((lifecycle = 'conversation' AND chat_key GLOB 'native:*') OR (lifecycle = 'run' AND first_human_turn_at IS NOT NULL))
+        ) AS has_tasks FROM teams team WHERE team.ephemeral = 0
+          AND ((team.host_node_id IS NULL AND team.owning_space_id = @spaceId)
+            OR (team.host_node_id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM team_members member WHERE member.team_id = team.id
+                AND (member.origin != 'remote' OR member.owner_node_id = 'SELF')
+                AND member.app_id IN (SELECT value FROM json_each(@appIds))
+            )))
+          ORDER BY team.created_at DESC, team.id ASC`).all({ spaceId, appIds: JSON.stringify(localAppIds) })
       : this.db.prepare('SELECT * FROM teams WHERE ephemeral = 0 ORDER BY created_at DESC, id ASC').all()
-    return (query as TeamRow[]).map(rowToTeam)
+    return (query as Array<TeamRow & { has_tasks?: number }>).map(row =>
+      spaceId ? { ...rowToTeam(row), hasTaskHistory: row.has_tasks === 1 } : rowToTeam(row))
   }
 
   /**
@@ -843,6 +937,7 @@ export class TeamStore implements ITeamStore {
       }
       this.db.prepare('DELETE FROM collaboration_recipient_fences WHERE team_id = ?').run(teamId)
       this.db.prepare('DELETE FROM collaboration_recipient_epochs WHERE team_id = ?').run(teamId)
+      this.db.prepare('DELETE FROM team_epoch_arrivals WHERE team_id = ?').run(teamId)
       const removed = this.stmtDeleteTeam.run(teamId).changes > 0
       if (removed) this.onWorkRemoved?.(teamId)
       return removed
@@ -875,6 +970,7 @@ export class TeamStore implements ITeamStore {
     })
     const removed = purge()
     this.joinedMemberRuntime.delete(officeId)
+    if (removed) joinedOfficePurged.fire(officeId)
     return removed
   }
 
@@ -1048,7 +1144,7 @@ export class TeamStore implements ITeamStore {
     selfNodeId: string
     snapshot: JoinedOfficeSnapshot
     departed?: ReadonlySet<string>
-  }): { dutiesRestored: string[] } {
+  }): { dutiesRestored: string[]; rosterChanged: boolean } {
     const { hostNodeId, selfNodeId, snapshot, departed } = input
     const officeId = snapshot.team.id
     const now = Date.now()
@@ -1136,6 +1232,7 @@ export class TeamStore implements ITeamStore {
             title: null,
             outcome: null,
             last_activity_at: now,
+            first_human_turn_at: null,
           })
         }
       }
@@ -1144,21 +1241,23 @@ export class TeamStore implements ITeamStore {
       // replaced wholesale. Two fields are exempt for members THIS node owns:
       // their duty and delegated policy are authored here, and a snapshot taken
       // before the owner's latest edit reached the authority must not undo it.
-      const ownRows = new Map<string, TeamMemberRow>()
-      const priorNames = new Map<string, string>()
-      for (const row of this.stmtListMembersByTeam.all(officeId) as TeamMemberRow[]) {
-        if (row.owner_node_id === SELF_NODE_ID) ownRows.set(row.app_id, row)
-        priorNames.set(row.app_id, row.member_name)
-      }
+      const previous = new Map<string, TeamMemberRow>()
+      for (const row of this.stmtListMembersByTeam.all(officeId) as TeamMemberRow[]) previous.set(row.app_id, row)
+      let rosterChanged = !existing || existing.host_node_id !== hostNodeId || existing.name !== snapshot.team.name ||
+        existing.lead_app_id !== snapshot.team.leadAppId || previous.size !== snapshot.members.length
       for (const m of snapshot.members) {
-        const prior = priorNames.get(m.appId)
-        if (prior && prior !== m.memberName) this.rememberFormerName(officeId, m.appId, prior, m.memberName)
+        const prior = previous.get(m.appId)
+        const owner = m.ownerNodeId === selfNodeId ? SELF_NODE_ID : m.ownerNodeId
+        if (!prior || prior.owner_node_id !== owner || prior.member_name !== m.memberName ||
+            !!prior.is_lead !== m.isLead || prior.role !== m.role) rosterChanged = true
+        if (prior?.member_name && prior.member_name !== m.memberName) this.rememberFormerName(officeId, m.appId, prior.member_name, m.memberName)
       }
 
       this.db.prepare(`DELETE FROM team_members WHERE team_id = ?`).run(officeId)
       for (const m of snapshot.members) {
         const ownedHere = m.ownerNodeId === selfNodeId
-        const mine = ownedHere ? ownRows.get(m.appId) : undefined
+        const prior = previous.get(m.appId)
+        const mine = ownedHere && prior?.owner_node_id === SELF_NODE_ID ? prior : undefined
         let duty = mine ? mine.duty : m.duty ?? null
         if (ownedHere && !mine && !departed?.has(m.appId)) {
           reentered.push(m.appId)
@@ -1210,11 +1309,12 @@ export class TeamStore implements ITeamStore {
           sync: 0,
         })
       }
+      return rosterChanged
     })
-    apply()
+    const rosterChanged = apply()
     this.joinedMemberRuntime.set(officeId, runtime)
     if (reentered.length > 0) this.retainedDuties.release(officeId, reentered)
-    return { dutiesRestored }
+    return { dutiesRestored, rosterChanged }
   }
 
   applyParticipantStatuses(teamId: string, members: Array<{ appId: string; epochId?: string; status: TeamMemberRuntimeStatus; busy?: RosterBusyEntry[] }>): void {
@@ -1332,6 +1432,12 @@ export class TeamStore implements ITeamStore {
       created_at: task.createdAt,
       updated_at: task.updatedAt,
     })
+  }
+
+  findTaskIdsByPrefix(teamId: string, epochId: string, prefix: string): string[] {
+    return this.db.prepare(`SELECT id FROM blackboard_tasks
+      WHERE team_id = ? AND epoch_id = ? AND id GLOB ? LIMIT 2`)
+      .pluck().all(teamId, epochId, `${prefix}-????-????-????-????????????`) as string[]
   }
 
   getTaskById(taskId: string): BlackboardTask | null {
@@ -1460,30 +1566,275 @@ export class TeamStore implements ITeamStore {
     return (this.stmtListActivityByEpochSince.all(teamId, epochId, sinceCreatedAt) as TeamActivityRow[]).map(rowToActivity)
   }
 
+  getOpenExecutionFailure(teamId: string, epochId: string, appId: string): string | undefined {
+    this.stmtOpenExecutionFailure ??= this.db.prepare(`SELECT a.id FROM team_activity a INDEXED BY idx_activity_failed_tasks
+      WHERE a.team_id = ? AND a.epoch_id = ? AND a.actor_app_id = ? AND a.kind = 'reply'
+        AND ${failureTarget} AND a.status <> 'undelivered' AND NOT ${ignoredFailure}
+      ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1`).pluck()
+    return this.stmtOpenExecutionFailure.get(teamId, epochId, appId) as string | undefined
+  }
+
+  getFailureMember(teamId: string, epochId: string, activityId: string, action: 'dismiss' | 'recover' = 'dismiss'): string | null {
+    if (![teamId, epochId, activityId].every(id => typeof id === 'string' && id.length > 0)) return null
+    const team = this.getTeamById(teamId)
+    const epoch = this.getEpochById(epochId)
+    if (!team || !epoch || epoch.teamId !== teamId || isReadonlyCollaboration(team, epoch)) return null
+    if (action === 'dismiss' && isImTeamConversation(epoch)) return null
+    const row = this.db.prepare(`SELECT ${failedMember} AS member FROM team_activity a
+      WHERE a.id = ? AND a.team_id = ? AND a.epoch_id = ? AND ${failureTarget}
+        ${action === 'recover' ? "AND a.status IN ('error', 'timeout')" : ''}`)
+      .get(activityId, teamId, epochId) as { member: string } | undefined
+    return row?.member ?? null
+  }
+
+  listFailureIgnores(teamId: string, epochId: string): TeamActivity[] {
+    const rows = this.db.prepare(`WITH decisions AS (
+      SELECT * FROM team_activity WHERE team_id = ? AND epoch_id = ? AND ${ignoreRecord}
+    ), ranked AS (
+      SELECT d.id AS decision, a.id AS failure, ROW_NUMBER() OVER (
+        PARTITION BY d.actor_app_id, d.correlation_id = '${EXECUTION_RECOVERY_PREFIX}' || d.ref_id
+        ORDER BY a.created_at DESC, a.id DESC, d.id DESC
+      ) AS position FROM decisions d JOIN team_activity a ON a.id = d.ref_id
+      WHERE a.team_id = d.team_id AND a.epoch_id = d.epoch_id AND ${failureTarget} AND (${failedMember}) = d.actor_app_id
+    ) SELECT * FROM team_activity WHERE id IN (
+      SELECT decision FROM ranked WHERE position = 1 UNION ALL SELECT failure FROM ranked WHERE position = 1
+    )`).all(teamId, epochId) as TeamActivityRow[]
+    return rows.map(rowToActivity)
+  }
+
+  listActivityOfFailedEpochs(teamId: string, epochIds: string[]): Array<TeamActivity & { localParticipant?: boolean }> {
+    if (!epochIds.length) return []
+    return (this.db.prepare(`WITH ranked AS (
+        SELECT a.rowid AS rid, ROW_NUMBER() OVER (
+          PARTITION BY a.epoch_id, ${failedMember} ORDER BY a.created_at DESC, a.rowid DESC
+        ) AS position
+        FROM team_activity a INDEXED BY idx_activity_failed_tasks
+        WHERE a.team_id = @teamId AND a.epoch_id IN (SELECT value FROM json_each(@epochIds)) AND ${openFailure}
+      )
+      SELECT id, team_id, epoch_id, kind, actor_app_id, target_app_id, subject, NULL AS body, ref_id, correlation_id, status, created_at,
+        EXISTS (SELECT 1 FROM team_participants p WHERE p.app_id = (${failedMember}) AND p.team_id = a.team_id
+          AND p.epoch_id = a.epoch_id AND p.origin = 'local' AND p.owner_node_id = 'SELF') AS local_participant
+      FROM team_activity a WHERE rowid IN (SELECT rid FROM ranked WHERE position = 1)
+      ORDER BY created_at ASC, rowid ASC`).all({ teamId, epochIds: JSON.stringify(epochIds) }) as Array<TeamActivityRow & { local_participant: number }>)
+      .map(row => row.local_participant ? { ...rowToActivity(row), localParticipant: true } : rowToActivity(row))
+  }
+
   listRecentActivityByEpoch(teamId: string, epochId: string, limit: number): TeamActivity[] {
     const rows = this.stmtListRecentActivityByEpoch.all(teamId, epochId, limit) as TeamActivityRow[]
     return rows.reverse().map(rowToActivity)
   }
 
-  getConversationStats(teamId: string, ownAppIds: string[]): {
-    involved: Set<string>
-    outputCounts: Map<string, number>
-    unansweredDecisionMembers: Map<string, string[]>
-  } {
-    const own = JSON.stringify(ownAppIds)
-    const involved = ownAppIds.length ? this.db.prepare(`SELECT DISTINCT epoch_id FROM team_activity
-      WHERE team_id = ? AND (actor_app_id IN (SELECT value FROM json_each(?)) OR target_app_id IN (SELECT value FROM json_each(?)))
-      UNION SELECT DISTINCT epoch_id FROM blackboard_tasks WHERE team_id = ?
-      AND (created_by_app_id IN (SELECT value FROM json_each(?)) OR assignee_app_id IN (SELECT value FROM json_each(?)))`).all(teamId, own, own, teamId, own, own) as { epoch_id: string }[] : []
-    const counts = this.db.prepare(`SELECT epoch_id, COUNT(*) AS count FROM (
-      SELECT epoch_id, ref FROM blackboard_findings WHERE team_id = ? AND ref IS NOT NULL AND ref != ''
-      UNION SELECT epoch_id, result_ref AS ref FROM blackboard_tasks WHERE team_id = ? AND result_ref IS NOT NULL AND result_ref != ''
-    ) GROUP BY epoch_id`).all(teamId, teamId) as { epoch_id: string; count: number }[]
+  private nativeTaskTeams(spaceId: string, localAppIds: string[]): string[] {
+    const bindings = { spaceId, appIds: JSON.stringify(localAppIds) }
+    return this.db.prepare(`SELECT team.id FROM teams team WHERE ${nativeTeam}`).pluck().all(bindings) as string[]
+  }
+
+  inspectNativeTasks(spaceId: string, localAppIds: string[], tasks: { teamId: string; epochId: string }[],
+    pending: { teamId: string; epochId: string; appId: string }[]) {
+    return this.db.prepare(`WITH waiting AS MATERIALIZED (${waitingTasks})
+      SELECT candidate.team_id AS teamId, candidate.id AS epochId, waiting.epoch_id IS NOT NULL AS waitingForMe
+      FROM json_each(@tasks) requested CROSS JOIN team_epochs candidate
+        ON candidate.id = json_extract(requested.value, '$.epochId') AND candidate.team_id = json_extract(requested.value, '$.teamId')
+      CROSS JOIN teams team ON team.id = candidate.team_id
+      LEFT JOIN waiting ON waiting.team_id = candidate.team_id AND waiting.epoch_id = candidate.id
+      WHERE ${visibleTask}`)
+      .all({ spaceId, appIds: JSON.stringify(localAppIds), tasks: JSON.stringify(tasks), pending: JSON.stringify(pending) }) as
+      { teamId: string; epochId: string; waitingForMe: number }[]
+  }
+
+  listOrganizationTaskWindows(spaceId: string, organizationOwner: string, localAppIds: string[],
+    pending: { teamId: string; epochId: string; appId: string }[], limits: Record<string, number>, since?: number) {
+    // Start with personal rows, not the team's history. Each filed task competes in two independent windows.
+    return this.db.prepare(`WITH waiting AS MATERIALIZED (${waitingTasks}), organized AS (${organizedTeamRows}),
+      visible AS MATERIALIZED (
+        SELECT candidate.team_id AS teamId, candidate.id AS epochId, category_id, pinned, hidden,
+          COALESCE(candidate.last_activity_at, candidate.started_at) AS at,
+          waiting.epoch_id IS NOT NULL AS pending,
+          CASE WHEN end_reason IN ('completed', 'ended') AND (${supersededManualEnd}) IS NOT TRUE THEN ended_at END AS finished,
+          candidate.task_status, candidate.end_reason
+        FROM organized CROSS JOIN team_epochs candidate
+          ON candidate.id = organized.conversation_id AND candidate.team_id = organized.source_id
+        CROSS JOIN teams team ON team.id = candidate.team_id
+        LEFT JOIN waiting ON waiting.team_id = candidate.team_id AND waiting.epoch_id = candidate.id
+        WHERE ${visibleTask}
+      ), grouped AS (
+        SELECT *, (CASE WHEN hidden THEN 'hidden:team:' ELSE 'location:team:' END) || teamId AS bucket FROM visible
+        UNION ALL
+        SELECT *, 'category:' || category_id FROM visible WHERE category_id IS NOT NULL
+      ), ranked AS (
+        SELECT *, ROW_NUMBER() OVER w AS position, COUNT(*) OVER w AS total
+        FROM grouped WINDOW w AS (PARTITION BY bucket ORDER BY pinned DESC, at DESC, teamId, epochId
+          ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+      ), depths AS MATERIALIZED (SELECT key, value FROM json_each(@limits))
+      SELECT teamId, epochId, bucket, total, position <= COALESCE(depths.value, 10) OR pinned OR pending OR
+        (category_id IS NOT NULL AND bucket = 'category:' || category_id AND (
+          ((task_status = 'completed' OR finished IS NOT NULL) AND MAX(at, COALESCE(finished, 0)) > @since)
+          OR (task_status IS NOT 'completed' AND finished IS NULL AND end_reason IS NOT 'cleared' AND EXISTS (
+            SELECT 1 FROM team_activity a INDEXED BY idx_activity_failed_tasks
+            WHERE a.team_id = ranked.teamId AND a.epoch_id = ranked.epochId AND ${openFailure}
+          ))
+        )) AS includeRef
+      FROM ranked LEFT JOIN depths ON depths.key = bucket
+      WHERE position = 1 OR includeRef`)
+      .all({ spaceId, organizationOwner, appIds: JSON.stringify(localAppIds), pending: JSON.stringify(pending),
+        limits: JSON.stringify(limits), since: since ?? null }) as
+      { teamId: string; epochId: string; bucket: string; total: number; includeRef: number }[]
+  }
+
+  private nativeTaskScope(scope?: NativeTaskScope) {
+    const scopeFilter = scope ? `AND (
+            (@viewer IS NOT NULL AND candidate.task_created_by = @viewer)
+            OR candidate.id IN (SELECT value FROM json_each(@attention))
+            OR (candidate.task_created_by IS NULL AND NOT EXISTS (
+              SELECT 1 FROM team_members other WHERE other.team_id = candidate.team_id
+                AND other.origin = 'remote' AND other.owner_node_id != 'SELF'))
+            OR (COALESCE(candidate.last_activity_at, candidate.started_at) >= @involvedSince AND (
+              EXISTS (SELECT 1 FROM team_activity act WHERE act.team_id = candidate.team_id AND act.epoch_id = candidate.id AND ${visibleActivity}
+                AND (act.actor_app_id IN (SELECT value FROM json_each(@involved)) OR act.target_app_id IN (SELECT value FROM json_each(@involved))))
+              OR EXISTS (SELECT 1 FROM blackboard_tasks task WHERE task.team_id = candidate.team_id AND task.epoch_id = candidate.id
+                AND (task.created_by_app_id IN (SELECT value FROM json_each(@involved)) OR task.assignee_app_id IN (SELECT value FROM json_each(@involved)))))))` : ''
+    const bindings = scope ? { viewer: scope.viewer, involvedSince: scope.involvedSince, attention: JSON.stringify(scope.attentionEpochIds), involved: JSON.stringify(scope.involvedAppIds) } : {}
+    return { scopeFilter, bindings }
+  }
+
+  listTaskSources(...[input, localAppIds, scope, live, limit, cursor, organizationOwner]: Parameters<ITeamStore['listTaskSources']>): ReturnType<ITeamStore['listTaskSources']> {
+    const { source } = input
+    const result: ReturnType<ITeamStore['listTaskSources']> = { sources: [], epochs: [] }
+    const { scopeFilter, bindings } = this.nativeTaskScope(scope)
+    const requested = input.sidebarTeamIds && new Set(input.sidebarTeamIds)
+    const teams = this.nativeTaskTeams(input.spaceId, localAppIds).filter(id => !requested || requested.has(id))
+    const hasSources = this.db.prepare(`SELECT 1 FROM team_epochs candidate INDEXED BY idx_epochs_sidebar_sources
+      WHERE candidate.team_id = ? AND (${sidebarSources}) LIMIT 1`)
+    // Keep the aggregate and page on the same selection. Only page IDs go through full projection.
+    const query = this.db.prepare(`WITH seen AS MATERIALIZED (SELECT key AS epoch_id, value AS read_at FROM json_each(@seen)),
+      selected AS (
+        SELECT candidate.id, lifecycle, COALESCE(last_activity_at, started_at) AS at,
+          CASE WHEN end_reason IN ('completed', 'ended') AND (${supersededManualEnd}) IS NOT TRUE THEN ended_at END AS finished,
+          end_reason, task_ended_by, task_status, read_at,
+          candidate.id IN (SELECT value FROM json_each(@active)) AS active
+        FROM team_epochs candidate INDEXED BY idx_epochs_sidebar_sources LEFT JOIN seen ON seen.epoch_id = candidate.id
+        WHERE candidate.team_id = @teamId AND (${sidebarSources}) ${scopeFilter}
+          ${source ? 'AND lifecycle = @lifecycle' : ''}
+          AND candidate.id NOT IN (SELECT value FROM json_each(@excluded))
+          ${organizationOwner ? `AND candidate.id NOT IN (${organizedTeamEpochIds})` : ''}
+      ), ranked AS (
+        SELECT id, lifecycle, at, CASE
+          WHEN task_status IS NOT 'completed' AND finished IS NULL AND end_reason IS NOT 'cleared' AND (
+            id IN (SELECT value FROM json_each(@stuck)) OR (NOT active AND id IN (
+              SELECT a.epoch_id FROM team_activity a INDEXED BY idx_activity_failed_tasks WHERE a.team_id = @teamId AND ${openFailure}
+            ))) THEN 1
+          WHEN id IN (SELECT value FROM json_each(@waiting)) THEN 0
+          WHEN id IN (SELECT value FROM json_each(@others)) THEN 4
+          WHEN task_status = 'completed' OR finished IS NOT NULL THEN CASE
+            WHEN end_reason = 'ended' AND task_ended_by = @owner THEN 5
+            WHEN MAX(at, COALESCE(finished, 0)) > MAX(@baseline, COALESCE(read_at, 0)) THEN 2 ELSE 5 END
+          WHEN active THEN 3 ELSE 5 END AS priority
+        FROM selected
+      ) ${source ? `SELECT id, MIN(priority, 3) AS rank FROM ranked
+        ${cursor ? 'WHERE (-MIN(priority, 3), at, id) < (-@rank, @at, @id)' : ''}
+        ORDER BY rank, at DESC, id DESC LIMIT @limit` : `SELECT lifecycle, COUNT(*) AS count, MAX(at) AS lastActivityAt, MIN(priority) AS priority
+        FROM ranked GROUP BY lifecycle`}`)
+    const common = { ...bindings, seen: JSON.stringify(input.sidebarSeen ?? {}), baseline: input.sidebarSince ?? 0,
+      excluded: JSON.stringify(input.sidebarExclude ?? []), owner: scope?.viewer ?? null,
+      ...(organizationOwner ? { spaceId: input.spaceId, organizationOwner } : {}) }
+    for (const teamId of teams) {
+      if ((source && source.teamId !== teamId) || !hasSources.get(teamId)) continue
+      const { active, stuck, waiting, others } = live(teamId)
+      const params = { ...common, teamId, active: JSON.stringify(active), stuck: JSON.stringify(stuck), waiting: JSON.stringify(waiting), others: JSON.stringify(others) }
+      if (source) {
+        const ids = query.all({ ...params, ...cursor, lifecycle: source.source === 'im' ? 'conversation' : 'run', limit: limit + 1 }) as { id: string; rank: number }[]
+        const epochs = new Map(this.listEpochsById(teamId, ids.map(row => row.id)).map(epoch => [epoch.id, epoch]))
+        result.epochs = ids.map(row => epochs.get(row.id)!)
+        result.lastRank = ids[limit - 1]?.rank
+      } else {
+        const rows = query.all(params) as { lifecycle: string; count: number; lastActivityAt: number; priority: number }[]
+        for (const row of rows) result.sources.push({ teamId, source: row.lifecycle === 'run' ? 'schedule' : 'im',
+          count: row.count, lastActivityAt: row.lastActivityAt, state: sidebarStates[row.priority] })
+      }
+    }
+    return result
+  }
+
+  listNativeTaskEpochs(spaceId: string, localAppIds: string[], limit: number, cursor?: { at: number; id: string }, epochIds?: string[], scope?: NativeTaskScope, sidebar?: boolean): TeamEpoch[] {
+    const teamIds = this.nativeTaskTeams(spaceId, localAppIds)
+    const { scopeFilter, bindings } = this.nativeTaskScope(scope)
+    // Filter inside each team's index walk so unrelated work cannot crowd out a page.
+    const attention = scope?.attentionSince !== undefined
+    const pendingRun = attention || (scope && epochIds !== undefined)
+      ? `OR (candidate.lifecycle = 'run' AND candidate.id IN (SELECT value FROM json_each(@attention)))` : ''
+    const candidates = attention ? `
+      SELECT value AS id FROM json_each(@attention)
+      UNION SELECT value FROM json_each(@busy)
+      UNION SELECT epoch_id FROM team_epoch_arrivals WHERE team_id = @teamId AND arrived_at > @since
+      UNION SELECT e.id FROM team_epochs e INDEXED BY idx_epochs_unfinished
+        WHERE e.team_id = @teamId AND e.task_status IS NOT 'completed' AND e.end_reason IS NOT 'completed'
+          AND e.end_reason IS NOT 'ended' AND e.end_reason IS NOT 'cleared'
+          AND EXISTS (SELECT 1 FROM team_activity a INDEXED BY idx_activity_failed_tasks
+            WHERE a.team_id = e.team_id AND a.epoch_id = e.id AND ${openFailure})
+      UNION SELECT id FROM team_epochs WHERE team_id = @teamId AND end_reason IN ('completed', 'ended') AND ended_at > @since
+      UNION SELECT id FROM team_epochs INDEXED BY idx_epochs_native_recency WHERE team_id = @teamId
+        AND ((lifecycle = 'conversation' AND chat_key GLOB 'native:*') OR (lifecycle = 'run' AND first_human_turn_at IS NOT NULL))
+        AND COALESCE(last_activity_at, started_at) > @since
+    ` : epochIds !== undefined ? 'SELECT DISTINCT value AS id FROM json_each(@epochIds)' : ''
+    // CROSS JOIN keeps SQLite from walking every epoch in the team to test ID membership.
+    const source = candidates
+      ? `(${candidates}) ids CROSS JOIN team_epochs candidate ON candidate.id = ids.id`
+      : 'team_epochs candidate INDEXED BY idx_epochs_native_recency'
+    // The source index orders by lifecycle before time. Bound each walk before merging by recency.
+    const selection = scope?.sidebarCandidates
+      ? `team_epochs candidate INDEXED BY idx_epochs_sidebar_sources
+         WHERE candidate.team_id = @teamId AND candidate.lifecycle = @lifecycle AND (${sidebarSources})`
+      : `${source} WHERE candidate.team_id = @teamId
+         AND (${homeTask} ${pendingRun} ${sidebar && epochIds ? `OR (${sidebarSources})` : ''})
+         ${sidebar && !epochIds ? "AND NOT (candidate.lifecycle = 'run' AND candidate.trigger_type = 'schedule')" : ''}`
+    const walk = this.db.prepare(`SELECT candidate.* FROM ${selection}
+        ${scopeFilter}
+        ${cursor ? 'AND (COALESCE(candidate.last_activity_at, candidate.started_at), candidate.id) < (@at, @id)' : ''}
+      ORDER BY COALESCE(candidate.last_activity_at, candidate.started_at) DESC, candidate.id DESC
+      LIMIT @limit`)
+    const extra = {
+      ...(cursor ? { at: cursor.at, id: cursor.id } : {}),
+      ...(epochIds !== undefined ? { epochIds: JSON.stringify(epochIds) } : {}),
+      ...bindings,
+    }
+    const selectedTeams = scope?.attentionTeamId ? teamIds.filter(id => id === scope.attentionTeamId) : teamIds
+    const rows = selectedTeams.flatMap(teamId => {
+      const params = { ...extra, teamId, limit }
+      if (scope?.sidebarCandidates) return ['run', 'conversation'].flatMap(lifecycle => walk.all({ ...params, lifecycle }) as TeamEpochRow[])
+      return walk.all({ ...params,
+        ...(attention ? { since: scope.attentionSince, busy: JSON.stringify(scope.busyEpochIds?.(teamId) ?? []) } : {}),
+      }) as TeamEpochRow[]
+    })
+    const activityOf = (row: TeamEpochRow) => row.last_activity_at ?? row.started_at
+    rows.sort((left, right) => activityOf(right) - activityOf(left) || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0))
+    rows.length = Math.min(rows.length, limit)
+    return rows.map(row => this.hydrateEpoch(row))
+  }
+
+  listNativeTaskParticipation(teamId: string, epochIds: string[], appIds: string[]): NativeTaskParticipation[] {
+    if (epochIds.length === 0 || appIds.length === 0) return []
+    const rows = this.db.prepare(`SELECT epoch_id, app_id, MAX(at) AS last_at FROM (
+        SELECT epoch_id, actor_app_id AS app_id, created_at AS at FROM team_activity
+          WHERE team_id = @teamId AND ${visibleActivity} AND epoch_id IN (SELECT value FROM json_each(@epochs)) AND actor_app_id IN (SELECT value FROM json_each(@apps))
+        UNION ALL SELECT epoch_id, target_app_id, created_at FROM team_activity
+          WHERE team_id = @teamId AND ${visibleActivity} AND epoch_id IN (SELECT value FROM json_each(@epochs)) AND target_app_id IN (SELECT value FROM json_each(@apps))
+        UNION ALL SELECT epoch_id, created_by_app_id, updated_at FROM blackboard_tasks
+          WHERE team_id = @teamId AND epoch_id IN (SELECT value FROM json_each(@epochs)) AND created_by_app_id IN (SELECT value FROM json_each(@apps))
+        UNION ALL SELECT epoch_id, assignee_app_id, updated_at FROM blackboard_tasks
+          WHERE team_id = @teamId AND epoch_id IN (SELECT value FROM json_each(@epochs)) AND assignee_app_id IN (SELECT value FROM json_each(@apps))
+      ) GROUP BY epoch_id, app_id ORDER BY last_at DESC, app_id ASC`)
+      .all({ teamId, epochs: JSON.stringify(epochIds), apps: JSON.stringify(appIds) }) as { epoch_id: string; app_id: string; last_at: number }[]
+    return rows.map(row => ({ epochId: row.epoch_id, appId: row.app_id, lastAt: row.last_at }))
+  }
+
+  listUnansweredDecisionMembers(teamId: string, epochIds?: string[]): Map<string, string[]> {
+    const scope = epochIds === undefined ? '' : 'AND request.epoch_id IN (SELECT value FROM json_each(@epochs))'
+    const bindings = { teamId, ...(epochIds === undefined ? {} : { epochs: JSON.stringify(epochIds) }) }
     const waiting = this.db.prepare(`SELECT DISTINCT request.epoch_id, request.actor_app_id
       FROM team_activity request
       JOIN team_members member ON member.team_id = request.team_id AND member.app_id = request.actor_app_id
       JOIN team_epochs epoch ON epoch.team_id = request.team_id AND epoch.id = request.epoch_id
-      WHERE request.team_id = ? AND request.kind = 'decision' AND request.status = 'escalation'
+      WHERE request.team_id = @teamId ${scope} AND request.kind = 'decision' AND request.status = 'escalation'
         AND request.ref_id IS NOT NULL
         AND COALESCE(epoch.task_status, 'open') = 'open'
         AND NOT EXISTS (
@@ -1491,14 +1842,88 @@ export class TeamStore implements ITeamStore {
           WHERE answer.team_id = request.team_id AND answer.epoch_id = request.epoch_id
             AND answer.kind = 'decision' AND answer.status = 'ok' AND answer.ref_id = request.ref_id
         )
-      ORDER BY request.epoch_id, request.actor_app_id`).all(teamId) as { epoch_id: string; actor_app_id: string }[]
-    const unansweredDecisionMembers = new Map<string, string[]>()
-    for (const row of waiting) unansweredDecisionMembers.set(row.epoch_id, [...(unansweredDecisionMembers.get(row.epoch_id) ?? []), row.actor_app_id])
+      ORDER BY request.epoch_id, request.actor_app_id`).all(bindings) as { epoch_id: string; actor_app_id: string }[]
+    const members = new Map<string, string[]>()
+    for (const row of waiting) members.set(row.epoch_id, [...(members.get(row.epoch_id) ?? []), row.actor_app_id])
+    return members
+  }
+
+  getConversationStats(teamId: string, ownAppIds: string[], epochIds?: string[], detailed = true): {
+    involved: Set<string>
+    outputCounts: Map<string, number>
+    unansweredDecisionMembers: Map<string, string[]>
+    subtasks: Map<string, { done: number; open: number }>
+    teamwork: Set<string>
+  } {
+    const scope = epochIds === undefined ? '' : ' AND epoch_id IN (SELECT value FROM json_each(@epochs))'
+    const bindings = { teamId, own: JSON.stringify(ownAppIds), ...(epochIds === undefined ? {} : { epochs: JSON.stringify(epochIds) }) }
+    const involved = ownAppIds.length ? this.db.prepare(`SELECT DISTINCT epoch_id FROM team_activity
+      WHERE team_id = @teamId ${scope} AND ${visibleActivity} AND (actor_app_id IN (SELECT value FROM json_each(@own)) OR target_app_id IN (SELECT value FROM json_each(@own)))
+      UNION SELECT DISTINCT epoch_id FROM blackboard_tasks WHERE team_id = @teamId ${scope}
+      AND (created_by_app_id IN (SELECT value FROM json_each(@own)) OR assignee_app_id IN (SELECT value FROM json_each(@own)))`).all(bindings) as { epoch_id: string }[] : []
+    const counts = detailed ? this.db.prepare(`SELECT epoch_id, COUNT(*) AS count FROM (
+      SELECT epoch_id, ref FROM blackboard_findings WHERE team_id = @teamId ${scope} AND ref IS NOT NULL AND ref != ''
+      UNION SELECT epoch_id, result_ref AS ref FROM blackboard_tasks WHERE team_id = @teamId ${scope} AND result_ref IS NOT NULL AND result_ref != ''
+    ) GROUP BY epoch_id`).all(bindings) as { epoch_id: string; count: number }[] : []
+    const unansweredDecisionMembers = this.listUnansweredDecisionMembers(teamId, epochIds)
     return {
       involved: new Set(involved.map(row => row.epoch_id)),
       outputCounts: new Map(counts.map(row => [row.epoch_id, row.count])),
       unansweredDecisionMembers,
+      ...this.getSubtaskStats(teamId, epochIds),
     }
+  }
+
+  getSubtaskStats(teamId: string, epochIds?: string[]): { subtasks: Map<string, { done: number; open: number }>; teamwork: Set<string> } {
+    const scope = epochIds === undefined ? '' : ' AND epoch_id IN (SELECT value FROM json_each(@epochs))'
+    const bindings = { teamId, ...(epochIds === undefined ? {} : { epochs: JSON.stringify(epochIds) }) }
+    const subtasks = this.db.prepare(`SELECT epoch_id, SUM(status = 'done') AS done, SUM(status IN ('pending', 'in_progress', 'blocked')) AS open
+      FROM blackboard_tasks WHERE team_id = @teamId ${scope} GROUP BY epoch_id`).all(bindings) as { epoch_id: string; done: number; open: number }[]
+    const teamwork = this.db.prepare(`SELECT DISTINCT epoch_id FROM team_activity
+      WHERE team_id = @teamId ${scope} AND ${visibleActivity} AND kind IN ('message', 'reply')
+        AND (actor_app_id NOT IN (SELECT app_id FROM team_members WHERE team_id = @teamId AND is_lead = 1)
+          OR target_app_id NOT IN (SELECT app_id FROM team_members WHERE team_id = @teamId AND is_lead = 1))`).all(bindings) as { epoch_id: string }[]
+    return {
+      subtasks: new Map(subtasks.map(row => [row.epoch_id, { done: row.done, open: row.open }])),
+      teamwork: new Set(teamwork.map(row => row.epoch_id)),
+    }
+  }
+
+  listOutputRefs(teamId: string, page: { offset: number; limit: number; producers?: string[] } & TeamOutputFilter): {
+    rows: Array<{ epochId: string; appId: string; ref: string; at: number }>
+    total: number
+  } {
+    const only = (column: string) => page.producers ? ` AND ${column} IN (SELECT value FROM json_each(@producers))` : ''
+    // One row per (run, ref); SQLite takes the bare columns from the latest declaration.
+    const declared = `SELECT epoch_id, ref, app_id, MAX(at) AS at FROM (
+      SELECT epoch_id, ref, author_app_id AS app_id, created_at AS at FROM blackboard_findings
+        WHERE team_id = @teamId AND ref IS NOT NULL AND ref != ''${only('author_app_id')}
+      UNION ALL SELECT epoch_id, result_ref, assignee_app_id, updated_at FROM blackboard_tasks
+        WHERE team_id = @teamId AND result_ref IS NOT NULL AND result_ref != '' AND assignee_app_id IS NOT NULL${only('assignee_app_id')}
+    ) GROUP BY epoch_id, ref`
+    const conditions: string[] = []
+    if (page.since !== undefined) conditions.push('at >= @since')
+    if (page.text) {
+      // The file name is what follows the last separator of the ref.
+      const name = `substr(ref, length(rtrim(ref, replace(replace(replace(ref, '/', ''), '\\', ''), ':', ''))) + 1)`
+      const byTask = page.textEpochIds?.length ? ' OR epoch_id IN (SELECT value FROM json_each(@textEpochs))' : ''
+      conditions.push(`(${name} LIKE @text ESCAPE '\\' OR app_id IN (SELECT app_id FROM team_members WHERE team_id = @teamId AND member_name LIKE @text ESCAPE '\\')${byTask})`)
+    }
+    const matched = conditions.length ? `SELECT * FROM (${declared}) WHERE ${conditions.join(' AND ')}` : declared
+    const bindings = {
+      teamId,
+      ...(page.producers ? { producers: JSON.stringify(page.producers) } : {}),
+      ...(page.since !== undefined ? { since: page.since } : {}),
+      ...(page.text ? { text: `%${page.text.replace(/[\\%_]/g, '\\$&')}%` } : {}),
+      ...(page.text && page.textEpochIds?.length ? { textEpochs: JSON.stringify(page.textEpochIds) } : {}),
+    }
+    // Keep the count even when an older page has disappeared since the last read.
+    const rows = this.db.prepare(`WITH matches AS MATERIALIZED (${matched}),
+        page AS (SELECT * FROM matches ORDER BY at DESC, epoch_id, ref LIMIT @limit OFFSET @offset)
+      SELECT page.*, counts.total FROM (SELECT COUNT(*) AS total FROM matches) counts LEFT JOIN page ON 1
+      ORDER BY at DESC, epoch_id, ref`)
+      .all({ ...bindings, limit: page.limit, offset: page.offset }) as Array<{ epoch_id: string | null; ref: string; app_id: string; at: number; total: number }>
+    return { rows: rows.flatMap(row => row.epoch_id === null ? [] : [{ epochId: row.epoch_id, appId: row.app_id, ref: row.ref, at: row.at }]), total: rows[0].total }
   }
 
   listActivityByTeam(teamId: string): TeamActivity[] {
@@ -1544,10 +1969,16 @@ export class TeamStore implements ITeamStore {
   // ── team_epochs ─────────────────────────────────
 
   private hydrateEpoch(row: TeamEpochRow): TeamEpoch {
-    return { ...rowToEpoch(row), workItem: workItemFromRow(row) }
+    const epoch = rowToEpoch(row)
+    if (row.task_status === 'open' && row.end_reason === 'ended' && row.ended_at !== null &&
+        row.task_updated_at != null && row.task_updated_at > row.ended_at) {
+      epoch.endedAt = null
+      epoch.endReason = null
+    }
+    return { ...epoch, workItem: workItemFromRow(row) }
   }
 
-  updateWorkItem(epochId: string, patch: Partial<Pick<TeamWorkItem, 'title' | 'status' | 'createdBy' | 'entryAppId'>>): void {
+  updateWorkItem(epochId: string, patch: Partial<Pick<TeamWorkItem, 'title' | 'status' | 'createdBy' | 'entryAppId' | 'endedBy'>>): void {
     updateWorkItem(this.db, epochId, patch)
   }
 
@@ -1582,6 +2013,7 @@ export class TeamStore implements ITeamStore {
       title: epoch.title ?? null,
       outcome: epoch.outcome ?? null,
       last_activity_at: epoch.lastActivityAt ?? epoch.startedAt,
+      first_human_turn_at: epoch.firstHumanTurnAt ?? null,
     })
     applyWorkItem(this.db, epoch)
   }
@@ -1589,6 +2021,10 @@ export class TeamStore implements ITeamStore {
   /** Stamp a turn entering this epoch, so a list of work can sort by recency. */
   touchEpoch(epochId: string, at: number): void {
     this.stmtTouchEpoch.run({ id: epochId, at })
+  }
+
+  markRunHumanTurn(epochId: string, at: number): boolean {
+    return this.stmtMarkRunHumanTurn.run({ id: epochId, at }).changes > 0
   }
 
   getEpochById(epochId: string): TeamEpoch | null {
@@ -1619,6 +2055,19 @@ export class TeamStore implements ITeamStore {
     updateWorkItem(this.db, epochId, { title })
   }
 
+  // Compare the merged state, not a snapshot that may omit or carry stale work metadata.
+  private rememberArrival(epoch: TeamEpoch, previous?: TeamEpochRow): void {
+    const row = this.stmtGetEpochById.get(epoch.id) as TeamEpochRow
+    if (row.lifecycle === 'run' ? row.first_human_turn_at == null : !row.chat_key?.startsWith('native:')) return
+    if (previous && previous.ended_at === row.ended_at && previous.end_reason === row.end_reason &&
+        (previous.last_activity_at ?? previous.started_at) === (row.last_activity_at ?? row.started_at) &&
+        previous.task_status === row.task_status && previous.task_created_by === row.task_created_by &&
+        previous.lifecycle === row.lifecycle && previous.chat_key === row.chat_key &&
+        (previous.first_human_turn_at == null) === (row.first_human_turn_at == null)) return
+    this.db.prepare(`INSERT INTO team_epoch_arrivals (epoch_id, team_id, arrived_at) VALUES (?, ?, ?)
+      ON CONFLICT(epoch_id) DO UPDATE SET arrived_at = excluded.arrived_at`).run(row.id, row.team_id, Date.now())
+  }
+
   /**
    * Idempotent whole-row apply of a replicated epoch. Insert when absent;
    * otherwise overwrite the mutable fields so a re-delivered or later write
@@ -1632,6 +2081,11 @@ export class TeamStore implements ITeamStore {
     const existing = this.stmtGetEpochById.get(epoch.id) as TeamEpochRow | undefined
     if (!existing) {
       this.insertEpoch(epoch, triggerType ?? epoch.triggerType ?? 'manual')
+      this.rememberArrival(epoch)
+      return
+    }
+    if (existing.team_id !== epoch.teamId) {
+      console.warn('[TeamStore] Ignored epoch write for a different team', { teamId: epoch.teamId, epochId: epoch.id })
       return
     }
     // Clearing is an irreversible context boundary, unlike completing a task.
@@ -1639,30 +2093,48 @@ export class TeamStore implements ITeamStore {
       console.warn('[TeamStore] Ignored stale epoch write after clear', { teamId: epoch.teamId, epochId: epoch.id })
       return
     }
+    // Older peers can rename a closed task without knowing who ended it.
+    if (existing.task_status === 'completed' && epoch.workItem?.status === 'completed' &&
+        existing.end_reason === 'ended' && epoch.endReason === 'ended' &&
+        existing.ended_at !== null && existing.ended_at === epoch.endedAt && epoch.workItem.endedBy == null) {
+      epoch = { ...epoch, workItem: { ...epoch.workItem, endedBy: workItemFromRow(existing)?.endedBy ?? null } }
+    }
+    // Task closure and its seal share a version. Execution-only pauses and finishes do not.
+    const applied = applyWorkItem(this.db, epoch)
+    const staleEnd = applied === 'stale' && epoch.endReason !== 'cleared' &&
+      (existing.task_status === 'completed' || epoch.workItem?.status === 'completed')
     this.db
       .prepare(
         `UPDATE team_epochs
-           SET ended_at = @ended_at, end_reason = @end_reason, summary = @summary,
+           SET started_at = MIN(started_at, COALESCE(@started_at, started_at)),
+               ended_at = @ended_at, end_reason = @end_reason, summary = @summary,
                title = @title, outcome = @outcome, chat_key = @chat_key,
                lifecycle = @lifecycle,
-               last_activity_at = MAX(COALESCE(last_activity_at, 0), @last_activity_at)
+               last_activity_at = MAX(COALESCE(last_activity_at, 0), @last_activity_at),
+               first_human_turn_at = MIN(COALESCE(first_human_turn_at, @first_human_turn_at), COALESCE(@first_human_turn_at, first_human_turn_at))
          WHERE id = @id`
       )
       .run({
         id: epoch.id,
-        ended_at: epoch.endedAt,
-        end_reason: epoch.endReason,
-        summary: epoch.summary,
+        // A joiner shadows the host's open epoch with its arrival time, and either side may send its row on; the earliest start is the real one.
+        // Under MIN a bad start from a peer would stick for good, so only a real time counts.
+        started_at: Number.isFinite(epoch.startedAt) && epoch.startedAt > 0 ? epoch.startedAt : null,
+        ended_at: staleEnd ? existing.ended_at : epoch.endedAt,
+        end_reason: staleEnd ? existing.end_reason : epoch.endReason,
+        summary: staleEnd ? existing.summary : epoch.summary,
         title: epoch.title ?? null,
-        outcome: epoch.outcome ?? null,
+        outcome: staleEnd ? existing.outcome ?? null : epoch.outcome ?? null,
         chat_key: epoch.chatKey ?? null,
         lifecycle: epoch.lifecycle ?? 'run',
         // Every other field is "later write wins", but activity is monotonic and
         // both sides stamp it: a node serving its own member's turn must not have
         // that erased by an authority row that predates it.
         last_activity_at: epoch.lastActivityAt ?? epoch.startedAt,
+        // Both sides may stamp a person's first turn; the earliest stands and a
+        // null from a peer never clears it.
+        first_human_turn_at: epoch.firstHumanTurnAt ?? null,
       })
-    applyWorkItem(this.db, epoch)
+    this.rememberArrival(epoch, existing)
   }
 
   /** Reopen a sealed epoch (reversible-seal wake): clear ended_at/end_reason, keep summary. */
@@ -1683,6 +2155,21 @@ export class TeamStore implements ITeamStore {
   getLatestEpochForTeam(teamId: string): TeamEpoch | null {
     const row = this.db.prepare('SELECT * FROM team_epochs WHERE team_id = ? ORDER BY started_at DESC, id DESC LIMIT 1').get(teamId) as TeamEpochRow | undefined
     return row ? this.hydrateEpoch(row) : null
+  }
+
+  listEpochsById(teamId: string, epochIds: string[]): TeamEpoch[] {
+    if (!epochIds.length) return []
+    const rows = this.db.prepare(`SELECT e.* FROM json_each(?) ids CROSS JOIN team_epochs e ON e.id = ids.value
+      WHERE e.team_id = ? ORDER BY e.started_at DESC, e.rowid`).all(JSON.stringify([...new Set(epochIds)]), teamId) as TeamEpochRow[]
+    return rows.map(row => this.hydrateEpoch(row))
+  }
+
+  listEpochPage(teamId: string, limit: number, before?: { at: number; id: string }): TeamEpoch[] {
+    const rows = this.db.prepare(`SELECT * FROM team_epochs WHERE team_id = @teamId
+      ${before ? 'AND (COALESCE(last_activity_at, started_at), id) < (@at, @id)' : ''}
+      ORDER BY COALESCE(last_activity_at, started_at) DESC, id DESC LIMIT @limit`)
+      .all({ teamId, limit, ...before }) as TeamEpochRow[]
+    return rows.map(row => this.hydrateEpoch(row))
   }
 
   listEpochsByTeam(teamId: string): TeamEpoch[] {
@@ -1746,6 +2233,13 @@ export class TeamStore implements ITeamStore {
 
   listChecksByEpoch(teamId: string, epochId: string): TeamCheck[] {
     return (this.stmtListChecksByEpoch.all(teamId, epochId) as TeamCheckRow[]).map(rowToCheck)
+  }
+
+  countChecksByEpochs(teamId: string, epochIds: string[]): Map<string, number> {
+    const rows = this.db.prepare(`SELECT epoch_id, COUNT(*) AS count FROM team_checks
+      WHERE team_id = ? AND epoch_id IN (SELECT value FROM json_each(?)) GROUP BY epoch_id`)
+      .all(teamId, JSON.stringify(epochIds)) as Array<{ epoch_id: string; count: number }>
+    return new Map(rows.map(row => [row.epoch_id, row.count]))
   }
 
   listChecksByTeam(teamId: string): TeamCheck[] {

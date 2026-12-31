@@ -3,6 +3,7 @@
  */
 
 import { AlertTriangle, MessageSquare } from 'lucide-react'
+import { EMPTY_MODEL_RESPONSE } from '../../../shared/constants/agent-errors'
 import { useTranslation } from '../../i18n'
 
 interface InterruptedBubbleProps {
@@ -13,6 +14,7 @@ interface InterruptedBubbleProps {
 
 export function InterruptedBubble({ error, onContinue, className = '' }: InterruptedBubbleProps) {
   const { t } = useTranslation()
+  const empty = error === EMPTY_MODEL_RESPONSE
 
   return (
     <div className={`flex justify-start animate-fade-in ${className}`}>
@@ -22,13 +24,13 @@ export function InterruptedBubble({ error, onContinue, className = '' }: Interru
           <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
             <AlertTriangle size={16} className="shrink-0" />
             <span className="text-sm font-medium">
-              {t('Model response interrupted')}
+              {empty ? t('No answer was produced.') : t('Model response interrupted')}
             </span>
           </div>
 
           {/* Description */}
           <p className="mt-2 text-sm text-amber-600/80 dark:text-amber-400/80 whitespace-pre-wrap [overflow-wrap:anywhere]">
-            {error || t('The response was interrupted unexpectedly. You can continue the conversation.')}
+            {empty ? t('Send a message to continue.') : error || t('The response was interrupted unexpectedly. You can continue the conversation.')}
           </p>
 
           {/* Action button */}
