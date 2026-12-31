@@ -11,6 +11,7 @@ export interface RunUsageResult {
 export type RunUsageObservation = {
   appId: string
   appName?: string
+  appNameLocalOnly?: boolean
   workspaceId?: string
   trigger?: UsageTrigger
   conversationId?: string

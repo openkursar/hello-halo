@@ -110,6 +110,14 @@ user (package import, store install) resolve it with `resolveInstallSpaceId`
 (`shared/apps/install-scope.ts`), which falls back to the Halo space for a digital human.
 There is no migration for rows written before this rule.
 
+A name may be an imported or automatically composed label, not a name chosen by
+its owner. `installed_apps.name_source` (v12) starts null for legacy rows. Only
+the registry and built-in loaders attest a catalog install; neither a raw spec's
+`store.install_source` nor an import is proof. A changed name in an owner edit
+is recorded atomically with the spec and carried to local rename listeners.
+Other renames clear provenance, unrelated edits retain it, and a replacement
+installation starts with its own source. This is not permission to upload.
+
 ### 2.6 Event Notification: Callback Array Pattern
 
 **Decision**: Use a simple callback array pattern (not EventEmitter) for `onAppStatusChange`.

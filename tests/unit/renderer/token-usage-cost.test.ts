@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { TokenUsage } from '../../../src/renderer/types'
+import type { Message, TokenUsage } from '../../../src/renderer/types'
+import { nextTranscriptRows } from '../../../src/renderer/components/chat/transcript/transcript-rows'
 import type { UsageComponents } from '../../../src/shared/types/usage'
 
 const env = vi.hoisted(() => ({ open: false }))
@@ -53,15 +54,37 @@ afterEach(() => { vi.unstubAllGlobals() })
 describe('reply cost', () => {
   it('shows only this reply’s estimated charge, not the cumulative charge', () => {
     const html = render(undefined, usage(), 0.2)
-    expect(html).toContain('Estimated cost $0.30')
+    expect(html).toContain('Estimated cost')
+    expect(html).toContain('$0.30')
     expect(html).not.toContain('$0.50')
-    expect(render(true, usage({ totalCostUsd: 0.003 }))).toContain('Estimated cost $0.0030')
+    expect(render(true, usage({ totalCostUsd: 0.003 }))).toContain('$0.0030')
+  })
+
+  it('never subtracts a previous estimate from a turn price', () => {
+    expect(render(true, usage({ costScope: 'turn' }), 0.2)).toContain('$0.50')
+    expect(render(true, usage({ costScope: 'turn', totalCostUsd: 0.1 }), 0.5)).toContain('$0.10')
+    expect(render(false, usage({ costScope: 'turn' }), 0.2)).not.toContain('$')
+  })
+
+  it('keeps legacy and session estimates cumulative without carrying a turn price into the next session', () => {
+    const messages = [
+      usage({ totalCostUsd: 0.2 }), usage({ totalCostUsd: 0.5, costScope: 'session' }),
+      usage({ totalCostUsd: 0.2, costScope: 'turn' }), usage({ totalCostUsd: 0.5, costScope: 'turn' }),
+      usage({ totalCostUsd: 0.1, costScope: 'turn' }), usage({ totalCostUsd: 0.2, costScope: 'session' }),
+      usage({ totalCostUsd: 0, costScope: 'session' }), usage({ totalCostUsd: 0.6, costScope: 'session' }),
+    ].map((tokenUsage, index): Message => ({ id: `reply-${index}`, role: 'assistant', content: 'Done.', timestamp: '', tokenUsage }))
+    const initial = nextTranscriptRows(null, messages.slice(0, 6), false)
+    const added = nextTranscriptRows(initial, messages, false)
+    expect(added.previousCosts).toEqual(nextTranscriptRows(null, messages, false).previousCosts)
+    const charges = added.messages.map((message, index) => render(true, message.tokenUsage, added.previousCosts[index]).match(/\$[\d.]+/)?.[0])
+    expect(charges).toEqual(['$0.20', '$0.30', '$0.20', '$0.50', '$0.10', '$0.20', undefined, '$0.40'])
   })
 
   it('keeps context and tokens but no charge for a load-balancing group', () => {
     const html = render(false)
     expect(html).not.toContain('$')
-    expect(html).toContain('Used 12K / 200K')
+    expect(html).toContain('Context 12K')
+    expect(html).toContain('12K / 200K')
     expect(html).toContain('6%')
     expect(html).toContain('Input')
     expect(html).toContain('Output')
@@ -71,9 +94,10 @@ describe('reply cost', () => {
     expect(render(true, usage({ totalCostUsd }))).not.toContain('Estimated cost')
   })
 
-  it('warns as the context fills even when dollars are hidden', () => {
-    expect(render(false, usage({ inputTokens: 170_000 }))).toContain('Approaching context limit')
-    expect(render(false, usage({ inputTokens: 195_000 }))).toContain('Context will be automatically compressed soon')
+  it.each([[170_000, '85%'], [195_000, '98%'], [204_000, '102%']])('shows the recorded context at %s tokens without predicting compression', (inputTokens, percent) => {
+    const html = render(false, usage({ inputTokens }))
+    expect(html).toContain(percent)
+    expect(html).not.toMatch(/Approaching context limit|automatically compressed soon/)
   })
 })
 
@@ -86,8 +110,8 @@ describe('the token breakdown shared by activity details and reply popups', () =
 
   it('keeps a measured zero but never fills missing detailed figures from the legacy summary', () => {
     expect(usageComponentRows(components, usage())).toEqual([
-      { label: 'Input', value: 30 }, { label: 'Output', value: 0, reasoning: null },
-      { label: 'Cache read', value: null }, { label: 'Cache write', value: null },
+      { label: 'Uncached input', value: 30 }, { label: 'Cache read', value: null },
+      { label: 'Cache write', value: null }, { label: 'Output', value: 0, reasoning: null },
     ])
   })
 
@@ -95,14 +119,22 @@ describe('the token breakdown shared by activity details and reply popups', () =
     const mixed: UsageComponents = { ...components, inputInclusive: true,
       input: { quality: 'reported', value: 140 }, cacheRead: { quality: 'reported', value: 60 } }
     expect(usageComponentRows(mixed)).toEqual([
-      { label: 'Input (incl. cache)', value: 200 }, { label: 'Output', value: 0, reasoning: null }, { label: 'Cache write', value: null },
+      { label: 'Input', value: 200 }, { label: 'Of which cache read (partially known)', value: 60 },
+      { label: 'Cache write', value: null }, { label: 'Output', value: 0, reasoning: null },
     ])
     expect(usageComponentRows({ ...mixed, input: { quality: 'absent', value: null } })[0].value).toBeNull()
   })
 
+  it('distinguishes a partial zero from both an explicit zero and a missing cache read', () => {
+    const known: UsageComponents = { ...components, cacheRead: { quality: 'reported', value: 0 } }
+    expect(usageComponentRows(known)[1]).toEqual({ label: 'Cache read', value: 0 })
+    expect(usageComponentRows({ ...known, cacheReadPartial: true })[1]).toEqual({ label: 'Cache read (partially known)', value: 0 })
+    expect(usageComponentRows({ ...known, inputInclusive: true })[1]).toEqual({ label: 'Of which cache read (partially known)', value: 0 })
+  })
+
   it('omits the unsplit cache row and keeps reported reasoning within output, including zero', () => {
     expect(usageComponentRows({ ...components, inputInclusive: true, reasoning: { quality: 'reported', value: 0 } })).toEqual([
-      { label: 'Input (incl. cache)', value: 30 }, { label: 'Output', value: 0, reasoning: 0 }, { label: 'Cache write', value: null },
+      { label: 'Input (incl. cache)', value: 30 }, { label: 'Cache write', value: null }, { label: 'Output', value: 0, reasoning: 0 },
     ])
   })
 })

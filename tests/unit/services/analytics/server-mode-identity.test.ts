@@ -118,7 +118,7 @@ describe('telemetry backend from the environment', () => {
     internals.userContext = internals.buildUserContext()
     await internals.initProviders()
 
-    expect(createTelemetryProvider).toHaveBeenCalledWith('https://telemetry.example.test', 'example-key', [])
+    expect(createTelemetryProvider).toHaveBeenCalledWith('https://telemetry.example.test', 'example-key', [], undefined)
   })
 
   it('is ignored on the desktop', async () => {
@@ -129,6 +129,6 @@ describe('telemetry backend from the environment', () => {
     internals.userContext = internals.buildUserContext()
     await internals.initProviders()
 
-    expect(createTelemetryProvider).toHaveBeenCalledWith('', '', [])
+    expect(createTelemetryProvider).toHaveBeenCalledWith('', '', [], undefined)
   })
 })

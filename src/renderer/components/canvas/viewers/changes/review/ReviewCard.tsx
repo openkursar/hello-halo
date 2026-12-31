@@ -24,7 +24,8 @@ import type { CodeReviewAvailability } from '../../../../../../shared/types/code
 import { useTranslation } from '../../../../../i18n'
 import { useViewerResources } from '../../../viewer-resources'
 import { Menu, MenuItem } from '../shared/Menu'
-import { formatCompact, formatDuration, formatTime } from '../shared/format'
+import { usageSummaryText } from '../../../../../lib/usage-summary'
+import { formatDuration, formatTime } from '../shared/format'
 import type { ReviewCardState, ReviewVariant } from './review-state'
 
 type RunningState = Extract<ReviewCardState, { kind: 'running' }>
@@ -154,7 +155,7 @@ function IdleBody({ team, nothingToReview, starting, onStart, deleted }: ReviewC
           description={t('Three agents review architecture, regressions, and performance & prompts separately, then challenge each other\'s findings.')}
           meta={t('Usually 5–15 min · follows your project\'s rules')}
           note={teamUnavailable ? t('Team review isn\'t available right now') : undefined}
-          warning={teamUnavailable ? undefined : t('Starts 3 collaborators · uses about 4–6× the tokens')}
+          warning={teamUnavailable ? undefined : t('Starts 3 collaborators and typically uses more tokens than a quick review.')}
           disabled={busy || nothingToReview || teamUnavailable}
           busy={starting === 'team'}
           onClick={() => onStart('team')}
@@ -320,10 +321,12 @@ function DoneBody(props: ReviewCardProps & { state: DoneState }) {
   const { t, i18n } = useTranslation()
   const { state, starting, nothingToReview, onStart, onAddReport, renderReport } = props
   const lang = i18n.language
-  const when = formatTime(state.finishedAt, lang)
+  const { usage, retryUsage } = state
   const meta = [
-    state.tookMs !== null ? t('{{time}} · took {{duration}}', { time: when, duration: formatDuration(state.tookMs, lang) }) : when,
-    state.tokens !== null ? t('{{tokens}} tokens', { tokens: formatCompact(state.tokens, lang) }) : null,
+    usage?.endedAt != null && usage.endedAt >= usage.startedAt && t('{{time}} · took {{duration}}', {
+      time: formatTime(usage.endedAt, lang), duration: formatDuration(usage.endedAt - usage.startedAt, lang),
+    }),
+    usage && usageSummaryText(usage.own, usage.includingDelegates, lang, t, state.variant === 'team' ? 'team-review' : 'review'),
   ].filter(Boolean).join(' · ')
   return (
     <>
@@ -341,7 +344,7 @@ function DoneBody(props: ReviewCardProps & { state: DoneState }) {
       )}
       <Header
         title={state.variant === 'team' ? t('Team review report') : t('Quick review report')}
-        meta={meta}
+        meta={retryUsage ? <button type="button" onClick={retryUsage} className="text-primary hover:underline">{t('Retry loading usage')}</button> : meta}
         actions={<><ConversationButton {...props} /><ReviewAgain {...props} variant={state.variant} /></>}
       />
       {renderReport(state)}

@@ -9,6 +9,8 @@ import { randomUUID } from 'crypto'
 import { broadcastToAll } from '../../../http/websocket'
 import { sendToRenderer } from '../../../foundation/window.service'
 import { Semaphore } from '../concurrency'
+import { messageSegments, pendingInputProfile } from '../app-input-profile'
+import { teamInputSource, type InputSegment } from '../../../services/agent/input-profile'
 import { oneLineExcerpt } from '../text-truncate'
 import { inertCommandText } from '../turn-skills'
 import { teamTimeoutNotice } from '../../../../shared/apps/team-turn-timeout'
@@ -83,6 +85,7 @@ export interface OrchestrationSessionDeps {
     appId: string
     spaceId: string
     message: string
+    [messageSegments]?: InputSegment[]
     coalescingKey?: string
     recordedMessages?: TeamInputRecord[]
     recordedInputIds?: readonly string[]
@@ -856,7 +859,17 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
     busTurns.add(sessionKey)
     notifyWorkChanged(teamId, epochId)
 
-    const inputs = deliveries.map((delivery) => renderEnvelope(delivery.envelope, delivery.trigger))
+    const profile = pendingInputProfile()
+    const inputs = deliveries.map((delivery, index) => {
+      const text = renderEnvelope(delivery.envelope, delivery.trigger)
+      if (profile) {
+        const input: TeamTriggerContext & { humanAnswer?: boolean } = delivery.trigger
+        if (index) profile.add('context', '\n\n')
+        profile.add(teamInputSource(input.kind, input.humanAnswer), text)
+      }
+      return text
+    })
+    const message = inputs.join('\n\n')
     const turnStart = session.holdTurn?.(sessionKey)
     const waiting = new AbortController()
     let dispatchedRemotely = false
@@ -868,7 +881,8 @@ export function createOrchestration(deps: OrchestrationDeps): Orchestration {
         {
           appId,
           spaceId,
-          message: inputs.join('\n\n'),
+          message,
+          ...(profile ? { [messageSegments]: profile.result(message) } : {}),
           recordedMessages: deliveries.flatMap((delivery, index) => delivery.inputRecorded ? [] : [recordDelivery(delivery, inputs[index])]),
           recordedInputIds: deliveries.flatMap(delivery => delivery.recordedInputIds ?? []),
           conversationId: sessionKey,

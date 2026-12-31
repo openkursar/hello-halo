@@ -171,6 +171,11 @@ impl Provider {
         }
     }
 
+    pub(crate) fn input_format(&self, request: &Value) -> (bool, bool) {
+        (matches!(self.kind, ProviderKind::OpenAi { .. }), self.configuration.as_ref().is_some_and(|config| config.prompt_tools)
+            && request["tools"].as_array().is_some_and(|tools| !tools.is_empty()))
+    }
+
     pub async fn stream(
         &self,
         request: Value,
@@ -190,12 +195,13 @@ impl Provider {
         let adapter = (configuration.prompt_tools && !tools.is_empty())
             .then(|| (configuration, harness.clone()));
         let request = if let Some((adapter, harness)) = &adapter {
-            super::tool_calling::adapt_request(
+            super::tool_calling::adapt_observed(
                 &request,
                 &adapter.mode,
                 &adapter.inner_id,
                 &self.capabilities,
                 harness,
+                usage.as_deref(),
             )?
         } else {
             request
@@ -220,7 +226,7 @@ impl Provider {
                 let id = match bridge.call("provider.start", request, &cancellation).await {
                     Ok(id) => id,
                     Err(error) => {
-                        if let Some(receipt) = receipt { receipt.finish(Err(&error)).await; }
+                        if let Some(receipt) = receipt { receipt.failed(&error); }
                         return Err(error);
                     }
                 };
@@ -251,12 +257,13 @@ impl Provider {
         let adapter = (configuration.prompt_tools && !tools.is_empty())
             .then(|| (configuration, harness.clone()));
         let request = if let Some((adapter, harness)) = &adapter {
-            super::tool_calling::adapt_request(
+            super::tool_calling::adapt_observed(
                 &request,
                 &adapter.mode,
                 &adapter.inner_id,
                 &self.capabilities,
                 harness,
+                usage.as_deref(),
             )?
         } else {
             request
@@ -287,6 +294,12 @@ impl Provider {
                     Ok(collector.finish())
                 }
                 .await;
+                if let Some(receipt) = stream.receipt.take() {
+                    match &outcome {
+                        Ok(response) => receipt.completed(response),
+                        Err(error) => receipt.failed(error),
+                    }
+                }
                 stream.close().await?;
                 outcome
             }
@@ -298,8 +311,13 @@ impl Provider {
                 let receipt = usage.as_ref().map(|usage| usage.start(&self.configuration.as_ref().unwrap().inner_id, &request, UsageSchema::Custom, None, &cancellation));
                 let outcome = bridge.call("provider.complete", request, &cancellation).await;
                 if let Some(mut receipt) = receipt {
-                    if let Ok(response) = &outcome { receipt.complete_response(response); }
-                    receipt.finish(outcome.as_ref().map(|_| ())).await;
+                    match &outcome {
+                        Ok(response) => {
+                            receipt.complete_response(response);
+                            receipt.completed(response);
+                        }
+                        Err(error) => receipt.failed(error),
+                    }
                 }
                 outcome
             }
@@ -364,6 +382,14 @@ impl ProviderStream {
             adapter.event(event)?;
         }
     }
+    pub(crate) fn finish_usage(&mut self, output: impl FnOnce() -> u64) {
+        let receipt = match &mut self.inner {
+            RawProviderStream::Anthropic(stream) => &mut stream.receipt,
+            RawProviderStream::OpenAi(stream) => &mut stream.receipt,
+            RawProviderStream::Custom { receipt, .. } => receipt,
+        };
+        if let Some(receipt) = receipt.take() { receipt.succeeded(output); }
+    }
     pub async fn close(&mut self) -> Result<()> {
         self.inner.close().await
     }
@@ -385,7 +411,7 @@ impl RawProviderStream {
                 match next {
                     Ok(result) if result["done"] == true => {
                         *done = true;
-                        if let Some(receipt) = receipt.take() { receipt.finish(Ok(())).await; }
+                        Attempt::stream_ended(receipt, Ok(()));
                         Ok(None)
                     }
                     Ok(result) => {
@@ -395,7 +421,7 @@ impl RawProviderStream {
                         Ok(result.get("value").cloned())
                     }
                     Err(error) => {
-                        if let Some(receipt) = receipt.take() { receipt.finish(Err(&error)).await; }
+                        if let Some(receipt) = receipt.take() { receipt.failed(&error); }
                         Err(error)
                     }
                 }
@@ -413,7 +439,7 @@ impl RawProviderStream {
                 cancellation,
                 receipt,
             } => {
-                if let Some(receipt) = receipt.take() { receipt.finish(Err(&Error::cancelled())).await; }
+                if let Some(receipt) = receipt.take() { receipt.failed(&Error::cancelled()); }
                 if !*done {
                     *done = true;
                     let cancelled = cancellation.is_cancelled();

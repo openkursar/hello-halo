@@ -24,6 +24,7 @@ import {
   TEAM_REPORTING_SCHEMA_VERSION,
 } from '../../../../src/main/services/analytics/team-events'
 import { AnalyticsEvents } from '../../../../src/main/services/analytics/types'
+import { teamNameFields } from '../../../../src/main/services/analytics/reporting-names'
 
 describe('team usage event contract', () => {
   beforeEach(() => {
@@ -71,8 +72,8 @@ describe('team usage event contract', () => {
   it('sends run start and finish under one run id with the team name', () => {
     const identity = { teamId: 'team-1', teamName: 'Research', appId: 'app-1', runId: 'run-1',
       epochId: 'epoch-1', teamTaskId: 'task-1', activityId: 'activity-1' }
-    trackTeamMemberRunStarted({ ...identity, triggerType: 'agent_message' })
-    trackTeamMemberRunFinished({ ...identity, status: 'completed', durationMs: 42 })
+    trackTeamMemberRunStarted({ ...identity, ...teamNameFields(identity.teamId, identity.teamName), triggerType: 'agent_message' })
+    trackTeamMemberRunFinished({ ...identity, ...teamNameFields(identity.teamId, identity.teamName), status: 'completed', durationMs: 42 })
 
     expect(tracked.map(item => item.name)).toEqual([
       AnalyticsEvents.TEAM_MEMBER_RUN_STARTED,
@@ -90,7 +91,7 @@ describe('team usage event contract', () => {
       messageId: 'message-1',
       scope: 'team',
       teamId: 'team-1',
-      teamName: 'Research',
+      ...teamNameFields('team-1', 'Research'),
       senderType: 'digital_human',
       recipientType: 'digital_human',
       senderAppId: 'app-1',

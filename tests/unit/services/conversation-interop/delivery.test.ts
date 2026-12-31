@@ -17,6 +17,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { isInputProfileEnabled, refreshUsageConfig } from '../../../../src/main/foundation/usage-config'
+import { USAGE_HOST_SOURCES } from '../../../../src/shared/types/usage'
 
 interface FakeMessage {
   id: string
@@ -1079,16 +1081,24 @@ describe('messages during a live conversation turn', () => {
     hasLiveNativeSession.mockReturnValue(true)
   })
 
-  it('delivers a teammate report into a user-started space turn and retains its provenance', async () => {
+  it('delivers a teammate report into a user-started space turn and retains its provenance', async ({ onTestFinished }) => {
+    const inputProfile = isInputProfileEnabled()
+    onTestFinished(() => refreshUsageConfig({ inputProfile }))
+    refreshUsageConfig({ inputProfile: true })
     const target = seed('live-coordinator', 'Coordinator')
+    const turnInput = '[Teammate report] Found a regression'
     const result = await deliverExternalMessage({
       identity: 'owner', spaceId: 'space-1', toConversationId: target.id,
-      turnInput: '[Teammate report] Found a regression',
+      turnInput,
       persist: { content: 'Found a regression', source: 'team-message', metadata: { fromMemberName: 'Member A' } },
     })
     expect(result).toMatchObject({ ok: true, status: 'delivered' })
     expect(sendMessage).not.toHaveBeenCalled()
-    expect(sendIntoLiveTurn).toHaveBeenCalledWith(target.id, '[Teammate report] Found a regression', undefined, { onWithdrawn: expect.any(Function) })
+    const [category, ref] = USAGE_HOST_SOURCES.context
+    expect(sendIntoLiveTurn).toHaveBeenCalledWith(target.id, turnInput, undefined, {
+      inputSegments: [{ start: 0, end: turnInput.length, category, ref }],
+      onWithdrawn: expect.any(Function),
+    })
     expect(target.messages).toEqual([expect.objectContaining({ role: 'system', content: 'Found a regression', source: 'team-message' })])
   })
 

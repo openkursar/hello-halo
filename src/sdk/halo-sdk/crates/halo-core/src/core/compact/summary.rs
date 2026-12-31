@@ -227,6 +227,7 @@ impl Recovery<'_> {
         }
     }
     async fn merge(&mut self, earlier: String, later: String) -> Result<String> {
+        self.provider.record_offset(None);
         let mut handovers = vec![earlier, later];
         let request_max = self.request["maxTokens"].as_f64().unwrap();
         let mut limit = request_max;
@@ -289,8 +290,10 @@ impl Recovery<'_> {
     fn records<'a>(
         &'a mut self,
         records: Vec<Value>,
+        offset: usize,
     ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'a>> {
         Box::pin(async move {
+            self.provider.record_offset(Some(offset));
             let mut sent = self.request.clone();
             let mut messages = self.prefix.clone();
             messages.extend(records.clone());
@@ -332,8 +335,8 @@ impl Recovery<'_> {
                             &[],
                         ));
                     }
-                    let earlier = self.records(records[..boundary].to_vec()).await?;
-                    let later = self.records(records[boundary..].to_vec()).await?;
+                    let earlier = self.records(records[..boundary].to_vec(), offset).await?;
+                    let later = self.records(records[boundary..].to_vec(), offset + boundary).await?;
                     self.merge(earlier, later).await
                 }
             }
@@ -621,7 +624,7 @@ pub(super) async fn summarize_history(
                 return Err(error);
             }
             tracing::warn!(head_messages=head.len(),retained_messages=tail.len(),"Summary input exceeded the provider window; summarizing ordered records without dropping evidence");
-            recovery.records(head.to_vec()).await?
+            recovery.records(head.to_vec(), 0).await?
         }
     };
     let (mut new_messages, mut current) = candidate(

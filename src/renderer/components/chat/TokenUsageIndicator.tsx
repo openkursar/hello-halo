@@ -1,12 +1,13 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import type { MessageUsage } from '../../../shared/types/usage'
 import type { TokenUsage } from '../../types'
 import { useTranslation } from '../../i18n'
-import { formatInteger, formatTokens, usageComponentRows } from '../../lib/usage-format'
-import { observeVisibleUsage, retainUsageChanges, usageGeneration } from '../../lib/usage-changes'
+import { formatInteger, formatModelCalls, formatTokens, UNKNOWN_USAGE, usageComponentRows } from '../../lib/usage-format'
+import { observeVisibleUsage, usageGeneration } from '../../lib/usage-changes'
 import { isElectron } from '../../api/transport'
 import { useTokenCostShown } from './token-cost-context'
-import { onReplyUsageVisible, readMessageUsage, type MessageUsageResult } from './message-usage'
+import { readMessageUsage, type MessageUsageResult } from './message-usage'
 
 interface TokenUsageIndicatorProps {
   tokenUsage?: TokenUsage
@@ -26,7 +27,7 @@ function placePopover(anchor: HTMLElement | null, popup?: HTMLElement | null) {
   const top = preferAbove ? rect.top - 8 - height : rect.bottom + 8
   return {
     top: Math.max(8, Math.min(top, window.innerHeight - height - 8)),
-    left: Math.max(8, Math.min(rect.left, window.innerWidth - (popup?.offsetWidth || 272) - 8)),
+    left: Math.max(8, Math.min(rect.left, window.innerWidth - (popup?.offsetWidth || 320) - 8)),
   }
 }
 
@@ -39,55 +40,82 @@ function measureContext(usage: TokenUsage | undefined) {
   return { used, limit: usage.contextWindow, percent: Math.round(100 * used / usage.contextWindow) }
 }
 
+function TurnUsage({ usage }: { usage: MessageUsage }) {
+  const { t } = useTranslation()
+  return <section>
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+      <h3 className="font-medium">{t('Usage this turn')}</h3>
+      {usage.coverage !== 'none' && <dl>
+        <dt className="sr-only">{t('Total')}</dt>
+        <dd className="whitespace-nowrap">
+          <span className="text-base font-semibold tracking-tight">{formatInteger(usage.total)}</span>{' '}
+          <span className="text-muted-foreground">{t('tokens', { context: 'usage' })}</span>
+        </dd>
+      </dl>}
+    </div>
+    <div className="mt-0.5 flex flex-wrap justify-between gap-x-2 text-[11px] text-muted-foreground">
+      <span>{formatModelCalls(usage.attempts, usage.retries)}</span>
+      {usage.coverage === 'partial' && <span className="text-halo-warning">{t('Incomplete usage record')}</span>}
+      {usage.coverage === 'none' && <span>{t('No token counts recorded')}</span>}
+    </div>
+    {usage.estimated > 0 && <p className="text-right text-[11px] text-muted-foreground">
+      {usage.estimated === usage.total ? t('All usage is estimated') : t('Including {{n}} estimated', { n: formatInteger(usage.estimated) })}
+    </p>}
+  </section>
+}
+
+function usageCount(value: number | null | undefined) {
+  return value != null && Number.isFinite(value) ? formatInteger(value) : UNKNOWN_USAGE
+}
+
 function UsageDetails({ tokenUsage, previousCost, costShown, record }: { tokenUsage?: TokenUsage; previousCost: number; costShown: boolean; record: MessageUsageResult | undefined }) {
   const { t } = useTranslation()
   const context = measureContext(tokenUsage)
-  const cost = tokenUsage ? tokenUsage.totalCostUsd - previousCost : null
+  const cost = tokenUsage ? tokenUsage.totalCostUsd - (tokenUsage.costScope === 'turn' ? 0 : previousCost) : null
   const ledger = record && record !== 'unavailable' ? record : null
-  const values = usageComponentRows(ledger?.components, tokenUsage)
-  const total = ledger && ledger.coverage !== 'none' ? formatInteger(ledger.total) : null
-  return <div className="w-[272px] max-w-[calc(100vw-1rem)] rounded-xl border border-border-soft bg-popover px-4 py-3 text-xs text-foreground shadow-pop [@media(max-height:500px)]:grid [@media(max-height:500px)]:w-[472px] [@media(max-height:500px)]:grid-cols-2 [@media(max-height:500px)]:gap-4">
-    <section>
-      <h3 className="font-medium">{t('Usage this turn')}</h3>
-      {ledger ? <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-1">
-        <div>
-          <dl>
-            <dt className="sr-only">{t('Total')}</dt>
-            <dd className="whitespace-nowrap" title={total ?? t('Not provided by the model service')}>
-              <span className="text-[22px] font-semibold leading-8 tracking-tight tabular-nums">{total ?? formatTokens(null)}</span>{' '}
-              <span className="text-muted-foreground">{t('tokens', { context: 'usage' })}</span>
-            </dd>
-          </dl>
-          {ledger.estimated > 0 && <p className="text-[11px] text-muted-foreground">
-            {ledger.estimated === ledger.total ? t('All usage is estimated') : t('Including {{n}} estimated', { n: formatTokens(ledger.estimated) })}
-          </p>}
+  const summary = !ledger && record !== undefined ? tokenUsage : undefined
+  const values = (ledger && ledger.coverage !== 'none') || summary ? usageComponentRows(ledger?.components, summary) : []
+  const models = ledger?.byModel ?? []
+  const extraModels = models.length - 5
+  const columns = values.length ? '[@media(max-height:420px)]:w-[592px] [@media(max-height:420px)]:grid-cols-2' : ''
+  return <div className={`grid w-80 max-w-[calc(100vw-1rem)] gap-x-4 gap-y-2 rounded-xl border border-border-soft bg-popover p-3 text-xs tabular-nums text-foreground shadow-pop sm:gap-x-6 sm:px-4 ${columns}`}>
+    <div className="min-w-0">
+      {context ? <section className="mb-2 border-b border-border-faint pb-2.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <h3 className="font-medium">{t('Context usage')}</h3>
+          <span className={`text-base font-semibold ${context.percent >= 95 ? 'text-destructive' : context.percent >= 80 ? 'text-halo-warning' : ''}`}>
+            {context.percent || '<1'}%
+          </span>
         </div>
-        <p className="text-[11px] text-muted-foreground">{ledger.retries > 0 ? t('{{n}} model calls ({{k}} retries)', { n: formatInteger(ledger.attempts), k: formatInteger(ledger.retries) }) : t('{{n}} model calls', { n: formatInteger(ledger.attempts) })}</p>
-      </div> : <p className="mt-1 text-muted-foreground">{record === undefined ? t('Reading usage…') : record === 'unavailable' ? t("Couldn't read usage right now") : tokenUsage ? t('No detailed usage record for this reply; showing a summary only') : t('No usage record for this reply')}</p>}
-      {(ledger || tokenUsage) && <dl className="mt-2 space-y-1 tabular-nums">
+        <div className="mt-0.5 flex items-baseline justify-between gap-2">
+          <span className="text-[11px] text-muted-foreground">{t('Last recorded input (incl. cache)')}</span>
+          <span className="whitespace-nowrap">{formatTokens(context.used)} / {formatTokens(context.limit)}</span>
+        </div>
+      </section> : (ledger || summary) && <p className="mb-2 text-muted-foreground">{t('Context not recorded for this reply')}</p>}
+      {ledger && <TurnUsage usage={ledger} />}
+      {record === undefined && <p className="text-muted-foreground">{t('Reading usage…')}</p>}
+      {record === 'unavailable' && <p className="text-muted-foreground">{t("Couldn't read usage right now")}</p>}
+      {record === null && !summary && <p className="text-muted-foreground">{t('No usage record for this reply')}</p>}
+      {summary && <h3 className="font-medium">{t('Saved summary · not a turn total')}</h3>}
+    </div>
+    <div className="min-w-0 space-y-2 empty:hidden">
+      {values.length > 0 && <dl className="space-y-1">
         {values.map(({ label, value, reasoning }) => <Fragment key={label}>
-          <div className="flex justify-between gap-3"><dt className="text-muted-foreground">{label}</dt><dd title={value == null ? t('Not provided by the model service') : formatInteger(value)}>{formatTokens(value)}</dd></div>
-          {reasoning != null && <div className="flex justify-between gap-3 pl-3 text-[11px] text-muted-foreground"><dt>{t('Of which reasoning')}</dt><dd title={formatInteger(reasoning)}>{formatTokens(reasoning)}</dd></div>}
+          <div className="flex justify-between gap-3"><dt className="text-muted-foreground">{label}</dt><dd>{usageCount(value)}</dd></div>
+          {reasoning != null && <div className="flex justify-between gap-3 pl-3 text-[11px] text-muted-foreground"><dt>{t('Of which reasoning')}</dt><dd>{usageCount(reasoning)}</dd></div>}
         </Fragment>)}
       </dl>}
-    </section>
-    <div className="min-w-0">
-      {ledger && ledger.byModel.length > 1 && <div className="mt-2 text-[11px] text-muted-foreground">
-        <dl>{ledger.byModel.slice(0, 5).map(row => <div className="flex justify-between gap-3" key={row.model}><dt className="min-w-0 truncate" title={row.model}>{row.model}</dt><dd className="tabular-nums">{formatTokens(row.total)}</dd></div>)}</dl>
-        {ledger.byModel.length > 5 && <p>{t('{{n}} more models', { n: formatInteger(ledger.byModel.length - 5) })}</p>}
+      {models.length > 1 && <div className="text-[11px] text-muted-foreground">
+        <dl>{models.slice(0, 5).map(row => <div className="flex justify-between gap-3" key={row.model}>
+          <dt className="min-w-0 truncate" title={row.model}>{row.model}</dt>
+          <dd>{usageCount(row.total)}</dd>
+        </div>)}</dl>
+        {extraModels > 0 && <p>{extraModels === 1 ? t('1 more model') : t('{{n}} more models', { n: formatInteger(extraModels) })}</p>}
       </div>}
-      <div className="mt-2 space-y-0.5 text-[11px] text-muted-foreground empty:hidden">
-        {ledger?.coverage === 'partial' && <p>{t('Partly not reported')}</p>}
-        {costShown && cost != null && Number.isFinite(cost) && cost > 0 && <p>{t('Estimated cost {{cost}}', { cost: `$${cost.toFixed(cost < 0.01 ? 4 : 2)}` })}</p>}
-      </div>
-      <div className="mt-3 space-y-1.5 border-t border-border-faint pt-2.5">
-        {context ? <>
-          <div className="flex items-baseline justify-between gap-3"><h3 className="font-medium">{t('Context Window')}</h3><span className="font-medium tabular-nums">{context.percent}%</span></div>
-          <div className="h-1 overflow-hidden rounded-full bg-secondary" aria-hidden="true"><div className={`h-full rounded-full ${context.percent >= 95 ? 'bg-destructive' : context.percent >= 80 ? 'bg-halo-warning' : 'bg-primary/60'}`} style={{ width: `${Math.min(context.percent, 100)}%` }} /></div>
-          <p className="text-[11px] tabular-nums text-muted-foreground">{t('Used {{used}} / {{limit}}', { used: formatTokens(context.used), limit: formatTokens(context.limit) })}</p>
-          {context.percent >= 80 && <p className={context.percent >= 95 ? 'text-destructive' : 'text-halo-warning'}>{context.percent >= 95 ? t('Context will be automatically compressed soon') : t('Approaching context limit')}</p>}
-        </> : <p className="text-[11px] text-muted-foreground">{t('Context not recorded for this reply')}</p>}
-      </div>
+      {costShown && cost != null && Number.isFinite(cost) && cost > 0 && <p className="flex justify-between gap-3">
+        <span className="text-muted-foreground">{t('Estimated cost')}</span>
+        <span>{`$${cost.toFixed(cost < 0.01 ? 4 : 2)}`}</span>
+      </p>}
     </div>
   </div>
 }
@@ -99,7 +127,6 @@ export function TokenUsageIndicator({ tokenUsage, previousCost = 0, conversation
   const anchor = useRef<HTMLButtonElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   type ReplyRecord = { key: string; generation: number; result: MessageUsageResult }
-  const last = useRef<ReplyRecord>()
   const key = JSON.stringify([conversationId, messageId])
   const [tooltipAt, setTooltipAt] = useState<ReturnType<typeof placePopover>>(null)
   const [record, setRecord] = useState<ReplyRecord>()
@@ -108,21 +135,6 @@ export function TokenUsageIndicator({ tokenUsage, previousCost = 0, conversation
   const context = measureContext(tokenUsage)
   const ringFraction = context ? Math.min(1, Math.max(0.04, context.used / context.limit)) : 0
   const ringColor = context && context.percent >= 95 ? 'stroke-destructive' : context && context.percent >= 80 ? 'stroke-halo-warning' : 'stroke-current'
-
-  useEffect(() => {
-    const node = anchor.current
-    if (!canRead || !conversationId || !node) return
-    let current = true
-    let release: (() => void) | undefined
-    const disconnect = onReplyUsageVisible(node, () => {
-      release = retainUsageChanges()
-      const generation = usageGeneration()
-      void readMessageUsage(conversationId, messageId).then(result => {
-        if (current && generation === usageGeneration()) last.current = { key, generation, result }
-      })
-    })
-    return () => { current = false; disconnect(); release?.() }
-  }, [canRead, conversationId, messageId, key])
 
   useEffect(() => {
     if (!show || !canRead || !conversationId) return
@@ -134,7 +146,6 @@ export function TokenUsageIndicator({ tokenUsage, previousCost = 0, conversation
       if (generation !== usageGeneration()) {
         generation = usageGeneration()
         setRecord(undefined)
-        last.current = undefined
       }
       if (pending) { dirty = true; return }
       const requested = generation
@@ -144,15 +155,14 @@ export function TokenUsageIndicator({ tokenUsage, previousCost = 0, conversation
         if (!current) return
         pending = false
         if (requested === usageGeneration()) {
-          last.current = { key, generation: requested, result }
-          setRecord(last.current)
+          setRecord({ key, generation: requested, result })
         }
         if (dirty) load()
       })
     }
     const unsubscribe = observeVisibleUsage(load)
     load()
-    return () => { current = false; unsubscribe() }
+    return () => { current = false; unsubscribe(); setRecord(undefined) }
   }, [show, canRead, conversationId, messageId, key])
 
   useEffect(() => {
@@ -176,8 +186,7 @@ export function TokenUsageIndicator({ tokenUsage, previousCost = 0, conversation
       document.removeEventListener('keydown', escape)
     }
   }, [show])
-  const activeRecord = record?.key === key ? record : last.current
-  const displayedRecord = canRead ? activeRecord?.key === key && activeRecord.generation === usageGeneration() ? activeRecord.result : undefined : null
+  const displayedRecord = canRead ? record?.key === key && record.generation === usageGeneration() ? record.result : undefined : null
   useLayoutEffect(() => {
     if (show) setTooltipAt(placePopover(anchor.current, popup.current))
   }, [show, displayedRecord])
@@ -195,7 +204,7 @@ export function TokenUsageIndicator({ tokenUsage, previousCost = 0, conversation
         <circle cx="7" cy="7" r="5" fill="none" strokeWidth="2" className={context ? 'stroke-border' : 'stroke-current'} />
         {context && <circle cx="7" cy="7" r="5" fill="none" strokeWidth="2" strokeLinecap="round" className={ringColor} strokeDasharray={`${ringFraction * ringCircumference} ${ringCircumference}`} />}
       </svg>
-      {formatTokens(context?.used)}
+      {t('Context {{used}}', { used: formatTokens(context?.used) })}
     </button>
     {tooltipAt && createPortal(<div ref={popup} id={id} role="tooltip" className="pointer-events-none fixed z-50" style={tooltipAt}><UsageDetails tokenUsage={tokenUsage} previousCost={previousCost} costShown={costShown} record={displayedRecord} /></div>, document.body)}
   </>

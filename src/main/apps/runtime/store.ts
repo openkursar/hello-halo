@@ -6,6 +6,7 @@
  */
 
 import type Database from 'better-sqlite3'
+import { buildLocalSessionKey } from '../../../shared/apps/im-keys'
 import type {
   AutomationRun,
   AutomationRunWithSummary,
@@ -1015,6 +1016,15 @@ export class ActivityStore {
       UNION SELECT app_id FROM automation_runs WHERE environment_json IS NOT NULL AND ${PINNED_IN_SPACE}`)
       .all({ spaceId }) as Array<{ app_id: string }>
     return rows.map(row => row.app_id)
+  }
+
+  /** Bound the reverse lookup of opaque chat keys to one primary-key range, not the entire session registry. */
+  listLocalChatKeys(appId: string): string[] {
+    const prefix = buildLocalSessionKey(appId, '')
+    const rows = this.db.prepare(`SELECT session_key FROM app_session_environments
+      WHERE session_key >= ? AND session_key < ? ORDER BY session_key LIMIT 128`)
+      .all(prefix, `${prefix}\uffff`) as Array<{ session_key: string }>
+    return rows.map(row => row.session_key)
   }
 
   getSessionEnvironment(sessionKey: string): ExecutionEnvironment | undefined {

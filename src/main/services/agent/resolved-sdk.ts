@@ -10,6 +10,7 @@ import { tool as defineTool, createSdkMcpServer as defineMcpServer } from './mcp
 import { bindToolWaits } from './mcp/tool-waits'
 import { withClaudeCodeSkills } from './skill-availability'
 import { prepareSdkObservation } from './sdk-frame-observer'
+import { watchInputProfile } from './input-profile'
 import { getRouterInfo } from '../../openai-compat-router'
 import type { ReadSessionToolContextModeOptions, SessionToolContextMode } from '@hello-halo/agent-sdk/native'
 
@@ -256,12 +257,14 @@ async function borrowEngine(engineId: EngineId, parent?: AbortSignal): Promise<E
 
 function ownSession(
   session: any, engineId: EngineId, borrow: EngineBorrow, terminal: unknown,
-  observation?: ReturnType<typeof prepareSdkObservation>['observation'],
+  observation: ReturnType<typeof prepareSdkObservation>['observation'], profiling: boolean,
 ): any {
   const waits = bindToolWaits(terminal, session)
+  const unwatch = observation && engineId === 'halo' && session.setInputProfile ? watchInputProfile(session, profiling) : undefined
   let closing: Promise<void> | undefined
   const close = (...args: unknown[]) => {
     if (closing) return
+    unwatch?.()
     waits?.wake('cancelled')
     let result
     try { result = session.close?.(...args) } catch (error) { observation?.end('error'); borrow.release(); throw error }
@@ -326,10 +329,10 @@ export async function createSession(
       throw new Error('Session preparation cannot change the captured execution engine')
     }
     const { engineId: _engineId, engineHandoffContent: _engineHandoffContent, engineHandoffRecovered: _engineHandoffRecovered, ...sessionOptions } = preparedOptions
-    const { options: prepared, observation } = prepareSdkObservation({ ...sessionOptions, abortController: borrow.controller }, engineId, 'session', getRouterInfo()?.baseUrl)
+    const { options: prepared, observation } = prepareSdkObservation<Record<string, any>>({ ...sessionOptions, abortController: borrow.controller }, engineId, 'session', getRouterInfo()?.baseUrl)
     try {
       const session = await create(engineId === 'anthropic' ? withClaudeCodeSkills(prepared) : prepared)
-      return ownSession(session, engineId, borrow, sessionOptions.mcpServers?.['ai-terminal'], observation)
+      return ownSession(session, engineId, borrow, sessionOptions.mcpServers?.['ai-terminal'], observation, prepared.inputProfile === true)
     } catch (error) {
       observation?.end('error')
       throw error

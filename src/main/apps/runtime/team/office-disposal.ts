@@ -5,7 +5,7 @@ import type { TeamRuntime } from './index'
 
 /** Keep the replica and private leases until its local owners have actually closed. */
 export async function disposeJoinedOfficeWork(
-  store: TeamStore, runtime: TeamRuntime | null, teamId: string, onTeamDeleted?: (teamId: string) => void,
+  store: TeamStore, runtime: TeamRuntime | null, teamId: string, onTeamDeleted?: (teamId: string) => Promise<void> | void,
 ): Promise<void> {
   const release = store.beginDisposal(teamId)
   try {
@@ -31,7 +31,8 @@ export async function disposeJoinedOfficeWork(
     }
     if (failures.length) throw new AggregateError(failures, 'The dissolved office still has sessions that could not close; its records were retained.')
     await releaseParticipantWorkspaces(store, teamId)
-    if (store.purgeJoinedOffice(teamId)) onTeamDeleted?.(teamId)
+    await onTeamDeleted?.(teamId)
+    store.purgeJoinedOffice(teamId)
     await runtime.teamFolders?.remove(teamId, epochs.map(epoch => epoch.id))
   } finally { release() }
 }

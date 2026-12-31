@@ -9,6 +9,7 @@ type Request = ExpressRequest<Record<string, string>>
 import { createScopeGate, getTeamService, getTeamStore, workMemberPrincipalId } from '../../apps/team'
 import { readTeamMemberHistory } from '../../apps/runtime/app-chat'
 import { getOfficeCredential } from '../auth/middleware'
+import { ownerNaming, type OwnerNaming } from '../../services/analytics/reporting-names'
 import { resolveOfficeMemberAppIds } from '../identity/office-membership'
 import { getFederationManager } from '../../apps/runtime/federation/manager'
 import { CAPABILITY_MCP_TOGGLES } from '../../../shared/apps/capability-policy'
@@ -54,6 +55,10 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
       }
       next()
     })
+  }
+
+  function namingSource(req: Request): OwnerNaming | undefined {
+    return options.assistant || getOfficeCredential(req) ? undefined : ownerNaming
   }
 
   // Resolve the service or respond 503 (it initializes asynchronously).
@@ -278,7 +283,7 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
         res.status(400).json({ success: false, error: 'Missing required field: input' })
         return
       }
-      const team = await service.createTeam(input, confirmedProposal)
+      const team = await service.createTeam(input, confirmedProposal, namingSource(req))
       res.json({ success: true, data: team })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
@@ -327,7 +332,7 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
       const service = getServiceOrFail(res)
       if (!service) return
       const { name } = req.body as { name?: string }
-      res.json({ success: true, data: await service.saveCollab(req.params.teamId, name) })
+      res.json({ success: true, data: await service.saveCollab(req.params.teamId, name, namingSource(req)) })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
     }
@@ -857,7 +862,7 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
       const service = getServiceOrFail(res)
       if (!service) return
       const input = req.body as UpdateTeamInput
-      const team = await service.updateTeam(req.params.teamId, input)
+      const team = await service.updateTeam(req.params.teamId, input, namingSource(req))
       res.json({ success: true, data: team })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })
@@ -890,7 +895,7 @@ export function registerTeamRoutes(app: Express, options: { assistant?: boolean 
         res.status(400).json({ success: false, error: 'Invalid field: delegatedPolicy' })
         return
       }
-      const added = await service.addMember(req.params.teamId, member)
+      const added = await service.addMember(req.params.teamId, member, namingSource(req))
       res.json({ success: true, data: added })
     } catch (error) {
       res.json({ success: false, error: (error as Error).message })

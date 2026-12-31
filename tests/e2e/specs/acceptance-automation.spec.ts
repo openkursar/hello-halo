@@ -19,7 +19,7 @@ async function expectRunReplyUsage(window: Page, text: string, tokens: number, c
   await anchor.press('Enter')
   const tooltip = replyUsageDetails(window)
   await expectUsageTotal(tooltip, tokens)
-  await expect(tooltip).toContainText(`${calls} model calls`)
+  await expect(tooltip.getByText(calls === 1 ? '1 model call' : `${calls} model calls`, { exact: true })).toBeVisible()
   await anchor.press('Escape')
   await expect(tooltip).toHaveCount(0)
 }

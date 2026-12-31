@@ -71,7 +71,7 @@ async function downloadCsv(req: Request, res: Response, tickets?: CsvTickets) {
   res.once('close', disconnect)
   try {
     const token = tickets ? getAccessToken() : null
-    const plan = planUsageExport(req.body)
+    const plan = await planUsageExport(req.body)
     await writeUsageExport(plan, controller.signal, null, async (file, signal) => {
       const { size } = await stat(file)
       signal.throwIfAborted()
@@ -96,8 +96,13 @@ export function registerUsageRoutes(app: Express, options: { assistant?: boolean
   app.post('/api/usage/get-breakdown', handle('usageGetBreakdown'))
   app.post('/api/usage/get-trend', handle('usageGetTrend'))
   app.post('/api/usage/get-tools', handle('usageGetTools'))
+  app.post('/api/usage/get-input-sources', handle('usageGetInputSources'))
   app.post('/api/usage/get-fact-list', handle('usageGetFactList'))
   app.post('/api/usage/get-activities', handle('usageGetActivities'))
+  app.post('/api/usage/get-work', handle('usageGetWork'))
+  app.post('/api/usage/get-work-activities', handle('usageGetWorkActivities'))
+  app.post('/api/usage/get-review', handle('usageGetReview'))
+  app.post('/api/usage/get-run-summary', handle('usageGetRunSummary'))
   app.post('/api/usage/get-activity-detail', handle('usageGetActivityDetail'))
   app.post('/api/usage/get-anomalies', handle('usageGetAnomalies'))
   app.post('/api/usage/get-message-usage', handle('usageGetMessageUsage'))

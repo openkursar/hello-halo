@@ -37,6 +37,7 @@ pub(crate) async fn assemble(
         inputs.definitions,
         inputs.eager,
         &context.harness,
+        &execution.profile,
     )?;
     let effort = effort::resolve(options);
     let thinking = token_budget::effective_thinking(&effort.thinking, budget.max_output_tokens());
@@ -46,7 +47,8 @@ pub(crate) async fn assemble(
         .memory
         .user_context_with_harness(options, &context.harness)
         .await;
-    if !user_context.is_null() {
+    let has_memory = !user_context.is_null();
+    if has_memory {
         user_context["isMeta"] = json!(true);
         injected.push(user_context);
     }
@@ -59,6 +61,7 @@ pub(crate) async fn assemble(
         History::Live(history) => {
             let (empty, relabeled) = image_input::repair_recorded(history, &context.harness);
             if empty + relabeled > 0 {
+                execution.profile.with(|state| state.invalidate());
                 budget.reset();
                 context.compaction.reset();
                 if empty > 0 {
@@ -74,10 +77,14 @@ pub(crate) async fn assemble(
         }
         History::ReadOnly(history) => history,
     };
-    let combined: Vec<_> = injected.iter().chain(history).cloned().collect();
-    let mut projected = tool_context::history::project(
-        &messages::repair_with_harness(&combined, &context.harness).0,
-    );
+    let mut projected = {
+        let combined: Vec<_> = injected.iter().chain(history).cloned().collect();
+        let (repaired, changes) = messages::repair_with_harness(&combined, &context.harness);
+        drop(combined);
+        execution.profile.with(|state| state.assemble(has_memory, context.skill_context.is_some(), inputs.eager,
+            changes.duplicate_calls + changes.discarded_results + changes.missing_results + changes.empty_responses > 0));
+        tool_context::history::project(&repaired)
+    };
     context.image_input.project(
         model,
         capabilities["imageInput"] != false,

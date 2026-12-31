@@ -1,4 +1,4 @@
-use super::token_budget::TokenBudget;
+use super::token_budget::{RequestEstimate, TokenBudget};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
@@ -31,6 +31,12 @@ impl LoopBudget<'_> {
     }
     pub fn estimate_request(&self, request: &Value) -> f64 {
         self.read(|budget| budget.estimate_request(request))
+    }
+    pub(crate) fn estimate_observed(&self, request: &Value, mut observe: impl FnMut(usize, &Value)) -> RequestEstimate {
+        self.read(|budget| budget.estimate_observed(request, |index, message| {
+            observe(index, message);
+            true
+        }))
     }
     pub fn available_input_tokens(&self) -> f64 {
         self.read(TokenBudget::available_input_tokens)

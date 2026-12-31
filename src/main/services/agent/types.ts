@@ -6,6 +6,7 @@
  */
 
 import type { EngineId } from '../../../shared/types/engine'
+import type { InputSegment } from './input-profile'
 import type { ReasoningEffortLevel, ReasoningEffortSetting } from '../../../shared/constants/reasoning-effort'
 import type { Goal, GoalInput } from '../../../shared/types/goal'
 import type { ApiRetryState } from '../../../shared/types/api-retry'
@@ -132,6 +133,7 @@ import type { CanvasContext } from '../../../shared/types/canvas-context'
 
 export interface AgentRequest {
   usageChannel?: 'desktop' | 'remote_web'
+  fromClient?: boolean
   spaceId: string
   conversationId: string
   expectedTurnId?: string
@@ -249,6 +251,7 @@ export interface PendingApiRetry {
 
 /** Per-input options of an engine's synchronous live-input primitive. */
 export interface SessionLiveInputOptions {
+  inputSegments?: InputSegment[]
   /** At most once, only when `withdrawUnreadInput` took this input back before the engine read it. */
   onWithdrawn?: () => void
 }
@@ -262,7 +265,7 @@ export interface SessionLiveInputOptions {
 export type V2SDKSession = {
   /** Native identifier used to resume after a configuration rebuild. Available after init. */
   readonly sessionId?: string
-  send: (message: any) => void | Promise<void>
+  send: (message: any, options?: { inputSegments?: InputSegment[] }) => void | Promise<void>
   /** Synchronous acceptance; owns input through the next step or an immediate continuation. */
   sendIntoLiveTurn?: (message: any, options?: SessionLiveInputOptions) => boolean
   /** Accepted work not yet consumed, including the gap before its continuation starts. */
@@ -403,14 +406,7 @@ export interface McpServerStatusInfo {
 // Token Usage
 // ============================================
 
-export interface TokenUsage {
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens: number
-  cacheCreationTokens: number
-  totalCostUsd: number
-  contextWindow: number
-}
+export type { TokenUsage } from '../../../shared/types/transcript'
 
 export interface SingleCallUsage {
   inputTokens: number

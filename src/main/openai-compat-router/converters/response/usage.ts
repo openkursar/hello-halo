@@ -56,7 +56,8 @@ export function normalizeOpenAIUsage(usage: WireUsage | undefined | null): Norma
   const cacheRead = toCount(raw.cacheRead)
 
   return {
-    inputTokens: raw.inclusive ? Math.max(0, promptTotal - cacheRead) : promptTotal,
+    // Preserve the engine's context budget for gateways sending Anthropic increments in an OpenAI envelope.
+    inputTokens: cacheRead <= promptTotal ? promptTotal - cacheRead : promptTotal,
     outputTokens: toCount(raw.output),
     cacheReadTokens: cacheRead,
     // OpenAI has no cache-creation counterpart, so this only ever arrives via

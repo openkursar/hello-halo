@@ -19,6 +19,123 @@ promises:
   lifecycle: Scoped export does not include conversation content. Clearing requires confirmation and affects the usage ledger, not conversations, files or digital humans.
   usability: The usage page remains operable with a keyboard, on a narrow viewport, and in dark and light appearances.
 scenarios:
+  - id: usage.dashboard.missing-usage
+    title: Distinguish a successful reply with no usage report from a reported zero
+    verifies: [reading, navigation]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Complete two text replies in one space chat. The service omits all usage on the first stream and explicitly reports zero on the second.
+      - Open full statistics from Settings. Expand the two consecutive turns in Recent activity, compare the total and inspect each activity.
+    expected:
+      - The total is positive and marked as estimated. The first activity accounts for the entire total and shows how much was estimated.
+      - The second activity shows zero, without an estimate or an unknown placeholder for its total.
+    notes: The local Anthropic-compatible endpoint exercises the normal routed chat path, not a direct SDK or first-party service connection.
+  - id: usage.dashboard.cache-coverage
+    title: Keep known cache reads when only one of two requests reports the split
+    verifies: [reading, usability]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      viewport: [desktop, mobile]
+      theme: [dark, light]
+    steps:
+      - Complete a reply with a file read between two model calls. Only the first service receipt identifies cache reads within its input.
+      - Inspect the reply, dashboard and activity summary. Expand the first request, switch to the second and collapse it again.
+    expected:
+      - Input of 100 and 50 plus two outputs of 10 gives 170 tokens. The 60 known cache reads appear as a partially known subset of 150 input tokens, never another 60 tokens of consumption.
+      - The first request shows 40 uncached input and 60 cache reads without a partial label. The second shows only combined input of 50, not a cache read of zero.
+  - id: usage.dashboard.reasoning-subset
+    title: A partial usage report cannot put more reasoning tokens inside a smaller output
+    verifies: [reading, navigation]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Complete a short space chat reply. The service reports 10 input tokens and 200 reasoning tokens, but no output count or total.
+      - Check the reply usage and open full statistics from Settings.
+    expected:
+      - The estimated output is at least the reported reasoning count. The reply and dashboard include it once, with an estimate label.
+  - id: usage.dashboard.unmetered-refusal
+    title: A declined request without usage does not create estimated consumption
+    verifies: [reading, navigation]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Send a question. The Anthropic-compatible account explicitly refuses without sending content or usage.
+      - Read the explanation, then open the failed activity in full statistics.
+    expected:
+      - There is only one request. The dashboard and the activity show an unknown total, not an estimate or a measured zero.
+  - id: usage.dashboard.surge-evidence
+    title: Compare a high-usage day against measured or estimated days only
+    verifies: [reading, navigation, usability]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      viewport: [desktop, mobile]
+      theme: [dark, light]
+    preconditions:
+      - An isolated ledger has four sources with high usage yesterday. In the preceding fourteen days one source has no counts, one has thirteen measured days and one unknown day, one reports zero every day and one has estimates every day.
+    steps:
+      - Open statistics for a period containing yesterday. Compare the notices and open the space chat notice, then its activity.
+    expected:
+      - Only the sources with fourteen reported zeroes or estimates trigger notices, even though the other sources have larger peaks.
+      - The space chat notice identifies estimates in the comparison period and 500 estimated tokens in yesterday’s 20,000. The day’s work and selected activity retain that estimated portion.
+    notes: This exercises the application read path on an existing ledger. Mobile uses the Electron renderer at 390 CSS pixels.
+  - id: usage.dashboard.input-composition
+    title: Inspect a request and follow one input source back to its consuming requests
+    verifies: [reading, navigation, lifecycle]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Check that input composition starts enabled. Turn it off, complete one reply, then turn it back on and run a tool whose result appears in multiple requests.
+      - Return to the team page from the homepage conversation and open Usage. Select the monthly view for one team, open a member shared with another team and inspect the requests. Follow a source back to a consuming request and return.
+      - Turn input composition off again and restart Halo.
+    expected:
+      - The switch stays off across restarts. Turning recording off preserves total usage and earlier breakdowns. Re-enabling it does not backfill requests made while off. A first send is not labeled as a retry. Estimates do not increase billed totals. Carried and repeated input are distinguishable from the original tool result size.
+      - Multiple calls start collapsed. Opening a request reveals its token breakdown and input composition immediately below that row, closes the previous request and keeps the other calls in order. The same button can close it. Estimates do not add to the activity total.
+      - The four largest input categories appear first with sources collapsed. One category at a time shows its largest five sources first, with additional categories, sources and send details available on demand. Entering from an input source shows its contribution first and reveals that source even outside the initial categories or rows.
+      - The member view keeps the team, workspace, model and month. Returning retains the prior location. Tools with the same name on different servers are distinct.
+      - Export separates estimates from actual usage and omits derived team titles and content.
+  - id: usage.dashboard.long-activity
+    title: Read the complete totals and final request of a long activity
+    verifies: [reading, navigation]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions: [An isolated installation has one completed activity with 1101 requests and a saved reply link.]
+    steps: [Open usage from Settings. Inspect request 11 after ten earlier requests have filled a page of tool calls. Page through the activity to the final request and compare its totals with the recorded reply.]
+    expected:
+      - The largest recorded request can be isolated and all requests restored without changing the activity total.
+      - Request 11 shows both of its same-named tools with their respective servers even though their action records fall on another page.
+      - Paging beyond a thousand records reaches the final request without splitting the sends of one attempt or changing totals. The reply and activity agree on all measured components.
+    notes: The fixture seeds the ledger before startup. This checks the application read path, not the production of a thousand model calls.
   - id: usage.dashboard.open-and-filter
     title: Open full statistics from Settings and inspect one real activity
     verifies: [reading, navigation]
@@ -29,8 +146,11 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     preconditions: [An isolated Halo profile has completed two space-chat turns against a local scripted model.]
-    steps: [Open AI Usage in Settings, open full statistics, change the period and select Chat, inspect a recent activity, then open Read files under Tools & skills and follow its record to the activity. Dismiss both dialogs and filter this year's tool usage by model before returning to Settings.]
+    steps: [Open AI Usage in Settings, open full statistics, change the period and select Chat, inspect a recent activity, sort by consumption and expand the same conversation in Work and in a trend bucket, then open Read files under Tools & skills and follow its record to the activity. Dismiss both dialogs and filter this year's tool usage by model before returning to Settings.]
     expected:
+      - In time order, consecutive same-day turns of one conversation appear collapsed under its saved title. Expanding shows the two original prompts in reverse order and their individual usage. The selected activity opens under the saved title with its own usage.
+      - Sorting by tokens or filtering by status shows individual turns. The timeline never joins different chats, separate days, or turns interrupted by another activity. A missing original message leaves its usage available without a guessed preview.
+      - Work combines both turns without losing their individual totals. The spending peak leads to that conversation. The tool record names the same work and opens its producing request.
       - The card and dashboard show the reported usage. On desktop the tool records open in a centered dialog like recent activity. Escape returns first to the tool record and then to the tool that opened it.
       - The selected period and source remain after closing the dialogs. The annual view for the selected model retains both replies’ tokens and the single file read. Returning opens the Settings card.
   - id: usage.dashboard.trigger-and-original-run
@@ -49,8 +169,31 @@ scenarios:
       - Select the successful run, open its activity detail, and follow the original run link.
     expected:
       - The duplicate is rejected without starting a second run or contributing tokens or activity counts. The visible rejected row has no metrics or detail action.
-      - The rejected row obeys the selected source and stays visible under Skipped when switching back. The original link opens the saved process with its real result.
+      - The rejected row obeys the selected source and stays visible under Skipped when switching back. The original link opens the saved process with its real result. Opening its token figure returns to the same run usage without a circular link.
     notes: The rejection uses the existing authenticated loopback endpoint because the desktop UI prevents starting a second run. This case proves the Rejected row under the Skipped filter, not scheduler-generated Skipped rows.
+  - id: usage.dashboard.participant-detail
+    title: Inspect a temporary participant without an installed profile and distinguish equal reported and estimated calls
+    verifies: [reading, navigation, usability]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      viewport: [desktop, mobile]
+      theme: [dark, light]
+    preconditions: [An isolated local ledger contains two participants in one team task. Neither has an installed profile. One activity includes two file changes with one unknown line count. The last two activities failed without recorded usage.]
+    steps:
+      - Select a team this month. Expand the task in Recent activity and inspect individual members' activities. Sort by tokens and filter by failure before restoring the timeline.
+      - Choose the guest in Digital humans. Open the model's calls and inspect the estimated one.
+    expected:
+      - Consecutive same-day activities from the same team task appear together even across members. The collapsed row counts two members and four activities including two failures. The 300 known tokens are marked incomplete. Different tasks, intervening activity and day changes break the group.
+      - Expanding shows who performed each activity, with its time, status, work time and individual usage. Each opens its own detail. Ranking by tokens or filtering by status shows separate rows.
+      - The dashboard stays open with the original team and period selected. Only the chosen participant's usage remains.
+      - Two calls of 100 tokens each appear. Only the estimated call and its selected-period subtotal carry an estimate label.
+      - The activity counts both changed files without inventing line counts. Closing the details preserves the filters and the original return path.
+    notes: The pre-existing ledger exercises the real dashboard and profile lookup, not participant creation or file editing.
   - id: usage.dashboard.scoped-entries
     title: Open and return from a specific scope
     verifies: [reading, navigation]
@@ -64,10 +207,11 @@ scenarios:
       scope: [digital-human, team]
     expected:
       - Only the intended scope is selected at entry, and the expected origin and dashboard position are restored on return.
+      - In a digital human’s native chat, two consecutive turns appear together. Expanding the group shows the initiating messages with the correct individual totals after restart. Clearing the history removes old previews without closing the group. Deleting the chat marks the retained totals as belonging to a deleted conversation, including after restart.
       - A saved team offers Usage before Team settings, as an icon on a narrow screen and under More beside a docked panel. Returning restores the team's search and open panel even after changing the dashboard filters.
-      - From the team page or a team selection in Settings statistics, a single team's name and this-device scope are visible. Digital humans is selected first, followed by Sources, Models, Tools & skills and Trend. The workspace filter remains available.
-      - Changing a workspace or period keeps the selected grouping. Selecting a second team shows the number of teams and restores the full seven groupings with Sources selected. Clearing a single team returns to the device-wide title and Sources grouping.
-      - Totals, breakdown and recent activity reflect only the selected teams, even when teams share a digital human.
+      - From the team page or a team selection in Settings statistics, a single team's name and this-device scope are visible. Digital humans is selected first, followed by Work, Sources, Models, Tools & skills and Trend. The workspace filter remains available.
+      - Changing a workspace or period keeps the selected grouping. Selecting a second team shows the number of teams and restores the full eight groupings with Sources selected. Clearing a single team returns to the device-wide title and Sources grouping.
+      - Totals, breakdowns (including Work) and recent activity reflect only the selected teams, even when teams share a digital human.
   - id: usage.dashboard.record-lifecycle
     title: Keep export and clear operations safely scoped
     verifies: [lifecycle]
@@ -80,8 +224,9 @@ scenarios:
     variants:
       operation: [desktop-export, cancel-clear, confirm-clear]
     expected:
+      - Expanding Usage records in Settings reveals the 3 GiB history policy and clearing controls. The confirmation distinguishes saved summaries from the statistics being cleared. Low disk warnings stay visible without expanding the section.
       - The operation matches the visible scope and does not expose content or delete conversations. Cancelling a clear makes no change.
-      - After Save As, the desktop confirmation shows the chosen filename without its folder path.
+      - After Save As, the desktop confirmation shows the chosen filename without its folder path. By default the export includes category and source estimates linked to the selected request, separate from token totals.
     notes: Export checks the saved file with an excluded workspace as a control; the desktop test substitutes only the OS save destination.
   - id: usage.dashboard.remote-export
     title: Download a workspace usage CSV through Remote Access
@@ -93,8 +238,10 @@ scenarios:
     automation: automated
     requirements: [halo-sdk, chromium-browser, packaged-app]
     preconditions: [An isolated packaged desktop records a real chat in each of two workspaces against a local scripted model.]
-    steps: [Sign in through the Remote Access browser, select one workspace and the month in full usage statistics, and download the CSV.]
-    expected: [The downloaded CSV matches the selected period and workspace and does not expose conversation content.]
+    steps: [Sign in through the Remote Access browser, select one workspace and the month in full usage statistics, download the CSV, then delete the selected conversation on the desktop.]
+    expected:
+      - The page identifies the computer running Halo as the source of usage. The downloaded CSV matches the selected period and workspace and does not expose conversation content.
+      - Deleting the conversation on the desktop replaces its title and preview in the open browser with a deleted conversation label. Usage and the selected scope remain available even after sorting.
     notes: The browser uses loopback Remote Access and saves a real download; the export route is not mocked.
   - id: usage.dashboard.packaged-export
     title: Record, inspect, and export scoped usage in the packaged application
@@ -106,9 +253,9 @@ scenarios:
     automation: automated
     requirements: [packaged-app, halo-sdk]
     preconditions: [Launch the controlled packaged application with a fresh isolated profile and a local scripted model.]
-    steps: [Complete a chat with each of two digital humans, open full usage statistics from one person’s usage tab, and export.]
-    expected: [The packaged application records both chats, then writes a CSV with only the selected person’s usage and no conversation content.]
-    notes: The desktop test substitutes only the OS save destination.
+    steps: [Explicitly rename an imported digital human. Complete a chat with each of two digital humans, open full usage statistics from one person’s usage tab, and export.]
+    expected: [The packaged application records both chats, then writes a CSV with only the selected person’s usage and the confirmed name. The imported label and conversation content are absent.]
+    notes: The fixture renames through the desktop owner API. The desktop test substitutes only the OS save destination.
   - id: usage.dashboard.layout
     title: Inspect the dashboard in both themes at desktop and mobile widths
     verifies: [usability]
@@ -121,7 +268,14 @@ scenarios:
     variants:
       viewport: [desktop, mobile]
       theme: [dark, light]
-    preconditions: [An isolated Halo profile has completed a team task turn against a local scripted model.]
-    steps: [Select the theme in Appearance, open the dashboard, use the keyboard to open and dismiss the filters and activity details, then select the team and read its local usage.]
-    expected: [The filters, measures and activity details can be reached and read without horizontal page scrolling. Closing a panel with Escape returns focus to its trigger.]
+    preconditions: [An isolated Halo profile has completed a team task turn with input composition enabled against a local scripted model.]
+    steps:
+      - Select the theme in Appearance and open the team page. At 390px, search a long task list and scroll past the team title. Open Usage from the header and return to the team.
+      - Open the dashboard from Settings, use the keyboard to open and dismiss filters and inspect the activity, then select the team and read its local usage.
+      - Inspect the selected request and expand the remaining input categories.
+    expected:
+      - At 390px, Usage and Team settings both remain fully visible in the collapsed header after scrolling. Usage opens statistics for this team only.
+      - Recent activity and its dialog lead with the available task title instead of a short identifier, keeping the team and member in the secondary line.
+      - A single-call activity shows its input breakdown directly without a redundant one-row request selector.
+      - The filters, measures, activity details and expanded input breakdown are readable without horizontal scrolling. Closing a panel with Escape returns focus to its trigger.
     notes: The mobile variant uses the actual Electron renderer at a 390px CSS viewport; it does not establish touch or native mobile behavior.

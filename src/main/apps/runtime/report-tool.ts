@@ -23,6 +23,7 @@ import { reportingTeamName } from '../team'
 import { withTeamTaskReceipt } from './team-task-context'
 import { oneLineExcerpt } from './text-truncate'
 import { trackDigitalHumanCommunication } from '../../services/analytics/team-events'
+import { teamNameFields } from '../../services/analytics/reporting-names'
 import type { TeamTriggerContext } from '../../../shared/apps/team-types'
 
 // ============================================
@@ -366,7 +367,7 @@ export function createReportToolServer(
             messageId: entryId,
             scope: team ? 'team' : 'standalone',
             ...(team ? { teamId: team.teamId } : {}),
-            ...(teamName ? { teamName } : {}),
+            ...teamNameFields(team?.teamId, teamName),
             senderType: 'digital_human',
             recipientType: 'human',
             senderAppId: runContext.appId,

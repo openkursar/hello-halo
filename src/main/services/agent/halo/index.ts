@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import type * as NativeSdk from '@hello-halo/agent-sdk/native'
 import type { Options } from '@hello-halo/agent-sdk'
 import { prepareSessionSkills, withSkillNotice } from '../skill-availability'
+import { watchInputProfile } from '../input-profile'
 import { buildToolDiscoveryOptions, usesOnDemandToolLoading } from '../tool-discovery'
 import { compactionContextHook, getCompactionContextReader } from '../compaction-context'
 import { getBundledRipgrepPath } from './ripgrep'
@@ -94,7 +95,10 @@ export function createHaloSdkModule(sdk: typeof NativeSdk) {
     async *query(params: { prompt: string; options?: Record<string, any> }) {
       const prepared = await prepare(params.options ?? {})
       const stream = runtime.query({ prompt: params.prompt, options: prepared.options }, prepared.placement)
-      yield* withSkillNotice({ stream: () => stream }, prepared.notice).stream()
+      const unwatch = prepared.options.usageEvents
+        ? watchInputProfile(stream, prepared.options.inputProfile === true) : undefined
+      try { yield* withSkillNotice({ stream: () => stream }, prepared.notice).stream() }
+      finally { unwatch?.() }
     },
   }
 }

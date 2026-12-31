@@ -874,6 +874,26 @@ describe('processStream context gauge', () => {
     return result
   }
 
+  it.each([['halo', 'turn'], ['anthropic', 'session']] as const)('keeps the %s price scope on both chat destinations, including a stopped turn', async (engineId, costScope) => {
+    for (const stopped of [false, true]) {
+      const abortController = new AbortController()
+      const raw = vi.fn()
+      const frame = resultWithTurnUsage('Answer.', { input_tokens: 120, output_tokens: 9 })
+      if (stopped) Object.assign(frame, { subtype: 'error_during_execution', is_error: true, result: 'Provider failure' })
+      const result = await processStream(baseParams({ engineId, abortController, messageContent: undefined,
+        callbacks: { onRawMessage: raw },
+        v2Session: { async *stream() {
+          yield systemInit()
+          yield assistantText('m1', 'Answer.', { input_tokens: 120, output_tokens: 9 })
+          if (stopped) abortController.abort('user')
+          yield frame
+        } },
+      }))
+      expect(result.tokenUsage).toMatchObject({ costScope, totalCostUsd: 0.42 })
+      expect(raw).toHaveBeenLastCalledWith(frame, result.tokenUsage)
+    }
+  })
+
   it("shows the last call's prompt on a multi-call turn, not the turn total", async () => {
     const { tokenUsage } = await runTurn([
       systemInit(),

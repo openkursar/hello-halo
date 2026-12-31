@@ -48,14 +48,12 @@ describe('review card state', () => {
     const progress = {
       ...EMPTY_REVIEW_PROGRESS,
       status: 'done' as const,
-      startedAt: 2_000,
-      endedAt: 104_000,
-      tokens: 38_000,
+      usage: { startedAt: 2_000, endedAt: 104_000, own: { total: 38_000, estimated: 0, coverage: 'complete' as const } },
       report: { messageId: 'm2', content: '## Verdict' },
       conversationTitle: 'Review · Uncommitted changes · 4 files',
     }
     expect(reviewCardState(record, progress, 3)).toEqual({
-      kind: 'done', variant: 'quick', finishedAt: 104_000, tookMs: 102_000, tokens: 38_000,
+      kind: 'done', variant: 'quick', usage: progress.usage,
       report: { messageId: 'm2', content: '## Verdict' }, conversationTitle: 'Review · Uncommitted changes · 4 files',
       basedOn: 1_000, changedSince: 3,
     })

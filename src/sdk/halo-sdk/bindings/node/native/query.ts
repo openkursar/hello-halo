@@ -45,6 +45,7 @@ export function query(params: { prompt: string | AsyncIterable<{ role: 'user'; c
   generator.interrupt = () => session.interrupt();
   generator.setPermissionMode = mode => session.setPermissionMode(mode);
   generator.setModel = model => session.setModel(model);
+  generator.setInputProfile = enabled => session.setInputProfile(enabled);
   generator.setMaxThinkingTokens = value => session.setMaxThinkingTokens(value);
   generator.supportedCommands = () => session.query.supportedCommands();
   generator.supportedModels = () => session.query.supportedModels();

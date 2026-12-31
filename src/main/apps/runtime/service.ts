@@ -48,6 +48,7 @@ import type {
   RuntimeUnsubscribe,
 } from './types'
 import type { RunUsageObservation } from '../../../shared/apps/run-usage'
+import { runUsageName } from './usage-identity'
 import { AppNotRunnableError, EscalationNotFoundError, ConcurrencyLimitError } from './errors'
 import { Semaphore } from './concurrency'
 import { executeRun } from './execute'
@@ -191,7 +192,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       const runs = listActiveRuns(appId)
       if (pendingWorkspaceChange(appId) || runs.length !== 1) return false
       const { runId } = runs[0]
-      const merged = tryInjectIntoActiveRun(appId, runId, triggers.map((trigger) => ({ text: renderEventInput(trigger) })),
+      const merged = tryInjectIntoActiveRun(appId, runId, triggers.map((trigger) => ({ text: renderEventInput(trigger), inputSource: 'task' })),
         () => eventGate.putBack(appId, [triggers]))
       if (merged) for (const trigger of triggers) {
         observeTrigger(appId, trigger.usageEvent?.trigger ?? trigger.type, 'merged', undefined, runId, trigger.usageEvent?.id)
@@ -447,7 +448,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
   function observeTrigger(appId: string, trigger: NonNullable<RunUsageObservation['trigger']>, decision: 'accepted' | 'rejected' | 'skipped' | 'merged',
     reasonCode?: string, runId?: string, triggerId?: string, app?: InstalledApp | null, at = Date.now()) {
     if (!deps.observeUsage) return
-    observeUsage({ kind: 'trigger', triggerId: triggerId ?? randomUUID(), decision, reasonCode, runId, appId, appName: app?.spec.name,
+    observeUsage({ kind: 'trigger', triggerId: triggerId ?? randomUUID(), decision, reasonCode, runId, appId, ...runUsageName(app),
       workspaceId: app?.spaceId ?? undefined, trigger, at })
   }
 
@@ -457,7 +458,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       const app = appManager.getApp(entry.appId)
       const run = entry.content.teamContext ? null : store.getRun(entry.runId)
       const team = entry.content.teamContext
-      const identity = { runId: entry.runId, appId: entry.appId, appName: app?.spec.name,
+      const identity = { runId: entry.runId, appId: entry.appId, ...runUsageName(app),
         workspaceId: run?.environment?.spaceId ?? app?.spaceId ?? undefined, trigger: run?.triggerType, decisionId: entry.id,
         workKind: team ? 'team' as const : run ? undefined : 'human_chat' as const, conversationId: run ? undefined : entry.sessionKey,
         teamId: team?.teamId, epochId: team?.epochId, teamTaskId: team?.taskId }
@@ -1015,9 +1016,11 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       if (!team && store.getEntriesForRun(entry.runId).some(question =>
         question.type === 'escalation' && !question.userResponse && !question.content.resolution)) continue
       if (!team && isAppBusy(entry.appId)) {
-        const answer = formatEscalationAnswer(getEscalationQuestions(entry.content), entry.userResponse)
+        const questions = getEscalationQuestions(entry.content)
+        const answer = formatEscalationAnswer(questions, entry.userResponse)
+        const inputSource = questions.length > 1 && entry.userResponse.answers?.length ? 'decision' : 'user'
         // A stop settles the decision with the run it joined (see executeWithConcurrency).
-        if (tryInjectIntoActiveRun(entry.appId, entry.runId, [{ text: answer }], () => {})) {
+        if (tryInjectIntoActiveRun(entry.appId, entry.runId, [{ text: answer, inputSource }], () => {})) {
           continuationDispatches.add(entry.id)
           store.updateContinuation(entry.id, 'running')
           const entries = liveDecisionEntries.get(entry.runId) ?? []
@@ -1236,7 +1239,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
 
       const subscriptions = app.spec.subscriptions ?? []
 
-      console.log(`[Runtime] Activating app: ${appId} (${app.spec.name})`)
+      console.log(`[Runtime] Activating app: ${appId}`)
 
       const state: ActivationState = {
         appId,
@@ -1759,8 +1762,8 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
 
       // Live run → inject into the current turn; the AI absorbs it at the next
       // tool boundary (steer an in-progress run).
-      if (tryInjectIntoActiveRun(appId, runId, [{ text: trimmed, references }], inputIds => markRunInputsStopped(runId, inputIds))) {
-        observeUsage({ kind: 'mid_turn_input', disposition: 'merged', runId, appId, appName: app.spec.name,
+      if (tryInjectIntoActiveRun(appId, runId, [{ text: trimmed, references, inputSource: 'user' }], inputIds => markRunInputsStopped(runId, inputIds))) {
+        observeUsage({ kind: 'mid_turn_input', disposition: 'merged', runId, appId, ...runUsageName(app),
           workspaceId: app.spaceId ?? undefined, at: Date.now() })
         console.log(`[Runtime] Injected into live run: app=${appId}, run=${runId.slice(0, 8)}`)
         return

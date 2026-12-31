@@ -2,10 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AnalyticsEvent, UserContext } from '../../../../src/main/services/analytics/types'
 import { TelemetryProvider } from '../../../../src/main/services/analytics/providers/telemetry'
 import { analytics } from '../../../../src/main/services/analytics/analytics.service'
+import { verifyReceipt } from '../../../../src/main/services/analytics/providers/usage-receipt'
 import { encodeUsageBatch, USAGE_BATCH_BYTES } from '../../../../src/main/services/analytics/providers/usage-batch'
-import { createUsageTelemetryUploader, usageFactEvent, usageTelemetryLedger } from '../../../../src/main/services/usage/telemetry'
-import { decodeFact, type UsageDatabase } from '../../../../src/main/services/usage/ledger/database'
-import type { UsageTelemetrySendResult } from '../../../../src/main/services/analytics/providers/usage-batch'
+import { usageFactEvent } from '../../../../src/main/services/usage/telemetry-events'
 import { materializeFact } from '../../../../src/main/services/usage/facts'
 
 vi.mock('../../../../src/main/services/proxy-fetch', () => ({ proxyFetch: vi.fn() }))
@@ -13,7 +12,6 @@ vi.mock('electron', () => ({ app: { getVersion: () => '1.2.3' } }))
 vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: vi.fn(), saveConfig: vi.fn() }))
 vi.mock('../../../../src/main/foundation/product-config', () => ({ getTelemetryConfig: vi.fn() }))
-vi.mock('../../../../src/main/services/usage/ledger/database', () => ({ decodeFact: vi.fn() }))
 
 import { proxyFetch } from '../../../../src/main/services/proxy-fetch'
 const fetch = vi.mocked(proxyFetch)
@@ -64,7 +62,7 @@ describe('usage batch privacy boundary', () => {
     expect(await prepared?.send(new AbortController().signal)).toBe('accepted')
     expect(fetch).toHaveBeenCalledWith('http://127.0.0.1:4200/v1/events', expect.objectContaining({
       headers: expect.objectContaining({ Authorization: `Bearer ${auth}` }), redirect: 'manual',
-    }), { privateDiagnostics: false })
+    }), { privateDiagnostics: true })
   })
 
   it('cannot use the ordinary tracking route even when the provider is enabled', async () => {
@@ -73,7 +71,7 @@ describe('usage batch privacy boundary', () => {
     const service = Object.assign(Object.create(analytics), {
       _initialized: true, userContext: validContext, providers: [{ purposes: ['product', 'diagnostic'], track }],
     })
-    for (const name of ['usage.fact', 'tool.usage_summary', 'llm.invocation', 'tool.call', 'mcp.connect']) {
+    for (const name of ['usage.fact', 'usage.input_profile', 'tool.usage_summary', 'llm.invocation', 'tool.call', 'mcp.connect']) {
       await service.track(name, { scene: 'runtime' })
       await service.trackDiagnostic(name, { scene: 'runtime' })
     }
@@ -87,9 +85,10 @@ describe('usage batch privacy boundary', () => {
   it.each([validContext, { ...validContext, userId: 'server-01', runtimeMode: 'server' as const }])('uses the ordinary instance identity for $userId without attributing old facts to the current login', async context => {
     const telemetry = await provider()
     await telemetry.track({ name: 'session.start' }, context)
-    await telemetry.destroy()
     await telemetry.prepareUsageBatch([event()], context)!.send(new AbortController().signal)
-    const [ordinary, usage] = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).context)
+    await telemetry.destroy()
+    expect(telemetry.prepareUsageBatch([event()], context)).toBeNull()
+    const [usage, ordinary] = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).context)
     expect(usage.userId).toBe(ordinary.userId)
     expect(usage.runtimeMode).toBe(ordinary.runtimeMode)
     expect(usage).not.toHaveProperty('externalUserId')
@@ -191,6 +190,45 @@ describe('usage batch privacy boundary', () => {
     expect(fetch).toHaveBeenCalledTimes(1)
   })
 
+  it.each([true, false])('omits unknown line counts but preserves measured zero on file changes (reliable: %s)', reliable => {
+    const events = [null, 0].map((count, index) => usageFactEvent(materializeFact({ kind: 'file_change', eventId: `fc:${index}`,
+      payload: { fileKey: 'private-file-key', method: 'write', added: count, removed: count } }, now))!)
+    const wire = encodeUsageBatch(events, validContext, new Set(), now, reliable)
+    expect(wire.body).not.toContain('private-file-key')
+    const { events: rows } = JSON.parse(wire.body!)
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({ name: 'file.change', properties: { method: 'write' } })
+    expect(rows[0].properties).not.toHaveProperty('linesAdded')
+    expect(rows[0].properties).not.toHaveProperty('linesRemoved')
+    expect(rows[1].properties).toMatchObject({ linesAdded: 0, linesRemoved: 0 })
+  })
+
+  it('keeps legacy tool, skill and file correlation at its original scope even with a broad field grant', () => {
+    const link = { requestId: id, attempt: 2, dispatch: 3, toolCallId: 'private-call' }
+    const events = [
+      usageFactEvent(materializeFact({ ...link, kind: 'tool_call', eventId: 'tool', payload: {
+        tool: { key: 'Read' }, toolKind: 'builtin', ownership: 'halo_builtin', outcome: 'succeeded',
+        requestedAt: now, startedAt: now, endedAt: now, excludedFromTotal: false } }, now))!,
+      usageFactEvent(materializeFact({ ...link, kind: 'skill_load', eventId: 'skill', payload: {
+        skill: { key: 'space:fixture' }, scope: 'space', entryMode: 'agent_tool', outcome: 'loaded' } }, now))!,
+      usageFactEvent(materializeFact({ ...link, kind: 'file_change', eventId: 'file', payload: {
+        fileKey: 'private-file', method: 'write', added: 1, removed: 0 } }, now))!,
+    ]
+    function wire(reliable: boolean, fields: string[]) {
+      const body = encodeUsageBatch(events, validContext, new Set(fields), now, reliable).body!
+      expect(body).not.toMatch(/private-call|private-file/)
+      const batch = JSON.parse(body)
+      expect(batch.version).toBe(reliable ? 2 : undefined)
+      return batch.events.map(({ properties }: AnalyticsEvent) => Object.fromEntries(
+        Object.entries(properties!).filter(([key]) => Object.hasOwn(link, key))))
+    }
+    const toolCallId = expect.stringMatching(/^[a-f\d]{64}$/)
+    const fields = ['requestId', 'toolCallId']
+    expect(wire(false, fields)).toEqual([{ requestId: id, toolCallId }, { toolCallId }, { toolCallId }])
+    expect(wire(true, [])).toEqual([{}, {}, {}])
+    expect(wire(true, fields)).toEqual(events.map(() => ({ ...link, toolCallId })))
+  })
+
   it('transforms external-ID natural keys to stable opaque upload IDs', () => {
     const fact = materializeFact({ kind: 'file_change', eventId: 'fc:generated:upstream-secret:1', payload: {
       fileKey: '/private/path', method: 'write', added: 2, removed: 1,
@@ -206,127 +244,26 @@ describe('usage batch privacy boundary', () => {
   })
 })
 
-function uploaderFixture() {
-  let time = now
-  let enabled = true
-  let idle = true
-  let cursor = 0
-  const rows = Array.from({ length: 3 }, (_, index) => ({
-    seq: index + 1,
-    fact: materializeFact({ kind: 'activity_started', eventId: `fact-${index + 1}`, payload: { acceptedAt: now } },
-      index === 0 ? now - 8 * 86_400_000 : now),
-  }))
-  const read = vi.fn(() => ({ cursor, rows: rows.filter(row => row.seq > cursor) }))
-  const checkpoint = vi.fn((_: unknown, seq: number, _skipped: number) => { cursor = seq })
-  const send = vi.fn(async (_signal: AbortSignal): Promise<UsageTelemetrySendResult> => 'accepted')
-  const prepareBatch = vi.fn((events: readonly AnalyticsEvent[]) => ({ consumed: Math.min(1, events.length), skipped: 0, send }))
-  const uploader = createUsageTelemetryUploader({ read, checkpoint, prepareBatch, enabled: () => enabled, isIdle: () => idle, now: () => time })
-  return { uploader, read, checkpoint, prepareBatch, send, get cursor() { return cursor },
-    enable: (value: boolean) => { enabled = value }, setIdle: (value: boolean) => { idle = value }, step: (ms: number) => { time += ms } }
-}
-
-describe('durable ledger checkpoint adapter', () => {
-  it('atomically advances cursor and skip count, and ignores an old connection after clear', () => {
-    const readRows = vi.fn((cursor: number, limit: number) => [
-      { seq: 1, kind: 'activity_linked', v: 1 }, { seq: 2, kind: 'activity_started', v: 1 },
-    ].filter(row => row.seq > cursor).slice(0, limit))
-    const metadata = new Map<string, string>()
-    let inTransaction = false
-    const open = { open: true, prepare: () => ({ all: readRows }), transaction: (fn: () => void) => () => {
-      inTransaction = true
-      try { fn() } finally { inTransaction = false }
-    } }
-    let current = open
-    const db = {
-      status: () => ({ recording: 'on' }), open: () => current, writable: true,
-      getMeta: (key: string) => metadata.get(key) ?? null,
-      setMeta: (key: string, value: number) => { expect(inTransaction).toBe(true); metadata.set(key, String(value)) },
-    } as unknown as UsageDatabase
-    vi.mocked(decodeFact).mockReturnValue(materializeFact({ kind: 'activity_started', eventId: 'event', payload: { acceptedAt: now } }, now))
-    const ledger = usageTelemetryLedger(db)
-    const page = ledger.read()!
-    expect(readRows).toHaveBeenCalledWith(0, 200)
-    expect(page.rows[0]).toEqual({ seq: 1, fact: null })
-    expect(page.rows[1].fact?.kind).toBe('activity_started')
-    ledger.checkpoint(page, 2, 1)
-    expect(metadata.get('telemetry_cursor_seq')).toBe('2')
-    expect(metadata.get('telemetry_skipped')).toBe('1')
-    const afterRestart = usageTelemetryLedger(db)
-    const oldPage = afterRestart.read()!
-    expect(readRows).toHaveBeenLastCalledWith(2, 200)
-    open.open = false
-    current = { ...open, open: true }
-    metadata.delete('telemetry_cursor_seq')
-    metadata.delete('telemetry_skipped')
-    afterRestart.checkpoint(oldPage, 3, 1)
-    expect(metadata.has('telemetry_cursor_seq')).toBe(false)
-    expect(metadata.has('telemetry_skipped')).toBe(false)
-  })
+it('does not acknowledge a wrong batch, unknown key, stale revision, oversized reply or empty HTTP 200', async () => {
+  const batch = { batchId: id, keys: [{ eventId: 'a', revision: 2 }], body: '{}' }
+  const ok = (accepted: unknown) => JSON.stringify({ version: 2, batchId: id, accepted })
+  for (const body of ['', '{}', ' '.repeat(50_000) + ok(batch.keys), ok(true), ok([{ eventId: 'a', revision: 1 }]),
+    ok([{ eventId: 'b', revision: 2 }]), JSON.stringify({ version: 2, batchId: 'old', accepted: batch.keys })]) {
+    expect(await verifyReceipt(new Response(body), batch, 'items', new AbortController().signal)).toMatchObject({ kind: 'retry' })
+  }
+  const limited = new Response(null, { status: 429, headers: { 'Retry-After': '190' } })
+  expect(await verifyReceipt(limited, batch, 'atomic', new AbortController().signal)).toMatchObject({ kind: 'retry', retryAfterMs: 190000 })
 })
 
-describe('durable uploader scheduling', () => {
-  it('does not start a timer or read when disabled; uses delayed start and checks idle again each batch', async () => {
-    vi.useFakeTimers()
-    const fixture = uploaderFixture()
-    fixture.enable(false)
-    fixture.uploader.start()
-    await fixture.uploader.tick()
-    expect(vi.getTimerCount()).toBe(0)
-    expect(fixture.read).not.toHaveBeenCalled()
-    fixture.enable(true)
-    fixture.uploader.start()
-    fixture.send.mockImplementationOnce(async () => { fixture.setIdle(false); return 'accepted' })
-    await vi.advanceTimersByTimeAsync(5 * 60_000 - 1)
-    expect(fixture.read).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(1)
-    expect(fixture.cursor).toBe(2)
-    expect(fixture.checkpoint.mock.calls[0].slice(1)).toEqual([2, 1])
-    expect(fixture.send).toHaveBeenCalledTimes(1)
-    fixture.uploader.stop()
-    expect(vi.getTimerCount()).toBe(0)
-  })
-
-  it('retries the same IDs with backoff and advances only on acknowledgement', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const fixture = uploaderFixture()
-    fixture.send.mockResolvedValueOnce({ kind: 'retry' }).mockResolvedValueOnce({ kind: 'retry', status: 429 })
-    await fixture.uploader.tick()
-    expect(fixture.cursor).toBe(0)
-    fixture.step(59_999)
-    await fixture.uploader.tick()
-    expect(fixture.send).toHaveBeenCalledTimes(1)
-    fixture.step(1)
-    await fixture.uploader.tick()
-    expect(fixture.send).toHaveBeenCalledTimes(2)
-    expect(fixture.cursor).toBe(0)
-    fixture.step(119_999)
-    await fixture.uploader.tick()
-    expect(fixture.send).toHaveBeenCalledTimes(2)
-    fixture.step(1)
-    await fixture.uploader.tick()
-    expect(fixture.cursor).toBe(3)
-    expect(fixture.send).toHaveBeenCalledTimes(4)
-    expect(fixture.prepareBatch.mock.calls[0][0]).toEqual(fixture.prepareBatch.mock.calls[1][0])
-    expect(fixture.prepareBatch.mock.calls[0][0]).toEqual(fixture.prepareBatch.mock.calls[2][0])
-    expect(fixture.checkpoint.mock.calls.map(([, seq, skipped]) => [seq, skipped])).toEqual([[2, 1], [3, 0]])
-  })
-
-  it('fences late acknowledgement after clear and pauses after permanent rejection', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const fixture = uploaderFixture()
-    let complete!: () => void
-    fixture.send.mockImplementationOnce(() => new Promise(resolve => { complete = () => resolve('accepted') }))
-    const running = fixture.uploader.tick()
-    fixture.uploader.cancel()
-    expect(fixture.send.mock.calls[0][0].aborted).toBe(true)
-    complete()
-    await running
-    expect(fixture.checkpoint).not.toHaveBeenCalled()
-    fixture.send.mockResolvedValueOnce({ kind: 'rejected', status: 403 })
-    await fixture.uploader.tick()
-    fixture.step(30 * 60_000)
-    await fixture.uploader.tick()
-    expect(fixture.cursor).toBe(0)
-    expect(fixture.send).toHaveBeenCalledTimes(2)
-  })
+it('cannot opt into a reliable channel just by configuring credentials or permissions', async () => {
+  const legacy = await provider({ allowedSensitiveFields: ['usageEvents', 'instanceId', 'inputCategories'] })
+  expect(legacy.activateUsage({ ...validContext, userId: 'fixture-user' })?.grant.ack).toBe('legacy')
+  const target = 'https://telemetry.test'
+  const delivery = { target, idempotent: true, ack: 'items', version: 2 } as const
+  const allowedSensitiveFields = ['usageEvents', 'instanceId']
+  for (const config of [{ usageDelivery: false as const, allowedSensitiveFields }, { usageDelivery: delivery },
+    { usageDelivery: { ...delivery, target: 'https://other.test' }, allowedSensitiveFields }]) {
+    expect((await provider(config)).usageBatchEnabled).toBe(false)
+  }
+  expect(fetch).not.toHaveBeenCalled()
 })

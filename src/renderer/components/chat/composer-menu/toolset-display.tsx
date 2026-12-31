@@ -56,7 +56,7 @@ export function toolsetDescription(t: Translate, ts: ToolsetStatus): string {
     case 'ai-terminal':
       return t('Interactive terminal you share with AI: SSH, other CLIs, long tasks')
     case 'ocr':
-      return t('Reads text in images on this device, no tokens used')
+      return t('Recognizes text locally without calling a model')
     case 'halo-api-ref':
       return t('AI operates Halo for you: spaces, digital humans, knowledge bases, settings')
     case 'halo-team':

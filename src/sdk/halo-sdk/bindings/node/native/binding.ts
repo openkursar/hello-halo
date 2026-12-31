@@ -9,16 +9,27 @@ import { basename } from 'node:path';
 import { McpToolIdentityError } from './mcp-errors.js';
 import { decodeWire } from './wire.js';
 
-export function admitUsageReceipt(count: number, bytes: number, sessionId: string, subtype: string): boolean {
-  if (count < 224 && bytes <= 3 * 1024 * 1024) return true;
-  getLogger('Native').warn('Usage receipt dropped under stream backpressure', { sessionId, subtype });
-  return false;
+export class ReceiptWindow {
+  private dropped = 0;
+
+  admit(count: number, bytes: number, sessionId: string, event: { usage_dropped?: number }): boolean {
+    if (count >= 224 || bytes > 3 * 1024 * 1024) {
+      if (!this.dropped) getLogger('Native').warn('Usage receipts dropped under stream backpressure', { sessionId });
+      this.dropped += 1 + (event.usage_dropped ?? 0);
+      return false;
+    }
+    if (this.dropped) {
+      event.usage_dropped = (event.usage_dropped ?? 0) + this.dropped;
+      this.dropped = 0;
+    }
+    return true;
+  }
 }
 
 export interface NativeHandle {
   eventConsumed(id?: string, error?: string): void;
   startStream(): void;
-  send(input: string, inputId: string, live: boolean): boolean;
+  send(input: string, inputId: string, live: boolean, segments?: string): boolean;
   hasPendingInput(): boolean;
   withdrawUnreadInput(): string;
   interrupt(): void;

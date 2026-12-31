@@ -7,6 +7,7 @@
 import { analytics } from './analytics.service'
 import { analyticsEventId as teamEventId } from './event-id'
 import { AnalyticsEvents } from './types'
+import { hasRecipientName, hasTeamName } from './reporting-names'
 
 export { teamEventId }
 export const TEAM_REPORTING_SCHEMA_VERSION = 1
@@ -17,14 +18,14 @@ export type TeamRosterMemberType = 'digital_human' | 'system_coordinator'
 
 export interface TeamRosterMember {
   appId: string
-  memberName: string
+  memberName?: string
   isLead: boolean
   memberType: TeamRosterMemberType
 }
 
 export interface TeamRosterSnapshotInput {
   teamId: string
-  teamName: string
+  teamName?: string
   teamCreatedAt: number
   teamStatus: TeamRosterStatus
   changeReason: TeamRosterChangeReason
@@ -116,6 +117,8 @@ function warnTrackingFailure(error: unknown): void {
 /** Telemetry must never reach a business path; a persistent fault is logged rarely. */
 function track(name: string, properties: Record<string, unknown>): void {
   try {
+    if (!hasTeamName(properties)) delete properties.teamName
+    if (!hasRecipientName(properties) || (properties.scope === 'team' && !properties.teamName)) delete properties.recipientAppName
     void analytics.track(name, properties).catch(warnTrackingFailure)
   } catch (error) {
     warnTrackingFailure(error)

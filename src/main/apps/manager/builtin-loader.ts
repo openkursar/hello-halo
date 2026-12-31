@@ -73,6 +73,7 @@ import { sameSkillSource } from '../../services/skills'
 
 import type { AppManagerService, InstalledApp } from './types'
 import { isBuiltinApp } from './types'
+import { catalogNaming } from '../../services/analytics/reporting-names'
 import type { AppSpec, AppType, SkillSpec } from '../spec/schema'
 import { parseAppSpec, validateAppSpec, AppSpecParseError, AppSpecValidationError } from '../spec'
 import { extractFrontmatterField } from '../../../shared/skill-frontmatter'
@@ -448,7 +449,7 @@ async function processEntry(
     // ── Fresh install ──────────────────────────────────────────────────
     let installedAppId: string | null = null
     try {
-      installedAppId = await appManager.install(entry.spaceId, stampedSpec, {})
+      installedAppId = await appManager.install(entry.spaceId, stampedSpec, {}, catalogNaming)
     } catch (err) {
       processed.failures++
       if (err instanceof AppAlreadyInstalledError) {
@@ -555,7 +556,7 @@ async function processEntry(
 
     if (!existingSkill) {
       try {
-        await appManager.install(entry.spaceId, skillSpec, {})
+        await appManager.install(entry.spaceId, skillSpec, {}, catalogNaming)
       } catch (err) {
         if (!(err instanceof AppAlreadyInstalledError)) {
           processed.failures++

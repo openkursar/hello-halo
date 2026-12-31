@@ -5,10 +5,11 @@ import type { Page } from '@playwright/test'
 import type { HaloAPI } from '../../../src/preload'
 import type { CollabSummary } from '../../../src/shared/apps/team-types'
 import type { GitReviewRecord } from '../../../src/shared/types/git'
-import { test, expect, acceptance, readAcceptanceConversation, waitForAcceptanceIdle } from '../fixtures/acceptance-app'
+import { test, expect, acceptance, readAcceptanceConversation, sendAcceptanceMessage, waitForAcceptanceIdle } from '../fixtures/acceptance-app'
 import { commandWorkspace, openCommandWorkspace } from '../fixtures/acceptance-terminal'
 import { completeReviewReport, createReviewScript, reviewFile, reviewMarker, reviewRoles } from '../fixtures/acceptance-code-review'
 import { openChangesWithShortcut } from '../fixtures/changes-helpers'
+import { navigateToSettings } from '../fixtures/helpers'
 
 async function prepareReview(page: Page, profile: string) {
   const space = await commandWorkspace(page, profile, 'Review fixture')
@@ -26,6 +27,12 @@ async function latestReview(page: Page, spaceId: string, root: string): Promise<
   expect(result.success).toBe(true)
   expect(result.data).toBeTruthy()
   return result.data!
+}
+
+async function reviewUsage(page: Page, spaceId: string, conversationId: string) {
+  const result = await page.evaluate(input => (globalThis as unknown as { halo: HaloAPI }).halo.usageGetReview(input), { spaceId, conversationId })
+  expect(result.success).toBe(true)
+  return result.data
 }
 
 async function collaboration(page: Page, conversationId: string): Promise<CollabSummary | null> {
@@ -47,10 +54,48 @@ test('a quick review reads the captured source and retains its report in a separ
   expect(script.reads).toEqual(new Set(['coordinator']))
   expect(script.errors).toEqual([])
   expect(await collaboration(window, record.conversationId)).toBeNull()
+  expect(script.sourceRequests).toBe(2)
+  await expect(card).toContainText(/took .+ · 240 tokens/, { timeout: 15000 })
+  const usage = await reviewUsage(window, space.id, record.conversationId)
+  expect(usage).toMatchObject({ own: { total: 240 }, endedAt: expect.any(Number) })
   await card.getByRole('button', { name: 'Open conversation', exact: true }).click()
   await expect(window.locator('.message-assistant [data-message-content]').filter({ hasText: reviewMarker })).toBeVisible()
   const stored = await readAcceptanceConversation(window, space.id, record.conversationId)
   expect(stored.messages.findLast(message => message.role === 'assistant')?.content).toBe(completeReviewReport)
+
+  model.respond(() => ({ text: 'Follow-up acknowledged.' }))
+  await sendAcceptanceMessage(window, 'Acknowledge this follow-up.', { expectedTarget: { spaceId: space.id, conversationId: record.conversationId } })
+  await waitForAcceptanceIdle(window, record.conversationId)
+  await expect(window.locator('.message-assistant [data-message-content]').filter({ hasText: 'Follow-up acknowledged.' })).toBeVisible()
+  const reopened = await acceptanceApp.restart()
+  await openCommandWorkspace(reopened, space)
+  await openChangesWithShortcut(reopened)
+  await reopened.getByRole('tab', { name: /Overview & review/ }).click()
+  await expect(reopened.getByRole('region', { name: 'AI review', exact: true })).toContainText(/took .+ · 240 tokens/)
+  expect(await reviewUsage(reopened, space.id, record.conversationId)).toEqual(usage)
+
+  await navigateToSettings(reopened)
+  const usageCard = reopened.locator('#usage')
+  await usageCard.scrollIntoViewIfNeeded()
+  await usageCard.getByRole('button', { name: 'View full statistics' }).click()
+  const recent = reopened.getByRole('region', { name: 'Recent activity', exact: true })
+  const review = recent.getByRole('button').filter({ hasText: 'Code review' })
+  await expect(review).toContainText(stored.title)
+  await expect(recent).toContainText('Acknowledge this follow-up.')
+  await review.click()
+  const detail = reopened.getByRole('dialog')
+  await expect(detail).toHaveAccessibleName(stored.title)
+  const original = detail.getByRole('button', { name: /Open original conversation/ })
+  await expect(original).toBeVisible()
+  const removed = await reopened.evaluate(({ spaceId, conversationId }) =>
+    (globalThis as unknown as { halo: HaloAPI }).halo.deleteConversation(spaceId, conversationId), { spaceId: space.id, conversationId: record.conversationId })
+  expect(removed).toMatchObject({ success: true, data: true })
+  await expect(detail).toHaveAccessibleName('deleted conversation')
+  await expect(original).toHaveCount(0)
+  await reopened.keyboard.press('Escape')
+  await expect(recent.getByRole('button', { name: /deleted conversation/ })).toHaveCount(2)
+  await expect(review).toContainText('240')
+  await expect(recent).not.toContainText(stored.title)
 })
 
 for (const outcome of ['complete', 'stopped', 'incomplete'] as const) {
@@ -102,12 +147,26 @@ for (const outcome of ['complete', 'stopped', 'incomplete'] as const) {
         const report = history.messages.findLast(message => message.role === 'assistant')?.content
         if (outcome === 'complete') {
           expect(report).toContain(completeReviewReport)
+          const own = (script.sourceRequests * 120).toLocaleString('en')
+          const all = (model.exchanges.filter(exchange => exchange.completed).length * 120).toLocaleString('en')
+          expect(all).not.toBe(own)
+          const ownUsage = `Lead reviewer: ${own} tokens`
+          const teamUsage = `Including collaborators: ${all} tokens`
+          await expect(card).toContainText(ownUsage, { timeout: 15000 })
+          await expect(card).toContainText(teamUsage, { timeout: 15000 })
+          const usageText = await card.innerText()
+          expect(usageText.indexOf(teamUsage)).toBeLessThan(usageText.indexOf(ownUsage))
           const reportId = history.messages.findLast(message => message.role === 'assistant')!.id
           const reopened = await acceptanceApp.restart()
           await openCommandWorkspace(reopened, space)
           await openChangesWithShortcut(reopened)
           await reopened.getByRole('tab', { name: /Overview & review/ }).click()
-          await expect(reopened.getByRole('region', { name: 'AI review', exact: true }).getByRole('heading', { name: 'Team review report', exact: true })).toBeVisible()
+          const restoredCard = reopened.getByRole('region', { name: 'AI review', exact: true })
+          await expect(restoredCard.getByRole('heading', { name: 'Team review report', exact: true })).toBeVisible()
+          await expect(restoredCard).toContainText(ownUsage)
+          await expect(restoredCard).toContainText(teamUsage)
+          const restoredUsage = await restoredCard.innerText()
+          expect(restoredUsage.indexOf(teamUsage)).toBeLessThan(restoredUsage.indexOf(ownUsage))
           const restored = await readAcceptanceConversation(reopened, space.id, record.conversationId)
           expect(restored.messages.find(message => message.id === reportId)?.content).toBe(report)
         } else expect(report).toContain('review report is partial')

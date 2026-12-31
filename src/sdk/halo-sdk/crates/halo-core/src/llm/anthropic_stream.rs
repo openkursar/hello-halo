@@ -88,6 +88,11 @@ impl AnthropicProvider {
     ) -> Result<AnthropicStream> {
         let mut body =
             build_body(&request, &self.config, self.bridge.as_ref(), &cancellation).await?;
+        if let Some(usage) = &usage {
+            if crate::js::truthy(&self.config["requestIdentity"]["systemPrefix"]) {
+                if let Some(prefix) = body["system"][0]["text"].as_str() { usage.observe(|draft| draft.extra("system", prefix)); }
+            }
+        }
         body["stream"] = json!(true);
         Ok(AnthropicStream {
             provider: self.clone(),
@@ -129,17 +134,14 @@ pub struct AnthropicStream {
     image_budget: Option<super::anthropic_payload::ImageBudget>,
     body: Value,
     usage: Option<Arc<RequestUsage>>,
-    receipt: Option<Attempt>,
+    pub(super) receipt: Option<Attempt>,
 }
 
 impl AnthropicStream {
     pub async fn next(&mut self) -> Result<Option<Value>> {
         let result = self.next_event().await;
-        if let Some(receipt) = self.receipt.take_if(|_| match &result {
-            Err(_) | Ok(None) => true,
-            Ok(Some(event)) => matches!(event["type"].as_str(), Some("message_stop")),
-        }) {
-            receipt.finish(result.as_ref().map(|_| ())).await;
+        if self.receipt.is_some() && (self.done || result.is_err()) {
+            Attempt::stream_ended(&mut self.receipt, result.as_ref().map(|_| ()));
         }
         result
     }
@@ -240,7 +242,7 @@ impl AnthropicStream {
         let encode = || {
             let encoded = super::transport::serialize_model_request(&self.body);
             let bytes = encoded.len();
-            let Some(budget) = self.image_budget.as_ref().filter(|budget| bytes > budget.limit) else {
+            let Some(budget) = self.image_budget.as_mut().filter(|budget| bytes > budget.limit) else {
                 return Ok(encoded);
             };
             drop(encoded);
@@ -256,6 +258,9 @@ impl AnthropicStream {
         let (client, mut request, correlates) = self.provider.http
             .model_request(&url, &headers, encode, self.usage.as_deref(), &self.cancellation).await?;
         self.receipt = self.usage.as_ref().map(|usage| {
+            if let Some((notice, count)) = self.image_budget.as_mut().and_then(|budget| budget.take_notices()) {
+                usage.observe(|draft| draft.image_notices(notice, count));
+            }
             usage.start("anthropic", &self.body, UsageSchema::Anthropic, correlates.then_some(&mut request), &self.cancellation)
         });
         let response = tokio::select! {
@@ -273,7 +278,7 @@ impl AnthropicStream {
                 _ = self.cancellation.cancelled() => return Err(Error::cancelled()),
                 body = response.text() => body.unwrap_or_else(|error| { tracing::warn!(status, error=%error.without_url(), "HTTP error body unavailable"); String::new() }),
             };
-            let reason = api_error_message(&body);
+            let reason = api_error_message(&body, self.receipt.as_mut());
             let mut error = if let Some(reason) = &reason {
                 provider_template(
                     crate::harness::TextId::ProvidersHttpError,
@@ -363,7 +368,7 @@ impl AnthropicStream {
         };
         let result = self.retry(error.clone(), None);
         if result.is_ok() {
-            if let Some(receipt) = self.receipt.take() { receipt.finish(Err(&error)).await; }
+            if let Some(receipt) = self.receipt.take() { receipt.failed(&error); }
             self.usage.as_ref().unwrap().retry(reason, "transport");
         }
         result
@@ -457,7 +462,7 @@ impl AnthropicStream {
     }
 
     pub async fn close(&mut self) -> Result<()> {
-        if let Some(receipt) = self.receipt.take() { receipt.finish(Err(&Error::cancelled())).await; }
+        if let Some(receipt) = self.receipt.take() { receipt.failed(&Error::cancelled()); }
         self.response.take();
         self.decoder = Default::default();
         self.done = true;
@@ -535,19 +540,9 @@ fn retry_delay(headers: &reqwest::header::HeaderMap, status: u16, attempt: u32) 
     )
 }
 
-fn api_error_message(body: &str) -> Option<String> {
+fn api_error_message(body: &str, receipt: Option<&mut Attempt>) -> Option<String> {
     match serde_json::from_str::<Value>(body) {
-        Ok(value) => [
-            &value["error"]["message"],
-            &value["error"]["error"]["message"],
-            &value["message"],
-            &value["detail"],
-        ]
-        .into_iter()
-        .find(|value| !value.is_null())
-        .and_then(Value::as_str)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned),
+        Ok(value) => super::http_error_message(&value, receipt),
         Err(_) => (!body.is_empty())
             .then(|| String::from_utf16_lossy(&body.encode_utf16().take(500).collect::<Vec<_>>())),
     }

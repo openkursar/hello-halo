@@ -172,7 +172,10 @@ src/
 │       │                              #   cookies to the built-in browser. See enterprise-identity/DESIGN.md
 │       ├── browser-program-host/      # Loopback WebCLI host protocol v1: programs a session runs
 │       │                              #   use that session's AI Browser context. See its DESIGN.md
-│       ├── analytics/                 # Usage analytics
+│       ├── usage/                     # Local usage ledger: isolated writer, reader and CSV workers.
+│       │                              # Desktop and authenticated remote RPC include input-source queries;
+│       │                              # the assistant API cannot access the ledger. See usage/DESIGN.md.
+│       ├── analytics/                 # Optional policy-controlled analytics and acknowledged usage delivery
 │       ├── api-ref/                   # `halo_api_ref` toolset — the manual for Halo's own
 │       │                              #   HTTP API, generated at build time into
 │       │                              #   resources/api-ref/ by scripts/gen-api-ref.mjs.

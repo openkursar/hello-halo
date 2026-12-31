@@ -5,6 +5,8 @@
  */
 
 import type { Team, TeamMember, TeamStore } from './types'
+import { reportableMemberName, reportableTeamName } from './reporting-name'
+import { memberNameFields, teamNameFields } from '../../services/analytics/reporting-names'
 import {
   trackTeamRosterSnapshot,
   type TeamRosterChangeReason,
@@ -20,13 +22,13 @@ export interface TeamRosterReportingDeps {
 }
 
 function isReportable(team: Team): boolean {
-  return !team.ephemeral && !team.hostNodeId
+  return team.ephemeral === false && !team.hostNodeId
 }
 
 function toRosterMember(member: TeamMember): TeamRosterMember {
   return {
     appId: member.appId,
-    memberName: member.memberName,
+    ...memberNameFields(member.teamId, member.appId, reportableMemberName(member)),
     isLead: member.isLead,
     memberType: member.isSystemCoordinator ? 'system_coordinator' : 'digital_human',
   }
@@ -34,6 +36,7 @@ function toRosterMember(member: TeamMember): TeamRosterMember {
 
 function emitRoster(
   team: Team,
+  formalName: string | undefined,
   members: readonly TeamMember[],
   rosterRevision: number,
   teamStatus: TeamRosterStatus,
@@ -51,7 +54,7 @@ function emitRoster(
     const start = pageIndex * PAGE_SIZE
     trackTeamRosterSnapshot({
       teamId: team.id,
-      teamName: team.name,
+      ...teamNameFields(team.id, formalName),
       teamCreatedAt: team.createdAt,
       teamStatus,
       changeReason,
@@ -83,7 +86,7 @@ export function reportTeamRoster(
     if (!team || !isReportable(team)) return
 
     const revision = store.bumpRosterRevision(teamId)
-    emitRoster(team, store.listMembersByTeam(teamId), revision, 'active', changeReason, deps)
+    emitRoster(team, reportableTeamName(team), store.listMembersByTeam(teamId), revision, 'active', changeReason, deps)
   } catch (error) {
     // Reporting is a side channel; a team edit must still succeed without it.
     console.warn(`[TeamRoster] Could not report ${changeReason} for team=${teamId}:`, error)
@@ -108,10 +111,11 @@ export function captureDissolvedTeamRoster(
     if (store.getRosterRevision(teamId) === 0) return null
 
     const members = store.listMembersByTeam(teamId)
+    const formalName = reportableTeamName(team)
     const revision = store.bumpRosterRevision(teamId)
     return () => {
       try {
-        emitRoster(team, members, revision, 'dissolved', 'dissolved', deps)
+        emitRoster(team, formalName, members, revision, 'dissolved', 'dissolved', deps)
       } catch (error) {
         console.warn(`[TeamRoster] Could not report dissolution for team=${teamId}:`, error)
       }

@@ -39,7 +39,7 @@ function worker(write: (job: CsvJob, finish: (code: string) => void) => void) {
 }
 
 describe('usage CSV export lifetime', () => {
-  const exports = createCsvExports(() => 'fixture.db')
+  const exports = createCsvExports(async () => ({ database: 'fixture.db', ledgerId: 'fixture' }))
   beforeEach(() => { vi.clearAllMocks() })
 
   it.each(['ok', 'USAGE_EXPORT_TOO_LARGE', 'cancel'])('replaces a file only after a complete export (%s)', async outcome => {

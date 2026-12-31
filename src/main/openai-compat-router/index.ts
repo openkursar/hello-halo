@@ -59,7 +59,7 @@ export type {
   GroupRouteFact,
   GroupRouteMember
 } from './server'
-export { onUsageDispatch, type UsageDispatchFact, type RawUsage } from './server/usage-dispatch'
+export { onUsageDispatch, type UsageDispatchFact, type UsageDispatchStart, type RawUsage } from './server/usage-dispatch'
 // The pure './usage' entry is also public for observers that do not start the router.
 export { readWireUsage, type WireUsage } from './usage'
 export type { MemberHealth, MemberRef, GroupShape } from './balancing'

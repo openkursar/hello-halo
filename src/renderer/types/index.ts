@@ -348,6 +348,7 @@ export interface HaloConfig {
   wecomBot?: import('../../shared/types/notification-channels').WecomBotConfig;
   imChannels?: import('../../shared/types/notification-channels').ImChannelsConfig;  // IM channels (multi-instance)
   agent?: AgentConfig;  // Agent behavior settings
+  usage?: { inputProfile?: boolean };
   layout?: LayoutConfig;  // Global layout preferences (panel sizes and visibility)
   chat?: ChatConfig;  // Chat behavior preferences
   network?: NetworkConfig;  // Network settings (proxy, etc.)
@@ -572,6 +573,7 @@ export type TodoState = 'pending' | 'in_progress' | 'completed';
 export interface EngineCapabilities {
   engineId: EngineId;
   displayName: string;
+  costScope?: TokenUsage['costScope'];
   streaming: {
     text: 'token' | 'item' | 'turn';
     reasoning: 'token' | 'item' | 'final-only' | 'none';

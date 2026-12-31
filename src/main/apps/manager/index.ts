@@ -171,16 +171,7 @@ export async function initAppManager(
 
   managerInstance = service
 
-  // Garbage collect stale uninstalled apps on startup (async, non-blocking)
-  // Default retention: 30 days
-  try {
-    const pruned = service.pruneUninstalledApps()
-    if (pruned > 0) {
-      console.log(`[AppManager] Pruned ${pruned} stale uninstalled apps on startup`)
-    }
-  } catch (err) {
-    console.warn('[AppManager] Failed to prune uninstalled apps:', err)
-  }
+  void service.pruneUninstalledApps().catch(err => console.warn('[AppManager] Failed to prune uninstalled apps:', err))
 
   const duration = performance.now() - start
   console.log(`[AppManager] Initialized in ${duration.toFixed(1)}ms`)

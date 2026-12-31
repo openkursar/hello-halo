@@ -5,8 +5,13 @@ import type { SessionWriter } from './session-store'
 export function trackUsageReply() {
   let replyId: string | undefined
   let linkUsage: ((messageId: string) => void) | undefined
+  let personalInputId: string | null | undefined
   return {
-    reset(usage?: SdkReplyUsage) { replyId = undefined; linkUsage = usage?.linkReply },
+    reset(usage?: SdkReplyUsage, inputId?: string | null) {
+      replyId = undefined
+      linkUsage = usage?.linkReply
+      personalInputId = inputId
+    },
     record(writer: SessionWriter, event: Record<string, unknown>) {
       const { type } = event
       const canStartReply = type === 'assistant' || type === 'turn_snapshot'
@@ -14,7 +19,11 @@ export function trackUsageReply() {
         || (type === 'reply_ending' && (typeof event.teamTurnTimeoutMs === 'number' || typeof event.content === 'string' && !!event.content.trim()))
       if (linkUsage && canStartReply) replyId ??= `reply-${randomUUID()}`
       const id = canStartReply || type === 'result' || type === 'reply_ending' ? replyId : undefined
-      const written = writer.writeEvent(id ? { ...event, _replyId: id } : event)
+      // Only the first saved reply event owns this link. Null explicitly rules out a legacy guess.
+      const written = writer.writeEvent(id ? {
+        ...event, _replyId: id,
+        ...(linkUsage && personalInputId !== undefined ? { _personalInputId: personalInputId } : {}),
+      } : event)
       if (written && id && linkUsage) {
         linkUsage(id)
         linkUsage = undefined

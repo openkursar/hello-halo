@@ -23,6 +23,8 @@
  */
 
 import { getAppManager } from '../manager'
+import { describeDeliveredInputs } from '../../services/agent/input-profile'
+import { messageSegments } from './app-input-profile'
 import { getSpace } from '../../services/space.service'
 import { getConfig } from '../../foundation/config.service'
 import { formatMessageAttachmentsBrief, onAgentEvent, v2Sessions, hasPendingSessionInput } from '../../services/agent'
@@ -150,12 +152,15 @@ function dispatchBatch(
   return new Promise((resolve, reject) => {
     let accepted = false
     const outcomes = messages.map(() => ({}))
+    const text = messages.map(message => message.turnInput).join('\n\n')
+    const ranges = describeDeliveredInputs(text, messages)
     sendAppChatMessage({
       appId: ref.appId,
       spaceId,
       conversationId,
       wakeSource: 'conversation_send',
-      message: messages.map((message) => message.turnInput).join('\n\n'),
+      message: text,
+      ...(ranges ? { [messageSegments]: ranges } : {}),
       recorded: {
         content: first.record.content,
         provenance: opening(first.record),

@@ -35,6 +35,7 @@ vi.mock('../../../../src/main/foundation/config.service', () => ({
   onAgentConfigChange: vi.fn(),
   onNetworkConfigChange: vi.fn(),
 }))
+vi.mock('../../../../src/main/services/usage', () => ({ startUsageDelivery: () => undefined }))
 vi.mock('../../../../src/main/apps/manager', () => ({
   getAppManager: () => ({
     getApp: (id: string) => h.state.apps.get(id) ?? null,
@@ -75,6 +76,8 @@ vi.mock('../../../../src/main/services/agent', () => ({
 }))
 
 import { createDigitalHumanConversationSource } from '../../../../src/main/apps/runtime/conversation-source'
+import { refreshUsageConfig } from '../../../../src/main/foundation/usage-config'
+import { messageSegments } from '../../../../src/main/apps/runtime/app-input-profile'
 import { COLLAB_OFF_REASON } from '../../../../src/main/apps/runtime/conversation-collab'
 import { buildImSessionKey, buildLocalSessionKey, buildTeamSessionKey, getAppChatConversationId } from '../../../../src/shared/apps/im-keys'
 import { registerConversationSource } from '../../../../src/main/services/conversation-interop/source'
@@ -265,6 +268,24 @@ describe('dispatch', () => {
     record: { content: 'the words', source: 'cross-conversation' as const, metadata: { fromConversationId: 'c-1', fromConversationTitle: 'Notes', summary: 's', forwardDepth: 1 } },
   }
   const key = 'app-chat:app-1:local:direct:s1'
+
+  it('profiles the framed cross-conversation input, including records already written', async () => {
+    h.sendAppChatMessage.mockResolvedValueOnce(undefined)
+    refreshUsageConfig({ inputProfile: true })
+    try {
+      await source.dispatchBatch!(SPACE, key, [
+        { turnInput: 'checking', inputRecorded: true, record: { content: 'raw', source: 'team-message', metadata: { teamTriggerKind: 'periodic_check' } } },
+        message,
+      ])
+    } finally { refreshUsageConfig() }
+    const request = h.sendAppChatMessage.mock.calls[0][0]
+    expect(request.recordedMessages).toHaveLength(1)
+    expect(request.message).toBe(`checking\n\n${message.turnInput}`)
+    expect(request[messageSegments]).toEqual([
+      { start: 0, end: 8, category: 'automation', ref: 13 }, { start: 8, end: 10, category: 'host', ref: 9 },
+      { start: 10, end: request.message.length, category: 'collaboration', ref: 8 },
+    ])
+  })
 
   it('keeps only receiver-generated IDs through withdrawal and excludes that delivery without removing identical older history', async () => {
     const receiver = getAppChatConversationId('app-1')

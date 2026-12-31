@@ -1,5 +1,6 @@
 /** Halo product context and session bindings, appended to native engine guidance. */
 import os from 'os'
+import type { InputProfile } from './input-profile'
 import { getDataFolderName } from '../../foundation/product-config'
 import { isServerMode } from '../../foundation/runtime-mode'
 import type { KBReference } from '../../../shared/types/tlon'
@@ -34,6 +35,7 @@ export type AllowedTool = (typeof DEFAULT_ALLOWED_TOOLS)[number]
  */
 export interface SystemPromptContext {
   engineId?: EngineId
+  profile?: InputProfile
   /** Current working directory */
   workDir: string
   /** Model name/identifier being used */
@@ -174,11 +176,12 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
   // capability guidance (digital-human prompts — see apps/runtime/prompt) leave
   // toolsetIndex undefined and inject their own "disabled capabilities" fragment;
   // this function stays capability-hint free for them.
-  if (ctx.toolsetIndex) prompt += '\n\n' + ctx.toolsetIndex.trim()
-
-  prompt += buildKnowledgeSection(ctx.knowledgeBases)
-
-  return prompt
+  const guides = ctx.toolsetIndex ? '\n\n' + ctx.toolsetIndex.trim() : ''
+  const knowledge = buildKnowledgeSection(ctx.knowledgeBases)
+  ctx.profile?.add('product', prompt)
+  ctx.profile?.add('guide', guides)
+  ctx.profile?.add('knowledge', knowledge)
+  return prompt + guides + knowledge
 }
 
 /**
@@ -236,5 +239,8 @@ export function buildSystemPromptWithAIBrowser(
   ctx: SystemPromptContext,
   aiBrowserPrompt: string
 ): string {
-  return buildSystemPrompt(ctx) + '\n\n' + aiBrowserPrompt
+  const base = buildSystemPrompt(ctx)
+  const guide = '\n\n' + aiBrowserPrompt
+  ctx.profile?.add('guide', guide)
+  return base + guide
 }

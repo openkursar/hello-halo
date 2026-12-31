@@ -11,6 +11,7 @@ import { createWorkMembership } from '../../../../src/main/apps/runtime/team/mem
 import { createMessageBus, type TeamDelivery } from '@hello-halo/agent-sdk/collaboration'
 import { buildTeamSessionKey, spaceCoordinatorAppId } from '../../../../src/shared/apps/team-types'
 import { validateWakeAdmission } from '../../../../src/main/apps/runtime/federation/wake-admission'
+import { setSdkFrameObserver, type DelegationUsage } from '../../../../src/main/services/agent/sdk-frame-observer'
 
 let directory: string
 let db: DatabaseManager
@@ -68,6 +69,33 @@ function fixture(options: { limit?: number; onCreated?: () => Promise<void> } = 
 }
 
 describe('collaboration request lifecycle', () => {
+  it('keeps the direct parent and root work across nested and parallel spawns, never in a participant record', async () => {
+    const f = fixture()
+    let generation = 1
+    const root = { rootActivityId: 'root', parentActivityId: 'root', parentExecutionId: 'root-run',
+      team: { key: 'team', formal: true }, epochId: 'work', teamTaskId: 'task' }
+    const live = new Map<string, DelegationUsage>([[sourceId, root]])
+    setSdkFrameObserver({ generation: () => generation, captureDelegation: key => live.get(key),
+      opened: vi.fn(), frame: vi.fn(), ended: vi.fn() })
+    try {
+      const [a, b] = await Promise.all([f.spawn('first'), f.spawn('second')])
+      const key = (id: string) => buildTeamSessionKey(id, 'team', 'work')
+      const assignment = (id: string) => store.participants.getExecution('team', 'work', id)!.requestId!
+      live.delete(sourceId)
+      expect(f.service.delegationUsage(key(a.appId), assignment(a.appId))).toEqual(root)
+      expect(f.service.delegationUsage(key(b.appId), assignment(a.appId))).toBeUndefined()
+      const direct = { ...root, parentActivityId: 'first', parentExecutionId: 'first-run' }
+      live.set(key(a.appId), direct)
+      const child = await f.spawn('nested', { ...caller, callerAppId: a.appId })
+      const id = assignment(child.appId)
+      expect(f.service.delegationUsage(key(child.appId), id)).toEqual(direct)
+      expect(store.participants.getExecution('team', 'work', child.appId)).not.toHaveProperty('parentExecutionId')
+      expect(f.deliveries.map(delivery => JSON.stringify(delivery)).join('')).not.toContain('first-run')
+      generation++
+      expect(f.service.delegationUsage(key(child.appId), id)).toBeUndefined()
+    } finally { setSdkFrameObserver() }
+  })
+
   it('fences idle-source descendants and awaits an allocation already publishing before workspace maintenance settles', async () => {
     let release!: () => void
     const publishing = new Promise<void>(resolve => { release = resolve })

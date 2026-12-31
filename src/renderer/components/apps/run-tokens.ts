@@ -1,11 +1,20 @@
-/**
- * How a run's token usage reads: the total the model processed, cache
- * included — what a usage quota usually counts — in the chat's K format, and
- * the split for a hover title.
- */
+import { totalRunTokens, type ActivityEntry, type RunTokenUsage } from '../../../shared/apps/app-types'
 
-import type { RunTokenUsage } from '../../../shared/apps/app-types'
-import { totalRunTokens } from '../../../shared/apps/app-types'
+export function hasRunUsage(entry: ActivityEntry): boolean {
+  const { source, missingConnections, upgrade, teamContext } = entry.content
+  if (!entry.runId || missingConnections || upgrade || teamContext || entry.type === 'run_skipped') return false
+  if (source && source.kind !== 'unknown') return source.kind === 'automation'
+  return !!entry.content.tokenUsage || (entry.type === 'run_complete' || entry.type === 'run_error') && !!entry.sessionKey
+}
+
+// Older result frames filled missing fields with zero. A zero-only summary is not a measured zero.
+export function entryTokenSummary(usage?: RunTokenUsage): RunTokenUsage | undefined {
+  if (!usage) return undefined
+  const parts = [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheCreationTokens]
+  if (!parts.every(value => Number.isSafeInteger(value) && value >= 0)) return undefined
+  const total = totalRunTokens(usage)
+  return total > 0 && Number.isSafeInteger(total) ? usage : undefined
+}
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 

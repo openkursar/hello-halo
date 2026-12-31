@@ -220,5 +220,12 @@ export const migrations: Migration[] = [
         );
       `)
     }
+  },
+  {
+    version: 12,
+    description: 'Keep name provenance outside imported app specifications',
+    up(db) {
+      db.exec('ALTER TABLE installed_apps ADD COLUMN name_source TEXT')
+    }
   }
 ]

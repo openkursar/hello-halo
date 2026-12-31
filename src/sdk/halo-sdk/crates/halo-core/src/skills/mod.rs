@@ -343,7 +343,7 @@ pub async fn resolve_catalog_with_harness(
                 let mut entry = metadata(&source).await;
                 entry["name"] = json!(name);
                 entry["source"] = json!({"kind":"file","path":source});
-                if options["usageEvents"] == true { entry["source"]["scope"] = json!(scope); }
+                if options["usageEvents"] == true || options["inputProfile"] == true { entry["source"]["scope"] = json!(scope); }
                 found.push(entry);
             }
         }

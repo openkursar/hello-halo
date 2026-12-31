@@ -1,6 +1,6 @@
 import { NativeSessionResumeError, isNativeSessionResumeError } from '../../../shared/types/engine-session'
 import { prepareConversationContinuation, resolveConversationEngine } from './engine-routing'
-import { prependEngineHandoff } from './engine-handoff'
+import { HANDOFF_SEPARATOR, prependEngineHandoff } from './engine-handoff'
 import { isEngineId, type EngineId } from '../../../shared/types/engine'
 import { bindSinkToEngine } from './turn-sink'
 /**		      	    				  	  	  	 		 		       	 	 	         	 	    					 
@@ -57,7 +57,8 @@ import { buildToolsetSection } from './toolsets/capability-index'
 import { dropConversationState } from './toolsets/state'
 import { applyGoalDraft } from './goal/draft'
 import { resolveConversationKnowledgeBases, resolveConversationKnowledgeBaseIds } from './knowledge-context'
-import { appendToSystemPrompt, buildKnowledgeSection } from './system-prompt'
+import { appendToSystemPrompt, buildKnowledgeSection, hostSystemPromptText } from './system-prompt'
+import { handoffSegments, inputProfile, type InputSegment } from './input-profile'
 import { assertWorkingDirCurrent } from './working-dir'
 import { prepareStoredSession } from './stored-session'
 import type { KBReference } from '../../../shared/types/tlon'
@@ -238,7 +239,7 @@ export interface V2SessionLease {
   /** Runs after this exact instance is removed; unsubscribe when the caller finishes. */
   onRetired(listener: () => void): () => void
   /** Reports rejection before cleanup. A null image list means multiple inputs share the same attachment indexes. */
-  send(message: Parameters<V2SDKSession['send']>[0], onFailure?: (error: unknown) => void, images?: SessionState['images'] | null): Promise<void>
+  send(message: Parameters<V2SDKSession['send']>[0], onFailure?: (error: unknown) => void, images?: SessionState['images'] | null, ranges?: InputSegment[]): Promise<void>
   release(): void
   close(): void
 }
@@ -299,7 +300,7 @@ function leaseSession(
       }
       return Boolean(onFailureBeforeInit)
     },
-    async send(message, onFailure, images) {
+    async send(message, onFailure, images, ranges) {
       if (failed || !holders.has(lease) || v2Sessions.get(conversationId)?.session !== session) {
         console.warn(`[Agent][${conversationId}] Turn dispatch refused: its session lease is no longer current`)
         throw new Error('The acquired session is no longer available')
@@ -328,7 +329,11 @@ function leaseSession(
         }
         try {
           const payload = handoff ? prependEngineHandoff(message as any, handoff) : message
-          await session.send(payload)
+          const separateBlock = !!handoff && Array.isArray(message?.message?.content)
+          const inputSegments = handoff && ranges
+            ? handoffSegments(ranges, handoff.length + (separateBlock ? 0 : HANDOFF_SEPARATOR.length), separateBlock) : ranges
+          if (inputSegments) await session.send(payload, { inputSegments })
+          else await session.send(payload)
         } catch (error) {
           if (handoff && lease.isCurrent) pendingEngineHandoffs.set(session, { text: handoff })
           throw error
@@ -1401,12 +1406,18 @@ async function getOrCreateV2SessionInner(
 
 
   if (resolveKnowledgeBases && sdkOptions.systemPrompt != null) {
-    sdkOptions.systemPrompt = appendToSystemPrompt(sdkOptions.systemPrompt, buildKnowledgeSection(resolveKnowledgeBases()))
+    const knowledge = buildKnowledgeSection(resolveKnowledgeBases())
+    const profile = inputProfile(engineId)
+    profile?.append(hostSystemPromptText(sdkOptions.systemPrompt), sdkOptions.systemPromptSegments)
+    profile?.add('knowledge', knowledge)
+    sdkOptions.systemPrompt = appendToSystemPrompt(sdkOptions.systemPrompt, knowledge)
+    if (profile) sdkOptions.systemPromptSegments = profile.result(hostSystemPromptText(sdkOptions.systemPrompt))
   }
 
   console.debug(`[Agent][${conversationId}] SDK options: model=${sdkOptions.model}, maxTurns=${sdkOptions.maxTurns}, mcpServers=[${Object.keys(sdkOptions.mcpServers || {}).join(', ')}], resume=${!!sessionId}`)
 
   const baseSystemPrompt = sdkOptions.systemPrompt
+  const baseSystemSegments = sdkOptions.systemPromptSegments
 
   // Handle session resumption with migration support
   let effectiveSessionId = sessionId
@@ -1503,7 +1514,12 @@ async function getOrCreateV2SessionInner(
     // so this follows the final server set.
     await applySessionHostEnvironment(sdkOptions)
     if (gates?.toolsetInstructions && creationToolsetMode) {
-      sdkOptions.systemPrompt = appendToSystemPrompt(baseSystemPrompt, gates.toolsetInstructions(creationToolsetMode))
+      const guides = gates.toolsetInstructions(creationToolsetMode)
+      const profile = inputProfile(engineId)
+      profile?.append(hostSystemPromptText(baseSystemPrompt), baseSystemSegments)
+      profile?.add('guide', guides)
+      sdkOptions.systemPrompt = appendToSystemPrompt(baseSystemPrompt, guides)
+      if (profile) sdkOptions.systemPromptSegments = profile.result(hostSystemPromptText(sdkOptions.systemPrompt))
     }
     const creation = inFlightSessionCreations.get(conversationId)
     if (creation) {

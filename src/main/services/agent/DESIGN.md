@@ -263,6 +263,8 @@ account identifiers and connection details from model results and public records
   | `assistant` (failure notice) | When a model request fails for good, before the error `result` | One text block with the reason, `error` set (e.g. `authentication_failed`), model `<synthetic>` — Claude Code's API error message and Halo SDK's alike. Consumers show it as the turn's error, never as its answer (apps/runtime transcript, reply and run output). Not every engine sends it yet: Codex's `emitTerminalError` sends plain text without `error`, and dsh only the error `result`, so a digital-human chat on dsh keeps no failure in its record. |
   | `result` | Once at turn end | stop_reason, cumulative usage |
 
+  Token counts and price have independent scopes. `context-usage.ts` keeps the latest call’s prompt counts and stamps the engine’s `costScope` on each saved chat summary. Halo SDK reports the turn’s estimated price; Claude Code uses the session total. Only cumulative estimates use the previous cumulative amount, never a turn price. Records without a scope keep the legacy cumulative convention; history does not consult today’s engine.
+
   Adding a new engine = implement an adapter under `services/agent/<engine>/` that produces this exact frame sequence. Do NOT add engine-specific branches in consumers; if a consumer needs engine awareness, the adapter contract is wrong.
 
   The optional SDK usage observer runs at the owned session/query boundary. For persistent chats the consumer claims the segment at `system:init` and supplies the terminal outcome from its turn snapshot, including who stopped it; a raw result alone cannot distinguish that from a provider failure. An unsolicited turn retains the session's conversation and ownership, not the preceding turn's input or queue time. It never awaits I/O or changes the ordinary frame stream. Usage-only system frames go only to the ledger observer, not to UI or transcripts. A model-request correlation header is prepared only for the exact local model router origin; the router never forwards it. See `services/usage/DESIGN.md`.
@@ -279,6 +281,41 @@ History lookup uses the session's `env.CLAUDE_CONFIG_DIR` for Claude Code and
 Halo SDK. If missing there, legacy history in Halo's isolated directory or
 `~/.claude` is copied into that selected directory without overwriting an
 existing transcript. Codex and dsh keep their own resumption behavior.
+
+### Input composition and delegation evidence
+
+`input-profile.ts` and `sdk-frame-observer.ts` are lightweight public contracts for
+prompt provenance and usage evidence; they do not load the engine registry.
+`input-profile.ts` is the shared prompt-builder contract for chat, live input and
+headless executions. It records UTF-16 ranges while joining already-authorized
+fragments. The positive source IDs describe host roles, never names, paths or
+content. Only the Halo adapter receives ranges; they never enter model text,
+session fingerprints or visible transcripts. When observation and persistence
+are enabled, the SDK journal retains bounded category and position metadata
+without source IDs. Incomplete provenance stays coarse. A
+handoff shifts text offsets or block indices with the actual payload and retains
+its own history source. `shared/types/usage.ts` owns the stable positive IDs.
+Conversation sources pass ranges for each framed delivery via internal send
+options, including when several deliveries form one live or opening message.
+The runtime never derives authority from a source or a range.
+
+Local profiling defaults to on in Halo. Only the desktop owner can change it
+through Settings. Basic usage events and upload permissions are independent. Ordinary config reads and successful writes publish the live
+preference without a per-request file read. A session subscribes only for its
+lifetime. The SDK's observation control affects subsequent requests, including
+within a turn; it is not a change to execution settings and never rebuilds the
+session. No input is replayed to recover past provenance. For preset prompts assembled
+without source ranges, a single unnamed `host` range covers the append. It carries
+no source IDs, and only contributes to partial input coverage if observation is
+enabled. Claude Code uses existing
+patch evidence or a bounded new-file count, never a reconstructed diff. A successful overwrite with no usable patch contributes a file identity but no line counts.
+
+Delegation captures the active parent's execution and root work at local spawn.
+Each ancestor carries its own run provenance because a member run and a chat
+activity can both be bare UUIDs. These flags are local, not report fields.
+A child remains the actual actor. Missing, cancelled or ambiguous ownership cannot
+be reconstructed from a sender, a tool name or the last turn. No private edge is
+published to the collaboration bus or replicated roster.
 
 ### Halo SDK adapter
 

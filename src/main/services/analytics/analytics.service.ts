@@ -23,8 +23,8 @@ import type {
 import { AnalyticsEvents } from './types'
 import { createGAProvider } from './providers/ga'
 import { createBaiduProvider } from './providers/baidu'
-import { createTelemetryProvider, type TelemetryProvider } from './providers/telemetry'
-import { requiresUsageBatch, type PreparedUsageTelemetryBatch } from './providers/usage-batch'
+import { createTelemetryProvider } from './providers/telemetry'
+import { requiresUsageBatch, type UsageChannel } from './providers/usage-batch'
 import { getConfig, saveConfig } from '../../foundation/config.service'
 import { getAnalyticsConfig, getIdentitySource, getTelemetryConfig } from '../../foundation/product-config'
 import { getHostIdentity, type HostIdentity } from '../../foundation/host-identity'
@@ -76,7 +76,7 @@ class AnalyticsService {
   private static instance: AnalyticsService | null = null
 
   private providers: AnalyticsProvider[] = []
-  private telemetryProvider: TelemetryProvider | undefined
+  private channel: UsageChannel | null = null
   private userContext: UserContext | null = null
   private config: AnalyticsConfig | null = null
   private _initialized = false
@@ -289,17 +289,8 @@ class AnalyticsService {
     )
   }
 
-  isUsageTelemetryEnabled(): boolean {
-    return this._initialized && this.telemetryProvider?.usageBatchEnabled === true
-  }
-
-  prepareUsageTelemetryBatch(events: readonly AnalyticsEvent[]): PreparedUsageTelemetryBatch | null {
-    if (!this.isUsageTelemetryEnabled() || !this.userContext || !this.telemetryProvider) return null
-    const provider = this.telemetryProvider
-    const prepared = provider.prepareUsageBatch(events, this.userContext)
-    if (!prepared) return null
-    return { ...prepared, send: signal => this.telemetryProvider === provider && this.isUsageTelemetryEnabled()
-      ? prepared.send(signal) : Promise.resolve('unavailable') }
+  usageChannel(): UsageChannel | null {
+    return this._initialized ? this.channel : null
   }
 
   /**
@@ -354,11 +345,11 @@ class AnalyticsService {
    * Errors from a single provider never block others.
    */
   async destroy(): Promise<void> {
-    this.telemetryProvider = undefined
+    this.channel = null
     if (!this._initialized) return
 
     await Promise.allSettled(
-      this.providers.map(async provider => {
+      this.providers.splice(0).map(async provider => {
         if (typeof provider.destroy === 'function') {
           try {
             await provider.destroy()
@@ -559,15 +550,16 @@ class AnalyticsService {
     // omit the telemetry block entirely, so this is an empty array there
     // and the provider drops every sensitive key at sanitize time.
     try {
-      const allowedSensitiveFields = getTelemetryConfig()?.allowedSensitiveFields ?? []
+      const { allowedSensitiveFields = [], usageDelivery } = getTelemetryConfig() ?? {}
       const telemetryProvider = createTelemetryProvider(
         PROVIDER_CONFIG.telemetry.endpoint,
         PROVIDER_CONFIG.telemetry.apiKey,
-        allowedSensitiveFields
+        allowedSensitiveFields,
+        usageDelivery,
       )
       await telemetryProvider.init(userId)
       if (telemetryProvider.initialized) {
-        this.telemetryProvider = telemetryProvider
+        this.channel = telemetryProvider.activateUsage(this.userContext!)
         this.providers.push(telemetryProvider)
       }
     } catch (error) {
@@ -665,10 +657,6 @@ class AnalyticsService {
 
 // Export singleton
 export const analytics = AnalyticsService.getInstance()
-
-export const isUsageTelemetryEnabled = (): boolean => analytics.isUsageTelemetryEnabled()
-export const prepareUsageTelemetryBatch = (events: readonly AnalyticsEvent[]): PreparedUsageTelemetryBatch | null =>
-  analytics.prepareUsageTelemetryBatch(events)
 
 // Export init method (called from main/index.ts)
 export async function initAnalytics(): Promise<void> {

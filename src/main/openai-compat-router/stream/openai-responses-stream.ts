@@ -1,6 +1,9 @@
 import type { Response as ExpressResponse } from 'express'
 import { BaseStreamHandler, OPENAI_RESPONSES_STOP_REASON_MAP, type StreamContext } from './base-stream-handler'
 import { normalizeOpenAIUsage } from '../converters/response/usage'
+import { estimateUsageFromWeight } from '../utils/usage-estimator'
+import { responsesOutputWeight } from './output-weight'
+import { isRefusalMessage } from '../usage'
 import { MODEL_RESPONSE_INTEGRITY } from '../../../shared/constants/model-response-integrity'
 
 interface OutputItem {
@@ -33,6 +36,7 @@ interface ResponseEvent extends ResponseSnapshot {
   text?: string
   item_id?: string
   item?: OutputItem
+  part?: { type?: string }
   name?: string
   call_id?: string
   arguments?: string
@@ -78,17 +82,21 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
     const type = event.type || event.event || label
     const response = event.response || event
     const rawUsage = response.usage ?? event.usage
-    if (this.dispatch && (rawUsage || (response.model && response.model !== this.state.model))) {
-      this.dispatch.observe(response.model, rawUsage)
-    }
     const usage = normalizeOpenAIUsage(rawUsage)
     if (usage) this.updateUsage(usage)
     if (type === 'error' || type === 'response.error' || type === 'response.failed' || label === 'error' ||
         label === 'response.error' || label === 'response.failed' || response.error || event.error || response.status === 'failed') {
-      this.providerFailure(response.error ? response : event)
+      this.providerFailure(response.error ? response : event, event)
       return
     }
+    if (this.dispatch) {
+      if (type === 'response.refusal.delta' || type === 'response.refusal.done' || event.part?.type === 'refusal' ||
+          (event.item && isRefusalMessage(event.item))) this.dispatch.skipEstimates()
+      if (rawUsage || response.status || response.stop_reason || response.output || response.incomplete_details ||
+          (response.model && (!this.state.started || response.model !== this.state.model))) this.dispatch.observeEnvelope(event)
+    }
     if (type === 'response.cancelled' || type === 'response.canceled' || response.status === 'cancelled' || response.status === 'canceled') {
+      this.dispatch?.fail('cancelled')
       this.rejectTool('cancelled_response')
       return
     }
@@ -349,6 +357,11 @@ export class OpenAIResponsesStreamHandler extends BaseStreamHandler {
         }
         if (this.isFinished) return
       }
+    }
+    if (this.dispatch && !this.state.accumulatedText && !this.state.accumulatedThinking && !this.toolCallMap.size &&
+        response.usage?.output_tokens == null && response.usage?.completion_tokens == null && response.usage?.total_tokens == null) {
+      const weight = responsesOutputWeight(response)
+      if (weight) this.dispatch.onMissingOutput(estimateUsageFromWeight(weight))
     }
     const reason = response.stop_reason || response.status || 'end_turn'
     this.setStopReason(limited ? 'max_tokens' : OPENAI_RESPONSES_STOP_REASON_MAP[String(reason).toLowerCase()] || 'end_turn')

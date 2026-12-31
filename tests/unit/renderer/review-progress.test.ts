@@ -39,7 +39,7 @@ function input(over: Partial<ReviewProgressInput> = {}): ReviewProgressInput {
   return {
     record: record(),
     loadError: null,
-    conversation: { title: 'Review · U', updatedAt: '2026-10-03T10:05:00.000Z', messages: [user('m0', '', { metadata: { task } })] },
+    conversation: { title: 'Review · U', messages: [user('m0', '', { metadata: { task } })] },
     isGenerating: false,
     sessionError: null,
     sessionErrorType: null,
@@ -89,8 +89,7 @@ describe('deriveReviewProgress', () => {
     expect(progress).toMatchObject({
       status: 'done',
       report: { messageId: 'm1', content: report('Report') },
-      tokens: 116,
-      endedAt: Date.parse('2026-10-03T10:05:00.000Z'),
+      usage: null,
       conversationTitle: 'Review · U',
     })
   })

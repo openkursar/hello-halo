@@ -484,13 +484,21 @@ impl Execution {
         self.events.emit(event).await
     }
     async fn record_outcome(&self, prepared: &Prepared, started_at: Option<i64>, outcome: &str, error_class: Option<&str>, task_id: Option<&str>) {
+        self.record_result(prepared, started_at, outcome, error_class, task_id, None);
+    }
+    fn record_result(&self, prepared: &Prepared, started_at: Option<i64>, outcome: &str, error_class: Option<&str>, task_id: Option<&str>, result: Option<&Value>) {
         let Some(events) = &self.usage_events else { return; };
         let mcp = prepared.definition.as_ref().and_then(SelectedTool::mcp_server);
-        let frame = json!({"type":"system","subtype":"tool_outcome","v":1,"request_id":self.request_id,
+        let mut frame = json!({"type":"system","subtype":"tool_outcome","v":1,"request_id":self.request_id,
             "tool_use_id":prepared.call["id"],"tool_name":prepared.call["name"],"mcp_server":mcp,
             "outcome":outcome,"reject_stage":prepared.reject_stage,"decision_source":prepared.decision_source,
             "error_class":error_class,"requested_at":prepared.requested_at,"started_at":started_at,
             "ended_at":crate::llm::usage::now(),"wait_ms":prepared.wait_ms,"background_task_id":task_id});
+        if events.observes_input() {
+            if let Some(text) = result.and_then(|value| value["content"].as_str()) {
+                frame["result_tokens"] = json!(super::tokens::estimate_tokens(text) as u64);
+            }
+        }
         if let Err(error) = events.try_usage(frame) { tracing::warn!(code=%error.code, "Tool usage frame delivery unavailable"); }
         if outcome == "rejected" && matches!(prepared.reject_stage, Some("pre_hook" | "permission" | "policy")) {
             if let Some(frame) = prepared.definition.as_ref().and_then(|tool| self.tools.denied_skill_usage(tool, &prepared.call, &self.harness)) {
@@ -657,7 +665,8 @@ impl Execution {
                 prepared.definition.as_ref().unwrap(),
                 call["input"].clone(),
                 context,
-                self.usage_events.as_ref().map(|events| crate::tools::ToolUsage { events, file_change: &record_change, background_task: &record_task }),
+                self.usage_events.as_ref().filter(|_| self.options["usageEvents"] == true || name == "Skill")
+                    .map(|events| crate::tools::ToolUsage { events, file_change: &record_change, background_task: &record_task }),
             );
             tokio::select! { _ = self.cancellation.cancelled() => Err(Error::cancelled()), result = execution => result }
         };
@@ -678,7 +687,7 @@ impl Execution {
                 Err(error) => ("failed", Some(if mcp { "mcp_error" } else if error.code == "TIMEOUT" { "timeout" } else { "tool_error" })),
             };
             let observed_task = task.into_inner().unwrap();
-            self.record_outcome(prepared, started_at, outcome, error_class, observed_task.as_deref()).await;
+            self.record_result(prepared, started_at, outcome, error_class, observed_task.as_deref(), result.as_ref().ok());
             *recorded = true;
         }
         let mut result = match result {
@@ -739,6 +748,9 @@ impl Execution {
             return Ok(denied(call, self.harness.text(TextId::ToolsGrepWithheld).into()));
         }
         if let Some(output) = post.output {
+            if name == "Skill" && self.usage_events.as_ref().is_some_and(|events| events.observes_input()) {
+                result["profileReplaced"] = json!(true);
+            }
             // A filter may remove rows and replace the footer. Never exempt a larger replacement.
             let reduced_page = grep_page && output.as_str().is_some_and(|text| {
                 utf16_len(text) <= utf16_len(result["content"].as_str().unwrap_or(""))

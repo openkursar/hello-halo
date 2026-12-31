@@ -19,6 +19,7 @@ import type { AppManagerService, InstalledApp } from '../../apps/manager'
 import type { AppRuntimeService, RunCompletion } from '../../apps/runtime/types'
 import { analytics } from './analytics.service'
 import { trackRunCompletion } from './subscribers/apps.subscriber'
+import { appSpecFields } from './reporting-names'
 import { AnalyticsEvents } from './types'
 
 /** Upper bound on runs fetched per app during replay. */
@@ -93,7 +94,7 @@ function emitInstalledSnapshot(apps: InstalledApp[]): void {
 function summarizeApp(app: InstalledApp): Record<string, unknown> {
   return {
     appId: app.id,
-    specId: app.specId,
+    ...appSpecFields(app),
     type: app.spec.type,
     version: app.spec.version,
     status: app.status,
@@ -107,11 +108,11 @@ function summarizeApp(app: InstalledApp): Record<string, unknown> {
  */
 function emitRunsReplay(apps: InstalledApp[], runtime: AppRuntimeService): void {
   const { lastSnapshotTs = 0, lastSnapshotRunId = '' } = analytics.getSnapshotState()
-  const candidates: Array<{ specId: string; run: RunCompletion }> = []
+  const candidates: Array<{ app: InstalledApp; run: RunCompletion }> = []
   for (const app of apps) {
     for (const run of runtime.getRecentRunOutcomes(app.id, MAX_RUNS_PER_APP)) {
       if (run.finishedAt > lastSnapshotTs || (run.finishedAt === lastSnapshotTs && run.runId > lastSnapshotRunId)) {
-        candidates.push({ specId: app.specId, run })
+        candidates.push({ app, run })
       }
     }
   }
@@ -121,7 +122,7 @@ function emitRunsReplay(apps: InstalledApp[], runtime: AppRuntimeService): void 
   candidates.sort(({ run: a }, { run: b }) => a.finishedAt - b.finishedAt ||
     (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0))
   const limited = candidates.slice(0, MAX_REPLAY_EVENTS)
-  for (const { specId, run } of limited) trackRunCompletion(run, specId, 'replay')
+  for (const { app, run } of limited) trackRunCompletion(run, app, 'replay')
 
   // Advance the watermark to the most recent finished run we shipped.
   const last = limited[limited.length - 1]

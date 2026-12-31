@@ -48,6 +48,41 @@ fn checkpoint_retains_one_baseline_and_deduplicates_verified_presentations() {
     assert_eq!(checkpoint::prepare(&prepared,&prepared,Some(&current)).unwrap(),prepared);
 }
 #[test]
+fn recovery_profile_excludes_definitions_and_guides_delivered_in_the_tail() {
+    use crate::core::{compact::MessageOrigin, input_profile::{CheckpointOrigins, Observer}, tokens::estimate_tokens};
+    let item = definition("alpha");
+    let current = snapshot(vec![item.clone()]);
+    for guide in [false, true] {
+        let tail = discovery(&item, guide);
+        let candidate = [vec![json!({"role":"user","content":"summary"}), baseline(&current)], tail.clone()].concat();
+        let mut origins = CheckpointOrigins { messages: vec![None, Some(MessageOrigin::Attachment { index: 0 }), None, None], recovery: None };
+        let prepared = checkpoint::prepare_with_origins(&candidate, &tail, Some(&current), &crate::harness::baseline(), &mut origins, true).unwrap();
+        assert_eq!(prepared, checkpoint::prepare(&candidate, &tail, Some(&current)).unwrap());
+        let attachment = &history::project(&prepared)[1];
+        let text = attachment["content"].as_str().unwrap();
+        let directory = current["directory"].as_str().unwrap();
+        let owner = Observer::new(&json!({"inputProfile":true}));
+        owner.with(|state| {
+            state.install(state.compacted(&origins.messages, origins.recovery));
+            let mut draft = state.begin(false, false, false);
+            state.message(&mut draft, 1, attachment, Some(1), &[]);
+            state.finish(&mut draft);
+            let profile = state.submit(&mut draft, &Value::Null, "custom", false);
+            let directory_tokens = estimate_tokens(directory) as u64;
+            let expected = if guide {
+                assert_eq!(text, directory);
+                json!([["mcp_directory",directory_tokens],["protocol",4]])
+            } else {
+                let extra = text.strip_prefix(directory).unwrap().strip_prefix('\n').unwrap();
+                assert!(extra.starts_with("Service usage guides:"));
+                json!([["mcp_directory",directory_tokens],["mcp_guide",estimate_tokens(extra) as u64],["protocol",4]])
+            };
+            assert_eq!(profile["categories"], expected);
+        });
+    }
+}
+
+#[test]
 fn checkpoint_verifies_utf16_spans_and_restores_untrusted_or_incomplete_payloads() {
     let alpha = definition("alpha"); let beta = definition("beta"); let current = snapshot(vec![alpha.clone()]);
     for kind in ["span","empty-span","untrusted","truncated","wrong-schema","error"] {
@@ -138,6 +173,19 @@ fn checkpoint_empty_baselines_preserve_real_user_and_summary_bodies() {
         let prepared = checkpoint::prepare(&[baseline(&empty),user.clone()],&[user.clone()],Some(&empty)).unwrap(); assert!(prepared.contains(&json!({"role":"user","content":user["content"]}))); assert_eq!(prepared.iter().filter(|item|item["toolContext"].get("baseline").is_some()).count(),1); assert_eq!(user["toolContext"]["baseline"],empty);
         let summary = json!({"role":"user","content":"Keep the verified work constraints."}); let source = vec![baseline(&empty),json!({"role":"user","content":"Continue the task."})]; let candidate = [vec![summary.clone(),baseline(&empty)],source.clone()].concat();
         let prepared = checkpoint::prepare(&candidate,&source,Some(&empty)).unwrap(); assert_eq!(prepared[0]["content"],summary["content"]); assert_eq!(prepared[0]["toolContext"]["baseline"],empty); assert_eq!(prepared[0]["toolContext"]["baselineAttachment"],false); assert!(prepared.iter().all(|item|item["content"]!="")); assert_eq!(history::read_snapshot(&prepared).unwrap().unwrap()["definitions"],json!([]));
+        for observe in [false, true] {
+            use crate::core::{compact::MessageOrigin, input_profile::CheckpointOrigins};
+            let mut origins = CheckpointOrigins {
+                messages: vec![None, Some(MessageOrigin::Attachment { index: 0 }),
+                    Some(MessageOrigin::History { index: 0 }), Some(MessageOrigin::History { index: 1 })],
+                recovery: None,
+            };
+            let reconciled = checkpoint::prepare_with_origins(&candidate, &source, Some(&empty),
+                &crate::harness::baseline(), &mut origins, observe).unwrap();
+            assert_eq!(reconciled, prepared);
+            assert_eq!(origins.messages, vec![None, Some(MessageOrigin::History { index: 1 })]);
+            assert!(origins.recovery.is_none());
+        }
         let candidate = [vec![json!({"role":"user","content":"Another summary."}),baseline(&empty)],prepared.clone()].concat(); let again = checkpoint::prepare(&candidate,&prepared,Some(&empty)).unwrap(); assert!(again.iter().any(|item|item["content"]==summary["content"])); assert_eq!(again[0]["content"],"Another summary."); assert_eq!(again.iter().filter(|item|item["toolContext"].get("baseline").is_some()).count(),1); assert!(again.iter().all(|item|item["content"]!=""));
     }
 }

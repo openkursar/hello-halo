@@ -152,7 +152,7 @@ const { sink } = vi.hoisted(() => ({
     writeUserMessage: vi.fn(() => ({ role: 'user', content: '' })),
     setTurnIdentity: vi.fn(),
     markInputsStopped: vi.fn(),
-    getRecordedInputIds: () => [],
+    getRecordedInputIds: (): Array<string | undefined> => [],
     beginRound: vi.fn(() => ({
       done: Promise.resolve(),
       cancel: vi.fn(),
@@ -479,6 +479,17 @@ describe('a chat reset while a message is on its way to the engine', () => {
     engine.open()
     destroyAllChatBrowserContexts('test-cleanup')
     vi.restoreAllMocks()
+  })
+
+  it.each(['desktop', 'remote_web', 'mobile_app', 'http_api'] as const)('claims a personal opener only for a person’s own client (%s)', async clientChannel => {
+    vi.spyOn(sink, 'getRecordedInputIds').mockReturnValue(['first'])
+    await sendAppChatMessage({
+      appId: app.id, spaceId: 'space-1', message: 'first and second', humanInput: true, clientChannel,
+      recordedMessages: [{ content: 'first' }, { content: 'second' }],
+    })
+    expect(sink.beginRound).toHaveBeenLastCalledWith(expect.objectContaining({
+      personalInputId: clientChannel === 'http_api' ? undefined : 'first',
+    }))
   })
 
   it('workspace drain waits for cancelled preparation and closes a session acquired before its finally', async () => {

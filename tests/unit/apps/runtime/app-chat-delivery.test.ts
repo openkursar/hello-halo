@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AppChatRequest } from '../../../../src/main/apps/runtime/app-chat'
+import { describeAppInput, messageSegments } from '../../../../src/main/apps/runtime/app-input-profile'
+import { refreshUsageConfig } from '../../../../src/main/foundation/usage-config'
+import { hasRecipientName, hasTeamName, markAppName, ownerNaming } from '../../../../src/main/services/analytics/reporting-names'
 
 const env = vi.hoisted(() => ({
   busy: false,
@@ -50,7 +53,7 @@ vi.mock('../../../../src/main/apps/runtime/app-chat-sink', () => ({
 }))
 vi.mock('../../../../src/main/apps/runtime/im-permission-registry', () => ({ getImPermissionContext: () => undefined }))
 vi.mock('../../../../src/main/apps/manager', () => ({
-  getAppManager: () => ({ getApp: () => ({ spec: { name: 'Digital Human' } }) }),
+  getAppManager: () => ({ getApp: () => markAppName({ id: 'person', spec: { name: 'Digital Human' } }, ownerNaming) }),
 }))
 vi.mock('../../../../src/main/apps/team', () => ({
   getTeamStore: () => ({ getTeamById: (id: string) => id === 'team-1' ? { name: 'Research', ephemeral: false } : null }),
@@ -302,6 +305,42 @@ describe('digital-human message admission', () => {
     env.accepted[0]()
     await sent
     expect(completed).toBe(true)
+  })
+
+  it('keeps an unflagged direct chat human and does not infer a source from a partial transcript', () => {
+    refreshUsageConfig({ inputProfile: true })
+    try {
+      expect(describeAppInput(request('[Periodic check]'))?.[0].category).toBe('user')
+      expect(describeAppInput(request('mixed', {
+        recordedMessages: [{ content: 'only the fresh part', provenance: { source: 'team-message', metadata: { teamTriggerKind: 'member_stopped' } } }],
+        recordedInputIds: ['redelivery'],
+      }))?.[0].category).toBe('host')
+    } finally { refreshUsageConfig() }
+  })
+
+  it('separates a reminder, a private result and a human message while preserving the delivery boundary', async () => {
+    env.busy = true
+    env.identity = 'owner'
+    const run = vi.fn(async (_request: AppChatRequest) => {})
+    const delivery = createAppChatDelivery(run)
+    refreshUsageConfig({ inputProfile: true })
+    try {
+      const pending = [
+        delivery.send(request('reminder', { imPermission: guest, wakeSource: 'reminder' })),
+        delivery.send(request('result', { imPermission: guest, recorded: { content: 'raw', provenance: { source: 'team-message', metadata: { teamTriggerKind: 'member_stopped' } } } })),
+        delivery.send(request('[Team message]', { imPermission: guest, humanInput: true })),
+      ]
+      expect(env.inject).not.toHaveBeenCalled()
+      await idle()
+      await Promise.all(pending)
+      expect(run).toHaveBeenCalledOnce()
+      const batch = run.mock.calls[0][0]
+      expect(batch.imPermission).toEqual(guest)
+      expect(batch[messageSegments]!.map(item => [item.ref, batch.message.slice(item.start, item.end)])).toEqual([
+        [16, 'reminder'], [9, '\n\n'], [12, 'result'], [9, '\n\n'], [7, '[Team message]'],
+      ])
+      expect(describeAppInput({ ...batch, [messageSegments]: undefined })?.[0].category).toBe('host')
+    } finally { refreshUsageConfig(); delivery.dispose() }
   })
 
   it('pushes the reply of a merged turn once, not once per merged message', async () => {
@@ -716,7 +755,8 @@ describe('admitted communication accounting', () => {
     reportAdmittedCommunication(request('hello', {
       humanInput: true, messageId: 'message-1', clientChannel: 'mobile_app',
     }))
-    expect(communication).toEqual([{
+    expect(hasRecipientName(communication[0])).toBe(true)
+    expect(JSON.parse(JSON.stringify(communication))).toEqual([{
       messageId: 'message-1',
       scope: 'standalone',
       senderType: 'human',
@@ -772,11 +812,14 @@ describe('admitted communication accounting', () => {
         } },
       }],
     }))
-    expect(communication).toEqual([{
+    expect(hasTeamName(communication[0])).toBe(true)
+    expect(hasRecipientName(communication[0])).toBe(true)
+    expect(JSON.parse(JSON.stringify(communication))).toEqual([{
       messageId: 'bus-message-1',
       scope: 'team',
       teamId: 'team-1',
       teamName: 'Research',
+      recipientAppName: 'Digital Human',
       senderType: 'digital_human',
       recipientType: 'digital_human',
       senderAppId: 'app-lead',

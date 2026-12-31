@@ -12,6 +12,7 @@ import {
 } from './base-stream-handler'
 import { normalizeOpenAIUsage } from '../converters/response/usage'
 import { indexChatCalls } from './chat-tool-indices'
+import { isRefusal } from '../usage'
 import type { OpenAIChatChunk, OpenAIChatAnnotation, OpenAIChatToolCallDelta } from '../types'
 
 export class OpenAIChatStreamHandler extends BaseStreamHandler {
@@ -21,14 +22,14 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
   processStream(stream: unknown): Promise<void> {
     return this.consumeStream(stream, frame => {
       const chunk = frame.data as unknown as OpenAIChatChunk
-      if (this.dispatch && (chunk.usage || (chunk.model && chunk.model !== this.state.model))) {
-        this.dispatch.observe(chunk.model, chunk.usage)
-      }
       if (frame.event === 'error' || frame.data.type === 'error' || frame.data.type === 'response.failed' || frame.data.error) {
         const usage = normalizeOpenAIUsage(chunk.usage)
         if (usage) this.updateUsage(usage)
         this.providerFailure(frame.data)
         return
+      }
+      if (this.dispatch && (chunk.usage || (chunk.model && (!this.state.started || chunk.model !== this.state.model)))) {
+        this.dispatch.observe(chunk.model, chunk.usage)
       }
       this.processChunk(chunk)
     })
@@ -71,6 +72,7 @@ export class OpenAIChatStreamHandler extends BaseStreamHandler {
     }
 
     const delta = choice.delta
+    if (delta?.refusal || isRefusal(choice.finish_reason)) this.dispatch?.skipEstimates()
     const text = Array.isArray(delta?.content) && !delta.content.length ? '' : delta?.content
     if (text != null && typeof text !== 'string') return this.rejectTool('invalid_text_delta')
     // Text and citations can close a tool. Apply all changes to existing calls before either can do so.

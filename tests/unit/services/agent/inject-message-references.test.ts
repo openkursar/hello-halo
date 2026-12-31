@@ -25,6 +25,8 @@ vi.mock('../../../../src/main/services/conversation.service', () => ({ addMessag
 vi.mock('../../../../src/main/services/agent/helpers', () => ({ getWorkingDir: () => '/work' }))
 
 import { injectMessage } from '../../../../src/main/services/agent/inject-message'
+import { refreshUsageConfig } from '../../../../src/main/foundation/usage-config'
+import type { InputSegment } from '../../../../src/main/services/agent/input-profile'
 import type { ContentReference } from '../../../../src/shared/types/content-reference'
 
 const terminal: ContentReference = { id: 't', source: { kind: 'terminal', title: 'zsh' }, quote: 'Error: boom' }
@@ -74,6 +76,20 @@ describe('injectMessage with references', () => {
     injectMessage('conv-1', 'read', undefined, images)
     expect(m.liveSend).toHaveBeenCalledWith('conv-1', 'OCR paths\nread', undefined, expect.objectContaining({ onWithdrawn: expect.any(Function), hadImages: true }), undefined)
     expect(m.addMessage).toHaveBeenCalledWith('space-1', 'conv-1', expect.objectContaining({ content: 'read', images }))
+  })
+
+  it('attributes OCR paths and references to attachments without counting them as the live user message', () => {
+    const images = [{ id: 'i', type: 'image' as const, mediaType: 'image/png' as const, data: 'aA==' }]
+    m.sessions.set('conv-1', { engineId: 'halo', spaceId: 'space-1', imageInput: { model: 'text-model', supportsVision: false, ocrAvailable: true } })
+    m.fallback.mockReturnValue({ contextBlock: 'OCR paths\n', filePaths: ['/image.png'] })
+    refreshUsageConfig({ inputProfile: true })
+    try { injectMessage('conv-1', 'read 🎨', [terminal], images) } finally { refreshUsageConfig() }
+    expect(m.liveSend).toHaveBeenCalledOnce()
+    const [, text, sentImages, options] = m.liveSend.mock.calls[0] as [string, string, unknown, { inputSegments: InputSegment[] }]
+    expect(sentImages).toBeUndefined()
+    expect(options.inputSegments.map(segment => [segment.ref, text.slice(segment.start, segment.end)])).toEqual([
+      [6, expect.stringMatching(/^OCR paths\n<halo_references>[\s\S]*<\/halo_references>\n\n$/)], [7, 'read 🎨'],
+    ])
   })
 
   it('refuses images without OCR instead of silently stripping or restarting', () => {

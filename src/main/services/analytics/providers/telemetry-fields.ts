@@ -1,4 +1,9 @@
+export function safeConversationId(value: unknown): boolean {
+  return typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value)
+}
+
 const blocked = new Set([
+  'teamNameFormal', 'memberNameFormal', 'inputProfile', 'inputCategories', 'inputSources', 'sourceRef', 'resultTokens',
   'content', 'body', 'text', 'message', 'messages', 'prompt', 'systemPrompt', 'system_prompt',
   'path', 'filePath', 'file_path', 'fullPath', 'absolutePath', 'token', 'accessToken', 'refreshToken',
   'apiKey', 'api_key', 'secret', 'password',

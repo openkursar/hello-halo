@@ -190,7 +190,7 @@ export type SDKMessage = {
     source: GoalChangeSource;
     session_id: string;
     uuid: string;
-} | SDKRequestAttempt | SDKToolOutcome | SDKBackgroundTask | SDKSkillLoad | SDKFileChange;
+} | SDKRequestAttempt | SDKToolOutcome | SDKBackgroundTask | SDKSkillLoad | SDKFileChange | SDKFileChangeIdentity;
 
 export type UsageRequestPurpose = 'main' | 'max_tokens_continuation' | 'stop_hook_continue'
     | 'open_work_check' | 'completion_check' | 'goal_change' | 'compaction';
@@ -199,9 +199,18 @@ export type UsageRetryReason = 'transport_error' | 'rate_limit' | 'overloaded' |
     | 'stream_incomplete' | 'non_streaming_fallback' | 'model_fallback' | 'reasoning_strip'
     | 'context_overflow' | 'empty_response' | 'unreadable_tool_call' | 'tool_call_format' | 'image_input' | 'output_limit';
 /** Omission means the provider did not report the component. A reported zero is retained. */
-export type UsageRaw = { input?: number; output?: number; cache_read?: number; cache_creation?: number; reasoning?: number };
+export type UsageRaw = { input?: number; output?: number; cache_read?: number; cache_creation?: number; reasoning?: number; total?: number };
 
-export interface SDKRequestAttempt {
+interface Receipt {
+    /** Intervening receipts dropped under output pressure, if known. */
+    usage_dropped?: number;
+}
+
+export interface SDKRequestAttempt extends Receipt {
+    source_run?: string;
+    source_seq?: number;
+    protocol?: 'anthropic' | 'openai' | 'custom';
+    input_profile?: import('./input-profile.js').SDKInputProfile;
     type: 'system';
     subtype: 'request_attempt';
     v: 1;
@@ -226,10 +235,16 @@ export interface SDKRequestAttempt {
     /** A reported placeholder was discarded, even if another source provided a usable ID. */
     provider_request_id_placeholder?: true;
     usage_raw: UsageRaw;
+    /** Positive local estimates for missing components of a successful direct request, never billing evidence. */
+    usage_estimate?: { input?: number; output?: number };
     usage_inclusive_input: boolean;
 }
 
-export interface SDKToolOutcome {
+export interface SDKToolOutcome extends Receipt {
+    attempt?: number;
+    source_ref?: number;
+    /** Text observed at tool completion before generic truncation and output hooks. */
+    result_tokens?: number;
     type: 'system';
     subtype: 'tool_outcome';
     v: 1;
@@ -249,7 +264,7 @@ export interface SDKToolOutcome {
     background_task_id: string | null;
 }
 
-export interface SDKBackgroundTask {
+export interface SDKBackgroundTask extends Receipt {
     type: 'system';
     subtype: 'background_task';
     v: 1;
@@ -265,7 +280,11 @@ export interface SDKBackgroundTask {
         | 'not_started' | 'start_unconfirmed' | 'termination_unconfirmed';
 }
 
-export interface SDKSkillLoad {
+export interface SDKSkillLoad extends Receipt {
+    request_id?: string;
+    attempt?: number;
+    source_ref?: number;
+    result_tokens?: number;
     type: 'system';
     subtype: 'skill_load';
     v: 1;
@@ -276,7 +295,9 @@ export interface SDKSkillLoad {
     outcome: 'loaded' | 'failed' | 'denied' | 'not_found';
 }
 
-export interface SDKFileChange {
+export interface SDKFileChange extends Receipt {
+    request_id?: string;
+    attempt?: number;
     type: 'system';
     subtype: 'file_change';
     v: 1;
@@ -287,6 +308,12 @@ export interface SDKFileChange {
     added: number;
     removed: number;
     method: 'write' | 'edit' | 'patch';
+}
+
+/** Replaces the exact receipt when the committed change exceeds the comparison budget. */
+export interface SDKFileChangeIdentity extends Omit<SDKFileChange, 'subtype' | 'added' | 'removed'> {
+    subtype: 'file_change_identity';
+    method: 'write' | 'edit';
 }
 
 export type AssistantMessageError = 'authentication_failed' | 'billing_error' | 'rate_limit' | 'invalid_request' | 'server_error' | 'unknown' | 'max_output_tokens';

@@ -1,8 +1,9 @@
 import { rpcMethod } from '../define'
 import type {
-  ActivityDetail, ActivityStatusFilter, BreakdownRow, DrillRow, DrillTarget, MessageUsage, RecentActivityRow,
+  ActivityDetail, ActivityQuery, BreakdownRow, DrillRow, DrillTarget, MessageUsage, RecentActivityRow,
+  ReviewQuery, ReviewUsage, RunUsageSummary, WorkActivityPage, WorkPage, WorkQuery,
   BreakdownQuery, SkillRow, ToolRow, UsageAnomaly, UsageExport, UsagePage, UsageQuery, UsageStatus,
-  UsageSummary, UsageToolView,
+  DetailQuery, UsageSourcePage, UsageSummary, UsageToolView,
 } from '../../types/usage'
 
 export const usageRpc = {
@@ -11,8 +12,13 @@ export const usageRpc = {
   usageGetTrend: rpcMethod<[UsageQuery & { metric: 'tokens' | 'workMs' }], { buckets: { start: string; value: number | null; estimated: number }[] }>('usage:get-trend'),
   usageGetTools: rpcMethod<[UsageQuery & { view: UsageToolView; sort?: string; mcpServer?: string; cursor?: string }], UsagePage<ToolRow | SkillRow>>('usage:get-tools'),
   usageGetFactList: rpcMethod<[UsageQuery & { target: DrillTarget; cursor?: string }], UsagePage<DrillRow>>('usage:get-fact-list'),
-  usageGetActivities: rpcMethod<[UsageQuery & { status?: ActivityStatusFilter; cursor?: string }], UsagePage<RecentActivityRow>>('usage:get-activities'),
-  usageGetActivityDetail: rpcMethod<[{ activityId: string }], ActivityDetail | null>('usage:get-activity-detail'),
+  usageGetActivities: rpcMethod<[ActivityQuery], UsagePage<RecentActivityRow>>('usage:get-activities'),
+  usageGetWork: rpcMethod<[WorkQuery], WorkPage>('usage:get-work'),
+  usageGetWorkActivities: rpcMethod<[WorkQuery & { activityId: string }], WorkActivityPage>('usage:get-work-activities'),
+  usageGetReview: rpcMethod<[ReviewQuery], ReviewUsage | null>('usage:get-review'),
+  usageGetRunSummary: rpcMethod<[{ runId: string }], RunUsageSummary | null>('usage:get-run-summary'),
+  usageGetInputSources: rpcMethod<[UsageQuery & { cursor?: string }], UsageSourcePage>('usage:get-input-sources'),
+  usageGetActivityDetail: rpcMethod<[DetailQuery], ActivityDetail | null>('usage:get-activity-detail'),
   usageGetAnomalies: rpcMethod<[UsageQuery], UsageAnomaly[]>('usage:get-anomalies'),
   usageGetMessageUsage: rpcMethod<[{ conversationId: string; messageIds: string[] }], Record<string, MessageUsage | null>>('usage:get-message-usage'),
   usageExportCsv: rpcMethod<[UsageQuery, string], UsageExport>('usage:export-csv'),

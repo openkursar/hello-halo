@@ -24,6 +24,7 @@ import { mcpToolName, normalizeMcpName } from './mcp/tool-name'
 import { resolveModelId } from '../../../shared/types/ai-sources'
 import { readUserAgentSettings, INTERNAL_TASK_SETTINGS, type UserAgentSettings } from './user-agent-settings'
 import { buildSystemPrompt, DEFAULT_ALLOWED_TOOLS, hostSystemPromptText, toEngineSystemPrompt } from './system-prompt'
+import { inputProfile } from './input-profile'
 import { createCanUseTool } from './permission-handler'
 import { DEFAULT_DISABLED_TOOLS, TEAM_TOOLS } from '../../../shared/constants/disabled-tools'
 import { DEFAULT_MAX_TURNS } from '../../../shared/constants/agent-limits'
@@ -1067,7 +1068,11 @@ async function assembleSdkOptions(
 
   validateWorkingDirectory(workDir, spaceId)
 
-  // Build base options
+  // Only space chat keeps this prompt. App and internal entries supply their own.
+  const profile = params.toolsetIndex !== undefined ? inputProfile(engineId) : undefined
+  const memory = params.memoryInstructions ? `\n\n${params.memoryInstructions}` : ''
+  const text = buildSystemPrompt({ engineId, workDir, modelInfo: credentials.displayModel, toolsetIndex: params.toolsetIndex, profile }) + memory
+  profile?.add('memory', memory)
   const sdkOptions: Record<string, any> = {
     engineId,
     model: credentials.sdkModel,
@@ -1082,12 +1087,8 @@ async function assembleSdkOptions(
       console.error(`[Agent][${conversationId}] CLI stderr:`, data)
     }),
     // Resolve knowledge at session creation, not while building base options.
-    systemPrompt: toEngineSystemPrompt(buildSystemPrompt({
-      engineId,
-      workDir,
-      modelInfo: credentials.displayModel,
-      toolsetIndex: params.toolsetIndex
-    }) + (params.memoryInstructions ? `\n\n${params.memoryInstructions}` : ''), engineId),
+    systemPrompt: toEngineSystemPrompt(text, engineId),
+    ...(profile ? { systemPromptSegments: profile.result(text) } : {}),
     maxTurns: settings.maxTurns ?? DEFAULT_MAX_TURNS,
     allowedTools: [...DEFAULT_ALLOWED_TOOLS],
     // Enable Skills loading from $CLAUDE_CONFIG_DIR/skills/ and <workspace>/.claude/skills/

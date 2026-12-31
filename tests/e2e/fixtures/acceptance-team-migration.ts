@@ -7,15 +7,17 @@ import Database from 'better-sqlite3'
 
 export const teamTables = ['teams', 'team_members', 'team_edges', 'blackboard_tasks', 'blackboard_findings', 'team_epochs', 'team_triggers', 'team_checks', 'team_activity', 'team_tool_audit'] as const
 export const legacyTeamVersion = 19
-export const currentTeamVersion = 33
+export const currentTeamVersion = 34
 /** Columns appended by migrations after the frozen checkpoint; rows that predate them hold NULL. */
 export const columnsAddedSinceFrozen: Partial<Record<typeof teamTables[number], readonly string[]>> = {
-  teams: ['saved_team_id', 'roster_revision'],
+  teams: ['saved_team_id', 'roster_revision', 'owner_named'],
+  team_members: ['owner_named'],
   team_epochs: ['first_human_turn_at', 'task_ended_by'],
 }
-/** Added columns with a non-NULL default instead of NULL. */
-const addedDefaults: Partial<Record<typeof teamTables[number], Readonly<Record<string, unknown>>>> = {
-  teams: { roster_revision: 0 },
+// The owner creates one team with two explicit member names. v19 stored neither provenance nor roster revisions.
+const beforeDowngrade: Partial<Record<typeof teamTables[number], Readonly<Record<string, unknown>>>> = {
+  teams: { roster_revision: 0, owner_named: 1 },
+  team_members: { owner_named: 1 },
 }
 const schema = readFileSync(new URL('./data/app-team-v19.sql', import.meta.url), 'utf8')
 const dataBytes = readFileSync(new URL('./data/app-team-v19.json', import.meta.url))
@@ -45,13 +47,11 @@ export function frozenLayout(db: Database.Database, table: typeof teamTables[num
   return (db.pragma(`table_info(${table})`) as Array<{ name: string }>).filter(column => !added.includes(column.name))
 }
 
-function frozenRecord(table: typeof teamTables[number], record: Row) {
+function frozenRecord(table: typeof teamTables[number], record: Row, source: 'application' | 'schema') {
   const added = columnsAddedSinceFrozen[table] ?? []
   for (const column of added) {
-    // Creating the fixture team can report its first roster; v19 had no reporting counter.
-    if (table === 'teams' && column === 'roster_revision' && record[column] === 1) continue
-    const expected = addedDefaults[table]?.[column] ?? null
-    assert.equal(record[column] ?? expected, expected, `${table}.${column} must be empty before historical data can be prepared`)
+    const expected = source === 'application' ? beforeDowngrade[table]?.[column] ?? null : column === 'roster_revision' ? 0 : null
+    assert.equal(record[column], expected, `Unexpected ${table}.${column} before preparing historical data`)
   }
   return Object.fromEntries(Object.entries(record).filter(([column]) => !added.includes(column)))
 }
@@ -153,11 +153,11 @@ function namespaceControls(db: Database.Database) {
 export function prepareLegacyTeam(profile: string, child: Pick<ChildProcess, 'exitCode' | 'signalCode'>, ids: TeamMigrationIdentity) {
   assert.ok(child.exitCode != null || child.signalCode != null, 'Historical team preparation requires the owned process to have exited')
   const db = new Database(teamProfileDatabase(profile), { fileMustExist: true })
-  try { return prepareLegacyTeamDatabase(db, ids, Date.now() - 600000) } finally { db.close() }
+  try { return prepareLegacyTeamDatabase(db, ids, Date.now() - 600000, 'application') } finally { db.close() }
 }
 
 /** Rewinds an open current database to the frozen team namespace, keeping every other namespace intact. */
-export function prepareLegacyTeamDatabase(db: Database.Database, ids: TeamMigrationIdentity, timestamp: number) {
+export function prepareLegacyTeamDatabase(db: Database.Database, ids: TeamMigrationIdentity, timestamp: number, source: 'application' | 'schema' = 'schema') {
   const oldLayout = new Database(':memory:')
   try {
     installFrozenTeamSchema(oldLayout)
@@ -190,7 +190,7 @@ export function prepareLegacyTeamDatabase(db: Database.Database, ids: TeamMigrat
       }
       for (const table of [...teamTables, ...addedTables].reverse()) db.exec(`DROP TABLE "${table}"`)
       installFrozenTeamSchema(db)
-      for (const table of teamTables) for (const record of before.tables[table]) insert(db, table, frozenRecord(table, record))
+      for (const table of teamTables) for (const record of before.tables[table]) insert(db, table, frozenRecord(table, record, source))
       addFrozenTeamHistory(db, ids, timestamp)
       db.prepare("UPDATE _migrations SET version = ? WHERE namespace = 'app_team'").run(legacyTeamVersion)
     })()
@@ -211,8 +211,10 @@ export function expectedTeamRows(old: TeamMigrationState['tables']) {
     ...team,
     saved_team_id: null,
     roster_revision: 0,
+    owner_named: null,
     ...(team.id === teamHistory.duplicates[0].id ? { coordinator_conversation_id: null } : {}),
   }))
+  result.team_members = result.team_members.map(member => ({ ...member, owner_named: null }))
   result.team_epochs = result.team_epochs.map(epoch => ({ ...epoch, first_human_turn_at: null, task_ended_by: null }))
   return result
 }

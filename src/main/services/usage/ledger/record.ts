@@ -1,6 +1,7 @@
 import type { UsageFact } from '../facts'
 
 export interface FactRow {
+  source_run?: string | null; source_seq?: number | null
   seq: number; event_id: string; kind: UsageFact['kind']; v: number
   occurred_at: number; observed_at: number; tz_offset_min: number; time_zone?: string | null
   activity_id: string | null; segment_id: string | null; request_id: string | null
@@ -11,6 +12,7 @@ export interface FactRow {
 
 export function decodeFact(row: FactRow): UsageFact {
   return {
+    sourceRun: row.source_run ?? undefined, sourceSeq: row.source_seq ?? undefined,
     eventId: row.event_id, kind: row.kind, v: row.v,
     occurredAt: row.occurred_at, observedAt: row.observed_at, tzOffsetMin: row.tz_offset_min,
     ...(row.time_zone ? { timeZone: row.time_zone } : {}),

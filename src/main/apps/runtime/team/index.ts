@@ -30,6 +30,7 @@ import type { ReadTeamArtifact } from './artifact-read'
 import type { ReadTeamMemberRecord } from './member-record'
 import { getTeamService, reportingTeamName, listWorkMembers, type TeamStore } from '../../team'
 import { trackDigitalHumanCommunication } from '../../../services/analytics/team-events'
+import { teamNameFields } from '../../../services/analytics/reporting-names'
 import type { TranscriptProvenance } from '../../../../shared/types/transcript'
 import { Emitter, type Event } from '../../../platform/event'
 import type {
@@ -55,6 +56,7 @@ import type { FileSendFn } from '../im-channels/file-send-mcp'
 import type { ImChannelInstance } from '../../../../shared/types/im-channel'
 import { beginAppChatTurnStart, isAppChatConversationGenerating, getAppChatTurnIdentity, injectIntoAppChatBatch, keepStoppedInputs } from '../app-chat-live-turn'
 import { withTurnEndingNote, type AppChatTurnEnding } from '../turn-ending'
+import { messageSegments } from '../app-input-profile'
 import { getAppManager } from '../../manager'
 import { getSpaceDir } from '../../../services/space.service'
 import { onAgentEvent, evictIdleSession } from '../../../services/agent'
@@ -791,7 +793,7 @@ function reportAcceptedTeamMessages(
           messageId,
           scope: 'team',
           teamId: target.teamId,
-          ...(teamName ? { teamName } : {}),
+          ...teamNameFields(target.teamId, teamName),
           senderType: 'human',
           recipientType: 'digital_human',
           recipientAppId: target.appId,
@@ -813,7 +815,7 @@ function reportAcceptedTeamMessages(
         messageId,
         scope: 'team',
         teamId: target.teamId,
-        ...(teamName ? { teamName } : {}),
+        ...teamNameFields(target.teamId, teamName),
         senderType: 'digital_human',
         recipientType: 'digital_human',
         senderAppId: fromAppId,
@@ -859,6 +861,7 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
           appId: request.appId,
           spaceId: request.spaceId,
           message: request.message,
+          ...(request[messageSegments] ? { [messageSegments]: request[messageSegments] } : {}),
           recordedMessages: request.recordedMessages,
           recordedInputIds: request.recordedInputIds,
           coalescingKey: request.coalescingKey,
@@ -923,7 +926,7 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
             messageId: randomUUID(),
             scope: 'team',
             teamId: request.teamContext.teamId,
-            ...(teamName ? { teamName } : {}),
+            ...teamNameFields(request.teamContext.teamId, teamName),
             senderType: 'digital_human',
             recipientType: 'human',
             senderAppId: request.appId,

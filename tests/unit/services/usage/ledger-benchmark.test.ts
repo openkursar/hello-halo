@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { createUsageDatabase } from '../../../../src/main/services/usage/ledger/database'
 import { materializeFact, type UsageContext, type UsageFact } from '../../../../src/main/services/usage/facts'
 import { normalizeUsage } from '../../../../src/main/services/usage/metrics'
+import { hostSource } from '../../../../src/main/services/usage/input-profile'
 import { createUsageQueries } from '../../../../src/main/services/usage/query/read'
 import { createUsageDetails } from '../../../../src/main/services/usage/query/detail'
 
@@ -19,6 +20,7 @@ it.skipIf(process.env.HALO_BENCH_USAGE !== '1')('measures one year of heavy loca
   const query = { period: 'year', timezone: 'UTC', offset: 0 } as const
   const context: UsageContext = { workKind: 'space_chat', trigger: 'user_message', channel: 'desktop', initiator: 'owner' }
   const usage = normalizeUsage({ input: 100, output: 20, cacheRead: 0, cacheCreation: 0 })
+  const profiles = process.env.HALO_BENCH_USAGE_PROFILES === '1'
   const writes: number[] = []
   let batch: UsageFact[] = []
   function submit(fact: UsageFact) {
@@ -46,6 +48,8 @@ it.skipIf(process.env.HALO_BENCH_USAGE !== '1')('measures one year of heavy loca
         submit(materializeFact({ ...common, kind: 'model_attempt', eventId: `ma:${activityId}#1`, requestId: activityId, attempt: 1, payload: {
           authority: 'sdk', model: { key: `model-${i % 8}` }, startedAt: occurredAt, endedAt: occurredAt + 200,
           firstTokenAt: occurredAt + 50, outcome: 'succeeded', usage,
+          inputProfile: profiles ? { version: 1, basis: 'anthropic', estimatorVersion: 1, flags: [], coverage: 'complete',
+            categories: [['system', 80], ['user', 20]], sources: [['system', hostSource(1), 80, 0, 80, 0]] } : undefined,
         } }, occurredAt))
         submit(materializeFact({ ...common, kind: 'segment_ended', eventId: `se:${activityId}`, occurredAt: occurredAt + 200, payload: { endedBy: 'completed' } }, occurredAt))
         submit(materializeFact({ ...common, kind: 'activity_ended', eventId: `ae:${activityId}`, occurredAt: occurredAt + 200,
@@ -57,12 +61,21 @@ it.skipIf(process.env.HALO_BENCH_USAGE !== '1')('measures one year of heavy loca
     const reads = createUsageQueries(ledger, () => now)
     const details = createUsageDetails(ledger, reads, () => now)
     expect(reads.summary(query).tokens.total).toBe(43_800_000)
-    console.log('[Usage benchmark]', JSON.stringify({
+    const began = performance.now()
+    const sources = details.sources(query)
+    const sourceMs = performance.now() - began
+    expect(sources.covered).toBe(profiles ? 365000 : 0)
+    if (profiles) expect(sources.rows[0].carried).toBe(29_200_000)
+    const messageIds = Array.from({ length: 50 }, (_, i) => `activity-${i * 7}-${i}`)
+    const messages = () => details.messages({ conversationId: 'sample', messageIds })
+    ledger.open().prepare(`INSERT INTO p_message SELECT 'sample', value, value FROM json_each(?)`).run(JSON.stringify(messageIds))
+    expect(Object.values(messages()).filter(row => row?.total === 120)).toHaveLength(50)
+    console.log('[Usage benchmark]', JSON.stringify({ profiles, sourceMs,
       facts: 1_825_000, bytes: ledger.status().dbBytes, elapsedMs: elapsed, batchP50Ms: percentile(writes, .5), batchP99Ms: percentile(writes, .99),
       summaryP95Ms: profile(() => reads.summary(query)), breakdownP95Ms: profile(() => reads.breakdown({ ...query, by: 'model' })),
       trendP95Ms: profile(() => reads.trend({ ...query, metric: 'tokens' })), activityP95Ms: profile(() => reads.activities(query)),
       filterP95Ms: profile(() => reads.summary({ ...query, models: ['model-0'] })),
-      detailP95Ms: profile(() => details.detail({ activityId: 'activity-1-0' })),
+      detailP95Ms: profile(() => details.detail({ activityId: 'activity-1-0' })), messagesP95Ms: profile(messages),
     }))
   } finally {
     ledger.close(true)

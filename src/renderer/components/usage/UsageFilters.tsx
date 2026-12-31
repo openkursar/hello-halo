@@ -7,10 +7,10 @@ import { formatInteger, formatUsagePeriod } from '../../lib/usage-format'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/Popover'
 import { UsageReadError, usageButton, usageLink, usageSelect } from './UsageParts'
 import { dimensionLabel, relativePeriodLabel } from './usage-labels'
-import { useUsagePage } from './useUsageQuery'
-import type { UsageTeamLabel } from '../../stores/usage.store'
+import { useUsagePage } from '../../hooks/useUsageQuery'
+import type { UsageScopeLabel } from '../../stores/usage.store'
 
-export type ChangeQuery = (patch: Partial<UsageQuery>, team?: UsageTeamLabel) => void
+export type ChangeQuery = (patch: Partial<UsageQuery>, label?: UsageScopeLabel) => void
 const periods: UsagePeriod[] = ['week', 'month', 'year']
 const allSources: SourceChip[] = ['all', 'chat', 'automation', 'team', 'other']
 const personSources: SourceChip[] = ['all', 'automation', 'chat', 'team']
@@ -33,12 +33,15 @@ export function hasUsageFilters(query: UsageQuery, person: boolean): boolean {
 export function UsagePeriodFilters({ query, summary, onChange, person }: { query: UsageQuery; summary?: UsageSummary; onChange: ChangeQuery; person: boolean }) {
   const { t } = useTranslation()
   const periodLabels = { week: t('This week'), month: t('This month'), year: t('This year') }
-  const sourceLabels = { all: t('All'), chat: t('Chat'), automation: t('Independent runs'), team: t('Teams'), other: t('Other') }
+  const sourceLabels = { all: t('All'), chat: t('Chat'), space_chat: t('Space chat'), human_chat: t('Digital human chat'), automation: t('Independent runs'), team: t('Teams'), other: t('Other') }
+  const choices = person && query.source !== 'other' ? personSources : allSources
+  const specific = query.source === 'space_chat' || query.source === 'human_chat' ? query.source : null
+  const visible = specific ? choices.flatMap(source => source === 'chat' ? [source, specific] : [source]) : choices
   const canGoBack = query.offset > -520 && summary?.recordingStartedAt != null && summary.range.from > calendarStart(summary.recordingStartedAt, query.timezone)
   return <>
     <div className="flex max-w-full flex-wrap items-center gap-2">
       <div role="group" aria-label={t('Period')} className="flex max-w-full rounded-lg bg-secondary p-0.5">
-        {periods.map(period => <button type="button" key={period} aria-pressed={query.period === period} onClick={() => onChange({ period, offset: 0 })} className={`rounded-md px-2.5 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${query.period === period ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>{periodLabels[period]}</button>)}
+        {periods.map(period => <button type="button" key={period} aria-pressed={query.period === period && query.offset === 0} onClick={() => onChange({ period, offset: 0 })} className={`rounded-md px-2.5 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${query.period === period && query.offset === 0 ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>{periodLabels[period]}</button>)}
       </div>
       <div className="flex items-center gap-1">
         <button type="button" title={t('Previous period')} aria-label={t('Previous period')} disabled={!canGoBack} className={usageButton} onClick={() => onChange({ offset: query.offset - 1 })}><ChevronLeft size={14} aria-hidden="true" /></button>
@@ -47,7 +50,7 @@ export function UsagePeriodFilters({ query, summary, onChange, person }: { query
       </div>
     </div>
     <div role="group" aria-label={t('Sources')} className="flex flex-wrap items-center gap-1.5">
-      {(person ? personSources : allSources).map(source => <button type="button" key={source} aria-pressed={(query.source ?? 'all') === source} onClick={() => onChange({ source })} className={`min-h-8 rounded-full border px-2.5 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${(query.source ?? 'all') === source ? 'border-transparent bg-primary/10 text-primary' : 'border-border-soft text-muted-foreground hover:bg-secondary'}`}>{sourceLabels[source]}</button>)}
+      {visible.map(source => <button type="button" key={source} aria-pressed={(query.source ?? 'all') === source} onClick={() => onChange({ source })} className={`min-h-8 rounded-full border px-2.5 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${(query.source ?? 'all') === source ? 'border-transparent bg-primary/10 text-primary' : 'border-border-soft text-muted-foreground hover:bg-secondary'}`}>{sourceLabels[source]}</button>)}
     </div>
   </>
 }
@@ -110,7 +113,7 @@ export function UsageScopeFilters({ query, onChange, onClear }: { query: UsageQu
   const workspace = query.workspaceIds?.[0] ?? ''
   const selectedWorkspace = workspaces.page?.selected?.find(item => item.key === workspace)
   return <div className="flex max-w-full flex-wrap items-center gap-2">
-    <select className={`${usageSelect} max-w-[14rem]`} aria-label={t('Workspace')} value={workspace} onChange={event => onChange({ workspaceIds: event.target.value ? [event.target.value] : undefined })}>
+    <select className={`${usageSelect} max-w-[14rem]`} aria-label={t('Workspace')} value={workspace} onChange={event => onChange({ workspaceIds: event.target.value ? [event.target.value] : undefined }, workspaces.page?.rows.find(row => row.key === event.target.value))}>
       <option value="">{t('All workspaces')}</option>
       {workspace && !workspaces.page?.rows.some(option => option.key === workspace) && <option value={workspace}>{selectedWorkspace ? dimensionLabel('workspace', workspace, selectedWorkspace.name, selectedWorkspace.deleted, t) : t('Selected workspace')}</option>}
       {workspaces.page?.rows.map(option => <option key={option.key} value={option.key} disabled={workspaces.stale}>{dimensionLabel('workspace', option.key, option.name, option.deleted, t)}</option>)}

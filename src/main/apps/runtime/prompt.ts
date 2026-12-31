@@ -1,6 +1,7 @@
 /** Automation context layered onto Halo's engine-independent host guidance. */
 
 import type { AutomationSpec } from '../spec'
+import type { InputProfile } from '../../services/agent/input-profile'
 import { renderMemorySection, MEMORY_SECTION_LIMITS, type MemorySnapshot, type TopicsTree } from '../../platform/memory'
 import type { EscalationResponse, EscalationQuestion } from './types'
 import { formatEscalationAnswer } from '../../../shared/apps/app-types'
@@ -163,6 +164,7 @@ audience-facing artifact of this run.
 // ============================================
 
 export interface AppPromptOptions {
+  profile?: InputProfile
   /** ID of the installed App (used to look up bound knowledge bases) */
   appId: string
   /** The App's specification (must be automation type) */
@@ -215,7 +217,9 @@ export interface AppPromptOptions {
 export function buildAppSystemPrompt(options: AppPromptOptions): string {
   const sections: string[] = []
 
+  const profile = options.profile
   const promptCtx = {
+    profile,
     workDir: options.workDir,
     modelInfo: options.modelInfo,
     knowledgeBases: getKBReferencesForApp(options.appId),
@@ -229,7 +233,9 @@ export function buildAppSystemPrompt(options: AppPromptOptions): string {
   // permission actually loaded the tool, so the prompt can never describe a
   // capability this run does not have.
   if (options.usesHaloApi) {
-    basePrompt += '\n\n' + HALO_API_USAGE_GUIDE.trim()
+    const guide = '\n\n' + HALO_API_USAGE_GUIDE.trim()
+    profile?.add('guide', guide)
+    basePrompt += guide
   }
   sections.push(basePrompt)
 
@@ -248,9 +254,8 @@ export function buildAppSystemPrompt(options: AppPromptOptions): string {
     sections.push(`## App Instructions\n\n${options.appSpec.system_prompt}`)
   }
 
-  if (options.memoryInstructions) {
-    sections.push(options.memoryInstructions)
-  }
+  const memoryIndex = options.memoryInstructions ? sections.length : -1
+  if (options.memoryInstructions) sections.push(options.memoryInstructions)
 
   sections.push(buildSelfIdentityPrompt(options.appId, options.appSpec.name, {
     ownInstructions: !!options.appSpec.system_prompt,
@@ -270,6 +275,9 @@ export function buildAppSystemPrompt(options: AppPromptOptions): string {
     sections.push(buildAutoSyncAwareness(options.autoSyncSessions))
   }
 
+  if (profile) {
+    for (let i = 1; i < sections.length; i++) profile.section(i === memoryIndex ? 'memory' : 'instructions', sections[i])
+  }
   return sections.join('\n\n---\n\n')
 }
 
@@ -280,6 +288,7 @@ export function buildAppSystemPrompt(options: AppPromptOptions): string {
  * and task instructions.
  */
 export function buildInitialMessage(options: {
+  profile?: InputProfile
   triggerContext: string
   userConfig?: Record<string, unknown>
   appName: string
@@ -292,13 +301,19 @@ export function buildInitialMessage(options: {
 
   // ── Trigger ────────────────────────────────────────────────────────────
   parts.push(`## Trigger\n\nWhat initiated this run.\n\n${options.triggerContext}`)
+  options.profile?.add('task', parts[0])
 
   // ── Memory ─────────────────────────────────────────────────────────────
-  if (options.memorySnapshot) parts.push(buildMemorySection(options.memorySnapshot, options.spaceTopics))
+  if (options.memorySnapshot) {
+    const memory = buildMemorySection(options.memorySnapshot, options.spaceTopics)
+    options.profile?.section('memory', memory, '\n\n')
+    parts.push(memory)
+  }
 
   // ── User Configuration ─────────────────────────────────────────────────
   if (options.userConfig && Object.keys(options.userConfig).length > 0) {
     parts.push(`## User Configuration\n\n\`\`\`json\n${JSON.stringify(options.userConfig, null, 2)}\n\`\`\``)
+    options.profile?.section('environment', parts.at(-1)!, '\n\n')
   }
 
   // ── Instructions ───────────────────────────────────────────────────────
@@ -307,8 +322,10 @@ export function buildInitialMessage(options: {
     `Carry out the "${options.appName}" task for this trigger according to your App Instructions. ` +
     `Verify the result and deliver what the user requested.`
   )
+  options.profile?.section('task', parts.at(-1)!, '\n\n')
   if (options.memorySnapshot) {
     parts.push('Update memory (`# now`, `# History`, and topics where knowledge settled). Keep this housekeeping internal.')
+    options.profile?.section('task', parts.at(-1)!, '\n\n')
   }
 
   return parts.join('\n\n')

@@ -11,7 +11,9 @@ vi.mock('../../../../src/main/services/ai-browser', () => ({ AI_BROWSER_SYSTEM_P
 vi.mock('../../../../src/main/services/api-ref', () => ({ HALO_API_USAGE_GUIDE: 'operate-halo-guide-marker' }))
 
 import { buildDigitalHumanChatPrompt, type DigitalHumanChatPromptInput } from '../../../../src/main/apps/runtime/prompt/chat'
-import { buildAppSystemPrompt } from '../../../../src/main/apps/runtime/prompt'
+import { buildAppSystemPrompt, buildInitialMessage } from '../../../../src/main/apps/runtime/prompt'
+import { inputProfile } from '../../../../src/main/services/agent/input-profile'
+import { refreshUsageConfig } from '../../../../src/main/foundation/usage-config'
 import { toEngineSystemPrompt, hostSystemPromptText } from '../../../../src/main/services/agent/system-prompt'
 import { COLLABORATION_GUIDANCE as TEAM_TOOLSET_GUIDE } from '@hello-halo/agent-sdk/collaboration'
 import type { TeamPromptContext } from '../../../../src/main/apps/runtime/team/team-prompt'
@@ -59,6 +61,23 @@ const scenes = [
 ] satisfies Array<{ name: string; input: DigitalHumanChatPromptInput }>
 
 describe('digital-human context composition', () => {
+  it.each(scenes)('retains exact text and identifies memory and knowledge for $name', ({ input }) => {
+    const plain = buildDigitalHumanChatPrompt(input)
+    refreshUsageConfig({ inputProfile: true })
+    try {
+      const profile = inputProfile('halo')!
+      const text = buildDigitalHumanChatPrompt({ ...input, profile })
+      expect(text).toBe(plain)
+      const segments = profile.result(text)!
+      const pieces = segments.map(range => text.slice(range.start, range.end))
+      expect(pieces.join('')).toBe(plain)
+      expect(pieces[segments.findIndex(item => item.category === 'knowledge')]).toContain('handbook-document-marker')
+      expect(pieces[segments.findIndex(item => item.category === 'memory')]).toContain('Memory-instructions-marker')
+      expect(pieces[segments.findIndex(item => item.category === 'environment')]).toContain('config-region-marker')
+      expect(JSON.stringify(segments)).not.toContain('marker')
+    } finally { refreshUsageConfig() }
+  })
+
   it.each(scenes)('retains shared content once and in order in $name', ({ input }) => {
     const prompt = buildDigitalHumanChatPrompt(input)
     for (const marker of ['# Halo\n', spec.system_prompt, 'Memory-instructions-marker', 'config-region-marker', 'handbook-document-marker']) once(prompt, marker)
@@ -132,9 +151,34 @@ describe('digital-human context composition', () => {
     expect(withheld).toContain('No silent failure: send blockers or missing data to the requester with `team_send`')
   })
 
+  it('separates task input from app configuration without changing the initial run message', () => {
+    const options = { triggerContext: 'Event 🔔', appName: 'Scout', memorySnapshot: null, userConfig: base.userConfig }
+    const original = buildInitialMessage(options)
+    refreshUsageConfig({ inputProfile: true })
+    try {
+      const profile = inputProfile('halo')!
+      const text = buildInitialMessage({ ...options, profile })
+      expect(text).toBe(original)
+      expect(profile.result(text)!.map(range => [range.category, text.slice(range.start, range.end)])).toEqual([
+        ['automation', expect.stringContaining('Event 🔔')],
+        ['environment', expect.stringContaining('config-region-marker')],
+        ['automation', expect.stringContaining('## Instructions')],
+      ])
+    } finally { refreshUsageConfig() }
+  })
+
   it('keeps scheduled work out of chat and standing-team context', () => {
-    const prompt = buildAppSystemPrompt({ appId: base.appId, appSpec: spec as Parameters<typeof buildAppSystemPrompt>[0]['appSpec'],
-      memoryInstructions: base.memoryInstructions, workDir: base.workDir, triggerContext: 'Scheduled fixture' })
+    const options = { appId: base.appId, appSpec: spec as Parameters<typeof buildAppSystemPrompt>[0]['appSpec'],
+      memoryInstructions: base.memoryInstructions, workDir: base.workDir, triggerContext: 'Scheduled fixture' }
+    const prompt = buildAppSystemPrompt(options)
+    refreshUsageConfig({ inputProfile: true })
+    try {
+      const profile = inputProfile('halo')!
+      expect(buildAppSystemPrompt({ ...options, profile })).toBe(prompt)
+      const ranges = profile.result(prompt)!
+      expect(ranges.map(item => item.category)).toEqual(['system', 'knowledge', 'system', 'memory', 'system'])
+      expect(prompt.slice(ranges[3].start, ranges[3].end)).toContain(base.memoryInstructions)
+    } finally { refreshUsageConfig() }
     ordered(prompt, ['## App Instructions', '## Memory', '## Digital human and place', '## Automation Mode', '## Reporting'])
     expect(prompt).toContain('running a scheduled or triggered task')
     once(prompt, '## Digital human and place')

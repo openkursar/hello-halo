@@ -5,6 +5,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type { Team, TeamMember, TeamStore } from '../../../../src/main/apps/team/types'
 import type { TeamRosterSnapshotInput } from '../../../../src/main/services/analytics/team-events'
+import { bindTeamName } from '../../../../src/main/apps/team/reporting-name'
+import { hasTeamName } from '../../../../src/main/services/analytics/reporting-names'
 
 const tracked = vi.hoisted(() => [] as TeamRosterSnapshotInput[])
 
@@ -77,11 +79,12 @@ describe('team roster reporting', () => {
     }))
     const store = fakeStore([team('t1')], new Map([['t1', members]]))
 
+    bindTeamName(store.getTeamById('t1')!)
     reportTeamRoster(store, 't1', 'created', { getAuthorityTerm: () => 3 })
 
     expect(tracked).toHaveLength(3)
     expect(tracked.map(page => page.pageIndex)).toEqual([0, 1, 2])
-    expect(tracked.every(page => page.pageCount === 3)).toBe(true)
+    expect(tracked.every(page => page.pageCount === 3 && hasTeamName({ ...page }))).toBe(true)
     expect(tracked.every(page => page.rosterRevision === 1)).toBe(true)
     expect(tracked.every(page => page.authorityTerm === 3)).toBe(true)
     expect(tracked.every(page => page.memberCount === 120)).toBe(true)

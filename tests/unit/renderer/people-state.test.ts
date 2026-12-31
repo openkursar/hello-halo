@@ -51,6 +51,14 @@ it('paginates same-millisecond pending requests by the server cursor after earli
   expect(useAppsStore.getState().pendingEntries.person.at(-1)?.id).toBe('cursor-100')
 })
 
+it('distinguishes a missing participant profile from a failed lookup without replacing cached people', async () => {
+  env.api.appGet = vi.fn().mockResolvedValueOnce({ success: true, data: null }).mockResolvedValueOnce({ success: false, error: 'offline' })
+  const { refreshApp } = useAppsStore.getState()
+  expect(await refreshApp('temporary')).toBe('missing')
+  expect(await refreshApp('installed')).toBe('failed')
+  expect(useAppsStore.getState().apps).toEqual([])
+})
+
 it('hydrates only the selected person into the full-record cache without listing every app', async () => {
   const person = { id: 'person-selected', spec: { type: 'automation', name: 'Selected' }, status: 'paused' }
   env.api.appGet = vi.fn().mockResolvedValue({ success: true, data: person })

@@ -182,6 +182,22 @@ export function updateConfig(updates: Record<string, unknown>, snapshotEpoch?: n
     const existing = serviceGetConfig() as unknown as Record<string, unknown>
     const reloadRequired = reloadRequiredBeforeSave(snapshotEpoch)
     if (reloadRequired) return reloadRequired
+    if (Object.hasOwn(updates, 'usage')) {
+      const usage = updates.usage
+      if (!usage || typeof usage !== 'object' || Array.isArray(usage)
+        || ('inputProfile' in usage && typeof usage.inputProfile !== 'boolean')) {
+        console.warn('[Config] Invalid usage settings refused')
+        return { success: false, error: 'Invalid usage settings.' }
+      }
+      if (!desktopOwner) {
+        const stored = existing.usage as { inputProfile?: boolean } | undefined
+        if ('inputProfile' in usage && usage.inputProfile !== (stored?.inputProfile === true)) {
+          console.warn('[Config] Input composition change refused outside the desktop main window')
+          return { success: false, error: 'Change input composition in the desktop app.' }
+        }
+        delete updates.usage
+      }
+    }
     const agent = updates.agent
     if (Object.hasOwn(updates, 'agent') && (!agent || typeof agent !== 'object' || Array.isArray(agent))) throw new Error('Invalid agent settings')
     if (agent && typeof agent === 'object') {

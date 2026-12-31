@@ -31,9 +31,8 @@ export type ReviewCardState =
   | {
       kind: 'done'
       variant: ReviewVariant
-      finishedAt: number
-      tookMs: number | null
-      tokens: number | null
+      usage: ReviewProgress['usage']
+      retryUsage?: () => void
       report: NonNullable<ReviewProgress['report']>
       conversationTitle: string | null
       /** When the reviewed changes were taken. */
@@ -67,13 +66,11 @@ export function reviewCardState(record: GitReviewRecord | null, progress: Review
       return { kind: 'failed', variant, error: progress.error }
     case 'done': {
       if (!progress.report) return { kind: 'failed', variant, error: progress.error }
-      const startedAt = progress.startedAt ?? record.startedAt
       return {
         kind: 'done',
         variant,
-        finishedAt: progress.endedAt ?? startedAt,
-        tookMs: progress.endedAt !== null ? Math.max(0, progress.endedAt - startedAt) : null,
-        tokens: progress.tokens,
+        usage: progress.usage,
+        retryUsage: progress.retryUsage,
         report: progress.report,
         conversationTitle: progress.conversationTitle,
         basedOn: record.startedAt,

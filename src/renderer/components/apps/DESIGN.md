@@ -122,10 +122,12 @@ connection with why (not installed, turned off, waiting for sign-in, failing)
 and a button to Tools & Resources, instead of the English summary and a
 "View process" with nothing behind it.
 
-An entry carrying `content.tokenUsage` shows the tokens the model processed for
-its run beside the duration, and `SessionDetailView` shows the run's total over
-its entries — cache included, in the chat's K format (`run-tokens.ts`), with
-input, output, cache read and cache write on hover.
+`ActivityEntryCard` labels `content.tokenUsage` as an entry summary, never the
+whole run, and does not query the ledger per row. `SessionDetailView` reads the
+selected run's usage across executions from the local ledger, independently of
+activity pagination. Both open `UsageActivityDetail` for that run on demand.
+If no ledger record exists, an available entry summary stays labelled and is
+never added to measured usage.
 
 Desktop and HTTP clients use the same APIs. Layout is mobile-first; long source
 names, selected answers, loading failures and unavailable teams remain readable

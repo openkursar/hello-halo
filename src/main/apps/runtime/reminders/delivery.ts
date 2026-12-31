@@ -21,6 +21,7 @@ import { setImPermissionContext } from '../im-permission-registry'
 import { instanceTakesChat, resolveImPermission } from '../im-sender-standing'
 import { sanitizeRuntimeTags } from '../pending-relays'
 import { imErrorReply, imTurnReply } from '../im-error-reply'
+import { usageApp } from '../usage-identity'
 import { getSpaceDir } from '../../../services/space.service'
 import { startUsageDelivery } from '../../../services/usage'
 import { parseAppChatKey, parseNativeChatKey } from '../../../../shared/apps/im-keys'
@@ -73,7 +74,7 @@ function targetOf(reminder: ConversationReminder): Target {
   // only logged.
   const push = (text: string, what: string, deliveryKey?: object) => {
     const delivery = startUsageDelivery({ workKind: 'human_chat', trigger: 'reminder', initiator: 'system', channel: 'im',
-      conversationId, app: { key: app.id, name: app.spec.name }, workspace: { key: spaceId } }, 'im', deliveryKey ?? null)
+      conversationId, app: usageApp(app), workspace: { key: spaceId } }, 'im', deliveryKey ?? null)
     try {
       if (instance.pushToChat(parsed.chatId, text, parsed.chatType)) delivery?.('accepted')
       else {

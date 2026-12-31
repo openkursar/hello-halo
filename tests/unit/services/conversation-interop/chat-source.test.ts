@@ -46,6 +46,8 @@ vi.mock('../../../../src/main/services/conversation-interop/busy', () => ({
   hasLiveNativeSession: (id: string) => id === 'live-1',
 }))
 
+import { refreshUsageConfig } from '../../../../src/main/foundation/usage-config'
+import type { InputSegment } from '../../../../src/main/services/agent/input-profile'
 import type { DispatchedMessage } from '../../../../src/main/services/conversation-interop/source'
 import { createChatConversationSource } from '../../../../src/main/services/conversation-interop/chat-source'
 
@@ -122,6 +124,29 @@ describe('chat conversation source', () => {
   it('leaves a system notice through the conversation store', () => {
     source.writeNotice('space-1', 'c1', 'paused')
     expect(h.addMessage).toHaveBeenCalledWith('space-1', 'c1', { role: 'system', content: 'paused', source: 'cross-conversation-notice' })
+  })
+
+  it('uses the same framed ranges for an opening batch and a live batch, even for redelivery', async () => {
+    const messages: DispatchedMessage[] = [
+      { turnInput: 'report 🎨', record: { content: 'old', source: 'team-message', metadata: { teamTriggerKind: 'member_stopped' } }, inputRecorded: true },
+      { turnInput: 'from elsewhere', record: { content: 'new', source: 'cross-conversation', metadata: {} } },
+    ]
+    h.sendMessage.mockImplementationOnce(async (_request, options) => options.onUserMessageRecorded('fresh'))
+    h.conversations.set('c1', { id: 'c1', title: 'One', updatedAt: 'x', messages: [message('fresh', 'user', 'pending')] })
+    h.sendIntoLiveTurn.mockReturnValueOnce(false)
+    refreshUsageConfig({ inputProfile: true })
+    try {
+      expect(source.deliverMidTurn!('space-1', 'c1', messages, () => {})).toBe(false)
+      await source.dispatchBatch!('space-1', 'c1', messages)
+    } finally { refreshUsageConfig() }
+    const [{ message: text }, options] = h.sendMessage.mock.calls[0]
+    expect(text).toBe('report 🎨\n\nfrom elsewhere')
+    expect(options.inputSegments.map((item: InputSegment) => [item.ref, text.slice(item.start, item.end)])).toEqual([
+      [12, 'report 🎨'], [9, '\n\n'], [8, 'from elsewhere'],
+    ])
+    expect(h.sendIntoLiveTurn).toHaveBeenCalledWith('c1', text, undefined, expect.objectContaining({ inputSegments: options.inputSegments }))
+    expect(h.updateMessageById).toHaveBeenCalledOnce()
+    expect(h.updateMessageById.mock.calls[0][3]).not.toHaveProperty('inputSegments')
   })
 
   it('announces one accepted batch with original source records before the turn ends', () => {

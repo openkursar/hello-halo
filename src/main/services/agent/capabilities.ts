@@ -18,6 +18,7 @@
  */
 
 import type { EngineId } from '../../../shared/types/engine'
+import type { TokenUsage } from '../../../shared/types/transcript'
 export { ENGINE_IDS, isEngineId, type EngineId } from '../../../shared/types/engine'
 
 /**
@@ -60,6 +61,8 @@ export interface EngineCapabilities {
   engineId: EngineId
   /** Display label for engine badge (i18n is applied at render site). */
   displayName: string
+  /** What total_cost_usd covers when the engine reports prices. */
+  costScope?: TokenUsage['costScope']
   streaming: {
     /** Assistant text channel granularity. */
     text: 'token' | 'item' | 'turn'
@@ -141,6 +144,7 @@ export interface EngineCapabilities {
 export const ANTHROPIC_CAPABILITIES: EngineCapabilities = {
   engineId: 'anthropic',
   displayName: 'Claude Code',
+  costScope: 'session',
   streaming: {
     text: 'token',
     reasoning: 'token',
@@ -180,6 +184,7 @@ export const HALO_CAPABILITIES: EngineCapabilities = {
   ...ANTHROPIC_CAPABILITIES,
   engineId: 'halo',
   displayName: 'Halo SDK',
+  costScope: 'turn',
   features: {
     ...ANTHROPIC_CAPABILITIES.features,
     goal: true,

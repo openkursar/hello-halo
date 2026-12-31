@@ -42,7 +42,7 @@ export function registerApiRoutes(app: Express, options: { assistant?: boolean }
   registerAiGroupsRoutes(app)
   registerSubagentModelsRoutes(app)
   registerSpaceRoutes(app)
-  registerAgentRoutes(app)
+  registerAgentRoutes(app, options)
   registerTerminalRoutes(app)
   registerBrowserRoutes(app)
   registerArtifactRoutes(app)

@@ -44,11 +44,17 @@ pub fn repair_with_harness(
     messages: &[Value],
     harness: &ResolvedHarness,
 ) -> (Vec<Value>, PairingChanges) {
+    repair_observed(messages, harness, |_, _| {})
+}
+
+pub(crate) fn repair_observed(
+    messages: &[Value], harness: &ResolvedHarness, mut unchanged_user: impl FnMut(usize, usize),
+) -> (Vec<Value>, PairingChanges) {
     let mut output = Vec::<Value>::new();
     let mut issued = HashSet::new();
     let mut waiting = Map::new();
     let mut changes = PairingChanges::default();
-    for message in messages {
+    for (index, message) in messages.iter().enumerate() {
         if message["role"] == "assistant" {
             if !waiting.is_empty() {
                 output.push(json!({"role":"user","content":missing(&mut waiting,&mut changes,harness),"isMeta":true}));
@@ -104,6 +110,7 @@ pub fn repair_with_harness(
         changes.discarded_results += removed;
         let mut missing = missing(&mut waiting, &mut changes, harness);
         if removed == 0 && missing.is_empty() {
+            unchanged_user(index, output.len());
             output.push(message.clone());
         } else if !accepted.is_empty() || !missing.is_empty() {
             missing.extend(accepted);

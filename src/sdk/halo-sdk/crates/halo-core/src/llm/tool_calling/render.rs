@@ -116,6 +116,12 @@ fn protocol(template: &str, slots: &[(&str, &str)]) -> String {
     output
 }
 pub fn render_tools(tools: &[Value], mode: &str, harness: &ResolvedHarness) -> String {
+    render_observed(tools, mode, harness, None)
+}
+
+pub(super) fn render_observed(
+    tools: &[Value], mode: &str, harness: &ResolvedHarness, usage: Option<&crate::llm::usage::RequestUsage>,
+) -> String {
     if tools.is_empty() {
         return String::new();
     }
@@ -126,7 +132,9 @@ pub fn render_tools(tools: &[Value], mode: &str, harness: &ResolvedHarness) -> S
     };
     let mut lines: Vec<String> = harness.text(rules).split('\n').map(str::to_owned).collect();
     let resource = harness.resource(ResourceId::ProviderProtocol);
+    if let Some(usage) = usage { usage.observe(|draft| draft.declaration("", &lines)); }
     for tool in tools {
+        let start = lines.len();
         let name = tool["name"].as_str().unwrap_or("");
         let description = tool["description"].as_str().unwrap_or("");
         let params = parameters(&tool["input_schema"]);
@@ -222,6 +230,7 @@ pub fn render_tools(tools: &[Value], mode: &str, harness: &ResolvedHarness) -> S
                 &[("names", &optional.join(", "))],
             ));
         }
+        if let Some(usage) = usage { usage.observe(|draft| draft.declaration(name, &lines[start..])); }
         lines.push(String::new());
         lines.push(resource["separator"].as_str().unwrap().into());
         lines.push(String::new());

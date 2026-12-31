@@ -33,6 +33,7 @@ import type {
   TeamToolAudit,
   TeamOutputFilter,
 } from '../../../shared/apps/team-types'
+import type { OwnerNaming } from '../../services/analytics/reporting-names'
 import type { TeamParticipants } from './participants'
 import type { CollaborationRequests } from './collaboration-requests'
 import type { CollaborationSourceBindings } from './source-bindings'
@@ -97,6 +98,7 @@ export interface TeamRow {
   saved_team_id: string | null
   /** Roster reporting revision; migration v29. Persisted across restarts. */
   roster_revision: number
+  owner_named: number | null
 }
 
 /** Row shape from the `team_members` table. */
@@ -104,6 +106,7 @@ export interface TeamMemberRow {
   team_id: string
   app_id: string
   member_name: string
+  owner_named: number | null
   role: string
   is_lead: number
   ai_provisioned: number
@@ -333,13 +336,13 @@ export interface TeamStore {
   readonly requests: CollaborationRequests
   readonly sourceBindings: CollaborationSourceBindings
   // ── teams ─────────────────────────────────────
-  insertTeam(team: Team): void
+  insertTeam(team: Team, naming?: OwnerNaming): void
   getTeamById(teamId: string): Team | null
   getTeamByName(spaceId: string, name: string, ephemeral?: boolean): Team | null
   listTeams(): Team[]
   listTeamsBySpace(spaceId: string): Team[]
   listStandingTeams(spaceId?: string, localAppIds?: readonly string[]): Array<Team & { hasTaskHistory?: boolean }>
-  updateTeamFields(teamId: string, fields: TeamFieldUpdate): void
+  updateTeamFields(teamId: string, fields: TeamFieldUpdate, naming?: OwnerNaming): void
   updateTeamStatus(teamId: string, status: TeamStatus): void
   updateTeamLeadAppId(teamId: string, leadAppId: string | null): void
   updateTeamCurrentEpoch(teamId: string, epochId: string | null): void
@@ -364,7 +367,7 @@ export interface TeamStore {
   getRosterRevision(teamId: string): number
 
   // ── team_members ──────────────────────────────
-  addMember(member: TeamMember): void
+  addMember(member: TeamMember, naming?: OwnerNaming): void
   removeMember(teamId: string, appId: string): boolean
   setMemberLead(teamId: string, appId: string, isLead: boolean): void
   setMemberScope(teamId: string, appId: string, scopeJson: string | null): void
@@ -377,7 +380,7 @@ export interface TeamStore {
   /** Team-unique addressing; a renamed member still answers to its former names until restart. */
   getMemberByName(teamId: string, memberName: string, epochId?: string): TeamMember | null
   /** Change a member's addressing name, keeping the old one as an alias. False when unchanged. */
-  renameMember(teamId: string, appId: string, memberName: string): boolean
+  renameMember(teamId: string, appId: string, memberName: string, naming?: OwnerNaming): boolean
   getMember(teamId: string, appId: string, epochId?: string): TeamMember | null
   listMembersByAppId(appId: string): TeamMember[]
   listDirectoryMemberships(): import('../../../shared/apps/people-directory').DirectoryMembership[]
@@ -515,6 +518,7 @@ export interface TeamStore {
   beginDisposal(teamId: string): () => void
   insertEpoch(epoch: TeamEpoch, triggerType?: TeamRunTriggerType): void
   getEpochById(epochId: string): TeamEpoch | null
+  getTaskTitles(tasks: readonly { teamId: string; epochId: string }[]): (string | undefined)[]
   endEpoch(
     epochId: string,
     endedAt: number,

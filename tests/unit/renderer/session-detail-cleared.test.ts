@@ -8,14 +8,26 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const env = vi.hoisted(() => ({
   runner: null as unknown as HookRunner,
-  api: { appGetSession: vi.fn(), appInjectRun: vi.fn() },
+  api: {
+    appGetSession: vi.fn(), appInjectRun: vi.fn(), usageGetRunSummary: vi.fn(), usageGetActivityDetail: vi.fn(),
+    onUsageChanged: vi.fn(), onWsStateChange: vi.fn(() => () => {}),
+  },
   apps: { appStates: {}, activityEntries: {}, continueApp: vi.fn() } as Record<string, unknown>,
 }))
 
 class HookRunner {
   values: unknown[] = []
   index = 0
-  effects: Array<() => void> = []
+  effects: Array<() => void | (() => void)> = []
+  updates = 0
+  subscribe(subscribe: (notify: () => void) => () => void, snapshot: () => number) {
+    const index = this.index++
+    if (!(index in this.values)) this.effects.push(() => {
+      this.values[index] = subscribe
+      return subscribe(() => { this.updates++ })
+    })
+    return snapshot()
+  }
   state(initial: unknown) {
     const index = this.index++
     if (!(index in this.values)) this.values[index] = typeof initial === 'function' ? (initial as () => unknown)() : initial
@@ -41,12 +53,15 @@ vi.mock('react', async original => ({
   useState: (initial: unknown) => env.runner.state(initial),
   useRef: (initial: unknown) => env.runner.ref(initial),
   useCallback: (fn: unknown) => fn,
+  useSyncExternalStore: (...args: Parameters<HookRunner['subscribe']>) => env.runner.subscribe(...args),
   useEffect: (effect: () => void) => { env.runner.effects.push(effect) },
+  useLayoutEffect: (effect: () => void) => { env.runner.effects.push(effect) },
 }))
 vi.mock('../../../src/renderer/api', () => ({ api: env.api }))
 vi.mock('../../../src/renderer/stores/apps.store', () => ({ useAppsStore: (select: (state: unknown) => unknown) => select(env.apps) }))
 vi.mock('../../../src/renderer/i18n', () => ({
   useTranslation: () => ({
+    i18n: { language: 'en' },
     t: (text: string, values?: Record<string, unknown>) => text.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(values?.[name] ?? '')),
   }),
 }))
@@ -55,6 +70,7 @@ vi.mock('../../../src/renderer/components/chat/ScrollToBottomButton', () => ({ S
 vi.mock('../../../src/renderer/components/chat/InputArea', () => ({ InputArea: function InputArea() { return null } }))
 
 import { SessionDetailView } from '../../../src/renderer/components/apps/SessionDetailView'
+import { RunUsageButton, SessionUsage } from '../../../src/renderer/components/apps/RunUsageButton'
 
 type Node = { type?: unknown; props?: { children?: unknown } }
 
@@ -98,7 +114,7 @@ describe('SessionDetailView', () => {
     expect(named(tree, 'InputArea')).toBe(false)
   })
 
-  it('shows how many tokens the run used, over every execution of it', async () => {
+  it('uses the full run ledger even when only some timeline entries are loaded', async () => {
     env.apps.activityEntries = {
       'app-1': [
         { id: 'e1', runId: 'run-1', type: 'milestone', content: { summary: 'Half way', tokenUsage: { inputTokens: 100, outputTokens: 50, cacheReadTokens: 3000, cacheCreationTokens: 350 } } },
@@ -110,7 +126,49 @@ describe('SessionDetailView', () => {
 
     const tree = await openProcess()
 
-    expect(text(tree)).toContain('Tokens used by this run: 4.5K')
+    const props = nodes(tree).find(node => node.type === SessionUsage)?.props as unknown as Parameters<typeof SessionUsage>[0]
+    const runner = new HookRunner()
+    const usage = () => SessionUsage(props)
+    env.api.usageGetRunSummary.mockResolvedValueOnce({ success: true, data: {
+      status: 'succeeded', own: { total: 7260, estimated: 0, coverage: 'complete' },
+    } }).mockResolvedValue({ success: true, data: null })
+    const unsubscribe = vi.fn()
+    env.api.onUsageChanged.mockReturnValue(unsubscribe)
+    const page = Object.assign(new EventTarget(), { hidden: false })
+    vi.stubGlobal('document', page)
+    vi.useFakeTimers()
+    runner.render(usage)
+    const cleanups = runner.effects.map(effect => effect())
+    const label = () => {
+      const button = runner.render(usage)
+      return text(new HookRunner().render(() => RunUsageButton(button.props)))
+    }
+    try {
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(env.api.usageGetRunSummary).toHaveBeenCalledWith({ runId: 'run-1' })
+      expect(env.api.usageGetActivityDetail).not.toHaveBeenCalled()
+      expect(label()).toContain('Tokens used by this run: 7,260')
+      const emit = env.api.onUsageChanged.mock.calls[0][0]
+      emit({ at: Date.now() })
+      expect(runner.updates).toBe(0)
+      page.hidden = true
+      emit({ at: Date.now(), reset: true })
+      expect(runner.updates).toBe(1)
+      expect(label()).toContain('Entry summary: 3.5K tokens')
+      cleanups.push(...runner.effects.map(effect => effect()))
+      expect(env.api.usageGetRunSummary).toHaveBeenCalledTimes(1)
+      page.hidden = false
+      page.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(1)
+      expect(env.api.usageGetRunSummary).toHaveBeenCalledTimes(2)
+      expect(label()).not.toContain('7,260')
+      expect(unsubscribe).not.toHaveBeenCalled()
+    } finally {
+      for (const cleanup of cleanups) if (cleanup) cleanup()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
   })
 
   it('still shows a kept run’s process with its reply box', async () => {

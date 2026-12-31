@@ -1,6 +1,6 @@
 import type { TokenUsage } from './types/transcript'
 
-type SingleCallUsage = Omit<TokenUsage, 'totalCostUsd' | 'contextWindow'>
+type SingleCallUsage = Omit<TokenUsage, 'totalCostUsd' | 'costScope' | 'contextWindow'>
 
 interface RawUsage {
   input_tokens?: number

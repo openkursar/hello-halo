@@ -94,6 +94,7 @@ describe('conversation + outcome orchestration', () => {
     send?: OrchestrationSessionDeps['sendAppChatMessage']
     closeSession?: OrchestrationSessionDeps['closeTeamSession']
     onTaskClosed?: (teamId: string, epochId: string) => void
+    onEpochArchived?: (teamId: string, epochId: string, reason: string) => void
     closePrivateCollaborations?: (teamId: string, epochId: string) => Promise<void>
   }): Orchestration {
     active = new Set<string>()
@@ -108,6 +109,7 @@ describe('conversation + outcome orchestration', () => {
     orch = createOrchestration({
       store, bus, session,
       onTaskClosed: lifecycle?.onTaskClosed,
+      onEpochArchived: lifecycle?.onEpochArchived,
       closePrivateCollaborations: lifecycle?.closePrivateCollaborations,
       onEpochMutation: (e) => epochMutations.push(e),
       onEpochEnded,
@@ -330,6 +332,51 @@ describe('conversation + outcome orchestration', () => {
     await orch.closeEpochResources(TEAM_ID, epoch.id)
     expect(closeSession).toHaveBeenCalledTimes(2)
     expect(closed).toHaveBeenCalledOnce()
+  })
+
+  it('archives the parent after all private sessions close even if name removal must be retried', async () => {
+    const order: string[] = []
+    const onTeamDeleted = vi.fn(async (teamId: string): Promise<void> => {
+      order.push(`barrier:${teamId}`)
+      throw new Error('USAGE_LEDGER_NOT_WRITABLE')
+    })
+    const orch = build(undefined, {
+      closeSession: async (_appId, teamId) => { order.push(`close:${teamId}`) },
+      onTaskClosed: teamId => order.push(`closed:${teamId}`),
+      onEpochArchived: teamId => order.push(`archive:${teamId}`),
+      closePrivateCollaborations: (teamId, epochId) => service.disposePrivateCollaborations(teamId, epochId),
+    })
+    const service = createTeamService({
+      store, onTeamDeleted, appManager: { getApp: () => null } as never,
+      spaces: { spaceExists: () => true, createMemberSpace: () => SPACE },
+      listArtifacts: async () => [], proposeMembersFromGoal: async () => [],
+      getRuntime: () => ({
+        bus, ensureConversationEpoch: orch.ensureConversationEpoch, getObservableStatus: () => 'idle',
+        closeEpochResources: (teamId: string, epochId: string) => orch.closeEpochResources(teamId, epochId, { disposing: true }),
+        teamFolders: { remove: vi.fn() },
+      }) as never,
+    })
+    const parent = orch.ensureConversationEpoch(TEAM_ID, nativeConversationChatKey('private-deletion'))
+    const child = await service.ensureCollaboration({ owningSpaceId: SPACE, title: 'Private review',
+      conversationId: buildTeamSessionKey(LEAD_APP, TEAM_ID, parent.id) })
+    store.addMember({ teamId: child.team.id, appId: 'helper', memberName: 'helper', role: '', isLead: false, aiProvisioned: false, addedAt: 1 })
+    const nested = await service.ensureCollaboration({ owningSpaceId: SPACE, title: 'Nested review',
+      conversationId: buildTeamSessionKey('helper', child.team.id, child.epochId) })
+    store.updateWorkItem(parent.id, { status: 'completed' })
+    await orch.sealConversationEpoch(TEAM_ID, parent.id, 'completed')
+    expect(order).toEqual([`close:${nested.team.id}`, `closed:${nested.team.id}`, `barrier:${nested.team.id}`,
+      `close:${child.team.id}`, `close:${child.team.id}`, `closed:${child.team.id}`,
+      `close:${TEAM_ID}`, `close:${TEAM_ID}`, `closed:${TEAM_ID}`, `archive:${TEAM_ID}`])
+    expect(store.getTeamById(nested.team.id)).not.toBeNull()
+    expect(store.getTeamById(child.team.id)).not.toBeNull()
+    await expect(service.dissolveTeam(TEAM_ID)).rejects.toThrow(/retained/)
+    expect(store.getTeamById(TEAM_ID)).not.toBeNull()
+    expect(store.getTeamById(child.team.id)).not.toBeNull()
+    onTeamDeleted.mockResolvedValue(undefined)
+    await service.disposePrivateCollaborations(TEAM_ID, parent.id)
+    expect(store.getTeamById(nested.team.id)).toBeNull()
+    expect(store.getTeamById(child.team.id)).toBeNull()
+    expect(store.getEpochById(parent.id)?.endReason).toBe('completed')
   })
 
   it('disposal closes resources and decisions without rewriting history or re-entering descendant disposal', async () => {

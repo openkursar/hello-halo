@@ -45,6 +45,7 @@ export type { ModelCheck } from './model-check'
 export type { TeamParticipants, ParticipantExecution } from './participants'
 export type { ParticipantService, ParticipantSource, CollaborationCaller, ParticipantMaintenance, ParticipantMaintenanceScope } from './participant-service'
 export { participantName } from './participant-names'
+export { reportableTeamName }
 // One persisted member policy for local delivery, HTTP and the office authority.
 export { createScopeGate, parseOfficeScope, type ScopeGate } from './scope-gate'
 export type { CollaborationSourceBinding, CollaborationSourceBindings } from './source-bindings'
@@ -78,7 +79,7 @@ export function getTeamService(): TeamService | null {
  */
 export function reportingTeamName(teamId: string): string | undefined {
   try {
-    return reportableTeamName(storeInstance?.getTeamById(teamId))
+    return storeInstance ? reportableTeamName(storeInstance.getTeamById(teamId)) : undefined
   } catch (error) {
     console.warn('[Team] Could not read a team name for usage reporting:', error)
     return undefined
@@ -202,8 +203,8 @@ export function initTeamService(deps: InitTeamServiceDeps): TeamService {
     isConversationBusy: deps.isConversationBusy,
   })
   serviceInstance = service
-  unsubscribeAppRenamed = deps.appManager.onAppRenamed((appId, previousName, name) =>
-    service.followAppRename(appId, previousName, name))
+  unsubscribeAppRenamed = deps.appManager.onAppRenamed((appId, previousName, name, naming) =>
+    service.followAppRename(appId, previousName, name, naming))
   reconcileCoordinatorIdentity(deps.store, deps.appManager)
 
   const duration = performance.now() - start

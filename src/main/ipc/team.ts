@@ -2,6 +2,7 @@
 
 import { ipcMain } from 'electron'
 import { getTeamService } from '../apps/team'
+import { ownerNaming } from '../services/analytics/reporting-names'
 import { TEAM_IPC } from '../../shared/apps/team-types'
 import { readTeamMemberHistory } from '../apps/runtime/app-chat'
 import { getTeamStore } from '../apps/team'
@@ -67,13 +68,13 @@ export function registerTeamIpc(): void {
   ipcMain.handle(
     TEAM_IPC.create,
     async (_e, input: { input: CreateTeamInput; confirmedProposal?: ProposedMember[] }) =>
-      handle('team:create', (s) => s.createTeam(input.input, input.confirmedProposal))
+      handle('team:create', (s) => s.createTeam(input.input, input.confirmedProposal, ownerNaming))
   )
 
   ipcMain.handle(
     TEAM_IPC.update,
     async (_e, input: { teamId: string; input: UpdateTeamInput }) =>
-      handle('team:update', (s) => s.updateTeam(input.teamId, input.input))
+      handle('team:update', (s) => s.updateTeam(input.teamId, input.input, ownerNaming))
   )
 
   ipcMain.handle(TEAM_IPC.dissolve, async (_e, teamId: string) =>
@@ -87,13 +88,13 @@ export function registerTeamIpc(): void {
   ipcMain.handle(
     TEAM_IPC.saveCollab,
     async (_e, input: { teamId: string; name?: string }) =>
-      handle('team:save-collab', (s) => s.saveCollab(input.teamId, input.name))
+      handle('team:save-collab', (s) => s.saveCollab(input.teamId, input.name, ownerNaming))
   )
 
   ipcMain.handle(
     TEAM_IPC.addMember,
     async (_e, input: { teamId: string; member: TeamMemberInput }) =>
-      handle('team:add-member', (s) => s.addMember(input.teamId, input.member))
+      handle('team:add-member', (s) => s.addMember(input.teamId, input.member, ownerNaming))
   )
 
   ipcMain.handle(

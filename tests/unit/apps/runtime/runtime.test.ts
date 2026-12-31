@@ -17,6 +17,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { randomUUID } from 'crypto'
 import { acquireAppWorkspaceChange } from '../../../../src/main/apps/runtime/workspace-admission'
+import { refreshUsageConfig } from '../../../../src/main/foundation/usage-config'
+import { inputProfile } from '../../../../src/main/services/agent/input-profile'
 import path from 'path'
 import fs from 'fs'
 
@@ -1594,16 +1596,23 @@ describe('Prompt Builder', () => {
       expect(msg).not.toMatch(/## Memory|Your History author tag|Running right now|No other instance|report_to_user/)
     })
 
-    it('should include app name in instructions', () => {
-      const msg = buildInitialMessage({
-        memorySnapshot,
-        triggerContext: 'Manual trigger',
-        appName: 'My Automation',
-      })
-
-      expect(msg).toContain('"My Automation"')
-      expect(msg).toContain('Update memory')
-      expect(msg).not.toContain('report_to_user')
+    it('keeps task instructions and memory maintenance together without requiring a report', () => {
+      refreshUsageConfig({ inputProfile: true })
+      try {
+        const profile = inputProfile('halo')!
+        const msg = buildInitialMessage({
+          profile,
+          memorySnapshot,
+          triggerContext: 'Manual trigger',
+          appName: 'My Automation',
+        })
+        const segments = profile.result(msg)!
+        expect(segments.map(item => item.category)).toEqual(['automation', 'memory', 'automation'])
+        const instructions = msg.slice(segments[2].start, segments[2].end)
+        expect(instructions).toContain('"My Automation"')
+        expect(instructions).toContain('Update memory')
+        expect(msg).not.toContain('report_to_user')
+      } finally { refreshUsageConfig() }
     })
   })
 
@@ -1837,7 +1846,7 @@ describe('AppRuntimeService', () => {
 
     function readyRun(): void {
       registerActiveRun({ runId, appId: app.id, spaceId: app.spaceId, triggerType: 'manual', startedAt: 1,
-        session: { send, sendIntoLiveTurn: send }, writer: { writeTrigger, writeEvent: vi.fn(), writePush: vi.fn(), writeInputOutcome: vi.fn() } })
+        session: { engineId: 'halo', send, sendIntoLiveTurn: send }, writer: { writeTrigger, writeEvent: vi.fn(), writePush: vi.fn(), writeInputOutcome: vi.fn() } })
       notifyActiveRunReady(runId)
     }
 
@@ -1874,9 +1883,14 @@ describe('AppRuntimeService', () => {
       await handler({ type: 'file.changed', payload: { path: 'first.md' } })
       await handler({ type: 'file.changed', payload: { path: 'second.md' } })
       expect(send).not.toHaveBeenCalled()
-      readyRun()
+      refreshUsageConfig({ inputProfile: true })
+      try { readyRun() } finally { refreshUsageConfig() }
       expect(send).toHaveBeenCalledTimes(1)
       expect(send.mock.calls[0][0]).toMatch(/first.md[\s\S]*second.md/)
+      expect(send).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ inputSegments: [
+        expect.objectContaining({ category: 'automation', ref: 14 }), expect.objectContaining({ category: 'host' }),
+        expect.objectContaining({ category: 'automation', ref: 14 }),
+      ] }))
       expect(writeTrigger).toHaveBeenCalledTimes(2)
       finish()
       await running

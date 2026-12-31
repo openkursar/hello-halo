@@ -30,6 +30,10 @@ runtime) depends on it for SQLite access. It must be the first module completed.
 The app database backs scheduler, app manager/runtime, digital teams,
 federation, task state and the store's registry cache. Consumers obtain their
 connection and namespaced migrations through this module's public index.
+Isolated Node utility processes use the public `platform/store/node` entry instead:
+the parent supplies the database path, and no desktop configuration, Electron
+module or shared app connection is imported into the child. Both entries expose
+the same database manager and schema refusal contract.
 
 ### 2.2 better-sqlite3 characteristics
 
@@ -278,6 +282,7 @@ better-sqlite3's transaction API is slightly awkward to use raw.
 src/main/platform/store/
   index.ts          -- Public API: initStore(), DatabaseManager, types,
                        SchemaAheadError / isSchemaAheadError
+  node.ts           -- Public explicit-path API for isolated Node processes
   database-manager.ts -- DatabaseManager implementation
   schema-guard.ts   -- schema-ahead error + pre-migration snapshot (§3.5a)
   types.ts          -- Migration, DatabaseManager interfaces

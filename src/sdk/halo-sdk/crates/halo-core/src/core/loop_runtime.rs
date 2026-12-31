@@ -42,6 +42,7 @@ pub(crate) fn select_model(
     let model = options["model"].as_str().unwrap_or("");
     let selected_thinking = thinking(options);
     if model != context.model {
+        session.profile.with(|state| state.changed_boundary());
         context.model = model.into();
         context.harness = session.harness.for_model(model);
         tools.set_harness(context.harness.clone());
@@ -74,7 +75,9 @@ pub(crate) fn system_prompt(
     definitions: &[Value],
     eager: &[Value],
     harness: &crate::harness::ResolvedHarness,
+    profile: &super::input_profile::Observer,
 ) -> Result<Value> {
+    let original = options;
     let mut options = options.clone();
     if let Some(identity) = options.get("nativeCollaborationIdentity") {
         let name = crate::js::stringify(&identity["name"]);
@@ -92,6 +95,7 @@ pub(crate) fn system_prompt(
         );
     }
     if options["systemPrompt"].is_string() {
+        profile.with(|state| state.prefix.system(original, &options["systemPrompt"], None, None));
         return Ok(options["systemPrompt"].clone());
     }
     let mut environment = environment.clone();
@@ -106,11 +110,13 @@ pub(crate) fn system_prompt(
     }
     let prompt = crate::prompt::assemble_with_harness(&options, &environment, harness)?;
     let (stable, dynamic) = crate::prompt::split_at_boundary(prompt.as_str().unwrap());
-    Ok(if dynamic.is_empty() {
+    let system = if dynamic.is_empty() {
         prompt
     } else {
         json!([{"type":"text","text":stable,"cache_control":{"type":"ephemeral"}},{"type":"text","text":dynamic}])
-    })
+    };
+    profile.with(|state| state.prefix.system(original, &system, options["systemPrompt"]["append"].as_str(), options["mcpInstructions"].as_str()));
+    Ok(system)
 }
 
 fn public_event(mut event: Value) -> Value {
@@ -220,7 +226,18 @@ pub(crate) async fn turn(
                 fallback_available: !recovery.used_fallback && crate::js::truthy(&options["fallbackModel"]),
             },
         ).await?;
-        let estimate = budget.estimate_request(&request);
+        let mut profile = None;
+        let measured = if let Some(owner) = session.profile.active() {
+            let mut state = owner.lock().unwrap();
+            let (openai, prompt_tools) = provider.input_format(&request);
+            let mut draft = Box::new(state.begin(openai, prompt_tools, false));
+            let estimate = budget.estimate_observed(&request, |index, message| state.message(&mut draft, index, message, Some(index), &transient));
+            state.finish(&mut draft);
+            drop(state);
+            profile = Some((owner, draft));
+            estimate
+        } else { budget.estimate_observed(&request, |_, _| {}) };
+        let estimate = measured.budget;
         if let Some(state)=discovery { let mut fixed=request.clone();fixed["messages"]=json!(injected);state.lock().unwrap().set_recovery_budget(((budget.available_input_tokens()-budget.estimate_request(&fixed)-1024.0)/1.2).max(0.0)); }
         let history_tokens=budget.estimate_request(&json!({"messages":messages}));
         let boundary=context.compaction.compacted_history_tokens.unwrap_or(f64::NEG_INFINITY).max(context.compaction.deferred_history_tokens.unwrap_or(f64::NEG_INFINITY));
@@ -290,8 +307,10 @@ pub(crate) async fn turn(
         let started = Instant::now();
         let turn_cancel = cancellation.child_token();
         if request_usage.is_none() {
-            request_usage = RequestUsage::new(options, purpose, || session.usage_events());
+            request_usage = RequestUsage::new(options, purpose, session);
         }
+        if let Some(usage) = &request_usage { usage.prepare(profile, measured.text); }
+        let tool_receipts = request_usage.as_ref().map(RequestUsage::tools);
         let opened=provider.stream_observed(request.clone(),turn_cancel.clone(),request_usage.clone()).await;
         let (mut stream,mut failure)=match opened{Ok(stream)=>(Some(stream),None),Err(error)=>(None,Some(error))};
         let mut content_started=false;
@@ -300,7 +319,7 @@ pub(crate) async fn turn(
             tools: tools.clone(),
             bridge: session.clone(),
             events: session.tool_events(),
-            usage_events: request_usage.as_ref().map(|_| session.usage_events()),
+            usage_events: tool_receipts.as_ref().map(|events| events.clone() as Arc<dyn EventSink>),
             request_id: request_usage.as_ref().map(|usage| usage.id().to_owned()),
             session_id: session.session_id.clone(),
             turn: turn_index,
@@ -398,6 +417,7 @@ pub(crate) async fn turn(
         if failure.is_none() {
             match accumulated.finish() {
                 Ok(frames) => {
+                    if let Some(stream) = &mut stream { stream.finish_usage(|| accumulated.output_estimate()); }
                     retry_response = accumulated.needs_response_recovery()
                         && (answer_before_check.is_empty() || accumulated.stop.as_deref() == Some("tool_use"));
                     discard_response = retry_response || (answer_before_check.is_empty()
@@ -558,7 +578,10 @@ pub(crate) async fn turn(
                 failure.get_or_insert(error);
             }
             let mut frame = json!({"type":"user","message":message,"parent_tool_use_id":null,"uuid":id(),"session_id":session.session_id});
-            match session.owner.tool_result_message(&frame).await {
+            if let Some(receipts) = &tool_receipts {
+                session.profile.with(|state| state.results(messages.len(), &message, &results, receipts.take()));
+            }
+            match session.owner.tool_result_at(&frame, messages.len()).await {
                 Ok(()) => {
                     if let (Some(state), Some(record)) = (discovery.as_ref(), message.get("toolContext")) {
                         state.lock().unwrap().commit(record)?;
@@ -581,6 +604,7 @@ pub(crate) async fn turn(
                         }
                     }
                     message.as_object_mut().unwrap().shift_remove("toolContext");
+                    session.profile.with(|state| state.discard_presentations(messages.len()));
                     frame["message"] = message.clone();
                     super::loop_failure::flag(&mut error, "toolResultPersistenceFailed", json!(true));
                     failure = Some(error);
@@ -751,6 +775,7 @@ pub(crate) async fn turn(
     Err(Error::template("MAX_TURNS_EXCEEDED",TextId::ContextExecutionMaxTurns,&[("completed",(turn_index as u64+completed_turns).to_string().into()),("maximum",crate::js::to_string(&crate::js::number_value(max_turns)).into())]))
     }.await;
     if !transient.is_empty() {
+        session.profile.with(|state| state.remove_transients(&transient));
         let transient: std::collections::HashSet<_> = transient.into_iter().collect();
         let mut index = 0;
         messages.retain(|_| {
@@ -797,6 +822,7 @@ async fn refresh_tools(
         return Ok(selected);
     }
     context.tool_revision = revision;
+    session.profile.with(|state| state.refresh_catalog());
     if let Some(state) = discovery {
         let snapshot = state.lock().unwrap().snapshot();
         let tools:Vec<_>=selected.iter().map(SelectedTool::catalog_entry).collect();
@@ -838,6 +864,7 @@ async fn refresh_tools(
                 notice["content"] = json!(context.harness.text(crate::harness::TextId::ContextDiscoveryConfigurationChanged));
             }
             session.owner.context_message(&notice).await?;
+            session.profile.with(|state| state.insert(messages.len(), super::input_profile::Origin::text("mcp_directory")));
             messages.push(notice);
             next.lock().unwrap().baseline_pending = false;
         }
@@ -859,6 +886,7 @@ pub(crate) async fn working_attachments(
     harness: &crate::harness::ResolvedHarness,
 ) -> Result<Vec<Value>> {
     let mut attachments = Vec::new();
+    session.profile.with(|state| state.reminder = None);
     if let Some(state) = discovery {
         attachments.push(state.lock().unwrap().recovery_message());
     }
@@ -887,6 +915,7 @@ pub(crate) async fn working_attachments(
         if let Some(skills) =
             crate::prompt::skill_context::build_active_with_harness(active_skills, harness)
         {
+            session.profile.with(|state| state.reminder = Some(attachments.len()));
             attachments.push(skills);
         }
     }
@@ -1058,7 +1087,7 @@ async fn drain_input(
     options: &Value,
     messages: &mut Vec<Value>,
 ) -> Result<bool> {
-    let Some(message) = session.owner.pending_input(options).await? else {
+    let Some(message) = session.owner.pending_input_at(options, messages.len()).await? else {
         return Ok(false);
     };
     let content = if message["content"].is_array() {
@@ -1066,6 +1095,7 @@ async fn drain_input(
     } else {
         json!([{"type":"text","text":message["content"]}])
     };
+    session.profile.with(|state| state.origins_for_pending(messages.len()));
     messages.push(message);
     if session.owner.replay_pending_input() {
     session.emit_unobserved(json!({"type":"user","isReplay":true,"message":{"role":"user","content":content},"session_id":session.session_id,"parent_tool_use_id":null,"uuid":id()})).await?;
@@ -1105,6 +1135,7 @@ impl FailureRecovery {
         let model = options["model"].as_str().unwrap_or("");
         let image_messages = request.and_then(|request|request["messages"].as_array()).map(Vec::as_slice).unwrap_or(messages.as_slice());
         if !content_started && context.image_input.rejected(model,error,image_messages) {
+            execution.profile.with(|state| state.invalidate());
             budget.reset();
             context.compaction.reset();
             tracing::warn!(session_id=%execution.session_id,model,"Provider rejected image input; retrying once with explicit text notices while retaining original history");
@@ -1132,6 +1163,7 @@ impl FailureRecovery {
                 &context.harness,
             );
             if removed > 0 {
+                execution.profile.with(|state| state.invalidate());
                 budget.reset();
                 context.compaction.reset();
                 tracing::warn!(

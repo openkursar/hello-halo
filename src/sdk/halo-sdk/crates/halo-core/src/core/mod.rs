@@ -6,6 +6,7 @@ pub(crate) mod event_flow;
 pub mod effort;
 pub mod image_media_type;
 mod image_input;
+pub(crate) mod input_profile;
 pub mod loop_owner;
 pub mod loop_budget;
 pub mod loop_runtime;

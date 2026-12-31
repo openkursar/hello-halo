@@ -21,7 +21,7 @@ import { MODEL_RESPONSE_INTEGRITY } from '../../../shared/constants/model-respon
 import { getEndpointUrlError, isValidEndpointUrl } from './api-type'
 import { getUpstreamError } from './error-response'
 import { applyProviderAdapter, type AdapterContext } from './provider-adapters'
-import { deferInputTokensEstimate, fillResponseUsageFallback } from '../utils/usage-estimator'
+import { deferInputTokensEstimate, estimateRequestInputTokens, fillResponseUsageFallback } from '../utils/usage-estimator'
 import { isNativeOpenAIHost, pickSessionAffinityHeaders, pickSessionId } from '../utils'
 import { PRIMARY_USAGE, stripUsageHeaders, type UsageDispatch, type UsageRequest } from './usage-dispatch'
 import { NativeUsageStream } from '../stream/native-usage-stream'
@@ -778,7 +778,7 @@ export async function handleResponsesRequest(
     dispatch?.headers(upstreamResp)
     if (!upstreamResp.ok) {
       const errorText = await upstreamResp.text().catch(() => '')
-      const { type, message } = getUpstreamError(upstreamResp.status, errorText, apiKey)
+      const { type, message } = getUpstreamError(upstreamResp.status, errorText, apiKey, { dispatch })
       return sendResponsesError(res, upstreamResp.status, type, message)
     }
 
@@ -788,6 +788,7 @@ export async function handleResponsesRequest(
       res.setHeader('Connection', 'keep-alive')
 
       if (apiType === 'responses') {
+        dispatch?.onMissingInput(() => estimateRequestInputTokens(anthropicRequest))
         await pipeNativeResponsesStream(upstreamResp.body, res, toolNamespaceMap, dispatch)
       } else {
         await streamOpenAIChatToAnthropic(
@@ -795,7 +796,7 @@ export async function handleResponsesRequest(
           createCodexAnthropicStreamBridge(res, anthropicRequest.model, toolNamespaceMap),
           anthropicRequest.model,
           debug,
-          deferInputTokensEstimate(anthropicRequest),
+          deferInputTokensEstimate(anthropicRequest, dispatch),
           { credentials: { apiKey, headers: requestHeaders }, dispatch },
         )
       }
@@ -803,13 +804,12 @@ export async function handleResponsesRequest(
     }
 
     const openaiResponse = await upstreamResp.json()
-    dispatch?.observe(openaiResponse?.model, openaiResponse?.usage)
+    dispatch?.observeEnvelope(openaiResponse)
     const credentials = { apiKey, headers: requestHeaders }
     const anthropicResponse = apiType === 'responses'
       ? convertOpenAIResponsesToAnthropic(openaiResponse, credentials)
       : convertOpenAIChatToAnthropic(openaiResponse, anthropicRequest.model, credentials)
     dispatch?.normalized(PRIMARY_USAGE)
-    if (openaiResponse?.error || openaiResponse?.status === 'failed' || openaiResponse?.status === 'cancelled') dispatch?.fail('response_error')
     fillResponseUsageFallback(anthropicResponse, anthropicRequest, dispatch)
     res.json(anthropicToCodexResponse(anthropicResponse, anthropicRequest.model, toolNamespaceMap))
   } catch (error: any) {
@@ -858,6 +858,7 @@ async function pipeNativeResponsesStream(
   }
 
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let interruptedTail: string | undefined
   let needsCancel = false
   try {
     reader = stream.getReader()
@@ -877,16 +878,21 @@ async function pipeNativeResponsesStream(
     }
     const tail = decoder?.finish()
     if (tail) forward(tail)
-    usage?.finish()
   } catch (error: any) {
     if (!terminal) dispatch?.fail('stream_failure')
     const invalid = error?.code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
-    console.warn(`[CodexResponsesHandler] Native response stream interrupted (reason=${invalid ? 'invalid_utf8' : 'stream_failure'}, terminal=${terminal})`)
+    let reason = invalid ? 'invalid_utf8' : 'stream_failure'
+    // A rejected read can leave a complete usage record, but never authorizes forwarding a tool call.
+    if (decoder && usage && !terminal && !needsCancel && !invalid) {
+      try { interruptedTail = decoder.finish().replace(/^\uFEFF/, '') } catch { reason = 'truncated_utf8' }
+    }
+    console.warn(`[CodexResponsesHandler] Native response stream interrupted (reason=${reason}, terminal=${terminal})`)
     if (!terminal && !res.destroyed && !res.writableEnded) {
       const message = invalid ? MODEL_RESPONSE_INTEGRITY.damaged : error?.message || String(error)
       writeCodexSse(res, 'response.failed', { type: 'response.failed', response: { error: { message } } })
     }
   } finally {
+    usage?.finish(interruptedTail)
     if (reader) {
       if (needsCancel) void reader.cancel().catch(() => console.warn('[CodexResponsesHandler] Could not cancel the native response reader'))
       reader.releaseLock()
@@ -901,7 +907,10 @@ function restoreNativeToolNamespaces(
   frame: string, toolNamespaceMap: CodexToolNamespaceMap, usage?: NativeUsageStream,
 ): { text: string; terminal?: boolean } {
   if (!/function_call|response\.(?:completed|failed|incomplete|error)|"error"/.test(frame) &&
-      !(usage && /response\.(?:created|done|cancelled)/.test(frame))) return { text: frame }
+      !(usage && /response\.(?:created|done|cancelled)/.test(frame))) {
+    usage?.observeOutput(frame)
+    return { text: frame }
+  }
   const lines = frame.split(/(\r\n|\n|\r)/)
   const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).replace(/^ /, '')).join('\n')
   let event: any

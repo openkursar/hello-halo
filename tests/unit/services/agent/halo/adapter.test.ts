@@ -29,6 +29,20 @@ function fixture() {
 }
 
 describe('Halo host native adapter', () => {
+  it('updates a one-shot query in flight and stops observing when its reader returns', async () => {
+    const { refreshUsageConfig } = await import('../../../../../src/main/foundation/usage-config')
+    const { module, runtime } = fixture()
+    const setInputProfile = vi.fn(async (_enabled: boolean) => {})
+    runtime.query.mockReturnValueOnce(Object.assign((async function* () { yield undefined })(), { setInputProfile }) as never)
+    const query = module.query({ prompt: 'fixture', options: { usageEvents: true } })
+    try {
+      await query.next()
+      refreshUsageConfig({ inputProfile: true })
+      await query.return(undefined)
+    } finally { refreshUsageConfig() }
+    expect(setInputProfile.mock.calls).toEqual([[true]])
+  })
+
   it('registers the trusted team text as a PreCompact hook without reading it or changing prompts, tools and other hooks', async () => {
     const { module, runtime } = fixture()
     const reader = vi.fn((_signal: AbortSignal): string | null => 'Members (1): reviewer (idle).')

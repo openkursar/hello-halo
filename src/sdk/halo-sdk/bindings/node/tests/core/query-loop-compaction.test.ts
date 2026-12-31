@@ -24,7 +24,8 @@ async function serializeAnthropic(request: ProviderRequest): Promise<Record<stri
 import { queryLoop, TokenBudget, fullCompact, microCompact } from '../../index.js';
 import { resolveQueryConfig } from '../../native/config.js';
 import { estimateMessageTokens } from '../../index.js';
-import { AnthropicProvider } from '../../native/providers.js';
+import { AnthropicProvider, OpenAiCompatProvider } from '../../native/providers.js';
+import { providerHttpFixture } from '../llm/test-http.fixture.js';
 import { ModelFallbackError, ProviderError } from '../../utils/errors.js';
 import type { LlmProvider, Message, ProviderRequest, ProviderResponse, StreamEvent, UsageInfo } from '../../types/provider.js';
 import type { SDKMessage } from '../../contracts/core/query-types.js';
@@ -108,15 +109,58 @@ describe('cache-stable context management', () => {
       expect(events.some(e => e.type === 'system' && e.subtype === 'compact_boundary')).toBe(true);
     });
 
+  it('estimates a complete OpenAI summary without borrowing usage from the streamed work response', async () => {
+    const modes: boolean[] = [];
+    const server = await providerHttpFixture((_url, request) => {
+      const body = JSON.parse(String(request.body));
+      modes.push(!!body.stream);
+      if (!body.stream) return Response.json({ choices: [{ message: { content: 'Report evidence.' }, finish_reason: 'stop' }] });
+      const answer = { choices: [{ delta: { content: 'Done.' }, finish_reason: 'stop' }], usage: { completion_tokens: 0, prompt_tokens: 5 } };
+      return new Response(`data: ${JSON.stringify(answer)}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+    });
+    try {
+      const provider = new OpenAiCompatProvider({ id: 'fixture', name: 'Fixture', apiKey: 'fixture', baseUrl: server.baseUrl });
+      const events = await collect(queryLoop(config({ usageEvents: true }), provider, [], history()));
+      expect(modes).toEqual([false, true]);
+      const rows = events.filter(event => event.type === 'system' && event.subtype === 'request_attempt');
+      expect(rows.map(row => [row.purpose, row.usage_estimate, row.usage_raw])).toEqual([
+        ['compaction', { input: expect.any(Number), output: 5 }, {}], ['main', undefined, { input: 5, output: 0 }],
+      ]);
+      expect(events.at(-1)).toMatchObject({ is_error: false, result: 'Done.', usage: { input_tokens: 5, output_tokens: 0 } });
+    } finally { await server.close(); }
+  });
+
+  it('keeps estimates for custom summary and work requests out of turn accounting', async () => {
+    const { provider, requests, summaries } = fixture({ summary: async () => ({ ...response('Report evidence.'), usage: {} as UsageInfo }) });
+    const events = await collect(queryLoop(config({ usageEvents: true }), provider, [], history()));
+    const receipts = events.filter(event => event.type === 'system' && event.subtype === 'request_attempt');
+    expect(summaries).toHaveLength(1);
+    expect(requests).toHaveLength(1);
+    expect(receipts.map(receipt => [receipt.purpose, receipt.protocol, receipt.usage_raw, receipt.usage_estimate?.output])).toEqual([
+      ['compaction', 'custom', {}, 5], ['main', 'custom', {}, 3],
+    ]);
+    expect(receipts[0].usage_estimate?.input).toBeGreaterThan(receipts[1].usage_estimate!.input!);
+    expect(receipts[1].usage_estimate?.input).toBeGreaterThan(0);
+    expect(events.at(-1)).toMatchObject({ is_error: false, result: 'Complete.', usage: { input_tokens: 0, output_tokens: 0 } });
+  });
+
   it('uses the full envelope for the summary and counts its reported usage', async () => {
     const { provider, summaries, requests } = fixture();
     const compacted = vi.fn();
-    const events = await collect(queryLoop(config({ usageEvents: true }), provider, [work], history(), { onCompact: compacted }));
+    const events = await collect(queryLoop(config({ usageEvents: true, inputProfile: true }), provider, [work], history(), { onCompact: compacted }));
     expect(summaries).toHaveLength(1);
     const attempts = events.filter(event => event.type === 'system' && event.subtype === 'request_attempt');
     expect(attempts.map(attempt => attempt.purpose)).toEqual(['compaction', 'main']);
     expect(attempts[0].request_id).not.toBe(attempts[1].request_id);
     expect(attempts[0]).toMatchObject({ usage_raw: { input: 21, output: 17, cache_read: 300 } });
+    expect(attempts.map(attempt => attempt.source_seq)).toEqual([1, 2]);
+    expect(attempts[0].input_profile?.basis).toBe('custom');
+    const before = Object.fromEntries(attempts[0].input_profile!.categories);
+    const after = Object.fromEntries(attempts[1].input_profile!.categories);
+    expect(after.summary).toBeGreaterThan(0);
+    expect(before.assistant).toBeGreaterThan(after.assistant ?? 0);
+    expect(before.history).toBeGreaterThan(after.history ?? 0);
+    expect(attempts[0].input_profile!.flags).toContain('history');
     const boundary = events.find(event => event.type === 'system' && event.subtype === 'compact_boundary');
     expect(boundary).toMatchObject({ request_id: attempts[0].request_id, compact_metadata: { post_tokens: expect.any(Number) } });
     expect(boundary?.compact_metadata.post_tokens).toBeGreaterThan(0);
@@ -168,6 +212,36 @@ describe('cache-stable context management', () => {
       expect(budget.estimateRequest(requests[0])).toBeLessThan(budget.availableInputTokens);
       expect(source).toEqual(before);
     });
+
+  it('measures result text once per carry, without assigning a fresh read to an old instance', async () => {
+    const plain = fixture({ rounds: 2 });
+    const observed = fixture({ rounds: 2 });
+    const tool = { ...work, async execute() { return { content: 'x'.repeat(33_333), isError: false }; } };
+    const options = { contextWindow: 200_000, toolResultBudget: 40_000 };
+    await collect(queryLoop(config(options), plain.provider, [tool], 'Inspect.'));
+    const events = await collect(queryLoop(config({ ...options, inputProfile: true }), observed.provider, [tool], 'Inspect.'));
+    expect(observed.requests).toEqual(plain.requests);
+    const attempts = events.filter(frame => frame.type === 'system' && frame.subtype === 'request_attempt');
+    const tools = events.filter(frame => frame.type === 'system' && frame.subtype === 'tool_outcome');
+    expect(tools.map(tool => tool.result_tokens)).toEqual([10_000, 10_000]);
+    expect(attempts[0].input_profile?.sources).toEqual([]);
+    expect(attempts[1].input_profile?.sources).toEqual([['tool_result', tools[0].source_ref, 10_000, 0, 10_000, 0]]);
+    expect(attempts[2].input_profile?.sources).toEqual([['tool_result', tools[0].source_ref, 20_000, 10_000, 10_000, 0]]);
+    expect(JSON.stringify(attempts)).not.toContain('xxxxxxxx');
+  });
+
+  it('separates generated text from the actual truncated result', async () => {
+    const { provider, requests } = fixture({ rounds: 1 });
+    const tool = { ...work, async execute() { return { content: 'x'.repeat(33_333), isError: false }; } };
+    const events = await collect(queryLoop(config({ inputProfile: true, toolResultBudget: 6_666 }), provider, [tool], 'Inspect.'));
+    const attempts = events.filter(frame => frame.type === 'system' && frame.subtype === 'request_attempt');
+    const [receipt] = events.filter(frame => frame.type === 'system' && frame.subtype === 'tool_outcome');
+    const delivered = requests[1].messages.at(-1)!.content as Array<{ content: string }>;
+    const actual = estimateMessageTokens([{ role: 'user', content: delivered[0].content }]) - 4;
+    expect(receipt.result_tokens).toBe(10_000);
+    expect(actual).toBeLessThan(receipt.result_tokens!);
+    expect(attempts[1].input_profile?.sources).toEqual([['tool_result', receipt.source_ref, actual, 0, actual, 0]]);
+  });
 
   it('continues with recent dialogue when even the handover alone exceeds capacity', async () => {
     const source: Message[] = [...history(), { role: 'user', content: 'Use the last two records.' }];
@@ -345,8 +419,14 @@ describe('cache-stable context management', () => {
       paid++;
       return response();
     } });
-    const events = await collect(queryLoop(config(), provider, [], source));
+    const events = await collect(queryLoop(config({ inputProfile: true }), provider, [], source));
     expect(events.at(-1)).toMatchObject({ is_error: false });
+    const segments = events.filter(event => event.type === 'system' && event.subtype === 'request_attempt')
+      .filter(attempt => attempt.purpose === 'compaction');
+    expect(segments).toHaveLength(summaries.length);
+    expect(new Set(segments.map(attempt => attempt.request_id)).size).toBe(segments.length - 1);
+    expect(segments.every(attempt => attempt.input_profile?.basis === 'custom')).toBe(true);
+    expect(segments.find(attempt => attempt.attempt === 2)?.input_profile?.flags).toContain('retry');
     expect(interrupted).toBe(true);
     const failed = summaries.findIndex((request, index) => index > 0 &&
       JSON.stringify(request) === JSON.stringify(summaries[index - 1]));

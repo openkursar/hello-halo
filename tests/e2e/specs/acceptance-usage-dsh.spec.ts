@@ -5,7 +5,7 @@ import type { EngineSessionBinding } from '../../../src/shared/types/engine-sess
 import { acceptance, expect, sendAcceptanceMessage, test, waitForAcceptanceIdle } from '../fixtures/acceptance-app'
 import { seedManagedSpace, workspaceCard } from '../fixtures/acceptance-management'
 import { modelTool } from '../fixtures/acceptance-model'
-import { expectUsageTotal, replyUsageDetails } from '../fixtures/acceptance-reply-usage'
+import { expectSpaceUsageCalls, expectUsageTotal, replyUsageDetails } from '../fixtures/acceptance-reply-usage'
 import { navigateToChat, navigateToSettings, navigateToWorkspaces } from '../fixtures/helpers'
 
 const dshVersion = '0.2.0-rc.2'
@@ -102,19 +102,14 @@ test('bundled dsh accounts for model calls, a loaded skill and a real file write
   await expect(activity).toHaveCount(1)
   await expect(activity).toContainText(space.name)
   await activity.click()
-  const detail = window.getByRole('dialog', { name: /^Space chat/ })
-  const calls = detail.getByRole('heading', { name: '3 model calls', exact: true }).locator('..').getByRole('listitem')
-  await expect(calls).toHaveCount(3)
-  for (const call of await calls.all()) {
-    await expect(call).toContainText('120')
-    await expect(call).toContainText('Succeeded')
-  }
+  const detail = await expectSpaceUsageCalls(window, question, 3, 120)
+  await expect(detail).toContainText(space.name)
   const tools = detail.getByRole('heading', { name: 'Tools · 1 calls', exact: true }).locator('..')
   const write = tools.locator('summary').filter({ hasText: /^Write files ×1$/ })
   await write.click()
   await expect(write.locator('..').getByRole('listitem')).toHaveText(/Succeeded/)
   const skills = detail.getByRole('heading', { name: 'Skills', exact: true }).locator('..').getByRole('listitem')
-  await expect(skills).toHaveText([`${skill} · AI call · Loaded`])
+  await expect(skills).toHaveText([`${skill} · Unknown scope · AI call · Loaded`])
   const files = detail.getByText('File changes', { exact: true }).locator('..')
   await expect(files).toContainText('+2')
   await expect(files).toContainText('−0')

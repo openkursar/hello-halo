@@ -9,7 +9,7 @@ import { createDatabaseManager, type DatabaseManager } from '../../../../src/mai
 import { migrations } from '../../../../src/main/apps/manager/migrations'
 
 const oldSchema = readFileSync(fileURLToPath(new URL('../../../e2e/fixtures/data/app-manager-v2.sql', import.meta.url)), 'utf8')
-const targetVersion = 11
+const targetVersion = 12
 const oldColumns = ['id', 'spec_id', 'space_id', 'spec_json', 'status', 'pending_escalation_id', 'user_config_json', 'user_overrides_json', 'permissions_json', 'installed_at', 'last_run_at', 'last_run_outcome', 'error_message', 'uninstalled_at']
 type Row = Record<string, unknown>
 
@@ -58,8 +58,8 @@ test('the frozen manager v2 layout preserves supported records and applies only 
     const namespace = own.db.prepare("SELECT * FROM _migrations WHERE namespace = 'other_records'").all()
     own.manager.runMigrations(own.db, 'app_manager', migrations)
     assert.deepEqual(legacyRows(own.db), expectedRows(old))
-    const added = own.db.prepare('SELECT upgrade_strategy, ignored_versions, knowledge_seeded, data_path, author_spec_json FROM installed_apps').all()
-    for (const row of added) assert.deepEqual(row, { upgrade_strategy: 'auto', ignored_versions: '[]', knowledge_seeded: 0, data_path: null, author_spec_json: null })
+    const added = own.db.prepare('SELECT upgrade_strategy, ignored_versions, knowledge_seeded, data_path, author_spec_json, name_source FROM installed_apps').all()
+    for (const row of added) assert.deepEqual(row, { upgrade_strategy: 'auto', ignored_versions: '[]', knowledge_seeded: 0, data_path: null, author_spec_json: null, name_source: null })
     assert.equal((own.db.pragma('table_info(installed_apps)') as Array<{ name: string; notnull: number }>).find(row => row.name === 'space_id')?.notnull, 0)
     assert.deepEqual(own.db.prepare('SELECT * FROM other_records').all(), control)
     assert.deepEqual(own.db.prepare("SELECT * FROM _migrations WHERE namespace = 'other_records'").all(), namespace)

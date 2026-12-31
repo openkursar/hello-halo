@@ -33,10 +33,11 @@ import { runInterceptors } from '../interceptors'
 import { applyProviderAdapter, type AdapterContext } from './provider-adapters'
 import { handleKiroRequest } from '../adapters/kiro.adapter'
 import { countTokens } from '../utils/token-counter'
-import { deferInputTokensEstimate, fillResponseUsageFallback } from '../utils/usage-estimator'
+import { deferInputTokensEstimate, estimateRequestInputTokens, fillResponseUsageFallback } from '../utils/usage-estimator'
 import { applyRetryPolicy, getUpstreamError, sendError, sendUpstreamError } from './error-response'
 import { logChallenge, logHost } from '../../../shared/log-fields'
 import { NORMALIZED_USAGE, stripUsageHeaders, type UsageDispatch, type UsageDispatchLane, type UsageRequest } from './usage-dispatch'
+import { isRefusal } from '../usage'
 
 export interface RequestHandlerOptions {
   debug?: boolean
@@ -284,10 +285,12 @@ function forwardResponseHeaders(upstreamResp: globalThis.Response, res: ExpressR
 function repairPassthroughUsage(body: string, request: AnthropicRequest, dispatch?: UsageDispatch): string {
   const parsed = safeJsonParse<AnthropicMessageResponse>(body)
   if (!parsed || parsed.type !== 'message' || !Array.isArray(parsed.content)) {
+    dispatch?.observeEnvelope(parsed)
     dispatch?.fail('invalid_response')
     return body
   }
   dispatch?.observe(parsed.model, parsed.usage)
+  if (isRefusal(parsed.stop_reason)) dispatch?.skipEstimates()
 
   const usage = parsed.usage
   if (usage && usage.input_tokens && usage.output_tokens) return body
@@ -394,7 +397,7 @@ async function handleAnthropicPassthrough(
 
     if (!upstreamResp.ok) {
       const errorText = await upstreamResp.text().catch(() => '')
-      const failure = getUpstreamError(upstreamResp.status, errorText, apiKey, { passthrough: true })
+      const failure = getUpstreamError(upstreamResp.status, errorText, apiKey, { passthrough: true, dispatch })
       logUpstreamFailure('wire=anthropic', upstreamResp, anthUpstreamStartTs, targetUrl, failure.message)
       if (failure.body === undefined) return sendUpstreamError(res, failure, upstreamResp, upstreamResp.status)
 
@@ -416,6 +419,7 @@ async function handleAnthropicPassthrough(
         // Genuine first-party Anthropic: forward SSE verbatim. The repair
         // pipeline (below) would drop interleaved thinking text, so it must be
         // bypassed for well-formed native streams.
+        dispatch?.onMissingInput(() => estimateRequestInputTokens(upstreamRequest))
         await pipeAnthropicPassthrough(upstreamResp.body, res, dispatch)
       } else {
         // Third-party Anthropic-compatible providers: re-serialize through the
@@ -427,7 +431,7 @@ async function handleAnthropicPassthrough(
           res,
           anthropicRequest.model,
           debug,
-          deferInputTokensEstimate(anthropicRequest),
+          deferInputTokensEstimate(anthropicRequest, dispatch),
           options.onRefusal,
           { credentials: { apiKey, headers: customHeaders, sdkHeaders }, awaitingContent: options.awaitingContent, dispatch }
         )
@@ -555,7 +559,7 @@ async function handleOpenAIConversion(
     // Handle errors - use upstream error type if available, else map from status
     if (!upstreamResp.ok) {
       const errorText = await upstreamResp.text().catch(() => '')
-      const failure = getUpstreamError(upstreamResp.status, errorText, apiKey)
+      const failure = getUpstreamError(upstreamResp.status, errorText, apiKey, { dispatch })
       logUpstreamFailure(`wire=openai api_type=${apiType}`, upstreamResp, oaiUpstreamStartTs, backendUrl, failure.message)
 
       // Check if upstream requires stream=true, retry if needed
@@ -580,7 +584,7 @@ async function handleOpenAIConversion(
 
           if (!upstreamResp.ok) {
             const retryErrorText = await upstreamResp.text().catch(() => '')
-            const retryFailure = getUpstreamError(upstreamResp.status, retryErrorText, apiKey)
+            const retryFailure = getUpstreamError(upstreamResp.status, retryErrorText, apiKey, { dispatch })
             logUpstreamFailure(`wire=openai api_type=${apiType} retry=inline_schema_refs`, upstreamResp, oaiRetryStartTs, backendUrl, retryFailure.message)
             return sendUpstreamError(res, retryFailure, upstreamResp)
           }
@@ -607,7 +611,7 @@ async function handleOpenAIConversion(
 
         if (!upstreamResp.ok) {
           const retryErrorText = await upstreamResp.text().catch(() => '')
-          const retryFailure = getUpstreamError(upstreamResp.status, retryErrorText, apiKey)
+          const retryFailure = getUpstreamError(upstreamResp.status, retryErrorText, apiKey, { dispatch })
           logUpstreamFailure(`wire=openai api_type=${apiType} retry=true`, upstreamResp, oaiRetryStartTs, backendUrl, retryFailure.message)
           return sendUpstreamError(res, retryFailure, upstreamResp)
         }
@@ -622,7 +626,7 @@ async function handleOpenAIConversion(
       // Background input-token estimate backing the usage fallback for
       // providers that omit usage from the stream; computes while the
       // model generates, so stream finish never waits on it.
-      const estimateInputTokens = deferInputTokensEstimate(anthropicRequest)
+      const estimateInputTokens = deferInputTokensEstimate(anthropicRequest, dispatch)
       const streamToAnthropic = apiType === 'responses' ? streamOpenAIResponsesToAnthropic : streamOpenAIChatToAnthropic
       const upstreamBody = upstreamResp.body
 
@@ -660,13 +664,12 @@ async function handleOpenAIConversion(
 
     // Handle non-streaming response
     const openaiResponse = await upstreamResp.json()
-    dispatch?.observe(openaiResponse?.model, openaiResponse?.usage)
+    dispatch?.observeEnvelope(openaiResponse)
     const anthropicResponse = apiType === 'responses'
       ? convertOpenAIResponsesToAnthropic(openaiResponse, credentials)
       : convertOpenAIChatToAnthropic(openaiResponse, anthropicRequest.model, credentials)
 
     dispatch?.normalized(NORMALIZED_USAGE)
-    if (openaiResponse?.error || openaiResponse?.status === 'failed' || openaiResponse?.status === 'cancelled') dispatch?.fail('response_error')
     fillResponseUsageFallback(anthropicResponse, anthropicRequest, dispatch)
     res.json(anthropicResponse)
   } catch (error: any) {

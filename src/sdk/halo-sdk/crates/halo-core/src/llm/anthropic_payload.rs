@@ -7,14 +7,20 @@ pub(super) struct ImageBudget {
     pub limit: usize,
     notice: String,
     reductions: u8,
+    omitted: usize,
 }
 
 impl ImageBudget {
     pub fn new(limit: usize, harness: &ResolvedHarness) -> Self {
-        Self { limit, notice: harness.text(TextId::ProvidersHttpImageOmitted).into(), reductions: 0 }
+        Self { limit, notice: harness.text(TextId::ProvidersHttpImageOmitted).into(), reductions: 0, omitted: 0 }
     }
 
-    pub fn fit(&self, body: &mut Value, bytes: usize, cancel: &CancellationToken) -> Option<String> {
+    pub fn take_notices(&mut self) -> Option<(&str, usize)> {
+        let count = std::mem::take(&mut self.omitted);
+        (count > 0).then_some((&self.notice, count))
+    }
+
+    pub fn fit(&mut self, body: &mut Value, bytes: usize, cancel: &CancellationToken) -> Option<String> {
         let mut remaining = bytes;
         let mut omitted = 0;
         let mut images = images(body);
@@ -26,6 +32,7 @@ impl ImageBudget {
             omitted += usize::from(saved > 0);
         }
         if remaining > self.limit { return None; }
+        self.omitted += omitted;
         let encoded = serialize_model_request(body);
         tracing::warn!(bytes, omitted, sent_bytes = encoded.len(), limit = self.limit, "Anthropic request exceeded byte limit; omitted older images");
         (encoded.len() <= self.limit).then_some(encoded)
@@ -49,6 +56,7 @@ impl ImageBudget {
             omitted += usize::from(self.replace(block) > 0);
         }
         if omitted == 0 { return false; }
+        self.omitted += omitted;
         self.reductions += 1;
         tracing::warn!(omitted, reduction = self.reductions, "Anthropic HTTP 413; omitted older images for retry");
         true

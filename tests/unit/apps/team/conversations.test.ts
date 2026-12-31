@@ -77,6 +77,16 @@ describe('team store — conversations + outcomes (migration v9)', () => {
     expect(read?.lifecycle).toBe('conversation')
   })
 
+  it('matches both team and task when resolving repeated activities, including completed work', () => {
+    store.insertEpoch(makeConversationEpoch('c1', nativeConversationChatKey('u1'), { title: 'Initial title' }))
+    store.updateWorkItem('c1', { title: 'Current title', status: 'completed' })
+    const task = { teamId: 'team-1', epochId: 'c1' }
+    expect(store.getTaskTitles([task, { ...task, teamId: 'other' }, { ...task, epochId: 'gone' }, task]))
+      .toEqual(['Current title', undefined, undefined, 'Current title'])
+    store.renameEpoch('c1', null)
+    expect(store.getTaskTitles([task])).toEqual([undefined])
+  })
+
   it('lists ALL open conversation epochs, newest first', () => {
     store.insertEpoch(makeConversationEpoch('c1', nativeConversationChatKey('u1'), { startedAt: 1000 }))
     store.insertEpoch(makeConversationEpoch('c2', nativeConversationChatKey('u2'), { startedAt: 2000 }))

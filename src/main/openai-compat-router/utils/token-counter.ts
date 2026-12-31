@@ -121,51 +121,22 @@ function tokenize(text: string, type: TokenizerType): number {
  */
 export function estimateTokensByChars(text: string): number {
   let count = 0
-  for (const char of text) {
-    const code = char.codePointAt(0) ?? 0
-
-    if (code === 0x0A) {
-      // Newline — typically 1 token
-      count += 1.0
-    } else if (code === 0x20) {
-      // Space — often merged with next token
-      count += 0.15
-    } else if (code >= 0x30 && code <= 0x39) {
-      // ASCII digits 0-9
-      count += 0.4
-    } else if (code < 0x80) {
-      // Other ASCII (letters, punctuation)
-      count += 0.25
-    } else if (
-      (code >= 0x4E00 && code <= 0x9FFF) ||  // CJK Unified Ideographs (common)
-      (code >= 0xF900 && code <= 0xFAFF)      // CJK Compatibility Ideographs
-    ) {
-      count += 1.1
-    } else if (
-      (code >= 0x3400 && code <= 0x4DBF) ||  // CJK Extension A (rare)
-      (code >= 0x20000 && code <= 0x2FA1F)    // CJK Extensions B-F (very rare)
-    ) {
-      count += 1.5
-    } else if (
-      (code >= 0x3000 && code <= 0x303F) ||  // CJK Symbols & Punctuation (。，、；：)
-      (code >= 0xFF00 && code <= 0xFFEF)      // Fullwidth Forms (！？）
-    ) {
-      count += 1.0
-    } else if (code >= 0xAC00 && code <= 0xD7AF) {
-      // Korean Hangul Syllables
-      count += 1.0
-    } else if (code >= 0x3040 && code <= 0x30FF) {
-      // Japanese Hiragana + Katakana
-      count += 0.7
-    } else if (code >= 0x10000) {
-      // Emoji, symbols (surrogate pairs) — multi-byte, expensive
-      count += 2.0
-    } else {
-      // Latin Extended, Cyrillic, Arabic, etc.
-      count += 0.5
-    }
-  }
+  for (const char of text) count += tokenWeight(char.codePointAt(0)!)
   return Math.ceil(count)
+}
+
+/** Unrounded so a stream can accumulate characters across arbitrary chunk boundaries. */
+export function tokenWeight(code: number): number {
+  if (code === 0x0A) return 1
+  if (code === 0x20) return 0.15
+  if (code >= 0x30 && code <= 0x39) return 0.4
+  if (code < 0x80) return 0.25
+  if ((code >= 0x4E00 && code <= 0x9FFF) || (code >= 0xF900 && code <= 0xFAFF)) return 1.1
+  if ((code >= 0x3400 && code <= 0x4DBF) || (code >= 0x20000 && code <= 0x2FA1F)) return 1.5
+  if ((code >= 0x3000 && code <= 0x303F) || (code >= 0xFF00 && code <= 0xFFEF)) return 1
+  if (code >= 0xAC00 && code <= 0xD7AF) return 1
+  if (code >= 0x3040 && code <= 0x30FF) return 0.7
+  return code >= 0x10000 ? 2 : 0.5
 }
 
 // ============================================================================

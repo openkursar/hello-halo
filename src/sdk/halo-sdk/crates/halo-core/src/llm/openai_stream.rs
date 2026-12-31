@@ -35,7 +35,7 @@ pub struct OpenAiStream {
     delay: Option<f64>,
     usage_deadline: Option<tokio::time::Instant>,
     usage: Option<std::sync::Arc<RequestUsage>>,
-    receipt: Option<Attempt>,
+    pub(super) receipt: Option<Attempt>,
 }
 
 impl OpenAiStream {
@@ -81,7 +81,7 @@ impl OpenAiStream {
         usage: Option<std::sync::Arc<RequestUsage>>,
     ) -> Result<Self> {
         let body =
-            super::openai_request::build_body_with_harness(&request, &config, true, harness)?;
+            super::openai_request::build_observed(&request, &config, true, harness, usage.as_deref())?;
         let mapper = ChunkMapper::new(&config, &request)?;
         Ok(Self {
             config,
@@ -105,11 +105,8 @@ impl OpenAiStream {
 
     pub async fn next(&mut self) -> Result<Option<Value>> {
         let result = self.next_event().await;
-        if let Some(receipt) = self.receipt.take_if(|_| match &result {
-            Err(_) | Ok(None) => true,
-            Ok(Some(event)) => event["type"] == "message_stop",
-        }) {
-            receipt.finish(result.as_ref().map(|_| ())).await;
+        if self.receipt.is_some() && (self.done || result.is_err()) {
+            Attempt::stream_ended(&mut self.receipt, result.as_ref().map(|_| ()));
         }
         result
     }
@@ -236,7 +233,7 @@ impl OpenAiStream {
             error.details.as_mut().unwrap()["retriesExhausted"] = json!(true);
             return Err(error);
         }
-        if let Some(receipt) = self.receipt.take() { receipt.finish(Err(&error)).await; }
+        if let Some(receipt) = self.receipt.take() { receipt.failed(&error); }
         if let Some(usage) = &self.usage {
             let reason = if self.response.is_some() && details["statusCode"].is_null() {
                 "stream_incomplete"
@@ -295,7 +292,7 @@ impl OpenAiStream {
         }
     }
     pub async fn close(&mut self) -> Result<()> {
-        if let Some(receipt) = self.receipt.take() { receipt.finish(Err(&Error::cancelled())).await; }
+        if let Some(receipt) = self.receipt.take() { receipt.failed(&Error::cancelled()); }
         self.response.take();
         self.decoder = Default::default();
         self.done = true;
@@ -608,7 +605,7 @@ pub(super) async fn complete_observed(
     harness: &crate::harness::ResolvedHarness,
     usage: Option<&RequestUsage>,
 ) -> Result<Value> {
-    let body = super::openai_request::build_body_with_harness(request, config, false, harness)?;
+    let body = super::openai_request::build_observed(request, config, false, harness, usage)?;
     let mut started = false;
     let mut last_error = None;
     for attempt in 0..=10 {
@@ -630,7 +627,7 @@ pub(super) async fn complete_observed(
         }.await;
         match result {
             Ok(value) => {
-                if let Some(receipt) = receipt { receipt.finish(Ok(())).await; }
+                if let Some(receipt) = receipt { receipt.completed(&value); }
                 return Ok(value);
             }
             Err(mut error) => {
@@ -639,7 +636,7 @@ pub(super) async fn complete_observed(
                 if retryable && attempt == 10 {
                     error.details.as_mut().unwrap()["retriesExhausted"] = json!(true);
                 }
-                if let Some(receipt) = receipt { receipt.finish(Err(&error)).await; }
+                if let Some(receipt) = receipt { receipt.failed(&error); }
                 if !retryable || attempt == 10 { return Err(error); }
                 if let Some(usage) = usage { usage.retry(super::usage::retry_reason(&error), "transport"); }
                 last_error = Some(error);
@@ -688,7 +685,7 @@ async fn send(
     }
     let delay = retry_delay(response.headers(), status, attempt);
     let text = tokio::select! {_=cancellation.cancelled()=>return Err(Error::cancelled()),body=response.text()=>body.unwrap_or_else(|error|{tracing::warn!(status,error=%error.without_url(),"HTTP error body unavailable");String::new()})};
-    let reason = api_message(&text);
+    let reason = api_message(&text, receipt.as_mut());
     let name = config["name"].as_str().unwrap_or("");
     let mut error = if let Some(reason) = &reason {
         provider_template(
@@ -856,19 +853,9 @@ fn retry_delay(headers: &reqwest::header::HeaderMap, status: u16, attempt: u32) 
 async fn sleep(delay: f64, cancellation: &CancellationToken) -> Result<()> {
     tokio::select! {_=cancellation.cancelled()=>Err(Error::cancelled()),_=tokio::time::sleep(Duration::from_secs_f64(delay/1000.0))=>Ok(())}
 }
-fn api_message(body: &str) -> Option<String> {
+fn api_message(body: &str, receipt: Option<&mut Attempt>) -> Option<String> {
     match serde_json::from_str::<Value>(body) {
-        Ok(value) => [
-            &value["error"]["message"],
-            &value["error"]["error"]["message"],
-            &value["message"],
-            &value["detail"],
-        ]
-        .into_iter()
-        .find(|value| !value.is_null())
-        .and_then(|value| value.as_str())
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned),
+        Ok(value) => super::http_error_message(&value, receipt),
         Err(_) => {
             if body.is_empty() {
                 None

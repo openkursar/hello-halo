@@ -36,6 +36,20 @@ export function installRemoteLoopbackGuard(): BindingSnapshot {
   }
   const guarded = function (this: import('node:net').Server, ...input: unknown[]) {
     const args = [...input]
+    // The usage owner probe is local IPC, not a TCP listener. Reject every other path signature.
+    if (typeof args[0] === 'string' && args.length === 2 && typeof args[1] === 'function') {
+      const endpoint = args[0]
+      const prefix = process.platform === 'win32' ? '\\\\.\\pipe\\' : process.platform === 'linux' ? `${process.env.HALO_DATA_DIR}/` : '/tmp/'
+      if (endpoint.startsWith(prefix) && /^\.halo-usage-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(endpoint.slice(prefix.length))) {
+        this.prependOnceListener('listening', () => {
+          if (this.address() !== endpoint) {
+            violations.push('unexpected-usage-probe-address')
+            this.close()
+          }
+        })
+        return Reflect.apply(original, this, args)
+      }
+    }
     let port: number
     let host: unknown
     if (typeof args[0] === 'number') {

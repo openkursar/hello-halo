@@ -6,7 +6,7 @@ import type { HaloAPI } from '../../../src/preload'
 import type { EngineSessionBinding } from '../../../src/shared/types/engine-session'
 import { acceptance, expect, sendAcceptanceMessage, test, waitForAcceptanceIdle } from '../fixtures/acceptance-app'
 import { modelTool, type ModelRequest } from '../fixtures/acceptance-model'
-import { expectUsageTotal, replyUsageDetails } from '../fixtures/acceptance-reply-usage'
+import { expectSpaceUsageCalls, expectUsageTotal, replyUsageDetails } from '../fixtures/acceptance-reply-usage'
 import { navigateToChat, navigateToSettings } from '../fixtures/helpers'
 
 const claudeVersion = '2.1.310'
@@ -80,13 +80,7 @@ test('Claude Code accounts for two model calls and one real file write', accepta
   const activity = window.getByRole('region', { name: 'Recent activity', exact: true }).getByRole('button', { name: /Space chat.*Succeeded/ })
   await expect(activity).toHaveCount(1)
   await activity.click()
-  const detail = window.getByRole('dialog', { name: /^Space chat/ })
-  const calls = detail.getByRole('heading', { name: '2 model calls', exact: true }).locator('..').getByRole('listitem')
-  await expect(calls).toHaveCount(2)
-  for (const call of await calls.all()) {
-    await expect(call).toContainText('120')
-    await expect(call).toContainText('Succeeded')
-  }
+  const detail = await expectSpaceUsageCalls(window, question, 2, 120)
   const tools = detail.getByRole('heading', { name: 'Tools · 1 calls', exact: true }).locator('..')
   const write = tools.locator('summary').filter({ hasText: /^Write files ×1$/ })
   await write.click()

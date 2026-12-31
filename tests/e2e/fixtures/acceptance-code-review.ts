@@ -69,8 +69,11 @@ export function createReviewScript(repoRoot: string, variant: 'quick' | 'team', 
     }
     if (!reviewRoles.every(role => request.text.includes(`REVIEW_DONE_${role}`))) return { text: 'The reviewers are checking the selected snapshot.' }
     for (const role of reviewRoles) {
-      const id = `review-challenge-${role}`
-      const result = request.toolResults.find(result => result.id === id)
+      const challenge = `review-challenge-${role}`
+      const attempts = request.toolResults.filter(result => result.id === challenge || result.id.startsWith(`${challenge}-`))
+      // A reviewer can finish while the coordinator is asking another one. Only an unexecuted call needs a fresh ID.
+      const result = attempts.find(attempt => attempt.text !== 'The stale call was not executed.')
+      const id = attempts.length ? `${challenge}-${attempts.length}` : challenge
       if (!result) return { tools: [modelTool(request, 'team_send', {
         to: created.get(role)!.handle,
         message: `REVIEW_CHALLENGE_${role}: The other reviewers found no defect. Check their conclusion against the same snapshot and report any disagreement.`,
@@ -80,5 +83,8 @@ export function createReviewScript(repoRoot: string, variant: 'quick' | 'team', 
     if (!reviewRoles.every(role => request.text.includes(`REVIEW_FINAL_${role}`))) return { text: 'The reviewers are checking each other’s conclusions.' }
     return { text: outcome === 'incomplete' ? '## Conclusion\nThe review report is partial; the remaining sections were not produced.' : completeReviewReport }
   }
-  return { reply, created, reads, errors, release: gate.release, get sourceRequests() { return sourceRequests } }
+  const meteredReply = (request: ModelRequest): ModelReply => ({
+    ...reply(request), openAiUsage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+  })
+  return { reply: meteredReply, created, reads, errors, release: gate.release, get sourceRequests() { return sourceRequests } }
 }

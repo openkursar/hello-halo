@@ -36,7 +36,7 @@ function fixture() {
   return { directory, file, manager, db }
 }
 
-test('the independently frozen v19 columns match the current table layout apart from its binding index and the saved-team link', () => {
+test('the independently frozen v19 columns survive with a unique binding index and nullable name provenance', () => {
   const historical = new Database(':memory:')
   const current = createDatabaseManager(':memory:')
   try {
@@ -46,6 +46,11 @@ test('the independently frozen v19 columns match the current table layout apart 
     for (const table of teamTables) assert.deepEqual(historical.pragma(`table_info(${table})`), frozenLayout(db, table), table)
     assert.deepEqual((db.pragma('table_info(teams)') as Array<{ name: string }>).filter(column => column.name === 'saved_team_id'),
       [{ cid: 15, name: 'saved_team_id', type: 'TEXT', notnull: 0, dflt_value: null, pk: 0 }])
+    for (const table of ['teams', 'team_members']) {
+      const columns = db.pragma(`table_info(${table})`) as Array<{ name: string }>
+      assert.deepEqual(columns.filter(column => column.name === 'owner_named'),
+        [{ cid: 17, name: 'owner_named', type: 'INTEGER', notnull: 0, dflt_value: null, pk: 0 }])
+    }
     const oldIndex = historical.prepare("SELECT sql FROM sqlite_master WHERE name = 'idx_teams_coordinator_conversation'").pluck().get() as string
     const newIndex = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'idx_teams_coordinator_conversation'").pluck().get() as string
     assert.doesNotMatch(oldIndex, /UNIQUE/)

@@ -21,26 +21,45 @@ pub fn estimate_text_tokens(text: JsTextView<'_>) -> f64 {
     ((length - cjk) as f64 * 0.3 + cjk as f64 * 0.6).ceil()
 }
 
+pub(crate) fn output_tokens(block: &Value) -> u64 {
+    match block["type"].as_str() {
+        Some("text" | "thinking" | "tool_use") => estimate_content_block_tokens(block) as u64,
+        _ => 0,
+    }
+}
+
 pub fn estimate_content_block_tokens(block: &Value) -> f64 {
+    block_tokens(block, &mut 0.0)
+}
+
+fn block_tokens(block: &Value, allowance: &mut f64) -> f64 {
     let text = |key| block[key].as_str().unwrap_or("");
     match text("type") {
         "text" => estimate_tokens(text("text")),
         "thinking" => estimate_tokens(text("thinking")),
         "tool_use" => estimate_tokens(text("name")) + estimate_tokens(&stringify(&block["input"])),
-        "tool_result" => estimate_content_tokens(&block["content"]),
-        "image" => 1600.0,
-        "document" => {
-            (utf16_len(block["source"]["data"].as_str().unwrap_or("")) as f64 * 0.75 * 0.01).ceil()
+        "tool_result" => content_tokens(&block["content"], allowance),
+        "image" | "document" | "signature" => {
+            let tokens = match text("type") {
+                "image" => 1600.0,
+                "document" => (utf16_len(block["source"]["data"].as_str().unwrap_or("")) as f64 * 0.75 * 0.01).ceil(),
+                _ => estimate_tokens(text("signature")),
+            };
+            *allowance += tokens;
+            tokens
         }
-        "signature" => estimate_tokens(text("signature")),
         _ => 0.0,
     }
 }
 
 pub fn estimate_content_tokens(content: &Value) -> f64 {
+    content_tokens(content, &mut 0.0)
+}
+
+pub(super) fn content_tokens(content: &Value, allowance: &mut f64) -> f64 {
     match content {
         Value::String(text) => estimate_tokens(text),
-        Value::Array(blocks) => blocks.iter().map(estimate_content_block_tokens).sum(),
+        Value::Array(blocks) => blocks.iter().map(|block| block_tokens(block, allowance)).sum(),
         _ => 0.0,
     }
 }

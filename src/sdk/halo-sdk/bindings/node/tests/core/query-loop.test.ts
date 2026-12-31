@@ -546,6 +546,7 @@ describe('queryLoop — abort handling', () => {
     expect(onHistoryCompacted).not.toHaveBeenCalled();
     const receipts = messages.filter(message => message.type === 'system' && message.subtype === 'request_attempt');
     expect(receipts).toMatchObject(usageEvents ? [{ purpose: 'compaction', outcome: 'cancelled' }] : []);
+    expect(receipts[0]?.usage_estimate).toBeUndefined();
     expect(messages.filter(message => message.type === 'result')).toEqual([
       expect.objectContaining({ subtype: 'error_during_execution', num_turns: 0, usage: expect.objectContaining({ input_tokens: 0 }) }),
     ]);

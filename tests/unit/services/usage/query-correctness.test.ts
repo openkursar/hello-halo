@@ -8,6 +8,8 @@ import { localDaySlices, normalizeUsage } from '../../../../src/main/services/us
 import { planUsageCsv, usageCsvLines } from '../../../../src/main/services/usage/query/csv'
 import { createUsageDetails } from '../../../../src/main/services/usage/query/detail'
 import { createUsageQueries } from '../../../../src/main/services/usage/query/read'
+import { workActivities, workPage } from '../../../../src/main/services/usage/query/work'
+import { createEviction } from '../../../../src/main/services/usage/ledger/eviction'
 
 vi.mock('../../../../src/main/foundation/config.service', () => ({ getHaloDir: () => '/unused' }))
 
@@ -126,6 +128,65 @@ describe('usage query correctness', () => {
     expect(reads.activities(query).rows[0].status).toBe('succeeded')
   })
 
+  it('keeps a resumed run intact but attributes each execution to its own workspace across replay and cleanup', async () => {
+    const activityId = 'run:one'
+    const first: UsageContext = { ...context, workKind: 'automation', trigger: 'manual', runId: 'one' }
+    const next: UsageContext = { ...first, trigger: 'continue_followup', workspace: { key: 'new', name: 'New' } }
+    const execution = (ctx: UsageContext, id: string, start: number, amount: number) => {
+      const request = model(activityId, id, 'same-model', start + 50)
+      request.payload.usage = normalizeUsage({ input: amount - 10, output: 0, cacheRead: 10, cacheCreation: 0 })
+      const facts: UsageFact[] = [id === 'first' ? appendStart(activityId, start, ctx) : materializeFact({
+        activityId, kind: 'activity_resumed', eventId: `ar:${id}`, payload: { executionId: id, acceptedAt: start },
+      }, start), segmentStart(activityId, id, start), { ...request, segmentId: id },
+      segmentEnd(activityId, id, start + amount), materializeFact({ activityId, kind: 'activity_ended', eventId: `ae:${id}`,
+        payload: { executionId: id, outcome: 'succeeded', endedBy: 'completed' } }, start + amount)]
+      ledger.append(facts.map(fact => ({ ...fact, context: ctx, tzOffsetMin: 0, timeZone: 'UTC' })))
+    }
+    execution(first, 'first', at, 100)
+    execution(next, 'next', at + 1000, 200)
+    ledger.append([{ ...interval(activityId, 'late', at + 10, at + 30, true), context: next, tzOffsetMin: 0 }])
+    const reads = createUsageQueries(ledger, () => at + hour)
+    const detail = createUsageDetails(ledger, reads)
+    const check = () => {
+      const whole = workPage(reads, query).rows[0]
+      expect(whole).toMatchObject({ activities: 1, total: 300, workMs: 280 })
+      expect(detail.detail({ activityId })?.tokens.total).toBe(300)
+      for (const [workspaceIds, total, workMs, lastAt] of [
+        [['project'], 100, 80, at + 100], [['new'], 200, 200, at + 1200], [['project', 'new'], 300, 280, at + 1200],
+      ] as const) {
+        const scope = { ...query, workspaceIds: [...workspaceIds] }
+        const selected = { ...scope, models: ['same-model'], appIds: ['assistant'] }
+        const label = { workspaceName: workspaceIds[0] === 'project' ? 'Project' : 'New' }
+        for (const input of [scope, selected]) {
+          expect(reads.summary(input)).toMatchObject({ tokens: { total }, workMs, activities: { started: Number(workspaceIds[0] === 'project') } })
+          expect(reads.trend({ ...input, metric: 'workMs' }).buckets[0].value).toBe(workMs)
+          expect(workPage(reads, input).rows).toMatchObject([{ workId: whole.workId, activityId, label, total, workMs, lastAt, activities: 1 }])
+          expect(workPage(reads, { ...input, period: 'year' }).rows).toMatchObject([{ total, workMs }])
+          expect(workActivities(reads, { ...input, activityId })).toMatchObject({ contributors: [{ total, workMs }], rows: [{ tokens: total, label, workMs, lastAt }] })
+          for (const sort of ['recent', 'tokens'] as const) expect(reads.activities({ ...input, sort }).rows)
+            .toMatchObject([{ activityId, tokens: total, label, workMs, lastAt, cacheRead: 10 * workspaceIds.length }])
+          expect(detail.drills({ ...input, target: { by: 'app', key: 'assistant', day: '2026-03-09' } }).rows)
+            .toMatchObject([{ activityId, tokens: total, activityLabel: label, durationMs: workMs }])
+        }
+        const csv = [...usageCsvLines(ledger.open(), planUsageCsv(selected, at))].slice(1).map(line => line.trim().split(','))
+        expect(csv.map(row => row[0])).toEqual(['activity', ...workspaceIds.map(() => 'model_call')])
+        expect(csv[0][5]).toBe(workspaceIds[0] === 'project' ? 'Project' : 'New')
+        expect(Number(csv[0][14])).toBe(workMs / 1000)
+        expect(csv.every(row => row.at(-1) === 'A1')).toBe(true)
+      }
+      expect(reads.breakdown({ ...query, models: ['same-model'], by: 'workspace' }).rows)
+        .toMatchObject([{ key: 'new', tokens: 200, workMs: 200 }, { key: 'project', tokens: 100, workMs: 80 }])
+    }
+    check()
+    ledger.setMeta('projection_version', 11)
+    ledger.close(true)
+    ledger.open()
+    await vi.waitFor(() => expect(ledger.ready).toBe(true))
+    check()
+    createEviction(ledger.open())(at + hour)
+    expect(reads.breakdown({ ...query, by: 'workspace' }).rows).toEqual([])
+  })
+
   it('uses the recorded local day for point gaps and half-open spans crossing a week', () => {
     const midnight = Date.parse('2026-12-13T16:00:00Z')
     const gap = (reason: string, from: number, to: number) => materializeFact({ kind: 'recording_gap', eventId: reason, occurredAt: to,
@@ -153,6 +214,63 @@ describe('usage query correctness', () => {
     expect(search.selected).toMatchObject([{ key: 'id-1' }])
     expect(reads.breakdown({ ...input, offset: -1 }).selected).toEqual([])
     expect(() => reads.breakdown({ ...input, selected: Array(101).fill('id-1') })).toThrow('Too many usage filters')
+  })
+
+  it('shares deletion identity between a review and its follow-up without previewing the review instructions', () => {
+    const conversationId = 'review-chat'
+    for (const id of ['review', 'follow']) {
+      const ctx: UsageContext = { ...context, conversationId, feature: id === 'review' ? 'code_review' : undefined }
+      ledger.append([appendStart(id, at, ctx), { ...segmentStart(id, id, at), context: ctx },
+        materializeFact({ ...identity(id, id, ctx), kind: 'activity_linked', eventId: `link:${id}`,
+          payload: { conversationId, messageId: `reply-${id}` } }, at + 1)])
+    }
+    const reads = createUsageQueries(ledger, () => at)
+    const page = reads.activities(query)
+    const key = page.rows[0].label.chatKey
+    expect(key).toBeTruthy()
+    expect(page.rows.map(row => row.label.chatKey)).toEqual([key, key])
+    expect(createUsageDetails(ledger, reads).detail({ activityId: 'review' })?.row.label.chatKey).toBe(key)
+    expect(page.titleTargets.find(target => target.activityId === 'review')).toEqual({ activityId: 'review', spaceId: 'project', conversationId })
+    expect(page.titleTargets.find(target => target.activityId === 'follow')).toMatchObject({ replyId: 'reply-follow', acceptedAt: at })
+  })
+
+  it('retains deleted native chat totals across restart without exposing the ledger key or preview lookup', () => {
+    const conversationId = 'chat:' + 'a'.repeat(64)
+    const ctx: UsageContext = { ...context, conversationId, workKind: 'human_chat', channel: 'remote_web' }
+    ledger.append([appendStart('one', at, ctx), { ...segmentStart('one', 'one', at), context: ctx },
+      { ...model('one', 'r', 'model', at + 10), context: ctx }, materializeFact({ ...identity('one', 'one', ctx), kind: 'activity_linked',
+        eventId: 'link:one', payload: { conversationId, messageId: 'reply' } }, at + 11)])
+    const before = createUsageQueries(ledger, () => at).activities(query)
+    expect(before.titleTargets).toMatchObject([{ replyId: 'reply', requirePersonalSource: true }])
+    expect(JSON.stringify(before.rows)).not.toContain(conversationId)
+    ledger.markDeleted('chat', [conversationId], true)
+    ledger.close(true)
+    ledger = createUsageDatabase(path)
+    const reads = createUsageQueries(ledger, () => at)
+    const after = reads.activities(query)
+    expect(after.rows).toMatchObject([{ tokens: 7, label: { chatKey: before.rows[0].label.chatKey, chatDeleted: true } }])
+    expect(after.titleTargets).toEqual([])
+    expect(createUsageDetails(ledger, reads).detail({ activityId: 'one' })?.row.label.chatDeleted).toBe(true)
+  })
+
+  it('looks up only the displayed page and never asks for deleted, hidden or opaque conversation titles', () => {
+    const reads = createUsageQueries(ledger, () => at)
+    const details = createUsageDetails(ledger, reads)
+    for (let i = 0; i < 24; i++) {
+      const id = `activity-${i}`
+      const ctx: UsageContext = { ...context, conversationId: `conversation-${i}` }
+      if (i === 22) ctx.feature = 'knowledge_ask'
+      if (i === 23) Object.assign(ctx, { workKind: 'human_chat', conversationId: 'chat:opaque' })
+      ledger.append([appendStart(id, at + i, ctx), { ...segmentStart(id, id, at + i), context: ctx }])
+    }
+    const first = reads.activities(query)
+    expect(first.titleTargets).toHaveLength(18)
+    expect(first.titleTargets.map(target => target.activityId)).toEqual(first.rows.slice(2).map(row => 'activityId' in row && row.activityId))
+    expect(reads.activities({ ...query, cursor: first.nextCursor! }).titleTargets).toHaveLength(4)
+    expect(details.detail({ activityId: 'activity-22' })?.titleTargets).toEqual([])
+    ledger.markDeleted('workspace', ['project'], true)
+    expect(reads.activities(query).titleTargets).toEqual([])
+    expect(details.detail({ activityId: 'activity-1' })?.titleTargets).toEqual([])
   })
 
   it('keeps deleted dimensions anonymous for historical, queued and late observations', () => {
@@ -196,6 +314,52 @@ describe('usage query correctness', () => {
     ])
   })
 
+  it('keeps file identities and unknown line counts separate through filtering, retries and replay', async () => {
+    const overwrite = (id: string) => ({ ...file('changed', id, at),
+      payload: { fileKey: 'file-key', method: 'write' as const, added: null, removed: null } })
+    const known = file('changed', 'patch', at)
+    const empty = file('zero', 'empty', at)
+    const queryFor = (model: string) => ({ ...query, models: [model] })
+    const reads = createUsageQueries(ledger, () => at + hour)
+    const details = createUsageDetails(ledger, reads, () => at + hour)
+    ledger.append([appendStart('changed', at), model('changed', 'one', 'model-one', at), overwrite('first'), overwrite('second'),
+      { ...known, payload: { ...known.payload, fileKey: 'another' } }, appendStart('zero', at), model('zero', 'two', 'model-two', at),
+      { ...empty, payload: { ...empty.payload, added: 0, removed: 0 } }])
+    expect(ledger.append([overwrite('first')])).toEqual({ inserted: 0, conflicts: 0 })
+    const verify = () => {
+      const unknown = { files: 2, added: null, removed: null, coverage: 'partial' }
+      expect(reads.summary(query).lines).toEqual(unknown)
+      expect(reads.summary(queryFor('model-one')).lines).toEqual(unknown)
+      expect(reads.summary(queryFor('model-two')).lines).toEqual({ files: 1, added: 0, removed: 0, coverage: 'partial' })
+      expect(reads.summary(queryFor('no-match')).lines).toBeNull()
+      expect(reads.breakdown({ ...query, by: 'workspace' }).rows[0].lines).toEqual({ added: null, removed: null })
+      expect(details.detail({ activityId: 'changed' })?.files).toEqual(unknown)
+      expect(ledger.open().prepare('SELECT SUM(unknown_lines), SUM(added), SUM(removed) FROM p_daily_activity').raw().get()).toEqual([2, 3, 1])
+    }
+    verify()
+    ledger.setMeta('projection_version', 10)
+    ledger.close(true)
+    ledger.open()
+    await vi.waitFor(() => expect(ledger.ready).toBe(true))
+    verify()
+  })
+
+  it('labels only the estimated share of the selected model or day without multiplying work time', () => {
+    const details = createUsageDetails(ledger, createUsageQueries(ledger, () => at + hour))
+    const measured = model('mixed', 'billed', 'same', at + 10)
+    const estimate = model('mixed', 'local', 'same', at + 20)
+    estimate.payload.usage = normalizeUsage({ input: 5 }, { output: 2 })
+    ledger.append([appendStart('mixed', at), segmentStart('mixed', 'mixed', at), measured, estimate,
+      model('mixed', 'extra', 'other', at + 30), segmentEnd('mixed', 'mixed', at + 1000)])
+    const scope = { ...query, models: ['same'], workspaceIds: ['project'] }
+    expect(details.drills({ ...scope, target: { by: 'model', key: 'same' } }).rows).toMatchObject([
+      { requestId: 'local', tokens: 7, estimated: 2 }, { requestId: 'billed', tokens: 7, estimated: 0 },
+    ])
+    const target = { by: 'app', key: 'assistant', day: '2026-03-09' } as const
+    expect(details.drills({ ...scope, target }).rows).toMatchObject([{ tokens: 14, estimated: 2, durationMs: 1000 }])
+    expect(details.drills({ ...query, target }).rows).toMatchObject([{ tokens: 21, estimated: 2, durationMs: 1000 }])
+  })
+
   it('scopes work, files, tools and drilled rows separately from model tokens across a week boundary', () => {
     const started = at - 4 * hour
     const ended = at + hour
@@ -208,7 +372,11 @@ describe('usage query correctness', () => {
       { ...appendStart('selected', started), tzOffsetMin: 0 }, segmentStart('selected', 'selected', started),
       { ...segmentEnd('selected', 'selected', ended), tzOffsetMin: 0 }, dispatch, matched,
       model('selected', 'second-model', 'other-model', ended), file('selected', 'file-selected', ended),
-      tool('selected', 'builtin', 'builtin', ended), tool('selected', 'server-a', 'mcp', ended), tool('selected', 'server-b', 'mcp', ended),
+      { ...tool('selected', 'builtin', 'builtin', ended), requestId: 'request', attempt: 1 },
+      { ...tool('selected', 'server-a', 'mcp', ended), requestId: 'request', attempt: 1 },
+      { ...tool('selected', 'server-b', 'mcp', ended), requestId: 'request', attempt: 1 },
+      { ...tool('selected', 'other-producer', 'mcp', ended), requestId: 'second-model', attempt: 1 },
+      tool('selected', 'unknown-producer', 'mcp', ended),
       tool('selected', 'excluded', 'mcp', ended, true),
       { ...appendStart('excluded', ended), tzOffsetMin: 0 }, model('excluded', 'not-selected', 'other-model', ended),
       file('excluded', 'file-excluded', ended), tool('excluded', 'wrong-activity', 'mcp', ended),
@@ -217,10 +385,14 @@ describe('usage query correctness', () => {
     expect(reads.summary(scope)).toMatchObject({ workMs: 4.5 * hour, activities: { started: 0 }, tokens: { total: 7 }, lines: { added: 3, removed: 1, coverage: 'partial' } })
     expect(reads.trend({ ...scope, metric: 'workMs' }).buckets[0]).toMatchObject({ start: '2026-03-09', value: 4.5 * hour })
     expect(reads.breakdown({ ...scope, by: 'workspace' }).rows).toMatchObject([{ key: 'project', workMs: 4.5 * hour, tokens: 7 }])
-    expect(reads.activities(scope).rows).toMatchObject([{ activityId: 'selected', tokens: 7 }])
+    expect(reads.activities(scope).rows).toMatchObject([{ activityId: 'selected', tokens: 7, workMs: 4.5 * hour }])
+    expect(reads.activities(query).rows).toContainEqual(expect.objectContaining({ activityId: 'selected', tokens: 14, workMs: 4.5 * hour }))
     expect(details.drills({ ...scope, target: { by: 'model', key: 'selected-model' } }).rows).toMatchObject([{ activityId: 'selected', tokens: 7 }])
     expect(details.drills({ ...scope, target: { by: 'model', key: 'other-model' } }).rows).toEqual([])
-    expect(details.drills({ ...scope, target: { by: 'mcp', key: 'same-key' } }).rows.map(row => row.label)).toEqual(['server-b', 'server-a'])
+    for (const server of ['server-a', 'server-b']) {
+      expect(details.drills({ ...scope, target: { by: 'mcp', key: 'same-key', server } }).rows.map(row => row.label)).toEqual([server])
+    }
+    expect(() => details.drills({ ...scope, target: { by: 'mcp', key: 'same-key' } })).toThrow('Invalid usage identifier')
     expect(details.tools({ ...scope, view: 'tools' }).rows.map((row) => row.name)).toEqual(['builtin', 'server-a', 'server-b'])
     expect(details.drills({ ...scope, target: { by: 'app', key: 'assistant', day: '2026-03-09' } }).rows).toMatchObject([
       { activityId: 'selected', durationMs: 4.5 * hour, tokens: 7 },
@@ -229,8 +401,29 @@ describe('usage query correctness', () => {
     const csv = [...usageCsvLines(ledger.open(), planUsageCsv(scope, ended + hour))].join('')
     expect(csv.match(/^model_call,/gm)).toHaveLength(1)
     expect(csv.match(/^tool_call,/gm)).toHaveLength(3)
+    expect(csv).toContain('M1 · same-key')
+    expect(csv).toContain('M2 · same-key')
+    expect(csv).not.toMatch(/server-a|server-b/)
     expect(csv).toContain(',16200,')
     expect(csv).not.toContain('other-model')
+  })
+
+  it('uses stable file-local aliases when a qualified tool no longer matches its service', () => {
+    const server = `privatecustomer${'a'.repeat(43)}`
+    const shortened = 'mcp__privatecustomer__lookup_T123456789'
+    const calls = [`mcp__${server}__lookup`, shortened, shortened, `${shortened}_2`, 'mcp__obscured__lookup']
+    ledger.append(calls.map((key, index) => {
+      const item = tool('a', `call-${index}`, 'mcp', at)
+      item.payload.tool = { key }
+      item.payload.mcpServer = index === calls.length - 1 ? undefined : { key: server }
+      return item
+    }))
+    const csv = [...usageCsvLines(ledger.open(), planUsageCsv(query, at))].join('')
+    expect(csv).not.toMatch(/privatecustomer|obscured|mcp__|T123456789/)
+    expect(csv).toContain('M1 · lookup')
+    expect(csv.match(/M1 · T1/g)).toHaveLength(2)
+    expect(csv).toContain('M1 · T2')
+    expect(csv).toContain(',T3,')
   })
 
   it('keeps weighted median duration across buckets, excluding unknown durations and separating MCP servers', () => {
@@ -278,8 +471,8 @@ describe('usage query correctness', () => {
       interval('activity', `backoff:${index + offset}`, at, at + 1, false)))
     const late = file('activity', 'late-change', at)
     ledger.append([link('latest'), { ...late, payload: { ...late.payload, fileKey: 'second-file' } }])
-    const details = createUsageDetails(ledger, createUsageQueries(ledger), () => at)
-    expect(details.detail({ activityId: 'activity' })).toMatchObject({ truncated: true,
+    const details = createUsageDetails(ledger, createUsageQueries(ledger), () => at + 10)
+    expect(details.detail({ activityId: 'activity' })).toMatchObject({ truncated: false, nextCursor: null, split: { modelMs: 1 },
       link: { conversationId: 'conversation', messageId: 'latest', exists: false, target: { kind: 'space', spaceId: 'project' } },
       files: { files: 2, added: 6, removed: 2, coverage: 'partial' },
     })
@@ -314,7 +507,7 @@ describe('usage query correctness', () => {
     const reads = createUsageQueries(ledger, () => at + 100)
     const input = { ...query, source: 'automation' as const, appIds: ['assistant'], workspaceIds: ['project'], teamIds: ['team'] }
     const first = reads.activities(input)
-    expect(first.nextCursor).toBe('20')
+    expect(first.nextCursor).toEqual(expect.any(String))
     expect(first.rows[0]).toMatchObject({ activityId: 'ran' })
     const second = reads.activities({ ...input, cursor: first.nextCursor! })
     const triggered = [...first.rows.slice(1), ...second.rows]
@@ -356,7 +549,8 @@ describe('usage query correctness', () => {
     const reads = createUsageQueries(ledger)
     const details = createUsageDetails(ledger, reads)
     expect(details.messages({ conversationId: 'conversation', messageIds: ['oversized', 'small', 'missing'] })).toMatchObject({
-      oversized: null, small: { attempts: 1, total: 7, coverage: 'complete' }, missing: null,
+      oversized: { attempts: 5001, total: 35007, components: { input: { value: 25005 }, output: { value: 10002 } } },
+      small: { attempts: 1, total: 7, coverage: 'complete' }, missing: null,
     })
   })
 })

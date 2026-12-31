@@ -1586,10 +1586,22 @@ usage quota usually counts. The run's execution keeps one ledger: every turn's
 from the same `resultUsage` a member's `agent:complete` carries — never the
 per-call context gauge. `executeRun` reports the ledger as
 `AppRunResult.tokenUsage`, and the runtime adds it to the run's latest entry as
-`content.tokenUsage` (§2.22's moment). The card shows the total beside the
-duration, View process the run's total over its entries; the split is on hover.
-`tokens_used` keeps its meaning for analytics and memory summaries. No history
-totals, trends or cost are shown.
+`content.tokenUsage` (§2.22's moment). This is an entry summary, not a run total:
+continuations can leave their usage on different entries. The process view reads
+`run:<runId>` from the local usage ledger across all executions. Neither a page
+of entries nor an entry summary can establish that total. `tokens_used` keeps
+its meaning for analytics and memory summaries.
+
+This run-card summary is not another billable event. The usage ledger observes
+individual local executions and their own requests. `app-input-profile.ts` keeps
+optional input ranges local through mailbox joins and IM framing, and passes
+only the ranges for the dispatched text through the engine's submission contract.
+They are not transcript metadata. In `usage-identity.ts`, `usageApp` and
+`runUsageName` mark names local-only unless `verifiedAppName` confirms the
+current identity and exact label from a host-attested catalog installation or
+an explicit owner rename. Chat, periodic checks and reminders share the same
+rule for temporary participants, inherited labels and older records without
+provenance. Export and telemetry still apply their own permissions.
 
 ### 2.26 Working-Days-Only Schedules Are Decided at the Due Time
 
@@ -1789,7 +1801,17 @@ Non-vision images use the same image-to-file fallback as an ordinary message.
 Restricted live input is inert command text. Input needing new restricted file
 grants waits for fresh session assembly instead of extending the old permission
 set. Original messages keep their own transcript rows and provenance even when
-the model receives one ordered batch.
+the model receives one ordered batch. When input profiling is enabled, IM
+assembly records UTF-16 ranges as it joins the text: sender tags and channel
+framing belong to the channel, bodies to the sender, file listings to
+attachments and separate relay notes to collaboration. Both live delivery and
+queued redispatch carry those ranges locally, never in the displayed transcript
+or incoming message. The SDK may retain their categories and offsets in its
+private journal when recording is enabled. Team input uses each rendered delivery, including redeliveries
+omitted from the transcript write. Checks, run starts, ending reports and mixed
+decision context keep distinct sources. The mailbox never infers the batch's
+source from its first record or the permission identity. Missing ranges for a
+mixed batch stay coarse.
 
 File and event automation arrivals use owner-authority mailboxes and join the
 active run. Startup arrivals flush after its initial SDK send. Scheduled ticks

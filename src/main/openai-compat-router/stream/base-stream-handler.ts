@@ -142,13 +142,14 @@ export abstract class BaseStreamHandler {
 
   abstract processStream(stream: unknown): Promise<void>
 
-  protected providerFailure(envelope: unknown): void {
+  protected providerFailure(envelope: unknown, event: unknown = envelope): void {
     if (!this.state.started) {
       this.estimateInputTokens = undefined
       const usage = this.state.usage
       if (usage.inputTokens || usage.outputTokens || usage.cacheReadTokens || usage.cacheCreationTokens) this.ensureMessageStarted()
     }
     this.writeError(providerErrorMessage(envelope, this.options.credentials))
+    this.dispatch?.observeEnvelope(event)
   }
 
   protected async consumeStream(
@@ -170,6 +171,7 @@ export abstract class BaseStreamHandler {
           this.markFinished()
         } else if (frame.kind === 'data') {
           if (unterminated && this.options.awaitingContent?.() && !this.acceptHeldTail(frame)) {
+            this.dispatch?.observeEnvelope(frame.data.type === 'message_start' ? frame.data.message : frame.data)
             this.writeError(MODEL_RESPONSE_INTEGRITY.missing, 'truncated_event')
             break
           }
@@ -208,11 +210,13 @@ export abstract class BaseStreamHandler {
           this.writeError(MODEL_RESPONSE_INTEGRITY.damaged, error.code)
         }
       } else {
-        // A reset can leave a complete refusal in the last unterminated line, never a new action.
-        if (interruptedTail && !this.isFinished) {
+        // A reset can leave accounting or a complete refusal in the last line, never a new action.
+        if ((interruptedTail || this.dispatch) && !this.isFinished) {
           try {
             for (const frame of decoder.finish()) {
-              if (frame.kind === 'data') interruptedTail(frame.data)
+              if (frame.kind !== 'data') continue
+              if (interruptedTail) interruptedTail(frame.data)
+              else this.dispatch?.observeEnvelope(frame.data)
             }
           } catch {
             // The original transport failure is reported below.
@@ -657,6 +661,7 @@ export abstract class BaseStreamHandler {
       this.rejectTool('invalid_tool_identity')
       return false
     }
+    this.dispatch?.content()
     if (id) this.toolIds.add(id)
     this.toolCallMap.set(toolIndex, {
       id, name, arguments: '', contentBlockIndex: -1, output: 'queued', emittedChars: 0,
@@ -713,6 +718,7 @@ export abstract class BaseStreamHandler {
       return
     }
 
+    this.dispatch?.content(text)
     const index = this.startTextBlock()
     this.state.accumulatedText += text
     const deferred = this.deferredBlocks?.at(-1)
@@ -723,6 +729,7 @@ export abstract class BaseStreamHandler {
   protected writeThinkingDelta(thinking: string): void {
     if (this.isFinished || !thinking) return
 
+    this.dispatch?.content(thinking)
     // Don't write thinking if we've already moved past it (text or a tool call)
     if (this.state.reasoningClosed) {
       this.state.accumulatedThinking += thinking

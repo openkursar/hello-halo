@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from '
 import { v4 as uuidv4 } from 'uuid'
 import { getDataFolderName, getProductFederationGatewayUrl, getServiceDefaults } from './product-config'
 import { isServerMode } from './runtime-mode'
+import { refreshUsageConfig, type UsageConfig } from './usage-config'
 
 // Import analytics config type
 import type { AnalyticsConfig } from '../services/analytics/types'
@@ -900,6 +901,7 @@ interface HaloConfig {
   imChannels?: import('../../shared/types/notification-channels').ImChannelsConfig
   // Analytics configuration (auto-generated on first launch)
   analytics?: AnalyticsConfig
+  usage?: UsageConfig
   // Global layout preferences (panel sizes and visibility)
   layout?: {
     sidebarWidth?: number
@@ -1114,6 +1116,7 @@ const DEFAULT_CONFIG: HaloConfig = {
   system: {
     autoLaunch: false
   },
+  usage: { inputProfile: true },
   agent: {
     maxTurns: DEFAULT_MAX_TURNS,
     sdkEngine: 'halo'
@@ -1447,6 +1450,7 @@ let taskCompletionNotificationsEnabled = false
 function syncRuntimeFlags(config: HaloConfig): void {
   projectMcpEnabled = config.agent?.includeProjectMcp === true
   taskCompletionNotificationsEnabled = config.notifications?.taskComplete === true
+  refreshUsageConfig(config.usage)
 }
 
 /** Work changes must not read and decrypt the configuration on every event. */
@@ -1507,6 +1511,7 @@ export function getConfig(): HaloConfig {
       permissions: { ...DEFAULT_CONFIG.permissions, ...parsed.permissions },
       appearance: { ...DEFAULT_CONFIG.appearance, ...parsed.appearance },
       system: { ...DEFAULT_CONFIG.system, ...parsed.system },
+      usage: { ...DEFAULT_CONFIG.usage, ...parsed.usage },
       agent: { ...DEFAULT_CONFIG.agent, ...parsed.agent },
       onboarding: { ...DEFAULT_CONFIG.onboarding, ...parsed.onboarding },
       // mcpServers is a flat map, just use parsed value or default
@@ -1524,10 +1529,12 @@ export function getConfig(): HaloConfig {
     return merged
   } catch (error) {
     configReadFailed = true
-    syncRuntimeFlags(DEFAULT_CONFIG)
+    // An unreadable preference may be an explicit opt-out.
+    const fallback = { ...DEFAULT_CONFIG, usage: { inputProfile: false } }
+    syncRuntimeFlags(fallback)
     configReadFailures++
     console.error('Failed to read config:', error)
-    return DEFAULT_CONFIG
+    return fallback
   }
 }
 
@@ -1610,6 +1617,7 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   if (config.analytics !== undefined) {
     newConfig.analytics = config.analytics
   }
+  if (config.usage) newConfig.usage = { ...currentConfig.usage, ...config.usage }
   // gitBash: replace entirely when provided (Windows only)
   if ((config as any).gitBash !== undefined) {
     (newConfig as any).gitBash = (config as any).gitBash

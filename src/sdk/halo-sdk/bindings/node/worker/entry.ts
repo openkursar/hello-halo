@@ -89,6 +89,7 @@ interface Execution {
   [key: string]: any;
 }
 interface RecordState {
+  receipts?: { dropped: number };
   abort: AbortController;
   lifetime: AbortController;
   cleanup: AbortController;
@@ -179,6 +180,7 @@ async function create(scope: string, value: { encoded: EncodedOptions; setup?: W
         sessionId: options.sessionId ?? scope,
         stream: () => query,
         close: () => query.close(), interrupt: () => query.interrupt(),
+        setInputProfile: (enabled: boolean) => query.setInputProfile(enabled),
         getRuntimeStats: () => query.getRuntimeStats(),
         flush: async () => { await query.return(undefined); }, query,
       };
@@ -247,7 +249,7 @@ function startStream(scope: string, streamId: string): void {
   const record = sessions.get(scope);
   if (!record?.session || record.closing) throw new Error('Worker session is unavailable');
   if (record.stream) throw new Error('A stream is already being consumed');
-  const writer = new StreamWriter(scope, streamId, batch => peer.notify('stream', batch));
+  const writer = new StreamWriter(scope, streamId, batch => peer.notify('stream', batch), record.receipts ??= { dropped: 0 });
   const iterator = record.session.stream();
   const task = execution.run(scope, async () => {
     try {
@@ -275,7 +277,7 @@ function startStream(scope: string, streamId: string): void {
   record.stream = { id: streamId, iterator, writer, task, returning: false, terminal: false };
 }
 
-const sessionMethods = new Set(['interrupt', 'flush', 'setModel', 'setMaxThinkingTokens', 'setPermissionMode', 'getGoal', 'setGoal', 'getRuntimeStats']);
+const sessionMethods = new Set(['interrupt', 'flush', 'setModel', 'setInputProfile', 'setMaxThinkingTokens', 'setPermissionMode', 'getGoal', 'setGoal', 'getRuntimeStats']);
 const queryMethods = new Set(['supportedCommands', 'supportedModels', 'mcpServerStatus', 'reconnectMcpServer', 'toggleMcpServer', 'setMcpServers', 'stopTask', 'initializationResult', 'accountInfo']);
 peer.onRequest = (method, value, scope, signal) => execution.run(scope, async () => {
   if (method === 'readSessionToolContextMode') {
@@ -312,10 +314,10 @@ peer.onRequest = (method, value, scope, signal) => execution.run(scope, async ()
   if (method === 'send') {
     const onConsumed = () => peer.notify('consumed', { scope, id: value.id });
     if (value.live) {
-      if (!session.sendIntoLiveTurn(value.message, { onConsumed, onWithdrawn: () => peer.notify('withdrawn', { scope, id: value.id }) })) {
+      if (!session.sendIntoLiveTurn(value.message, { inputSegments: value.inputSegments, onConsumed, onWithdrawn: () => peer.notify('withdrawn', { scope, id: value.id }) })) {
         throw new Error('Worker session refused live input');
       }
-    } else await session.send(value.message, { onConsumed });
+    } else await session.send(value.message, { inputSegments: value.inputSegments, onConsumed });
     return;
   }
   if (method === 'withdraw') return session.withdrawUnreadInput();

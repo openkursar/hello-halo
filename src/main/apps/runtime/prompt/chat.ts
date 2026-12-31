@@ -30,12 +30,16 @@ export function buildDigitalHumanChatPrompt(input: DigitalHumanChatPromptInput):
     currentTeam: team?.conversation,
     standingTeams: input.standingTeams,
   }))
+  input.profile?.section('instructions', identity.at(-1)!)
   const teams = buildTeamGuidance({
     teams: input.standingTeams,
     current: team?.conversation,
     collaborationAvailable: !!input.collaborationGuide,
   })
-  if (teams) identity.push(teams)
+  if (teams) {
+    input.profile?.section('instructions', teams)
+    identity.push(teams)
+  }
 
   const entry: string[] = []
   const constraints: string[] = []
@@ -51,5 +55,5 @@ export function buildDigitalHumanChatPrompt(input: DigitalHumanChatPromptInput):
   } else {
     entry.push(NATIVE_CHAT_ENTRY)
   }
-  return assembleAppChatPrompt({ identity, entry: entry.join('\n\n'), constraints })
+  return assembleAppChatPrompt({ identity, entry: entry.join('\n\n'), constraints, profile: input.profile })
 }

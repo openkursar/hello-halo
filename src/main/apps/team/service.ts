@@ -26,6 +26,7 @@ import {
   isTeamFolderRef,
 } from '../../../shared/apps/team-types'
 import { provisionLeadSpec } from './lead'
+import { ownerNaming, verifiedAppName, type OwnerNaming } from '../../services/analytics/reporting-names'
 import { conversationKindOf, deriveConversationLabel, deriveConversationTitle } from './epoch-label'
 import { createParticipantService, type ParticipantService } from './participant-service'
 import { releaseParticipantWorkspaces } from './participant-resources'
@@ -93,6 +94,14 @@ const LOG_TAG = '[TeamService]'
 const NATIVE_TASK_INVOLVED_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 
 class LegacyTeamBusyError extends Error {}
+class DeferredTeamRemoval extends Error {}
+
+function onlyRemovalDeferred(error: unknown): boolean {
+  return error instanceof DeferredTeamRemoval ||
+    (error instanceof AggregateError && error.errors.length > 0 && error.errors.every(onlyRemovalDeferred))
+}
+
+type DissolutionOptions = { silent?: boolean; preserveInstalledMembers?: boolean; creationRollback?: boolean }
 
 // ── Dependency injection seam ──
 
@@ -128,7 +137,8 @@ export interface TeamServiceDeps {
   reportRoster?: (teamId: string, reason: 'created' | 'updated') => void
   /** Capture a roster before dissolution; the returned emitter runs after the rows are deleted. */
   captureDissolvedRoster?: (teamId: string) => (() => void) | null
-  onTeamDeleted?: (teamId: string) => void
+  /** Must settle before the permanent removal of the local team. */
+  onTeamDeleted?: (teamId: string) => Promise<void> | void
 
   // ── Federation egress hooks (injected; the service never imports federation) ──
   //
@@ -265,7 +275,7 @@ function projectOwnership(member: TeamMember): Pick<RosterMember, 'owner' | 'sam
 export interface TeamService {
   readonly participants: ParticipantService
   ensureCollaboration(input: { owningSpaceId: string; conversationId: string; title: string }): Promise<{ team: Team; epochId: string }>
-  createTeam(input: CreateTeamInput, confirmedProposal?: ProposedMember[]): Promise<Team>
+  createTeam(input: CreateTeamInput, confirmedProposal?: ProposedMember[], naming?: OwnerNaming): Promise<Team>
   /** Host execution scope without the task, roster or live-status projection. */
   getCollaborationScope(conversationId: string): { team: Team; epochId: string } | null
   /** The collaboration bound to a space conversation, compactly. Null when none. */
@@ -273,7 +283,7 @@ export interface TeamService {
   /** Remove member-private scopes when their parent work closes, retaining failed cleanup for retry. */
   disposePrivateCollaborations(teamId: string, epochId?: string): Promise<void>
   /** Save a separate ordinary team from configuration, leaving the current work here. */
-  saveCollab(teamId: string, name?: string): Promise<Team>
+  saveCollab(teamId: string, name?: string, naming?: OwnerNaming): Promise<Team>
   /** Repair a previously saved conversation-led team on explicit use. */
   prepareTeam(teamId: string): Promise<void>
   getTeam(teamId: string): Team | null
@@ -282,8 +292,8 @@ export interface TeamService {
   getTeamDetail(teamId: string): TeamDetail | null
   /** Open an owned team, normalizing legacy saved collaborations on demand. */
   openTeamDetail(teamId: string): Promise<TeamDetail | null>
-  updateTeam(teamId: string, input: UpdateTeamInput): Promise<Team>
-  addMember(teamId: string, member: TeamMemberInput): Promise<TeamMember>
+  updateTeam(teamId: string, input: UpdateTeamInput, naming?: OwnerNaming): Promise<Team>
+  addMember(teamId: string, member: TeamMemberInput, naming?: OwnerNaming): Promise<TeamMember>
   /**
    * Change what a member of YOUR OWN is responsible for here, and what teammates
    * may make it do. Refuses on a member someone else brought — you can read
@@ -295,7 +305,7 @@ export interface TeamService {
    * name still follows the app name takes the new one. A name chosen for the
    * team stays.
    */
-  followAppRename(appId: string, previousName: string, name: string): void
+  followAppRename(appId: string, previousName: string, name: string, naming?: OwnerNaming): void
   /** Apply a rename the member's owner sent from another computer. */
   applyMemberRename(teamId: string, appId: string, preferredName: string): void
   removeMember(teamId: string, appId: string): Promise<void>
@@ -575,7 +585,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     return member
   }
 
-  function addManualMember(team: Team, input: TeamMemberInput, aiProvisioned = false): TeamMember {
+  function addManualMember(team: Team, input: TeamMemberInput, aiProvisioned = false, naming?: OwnerNaming): TeamMember {
     const app = appManager.getApp(input.appId)
     if (!app) throw new Error(`App not found for member: ${input.appId}`)
     const memberName = uniqueMemberName(team.id, input.memberName || app.spec.name || 'member')
@@ -592,7 +602,8 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       aiProvisioned,
       addedAt: Date.now(),
     }
-    store.addMember(member)
+    const explicitName = input.memberName ? naming === ownerNaming && input.memberName : verifiedAppName(app, true)
+    store.addMember(member, !aiProvisioned && explicitName === memberName ? ownerNaming : undefined)
     return member
   }
 
@@ -665,15 +676,23 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
 
   async function createTeam(
     input: CreateTeamInput,
-    confirmedProposal?: ProposedMember[]
+    confirmedProposal?: ProposedMember[],
+    naming?: OwnerNaming,
   ): Promise<Team> {
-    return createTeamInternal(input, confirmedProposal)
+    return createTeamInternal(input, confirmedProposal, naming)
   }
 
   async function createTeamInternal(
     input: CreateTeamInput,
     confirmedProposal?: ProposedMember[],
-    snapshot?: { ownedApps: Set<string>; model: (AgentModelSelection & { engineId?: import('../../../shared/types/engine').EngineId }) | null; edges: TeamEdge[]; coordinatorAppId: string | null },
+    naming?: OwnerNaming,
+    snapshot?: {
+      sourceTeamId: string
+      ownedApps: Set<string>
+      model: (AgentModelSelection & { engineId?: import('../../../shared/types/engine').EngineId }) | null
+      edges: TeamEdge[]
+      coordinatorAppId: string | null
+    },
   ): Promise<Team> {
     if (!spaces.spaceExists(input.owningSpaceId)) {
       throw new Error(`Owning space not found: ${input.owningSpaceId}`)
@@ -700,8 +719,8 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     const existingAppIds = new Set(input.memberSourcing === 'manual' ? (input.members ?? []).map(member => member.appId) : [])
     if (team.leadAppId) existingAppIds.add(team.leadAppId)
     const before = collaborationOnlyIds([...existingAppIds])
-    store.insertTeam(team)
-    console.log(`${LOG_TAG} createTeam: id=${team.id} name="${team.name}" sourcing=${team.memberSourcing}`)
+    store.insertTeam(team, naming)
+    console.log(`${LOG_TAG} createTeam: id=${team.id} sourcing=${team.memberSourcing}`)
 
     try {
       if (input.memberSourcing === 'ai') {
@@ -714,7 +733,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
         }
       } else {
         for (const m of input.members ?? []) {
-          addManualMember(team, m, snapshot?.ownedApps.has(m.appId))
+          addManualMember(team, m, snapshot?.ownedApps.has(m.appId), snapshot ? undefined : naming)
         }
       }
 
@@ -734,16 +753,16 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
           })))
         } else regenerateStructuredEdges(team)
       }
+      if (snapshot) store.attachSavedTeam(snapshot.sourceTeamId, team.id)
     } catch (err) {
       if (!snapshot) console.error(`${LOG_TAG} createTeam failed, rolling back team=${team.id}:`, err)
-      await dissolveTeamInternal(team.id, { silent: true }).catch((cleanupErr) => {
+      await dissolveTeamInternal(team.id, { silent: true, creationRollback: true }).catch((cleanupErr) => {
         console.warn(`${LOG_TAG} rollback cleanup error for team=${team.id}:`, cleanupErr)
       })
       throw err
     }
 
     const finalTeam = requireTeam(team.id)
-    // A snapshot is published only after its source link commits.
     if (!snapshot) emitUpdated(finalTeam.id, { team: finalTeam })
     if (before.size) emitAppListChangeIfNeeded(finalTeam.id, [...before], before)
     deps.reportRoster?.(finalTeam.id, 'created')
@@ -898,16 +917,16 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
   const collabSaves = new Map<string, Promise<Team>>()
   const legacyRepairs = new Map<string, Promise<void>>()
 
-  function saveCollab(teamId: string, name?: string): Promise<Team> {
+  function saveCollab(teamId: string, name?: string, naming?: OwnerNaming): Promise<Team> {
     const existing = collabSaves.get(teamId)
     if (existing) return existing
-    const saving = saveConfiguration(teamId, name)
+    const saving = saveConfiguration(teamId, name, naming)
     collabSaves.set(teamId, saving)
     void saving.then(() => collabSaves.delete(teamId), () => collabSaves.delete(teamId))
     return saving
   }
 
-  async function saveConfiguration(teamId: string, name?: string): Promise<Team> {
+  async function saveConfiguration(teamId: string, name?: string, naming?: OwnerNaming): Promise<Team> {
     const source = requireTeam(teamId)
     if (source.coordinatorConversationId && parseTeamSessionKey(source.coordinatorConversationId)) {
       throw new Error('A member’s internal assistants cannot be saved as an explicit team.')
@@ -964,7 +983,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
         .filter(member => member.appId !== from && isWorkEdgeAllowed(store, teamId, epoch.id, from, member.appId))
         .map(member => ({ teamId, fromAppId: from, toAppId: member.appId, sync: true })))
       : store.listEdgesByTeam(teamId)
-    let saved: Team | undefined
+    let saved: Team
     try {
       for (const { member, execution, permissions } of profiles) {
         const spec = buildMemberSpec({ memberName: member.memberName, role: member.role,
@@ -986,18 +1005,15 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
           role: member.role, duty: member.duty ?? undefined,
           delegatedPolicy: member.delegatedPolicy ?? profiles.find(profile => profile.member.appId === member.appId)?.execution.delegatedPolicy ?? undefined })),
       }
-      saved = await createTeamInternal(input, undefined, {
-        ownedApps, model,
+      const explicitName = name?.trim() === savedName && savedName !== source.name
+      saved = await createTeamInternal(input, undefined, explicitName ? naming : undefined, {
+        sourceTeamId: teamId, ownedApps, model,
         edges: sourceEdges.map(edge => ({ ...edge, fromAppId: identities.get(edge.fromAppId) ?? edge.fromAppId,
           toAppId: identities.get(edge.toAppId) ?? edge.toAppId })),
         coordinatorAppId: source.leadAppId,
       })
-      store.attachSavedTeam(teamId, saved.id)
     } catch (error) {
       console.error(`${LOG_TAG} configuration save failed: team=${teamId}`, error)
-      if (saved) await dissolveTeamInternal(saved.id, { silent: true }).catch(cleanupError => {
-        console.error(`${LOG_TAG} configuration rollback failed: team=${saved!.id}`, cleanupError)
-      })
       for (const appId of newApps) if (appManager.getApp(appId)) await cleanupOrphanApp(appId, source.owningSpaceId)
       const linked = store.getTeamById(teamId)?.savedTeamId
       const winner = linked ? store.getTeamById(linked) : null
@@ -1306,7 +1322,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
 
   // ── updateTeam ──
 
-  async function updateTeam(teamId: string, input: UpdateTeamInput): Promise<Team> {
+  async function updateTeam(teamId: string, input: UpdateTeamInput, naming?: OwnerNaming): Promise<Team> {
     const before = requireTeam(teamId)
     if (input.leadAppId && parseSpaceCoordinatorAppId(input.leadAppId)) {
       throw new Error('A saved team needs a digital human as its lead.')
@@ -1321,7 +1337,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
       ...(input.memberSourcing !== undefined ? { memberSourcing: input.memberSourcing } : {}),
       ...(input.collabMode !== undefined ? { collabMode: input.collabMode } : {}),
       ...(input.escalationRouting !== undefined ? { escalationRouting: input.escalationRouting } : {}),
-    })
+    }, naming)
 
     if (input.leadAppId !== undefined && input.leadAppId !== before.leadAppId) {
       store.updateTeamLeadAppId(teamId, input.leadAppId)
@@ -1359,11 +1375,11 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
 
   // ── Membership ──
 
-  async function addMember(teamId: string, input: TeamMemberInput): Promise<TeamMember> {
+  async function addMember(teamId: string, input: TeamMemberInput, naming?: OwnerNaming): Promise<TeamMember> {
     const team = requireTeam(teamId)
     const appIds = [input.appId]
     const before = collaborationOnlyIds(appIds)
-    const member = addManualMember(team, input)
+    const member = addManualMember(team, input, false, naming)
     emitAppListChangeIfNeeded(teamId, appIds, before)
     if (team.collabMode === 'structured') {
       regenerateStructuredEdges(team)
@@ -1412,9 +1428,9 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     return updated
   }
 
-  function renameMemberLocally(teamId: string, appId: string, preferredName: string): boolean {
+  function renameMemberLocally(teamId: string, appId: string, preferredName: string, naming?: OwnerNaming): boolean {
     const name = uniqueMemberName(teamId, preferredName, appId)
-    if (!store.renameMember(teamId, appId, name)) return false
+    if (!store.renameMember(teamId, appId, name, name === preferredName ? naming : undefined)) return false
     console.log(`${LOG_TAG} member renamed: team=${teamId} app=${appId}`)
     emitUpdated(teamId, { team: requireTeam(teamId) })
     deps.onRosterMutated?.(teamId)
@@ -1422,12 +1438,12 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     return true
   }
 
-  function followAppRename(appId: string, previousName: string, name: string): void {
+  function followAppRename(appId: string, previousName: string, name: string, naming?: OwnerNaming): void {
     for (const member of store.listMembersByAppId(appId)) {
       if (isRemoteMember(member) || member.isSystemCoordinator) continue
       if (!memberNameFollowsApp(member.memberName, previousName)) continue
       try {
-        if (renameMemberLocally(member.teamId, appId, name)) deps.onMemberRenamed?.(member.teamId, appId)
+        if (renameMemberLocally(member.teamId, appId, name, naming)) deps.onMemberRenamed?.(member.teamId, appId)
       } catch (err) {
         console.error(`${LOG_TAG} member rename failed: team=${member.teamId} app=${appId}`, err)
       }
@@ -1572,7 +1588,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     }
   }
 
-  function dissolveTeamInternal(teamId: string, opts: { silent?: boolean; preserveInstalledMembers?: boolean } = {}): Promise<void> {
+  function dissolveTeamInternal(teamId: string, opts: DissolutionOptions = {}): Promise<void> {
     const existing = dissolutionTasks.get(teamId)
     if (existing) return existing
     dissolvingTeams.add(teamId)
@@ -1589,9 +1605,16 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
   async function disposePrivateCollaborations(teamId: string, epochId?: string, options?: { preserveInstalledMembers?: boolean }): Promise<void> {
     const failures: unknown[] = []
     for (const team of store.listPrivateCollaborations(teamId, epochId)) {
-      try { await dissolveTeamInternal(team.id, options) } catch (error) { failures.push(error) }
+      try { await dissolveTeamInternal(team.id, { preserveInstalledMembers: options?.preserveInstalledMembers }) }
+      catch (error) { failures.push(error) }
     }
-    if (failures.length) throw new AggregateError(failures, 'Some private assistants could not be closed. Their parent work was retained for cleanup.')
+    if (!failures.length) return
+    // Archiving a task needs its assistants stopped. Removing the parent team also needs their rows gone.
+    if (epochId && failures.every(onlyRemovalDeferred)) {
+      console.warn(`${LOG_TAG} Private assistant records retained after name removal failed: team=${teamId} epoch=${epochId} count=${failures.length}`)
+      return
+    }
+    throw new AggregateError(failures, 'Some private assistants could not be closed. Their parent work was retained for cleanup.')
   }
 
   /**
@@ -1626,7 +1649,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     return failures
   }
 
-  async function performDissolution(teamId: string, opts: { silent?: boolean; preserveInstalledMembers?: boolean }): Promise<void> {
+  async function performDissolution(teamId: string, opts: DissolutionOptions): Promise<void> {
     const team = store.getTeamById(teamId)
     if (!team) return
     // Captured now, emitted only once the rows are gone — a failed dissolution
@@ -1660,12 +1683,22 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     if (rt) for (const epoch of epochs) {
       try { await rt.closeEpochResources(teamId, epoch.id) } catch (error) { failures.push(error) }
     }
-    if (failures.length) {
+    if (failures.length && !failures.every(onlyRemovalDeferred)) {
       const error = new AggregateError(failures, 'Some team sessions could not be closed. The team and its work were retained.')
       console.error(`${LOG_TAG} Team deletion paused: team=${teamId} failures=${failures.length}`, error)
       throw error
     }
     await releaseParticipantWorkspaces(store, teamId)
+    if (failures.length) throw new AggregateError(failures, 'Private assistant records were retained for cleanup.')
+    // A team may already have been used or reported while its lead was being installed.
+    const draft = opts.creationRollback && !epochs.length && !store.listEpochsByTeam(teamId).length && !store.getRosterRevision(teamId)
+    if (!draft) {
+      try { await deps.onTeamDeleted?.(teamId) }
+      catch (error) {
+        if (!team.coordinatorConversationId || !parseTeamSessionKey(team.coordinatorConversationId)) throw error
+        throw new DeferredTeamRemoval('Private assistant stopped but its records could not be removed.', { cause: error })
+      }
+    }
     if (!opts.silent) deps.onOfficeDissolved?.(teamId)
 
     const members = store.listMembersByTeam(teamId)
@@ -1686,7 +1719,6 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     const sources = store.listSavedTeamSources(teamId)
     if (store.deleteTeam(teamId)) {
       for (const epochId of epochIds) pendingArchives.delete(epochId)
-      deps.onTeamDeleted?.(teamId)
       reportDissolved?.()
     }
     for (const source of sources) emitUpdated(source.id, { team: requireTeam(source.id) })
@@ -1706,7 +1738,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
   }
 
   async function dissolveTeam(teamId: string, options?: { preserveInstalledMembers?: boolean }): Promise<void> {
-    return dissolveTeamInternal(teamId, options)
+    return dissolveTeamInternal(teamId, { preserveInstalledMembers: options?.preserveInstalledMembers })
   }
 
   // ── Artifacts ──

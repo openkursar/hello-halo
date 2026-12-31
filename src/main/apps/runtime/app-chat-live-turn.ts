@@ -17,6 +17,8 @@
  */
 
 import { hasLiveTurn, sendIntoLiveTurn } from '../../services/agent/live-turn'
+import { deliveredInputSource, inputProfile, teamInputSource, type InputSegment } from '../../services/agent/input-profile'
+import { messageSegments, pendingInputProfile } from './app-input-profile'
 import { createHash, randomUUID } from 'crypto'
 import { formatReferencesBlock, type StopReason, type V2SessionLease } from '../../services/agent'
 import type { TranscriptMessage, TranscriptProvenance } from '../../../shared/types/transcript'
@@ -30,6 +32,7 @@ import { pendingWorkspaceChange } from './workspace-admission'
 import { parseAppChatKey, parseNativeChatKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
 import { hasActiveAppChatRound, onAppChatRoundChange, peekAppChatSink, type PreparedAppChatInput } from './app-chat-sink'
 import { reportingTeamName } from '../team'
+import { teamNameFields } from '../../services/analytics/reporting-names'
 import { trackDigitalHumanCommunication } from '../../services/analytics/team-events'
 
 const LOG_TAG = '[AppChatLiveTurn]'
@@ -289,6 +292,7 @@ export function appChatMessageIdentity(permission?: ImPermissionContext, origin?
 
 export interface AppChatLiveMessage {
   text: string
+  [messageSegments]?: InputSegment[]
   recorded?: { content: string; provenance?: TranscriptProvenance; teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin }
   references?: ContentReference[]
   images?: ImageAttachment[]
@@ -355,7 +359,19 @@ export function injectIntoAppChatBatch(
   onTakenBack: AppChatBatchTakenBack
 ): boolean {
   if (messages.length === 0) return false
-  const text = messages.map(message => formatReferencesBlock(message.references, undefined) + message.text).join('\n\n')
+  const batch = pendingInputProfile()
+  const text = messages.map((message, index) => {
+    const prefix = formatReferencesBlock(message.references, undefined)
+    if (batch) {
+      if (index) batch.add('context', '\n\n')
+      batch.add('attachment', prefix)
+      const provenance = message.recorded?.provenance
+      if (message[messageSegments]) batch.append(message.text, message[messageSegments])
+      else if (provenance) batch.add(deliveredInputSource(provenance), message.text)
+      else batch.add(teamInputSource(message.recorded?.teamOrigin?.kind), message.text)
+    }
+    return prefix + message.text
+  }).join('\n\n')
   const images = messages.flatMap(message => message.images ?? [])
   const prepared = prepareLiveInput(conversationId, text, images.length > 0 ? images : undefined)
   const written: TranscriptMessage[][] = messages.map(() => [])
@@ -371,7 +387,16 @@ export function injectIntoAppChatBatch(
       ...(sink?.getRecordedInputIds(written[index]) ?? []).filter((id): id is string => Boolean(id)),
     ]))
   }
-  if (!prepared || !sendIntoLiveTurn(conversationId, prepared.text, prepared.images, { onWithdrawn, hadImages: images.length > 0 })) return false
+  if (!prepared) return false
+  const profile = inputProfile(prepared.engineId)
+  if (profile) {
+    const added = prepared.text.length - text.length
+    profile.advance('context', added - (prepared.attachmentLength ?? 0))
+    profile.advance('attachment', prepared.attachmentLength ?? 0)
+    profile.append(text, batch?.result(text))
+  }
+  if (!sendIntoLiveTurn(conversationId, prepared.text, prepared.images, { onWithdrawn, hadImages: images.length > 0,
+    ...(profile ? { inputSegments: profile.result(prepared.text) } : {}) })) return false
   try {
     messages.forEach((message, index) => {
       if (message.inputRecorded) return
@@ -424,7 +449,14 @@ export function injectIntoAppChat(
   const onWithdrawn = (): void => {
     if (recorded) keepStoppedInputs(conversationId, [recorded])
   }
-  if (!prepared || !sendIntoLiveTurn(conversationId, prepared.text, prepared.images, { onWithdrawn, hadImages: !!images?.length })) return false
+  if (!prepared) return false
+  const profile = inputProfile(prepared.engineId)
+  const attachmentLength = prepared.attachmentLength ?? 0
+  profile?.advance('context', prepared.text.length - engineText.length - attachmentLength)
+  profile?.advance('attachment', attachmentLength + engineText.length - text.length)
+  profile?.add(provenance?.source === 'injection' ? 'user' : provenance ? deliveredInputSource(provenance) : 'context', text)
+  if (!sendIntoLiveTurn(conversationId, prepared.text, prepared.images, { onWithdrawn, hadImages: !!images?.length,
+    ...(profile ? { inputSegments: profile.result(prepared.text) } : {}) })) return false
 
   // Written only once the engine has taken it, and deliberately after: the
   // transcript is a record of what happened, and until the send returns nothing
@@ -550,7 +582,7 @@ export async function injectIntoAppChatWhenLive(
         messageId: randomUUID(),
         scope: team ? 'team' : 'standalone',
         ...(team ? { teamId: team.teamId } : {}),
-        ...(teamName ? { teamName } : {}),
+        ...teamNameFields(team?.teamId, teamName),
         senderType: clientChannel === 'http_api' ? 'api_client' : 'human',
         recipientType: 'digital_human',
         recipientAppId: appId,

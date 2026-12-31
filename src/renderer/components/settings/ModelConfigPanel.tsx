@@ -381,7 +381,7 @@ export function ModelConfigPanel({
                           className="flex-1 min-w-0 px-2.5 py-1.5 text-sm bg-input border border-border
                                      rounded-lg text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
                         />
-                        <span className="text-xs text-muted-foreground shrink-0">{t('tokens')}</span>
+                        <span className="text-xs text-muted-foreground shrink-0">{t('tokens', { context: 'usage' })}</span>
                       </div>
                     </div>
 
@@ -399,18 +399,13 @@ export function ModelConfigPanel({
                           className="flex-1 min-w-0 px-2.5 py-1.5 text-sm bg-input border border-border
                                      rounded-lg text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
                         />
-                        <span className="text-xs text-muted-foreground shrink-0">{t('tokens')}</span>
+                        <span className="text-xs text-muted-foreground shrink-0">{t('tokens', { context: 'usage' })}</span>
                       </div>
-                      {/* Quality warning — passed through to the SDK as-is, but the
-                          compact-summary call may truncate. Mirrors the WARN in
-                          sdk-config.resolveSdkRuntimeLimits. */}
                       {effective.maxOutputTokens > 0
                         && effective.maxOutputTokens < RECOMMENDED_MIN_MAX_OUTPUT_TOKENS && (
-                          <div className="flex items-start gap-1.5 mt-1 text-xs text-amber-600 dark:text-amber-500">
+                          <div className="flex items-start gap-1.5 mt-1 text-xs text-halo-warning">
                             <AlertTriangle className="w-3 h-3 shrink-0 mt-px" />
-                            <span>
-                              {t('Values below 20,000 may cause Claude Code\u2019s auto-compact summary to truncate (summary p99.99 ≈ 17,387 tokens).')}
-                            </span>
+                            <span>{t('Below {{limit}} tokens, Claude Code may cut off a conversation summary.', { limit: RECOMMENDED_MIN_MAX_OUTPUT_TOKENS.toLocaleString() })}</span>
                           </div>
                         )}
                     </div>

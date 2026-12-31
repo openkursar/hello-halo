@@ -10,12 +10,15 @@ import express from 'express'
 import type { AddressInfo } from 'net'
 import type { Server } from 'http'
 
-vi.mock('../../../../src/main/http/auth/middleware', () => ({ getOfficeCredential: () => null }))
+const credential = vi.fn<[], { officeId: string } | null>(() => null)
+vi.mock('../../../../src/main/http/auth/middleware', () => ({ getOfficeCredential: () => credential() }))
+const createTeam = vi.fn()
 
 const addMember = vi.fn<[string, unknown], Promise<unknown>>()
 const updateMember = vi.fn<[string, string, unknown], unknown>()
 vi.mock('../../../../src/main/apps/team', () => ({
   getTeamService: () => ({
+    createTeam,
     addMember: (teamId: string, input: unknown) => addMember(teamId, input),
     updateMember: (teamId: string, appId: string, input: unknown) => updateMember(teamId, appId, input),
   }),
@@ -26,16 +29,18 @@ vi.mock('../../../../src/main/apps/runtime/federation/manager', () => ({ getFede
 vi.mock('../../../../src/main/services/agent', () => ({ formatReferencesBlock: () => '', getWorkingDir: () => '' }))
 
 import { registerTeamRoutes } from '../../../../src/main/http/routes/team.routes'
+import { ownerNaming } from '../../../../src/main/services/analytics/reporting-names'
 import { capabilityPolicyFromPreset } from '../../../../src/shared/apps/capability-policy'
 
 async function send(
   method: 'POST' | 'PATCH',
   path: string,
   body: unknown,
+  assistant = false,
 ): Promise<{ status: number; json: { success: boolean; error?: string } }> {
   const app = express()
   app.use(express.json())
-  registerTeamRoutes(app)
+  registerTeamRoutes(app, { assistant })
   const server: Server = await new Promise((resolve) => {
     const s = app.listen(0, () => resolve(s))
   })
@@ -70,6 +75,18 @@ beforeEach(() => {
   addMember.mockResolvedValue({ appId: 'app-1' })
   updateMember.mockReset()
   updateMember.mockReturnValue({ appId: 'app-1' })
+})
+
+it('attests the name only on the owner listener, not from an assistant or office credential', async () => {
+  const input = { name: 'Team', teamNameFormal: true, owner_named: 1 }
+  const body = { input, clientSource: 'remote_web', ownerNaming: true }
+  await send('POST', '/api/teams', body)
+  await send('POST', '/api/teams', body, true)
+  credential.mockReturnValueOnce({ officeId: 'team-1' })
+  await send('POST', '/api/teams', body)
+  expect(createTeam.mock.calls).toEqual([
+    [input, undefined, ownerNaming], [input, undefined, undefined], [input, undefined, undefined],
+  ])
 })
 
 describe('adding a member with the answer for other computers', () => {

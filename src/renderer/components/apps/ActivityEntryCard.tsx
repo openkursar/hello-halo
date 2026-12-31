@@ -16,7 +16,8 @@ import { ActivitySource } from './ActivitySource'
 import { EscalationCard } from './EscalationCard'
 import { UpgradeNote } from './UpgradeNote'
 import { MissingConnectionsNote } from './MissingConnectionsNote'
-import { runTokenBreakdown, runTokenTotal } from './run-tokens'
+import { hasRunUsage } from './run-tokens'
+import { RunUsageButton } from './RunUsageButton'
 import { MarkdownRenderer } from '../chat/MarkdownRenderer'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useAppsStore } from '../../stores/apps.store'
@@ -195,11 +196,7 @@ export function ActivityEntryCard({ entry, appId, isLast, animationDelay }: Acti
           {durationMs != null && (
             <span className="font-mono text-[11px] text-muted-foreground/60">{formatDuration(durationMs)}</span>
           )}
-          {content.tokenUsage && (
-            <span title={runTokenBreakdown(content.tokenUsage, t)} className="font-mono text-[11px] text-muted-foreground/60">
-              {t('{{tokens}} tokens', { tokens: runTokenTotal(content.tokenUsage) })}
-            </span>
-          )}
+          {hasRunUsage(entry) && <RunUsageButton runId={entry.runId} summary={content.tokenUsage} />}
           {/* "View process" link — right-aligned */}
           {canViewProcess && (
             <button

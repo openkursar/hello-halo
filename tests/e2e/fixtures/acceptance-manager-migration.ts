@@ -11,11 +11,11 @@ import type { InstalledApp } from '../../../src/shared/apps/app-types'
 import { expect } from './acceptance-app'
 
 export const legacyManagerVersion = 2
-export const currentManagerVersion = 11
+export const currentManagerVersion = 12
 // Manager-owned tables a v2 database never had; recreated by the migrations under test.
 const managerAddedTables = ['app_data_relocations']
 export const managerLegacyColumns = ['id', 'spec_id', 'space_id', 'spec_json', 'status', 'pending_escalation_id', 'user_config_json', 'user_overrides_json', 'permissions_json', 'installed_at', 'last_run_at', 'last_run_outcome', 'error_message', 'uninstalled_at']
-const addedColumns = ['upgrade_strategy', 'ignored_versions', 'knowledge_seeded', 'data_path', 'author_spec_json']
+const addedColumns = ['upgrade_strategy', 'ignored_versions', 'knowledge_seeded', 'data_path', 'author_spec_json', 'name_source']
 const schema = readFileSync(fileURLToPath(new URL('./data/app-manager-v2.sql', import.meta.url)), 'utf8')
 type Row = Record<string, unknown>
 

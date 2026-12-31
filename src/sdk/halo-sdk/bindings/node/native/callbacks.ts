@@ -1,4 +1,5 @@
 import { getSessionOwnershipCoordinator } from '../utils/session-ownership.js';
+import { boundedSegments } from '../core/input-profile.js';
 import { AsyncResource } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
@@ -183,6 +184,7 @@ export class NativeCallbacks {
 
   encode(options: Options, controls: { providerCapabilities?: boolean; builtinProvider?: NativeProviderDescriptor } = {}): Record<string, unknown> {
     const { abortController: _abort, onBackgroundTask: _observeBackground, provider, customTools, mcpServers, env, ...plain } = options;
+    if (plain.systemPromptSegments) plain.systemPromptSegments = boundedSegments(plain.systemPromptSegments);
     this.provider = provider;
     this.codeSearch = includesCodeSearch(options) ? codeSearchBridge(options) : undefined;
     const host = options.collaboration && options.collaboration.mode === 'local' ? options.collaboration.modelSelection : undefined;

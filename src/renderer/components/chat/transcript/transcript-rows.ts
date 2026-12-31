@@ -29,7 +29,7 @@ export interface TranscriptRows {
   readonly messages: readonly Message[]
   /** React identity of each row (`messageRowKeys`). */
   readonly keys: readonly string[]
-  /** Cumulative cost of the latest priced reply before each row; the row shows the difference. */
+  /** Previous cumulative estimate, reset when a turn-priced engine takes over. */
   readonly previousCosts: readonly number[]
   /** Injected messages by the id of the reply they follow. */
   readonly injections: ReadonlyMap<string, Message[]>
@@ -67,7 +67,10 @@ function isHiddenPlaceholder(message: Message, index: number, lastPlain: number,
 }
 
 function costAfter(message: Message, before: number): number {
-  return message.role === 'assistant' && message.tokenUsage?.totalCostUsd ? message.tokenUsage.totalCostUsd : before
+  const usage = message.tokenUsage
+  if (message.role !== 'assistant' || !usage) return before
+  if (usage.costScope === 'turn') return 0
+  return Number.isFinite(usage.totalCostUsd) && usage.totalCostUsd > 0 ? usage.totalCostUsd : before
 }
 
 /** What a reply carries besides itself: drawn on it, never as rows of their own. */

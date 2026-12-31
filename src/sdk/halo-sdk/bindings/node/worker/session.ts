@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { boundedSegments } from '../core/input-profile.js';
 import type { SDKSession, LiveInputOptions, InputOptions, SessionCloseOptions, SessionRuntimeStats } from '../contracts/core/session.js';
 import type { SDKMessage } from '../contracts/core/query-types.js';
 import type { PermissionMode, SlashCommand, ModelInfo, McpServerStatus, McpSetServersResult } from '../types/config.js';
@@ -93,7 +94,7 @@ export class RemoteSession implements WorkerSession {
       if (input) { this.pending.delete(id); this.pendingBytes -= input.bytes; }
     };
     let accepted: Promise<void>;
-    try { accepted = this.peer.request<void>(this.scope, 'send', { id, message, live }); }
+    try { accepted = this.peer.request<void>(this.scope, 'send', { id, message, live, inputSegments: boundedSegments(options?.inputSegments) }); }
     catch (error) { remove(); throw error; }
     return accepted.catch(error => {
       remove();
@@ -176,6 +177,7 @@ export class RemoteSession implements WorkerSession {
 
   interrupt(): Promise<void> { return this.call('interrupt', []); }
   setModel(model: string | undefined): Promise<void> { return this.call('setModel', [model]); }
+  setInputProfile(enabled: boolean): Promise<void> { return this.call('setInputProfile', [enabled]); }
   setMaxThinkingTokens(value: number | null): Promise<void> { return this.call('setMaxThinkingTokens', [value]); }
   setPermissionMode(mode: PermissionMode): Promise<void> { return this.call('setPermissionMode', [mode]); }
   getGoal(): Promise<Goal | null> { return this.call('getGoal', []); }

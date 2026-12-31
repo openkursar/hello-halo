@@ -26,6 +26,7 @@ import {
   saveConfig,
 } from '../../../src/main/foundation/config.service'
 import { getConfig as loadSettings, setConfig } from '../../../src/main/controllers/config.controller'
+import { isInputProfileEnabled } from '../../../src/main/foundation/usage-config'
 
 const CORRUPT = '{"aiSources": {"version": 2, "sources": [ — cut off mid-write'
 
@@ -39,6 +40,25 @@ describe('unreadable config file', () => {
 
     expect(getConfigReadFailure()).toBeNull()
     expect(isConfigUnreadable()).toBe(false)
+  })
+
+  it('defaults missing input preferences to on without overriding an opt-out or assuming consent after a read failure', () => {
+    for (const saved of ['{}', '{"usage":{}}']) {
+      writeRaw(saved)
+      expect(getConfig().usage?.inputProfile).toBe(true)
+      expect(isInputProfileEnabled()).toBe(true)
+      expect(fs.readFileSync(getConfigPath(), 'utf8')).toBe(saved)
+    }
+    saveConfig({ usage: { inputProfile: false } })
+    saveConfig({ appearance: { theme: 'light' } })
+    expect(getConfig().usage?.inputProfile).toBe(false)
+    expect(isInputProfileEnabled()).toBe(false)
+    writeRaw(CORRUPT)
+    expect(getConfig().usage?.inputProfile).toBe(false)
+    expect(isInputProfileEnabled()).toBe(false)
+    writeRaw('{"usage":{"inputProfile":true}}')
+    getConfig()
+    expect(isInputProfileEnabled()).toBe(true)
   })
 
   it('keeps task notifications off for old settings and updates the flag only on reads or persisted saves', () => {

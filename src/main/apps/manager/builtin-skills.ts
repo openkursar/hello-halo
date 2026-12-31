@@ -16,6 +16,7 @@ import { app } from 'electron'
 import { createHash } from 'node:crypto'
 
 import type { AppManagerService } from './types'
+import { catalogNaming } from '../../services/analytics/reporting-names'
 import type { SkillSpec } from '../spec'
 import { readSkillPackage } from '../../services/skills'
 import { extractFrontmatterField } from '../../../shared/skill-frontmatter'
@@ -84,7 +85,7 @@ async function seedSdkSkills(manager: AppManagerService): Promise<void> {
         store: { slug, install_source: 'bundled', tags: [] },
       }
       try {
-        if (!existing) await manager.install(null, spec)
+        if (!existing) await manager.install(null, spec, undefined, catalogNaming)
         else if (existing.spec.version !== version) manager.upgradeSpec(existing.id, spec)
       } catch (error) {
         if (error instanceof AppAlreadyInstalledError) {
@@ -154,7 +155,7 @@ export async function seedBuiltinSkills(appManager: AppManagerService): Promise<
 
       if (!existing) {
         skillRows = null
-        await appManager.install(null, spec, {})
+        await appManager.install(null, spec, {}, catalogNaming)
         installed++
         console.log(`[BuiltinSkills] Installed "${spec.name}" v${spec.version}`)
         continue

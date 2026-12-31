@@ -10,11 +10,13 @@ export function registerUsageHandlers() {
     ...usageReadHandlers,
     async usageExportCsv(query, id) {
       if (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || requests.has(id) || requests.size >= 2) throw new Error('USAGE_EXPORT_BUSY')
-      const plan = planUsageExport(query)
-      const { fileName } = plan
       const controller = new AbortController()
       requests.set(id, controller)
+      let fileName = ''
       try {
+        const plan = await planUsageExport(query)
+        fileName = plan.fileName
+        if (controller.signal.aborted) return { saved: false, fileName }
         const selected = await showSaveDialog({ defaultPath: fileName, filters: [{ name: 'CSV', extensions: ['csv'] }] })
         if (selected.canceled || !selected.filePath || controller.signal.aborted) return { saved: false, fileName }
         await writeUsageExport(plan, controller.signal, selected.filePath, async () => {})

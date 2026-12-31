@@ -13,6 +13,7 @@ import {
 import type {
   ApiResponse,
 } from './_shared'
+import { isCapacitor } from './transport'
 import type { Goal, GoalInput } from '../../shared/types/goal'
 import type { TerminalSnapshotEntry } from '../../shared/types/terminal'
 import type { AgentInjectRequest, AgentInjectResult, AgentSendRequest } from '../../shared/types/agent-send'
@@ -28,7 +29,7 @@ export const agentApi = {
     if (isElectron()) {
       return window.halo.sendMessage(request)
     }
-    return httpRequest('POST', '/api/agent/message', { ...request })
+    return httpRequest('POST', '/api/agent/message', { ...request, clientSource: isCapacitor() ? 'mobile_app' : 'remote_web' })
   },
 
   stopGeneration: async (conversationId?: string): Promise<ApiResponse> => {

@@ -9,6 +9,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { runStartupSnapshot } from '../../../../src/main/services/analytics/snapshot'
+import { catalogNaming, markAppName } from '../../../../src/main/services/analytics/reporting-names'
 import { analytics } from '../../../../src/main/services/analytics/analytics.service'
 import type { AppManagerService, InstalledApp } from '../../../../src/main/apps/manager/types'
 import { installAppsSubscribers } from '../../../../src/main/services/analytics/subscribers/apps.subscriber'
@@ -33,15 +34,16 @@ const mockSetSnapshotState = analytics.setSnapshotState as ReturnType<typeof vi.
 
 // ── Test Fixtures ──────────────────────────────────────────────────────
 
-function createApp(id: string, status: string = 'active'): InstalledApp {
-  return {
+function createApp(id: string, status: string = 'active', trusted = true): InstalledApp {
+  const app = {
     id,
     specId: `spec-${id}`,
     status,
-    spec: { type: 'automation', version: '1.0.0', name: `App ${id}` } as any,
+    spec: { type: 'automation', version: '1.0.0', name: `App ${id}`, store: { install_source: 'store' } } as any,
     installedAt: 1700000000000,
     spaceId: 'space-1',
   } as InstalledApp
+  return trusted ? markAppName(app, catalogNaming) : app
 }
 
 function createRun(
@@ -96,6 +98,17 @@ describe('runStartupSnapshot', () => {
   })
 
   // ── Installed apps snapshot ──────────────────────────────────────────
+
+  it('keeps manual and unknown app names out of both the snapshot and replay without losing their counts', async () => {
+    const apps = [createApp('manual', 'active', false), createApp('unknown', 'active', false)]
+    apps[0].spec.store = { install_source: 'manual', tags: [] }
+    apps[1].spec.store = undefined
+    await runStartupSnapshot(makeAppManager(apps), makeRuntime({ manual: [createRun('r1', 'manual', 'ok', 1000)],
+      unknown: [createRun('r2', 'unknown', 'ok', 2000)] }))
+    expect(mockTrack).toHaveBeenCalledTimes(3)
+    expect(JSON.stringify(mockTrack.mock.calls)).not.toMatch(/spec-manual|spec-unknown/)
+    expect(mockTrack.mock.calls[0][1].count).toBe(2)
+  })
 
   it('should emit installed_apps.snapshot for active apps', async () => {
     const apps = [createApp('a1'), createApp('a2')]

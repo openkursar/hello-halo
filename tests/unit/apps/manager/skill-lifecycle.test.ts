@@ -751,7 +751,7 @@ describe('skill installation lifecycle', () => {
     store.updateOverrides(id, {})
     store.updateStatus(id, 'uninstalled', null, null)
     store.updateUninstalledAt(id, 1)
-    expect(manager.pruneUninstalledApps(0)).toBe(0)
+    expect(await manager.pruneUninstalledApps(0)).toBe(0)
     await expect(manager.deleteApp(id)).rejects.toThrow('legacy skill recovery')
     expect(store.getById(id)).not.toBeNull()
   })

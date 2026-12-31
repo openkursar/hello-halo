@@ -275,12 +275,14 @@ describe('TeamStore', () => {
         try {
           const db = manager.getAppDatabase()
           manager.runMigrations(db, MIGRATION_NAMESPACE, v30)
-          const legacy = new TeamStore(db)
-          legacy.insertTeam(makeTeam({ hostNodeId: 'host' }))
-          legacy.addMember(makeMember({ appId: 'mine-app' }))
+          db.exec(`INSERT INTO teams (id, name, owning_space_id, goal, host_node_id, created_at, updated_at)
+            VALUES ('team-1', 'Research Team', 'space-a', 'Research', 'host', 80, 80);
+            INSERT INTO team_members (team_id, app_id, member_name, role, added_at)
+            VALUES ('team-1', 'mine-app', 'researcher', 'Research', 80);
+            INSERT INTO team_epochs (id, team_id, lifecycle, chat_key, started_at, last_activity_at, ended_at, end_reason, task_status, task_updated_at) VALUES
+              ('late', 'team-1', 'conversation', 'native:late', 90, 90, NULL, NULL, 'open', 90),
+              ('read', 'team-1', 'conversation', 'native:read', 90, 90, 150, 'completed', 'completed', 90)`)
           const native = (id: string) => makeEpoch({ id, lifecycle: 'conversation', chatKey: `native:${id}`, startedAt: 90 })
-          legacy.insertEpoch(native('late'))
-          legacy.insertEpoch({ ...native('read'), endedAt: 150, endReason: 'completed' })
           manager.runMigrations(db, MIGRATION_NAMESPACE, migrations)
           const replica = new TeamStore(db)
           const query = (source: TeamStore, since: number, apps = ['mine-app']) =>
@@ -294,7 +296,7 @@ describe('TeamStore', () => {
 
           manager = createDatabaseManager(file)
           const reopened = manager.getAppDatabase()
-          expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, v30)).toThrow(/schema v33.*up to v30/)
+          expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, v30)).toThrow(/schema v34.*up to v30/)
           manager.runMigrations(reopened, MIGRATION_NAMESPACE, migrations)
           const restored = new TeamStore(reopened)
           expect(query(restored, 300, [])).toEqual([])
@@ -449,7 +451,7 @@ describe('TeamStore', () => {
       }
     })
 
-    it.each([29, 30, 31, 32])('upgrades a v%i copy, preserves old rows and refuses an older reader', version => {
+    it.each([29, 30, 31, 32, 33])('upgrades a v%i copy, preserves old rows and refuses an older reader', version => {
       const dir = mkdtempSync(join(tmpdir(), 'team-upgrade-'))
       const file = join(dir, 'halo.db')
       const previous = migrations.filter(migration => migration.version <= version)
@@ -457,10 +459,11 @@ describe('TeamStore', () => {
       try {
         const db = manager.getAppDatabase()
         manager.runMigrations(db, MIGRATION_NAMESPACE, previous)
-        const legacy = new TeamStore(db)
-        legacy.insertTeam(makeTeam())
-        legacy.insertEpoch(makeEpoch({ lifecycle: 'conversation', chatKey: 'native:task' }))
-        db.exec(`INSERT INTO team_activity (id, team_id, epoch_id, kind, actor_app_id, status, created_at) VALUES
+        db.exec(`INSERT INTO teams (id, name, owning_space_id, goal, created_at, updated_at)
+          VALUES ('team-1', 'Research Team', 'space-a', 'Research', 1, 1);
+          INSERT INTO team_epochs (id, team_id, lifecycle, chat_key, started_at, last_activity_at)
+          VALUES ('epoch-1', 'team-1', 'conversation', 'native:task', 2, 2);
+          INSERT INTO team_activity (id, team_id, epoch_id, kind, actor_app_id, status, created_at) VALUES
           ('failure', 'team-1', 'epoch-1', 'reply', 'app-1', 'error', 10),
           ('unsent', 'team-1', 'epoch-1', 'turn_end', 'app-1', 'ok', 20)`)
         if (version === 32) {
@@ -477,7 +480,7 @@ describe('TeamStore', () => {
         manager = createDatabaseManager(file)
         const reopened = manager.getAppDatabase()
         manager.runMigrations(reopened, MIGRATION_NAMESPACE, migrations)
-        expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, previous)).toThrow(/schema v33/)
+        expect(() => manager.runMigrations(reopened, MIGRATION_NAMESPACE, previous)).toThrow(/schema v34/)
         expect(reopened.pragma('foreign_key_check')).toEqual([])
         expect(reopened.prepare('SELECT COUNT(*) FROM team_activity').pluck().get()).toBe(version === 32 ? 3 : 2)
         expect(reopened.prepare(`SELECT name FROM sqlite_master WHERE name IN

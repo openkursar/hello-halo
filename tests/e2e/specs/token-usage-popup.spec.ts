@@ -40,17 +40,17 @@ test('token usage popup — follows its count, closes once the pointer is off it
     await scroller.waitFor({ state: 'visible', timeout: 15000 })
     await settle(window, 1500)
 
-    // The seed labels the n-th message's count `${600 + n}K`; its popup is
-    // portaled to the body and reads "<used> / <limit>".
     const count = (index: number): Locator =>
-      scroller.locator(`[data-message-id="${seeded.messageIds[index]}"]`).getByText(`${601 + index}K`, { exact: true })
-    const popups = window.locator('body > div.fixed', { hasText: '/ 1.00M' })
+      scroller.locator(`[data-message-id="${seeded.messageIds[index]}"]`).getByRole('button', { name: 'Usage for this reply', exact: true })
+    const popups = window.getByRole('tooltip').filter({ hasText: '/ 1.00M' })
     const newest = MESSAGE_COUNT - 1
     const older = MESSAGE_COUNT - 3
 
+    await expect(count(newest)).toHaveText(`Context ${601 + newest}K`)
     await count(newest).hover()
     await expect(popups).toHaveCount(1)
     await expect(popups).toContainText(`${601 + newest}K / 1.00M`)
+    await expect(popups.getByRole('heading')).toHaveText(['Context usage', 'Saved summary · not a turn total'])
 
     // The transcript moves a little under the pointer: the popup stays and
     // keeps sitting just above its count.
@@ -76,6 +76,25 @@ test('token usage popup — follows its count, closes once the pointer is off it
 
     await window.mouse.move(640, 60)
     await expect(popups).toHaveCount(0)
+
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+    const tap = async (x: number, y: number) => {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    for (const [width, height] of [[390, 844], [844, 390]]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+      await count(newest).scrollIntoViewIfNeeded()
+      await expect(count(newest)).toBeInViewport({ ratio: 1 })
+      const button = await count(newest).boundingBox()
+      if (!button) throw new Error('Missing context label')
+      const y = button.y + button.height / 2
+      await tap(button.x + button.width / 2, y)
+      await expect(popups.getByText('Saved summary · not a turn total', { exact: true })).toBeVisible()
+      await expect(popups).toBeInViewport({ ratio: 1 })
+      await tap(button.x + button.width + 12, y)
+      await expect(popups).toHaveCount(0)
+    }
   } finally {
     await app.close()
     cleanupTestConfigDir(testConfigDir)

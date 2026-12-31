@@ -52,7 +52,8 @@ import {
   formatCanvasContext,
   buildMessageContent,
 } from './message-utils'
-import { formatTurnAttachments } from './references'
+import { formatReferencesBlock, formatTaskBlock } from './references'
+import { inputProfile, type InputSegment } from './input-profile'
 import { orgConversationKey, prepareOrgReminder } from './org-context'
 import { opensWithSlashCommand } from './opening-context'
 import { prepareNonVisionImageFallback, OCR_TOOLSET_ID } from './image-attachments'
@@ -78,6 +79,7 @@ import { assertSpaceOperationCurrent, isSpaceUnderMaintenance, runSpaceOperation
 // ============================================
 
 export interface InternalSendOptions {
+  inputSegments?: InputSegment[]
   onUserMessageRecorded?: (messageId: string) => void
   excludedHistoryMessageIds?: readonly string[]
 }
@@ -193,6 +195,7 @@ async function sendMessageInner(
   // Assistant placeholder is NOT created here — it is created by the session
   // consumer when CC emits system:init (unified for user + autonomous turns).
   const messageMetadata = {
+    ...(request.usageChannel === 'remote_web' && { fromClient: request.fromClient === true }),
     reasoning: { thinkingEnabled, ...(requestedEffort ? { effort: requestedEffort } : {}) },
     ...(turnGoal ? { goal: turnGoal } : {}),
     ...(references && references.length > 0 ? { references } : {}),
@@ -463,15 +466,26 @@ async function sendMessageInner(
     const canvasPrefix = engineId === 'halo' && opensWithSlashCommand(message) ? '' : formatCanvasContext(canvasContext)
     // The space's memory opens a new conversation only: a resumed one carries
     // it forward in its own transcript.
-    const attachments = formatTurnAttachments({ references, task, taskInstructions: request.taskInstructions, workDir })
+    const attachments = formatReferencesBlock(references, workDir)
+    const instructions = formatTaskBlock(task, request.taskInstructions)
     const orgReminder = prepareOrgReminder(orgConversationKey(spaceId, conversationId), message, true)
-    const turnMessage = canvasPrefix + orgReminder.context + attachments + (imageFallback?.contextBlock ?? '') + message
+    const turnMessage = canvasPrefix + orgReminder.context + attachments + instructions + (imageFallback?.contextBlock ?? '') + message
     const memoryPreamble = spaceMemory && !sessionId && !opensWithSlashCommand(turnMessage)
       ? await buildSpaceMemoryPreamble(spaceMemory.layout, conversationId)
       : ''
     assertSpaceOperationCurrent(maintenanceSignal)
+    const profile = inputProfile(engineId)
+    profile?.add('memory', memoryPreamble)
+    profile?.add('canvas', canvasPrefix)
+    profile?.add('environment', orgReminder.context)
+    profile?.add('attachment', attachments)
+    profile?.add('instructions', instructions)
+    profile?.add('attachment', imageFallback?.contextBlock ?? '')
+    if (internal?.inputSegments) profile?.append(message, internal.inputSegments)
+    else profile?.add(internal ? 'collaboration' : 'user', message)
     const messageWithContext = memoryPreamble + turnMessage
     const messageContent = buildMessageContent(messageWithContext, imageFallback ? undefined : images)
+    const ranges = typeof messageContent === 'string' || messageContent[0]?.type === 'text' ? profile?.result(messageWithContext) : undefined
 
     discardUsageInput = attachSdkUsage(v2Session, {
       context: { workKind: 'space_chat', feature: kbChatCtx ? 'knowledge_ask' : task ? 'code_review' : undefined,
@@ -482,15 +496,9 @@ async function sendMessageInner(
     })
     // Dispatch transfers lease protection to awaiting-init before releasing it.
     dispatchAttempted = true
-    if (typeof messageContent === 'string') {
-      await sessionLease.send(messageContent, reportFailure, images)
-    } else {
-      const userMessage = {
-        type: 'user' as const,
-        message: { role: 'user' as const, content: messageContent }
-      }
-      await sessionLease.send(userMessage as any, reportFailure, images)
-    }
+    const payload = typeof messageContent === 'string' ? messageContent : { type: 'user', message: { role: 'user', content: messageContent } }
+    if (ranges) await sessionLease.send(payload, reportFailure, images, ranges)
+    else await sessionLease.send(payload, reportFailure, images)
     orgReminder.delivered()
 
     console.log(`[Agent][${conversationId}] Message sent to REPL (${typeof messageContent === 'string' ? messageContent.length : 'multi-modal'} chars). Consumer handles response.`)

@@ -425,6 +425,25 @@ fn file_usage_reports_exact_changed_lines_only_within_the_work_budget() {
 }
 
 #[tokio::test]
+async fn file_usage_retains_committed_writes_and_edits_beyond_the_diff_budget() {
+    let f = Fixture::new();
+    let path = f.path("large.txt");
+    let before = "a\n".repeat(600);
+    let after = "b\n".repeat(600);
+    std::fs::write(&path, &before).unwrap();
+    assert_eq!(f.write(&path, &after).await["isError"], false);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+    assert_eq!(f.edit(&path, &after, &before).await["isError"], false);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert_eq!(f.edit(&path, &after, &before).await["isError"], true);
+    let receipt = |method: &str| json!({
+        "type":"system","subtype":"file_change_identity","v":1,"tool_use_id":"call","operation_index":0,
+        "path":path,"method":method
+    });
+    assert_eq!(*f.changes.lock().unwrap(), [receipt("write"), receipt("edit")]);
+}
+
+#[tokio::test]
 async fn file_usage_compares_committed_text_and_reports_the_resolved_path() {
     let f = Fixture::new();
     for encoding in [text::Encoding::Utf8Bom, text::Encoding::Utf16Le, text::Encoding::Utf16Be] {

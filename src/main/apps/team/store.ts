@@ -16,6 +16,8 @@
 
 import type Database from 'better-sqlite3'
 import { dirname, join } from 'path'
+import { ownerNaming, type OwnerNaming } from '../../services/analytics/reporting-names'
+import { bindMemberName, bindTeamName } from './reporting-name'
 import { workItemFromRow, applyWorkItem, updateWorkItem, supersededManualEnd } from './work-items'
 import { createRetainedDuties, type RetainedDuties } from './retained-duties'
 import { createRecipientFences, type RecipientFences } from './recipient-fences'
@@ -94,7 +96,7 @@ const openFailure = `a.status IN ('undelivered', 'error', 'timeout') AND (${fail
 // ── Row <-> Domain Mapping ──
 
 function rowToTeam(row: TeamRow): Team {
-  return {
+  const team: Team = {
     id: row.id,
     name: row.name,
     owningSpaceId: row.owning_space_id,
@@ -112,10 +114,12 @@ function rowToTeam(row: TeamRow): Team {
     coordinatorConversationId: row.coordinator_conversation_id ?? null,
     ...(row.saved_team_id ? { savedTeamId: row.saved_team_id } : {}),
   }
+  if (row.owner_named === 1) bindTeamName(team)
+  return team
 }
 
 function rowToMember(row: TeamMemberRow): TeamMember {
-  return {
+  const member: TeamMember = {
     teamId: row.team_id,
     appId: row.app_id,
     memberName: row.member_name,
@@ -134,6 +138,8 @@ function rowToMember(row: TeamMemberRow): TeamMember {
     acceptsChecks: row.accepts_checks !== 0,
     awaitingDecision: row.awaiting_decision === 1,
   }
+  if (row.owner_named === 1) bindMemberName(member)
+  return member
 }
 
 function rowToToolAudit(row: TeamToolAuditRow): TeamToolAudit {
@@ -345,6 +351,7 @@ export class TeamStore implements ITeamStore {
   // team_epochs
   private readonly stmtInsertEpoch: Database.Statement
   private readonly stmtGetEpochById: Database.Statement
+  private stmtTaskTitles?: Database.Statement
   private readonly stmtEndEpoch: Database.Statement
   private readonly stmtTouchEpoch: Database.Statement
   private readonly stmtMarkRunHumanTurn: Database.Statement
@@ -406,12 +413,12 @@ export class TeamStore implements ITeamStore {
         id, name, owning_space_id, goal, lead_app_id,
         member_sourcing, collab_mode, escalation_routing,
         status, current_epoch_id, created_at, updated_at, host_node_id,
-        ephemeral, coordinator_conversation_id
+        ephemeral, coordinator_conversation_id, owner_named
       ) VALUES (
         @id, @name, @owning_space_id, @goal, @lead_app_id,
         @member_sourcing, @collab_mode, @escalation_routing,
         @status, @current_epoch_id, @created_at, @updated_at, @host_node_id,
-        @ephemeral, @coordinator_conversation_id
+        @ephemeral, @coordinator_conversation_id, @owner_named
       )
     `)
     this.stmtGetTeamById = db.prepare(`SELECT * FROM teams WHERE id = ?`)
@@ -439,11 +446,11 @@ export class TeamStore implements ITeamStore {
       INSERT INTO team_members (
         team_id, app_id, member_name, role, is_lead, ai_provisioned, added_at, owner_display_name,
         owner_node_id, origin, member_identity, scope_json, duty, delegated_policy_json, accepts_checks,
-        awaiting_decision, is_system_coordinator
+        awaiting_decision, is_system_coordinator, owner_named
       ) VALUES (
         @team_id, @app_id, @member_name, @role, @is_lead, @ai_provisioned, @added_at, @owner_display_name,
         @owner_node_id, @origin, @member_identity, @scope_json, @duty, @delegated_policy_json, @accepts_checks,
-        @awaiting_decision, @is_system_coordinator
+        @awaiting_decision, @is_system_coordinator, @owner_named
       )
     `)
     this.stmtSetMemberScope = db.prepare(`
@@ -691,8 +698,9 @@ export class TeamStore implements ITeamStore {
 
   // ── teams ───────────────────────────────────────
 
-  insertTeam(team: Team): void {
+  insertTeam(team: Team, naming?: OwnerNaming): void {
     this.stmtInsertTeam.run({
+      owner_named: naming === ownerNaming && !team.ephemeral && !team.hostNodeId ? 1 : null,
       id: team.id,
       name: team.name,
       owning_space_id: team.owningSpaceId,
@@ -763,7 +771,7 @@ export class TeamStore implements ITeamStore {
    * the provided keys so omitted fields are preserved. `updated_at` is always
    * bumped. No-op when no fields are supplied.
    */
-  updateTeamFields(teamId: string, fields: TeamFieldUpdate): void {
+  updateTeamFields(teamId: string, fields: TeamFieldUpdate, naming?: OwnerNaming): void {
     const sets: string[] = []
     const params: Record<string, unknown> = { id: teamId, updated_at: Date.now() }
 
@@ -772,8 +780,9 @@ export class TeamStore implements ITeamStore {
       params.owning_space_id = fields.owningSpaceId
     }
     if (fields.name !== undefined) {
-      sets.push('name = @name')
+      sets.push('name = @name', 'owner_named = CASE WHEN name = @name THEN owner_named WHEN ephemeral = 0 AND host_node_id IS NULL THEN @owner_named END')
       params.name = fields.name
+      params.owner_named = naming === ownerNaming ? 1 : null
     }
     if (fields.goal !== undefined) {
       sets.push('goal = @goal')
@@ -890,6 +899,8 @@ export class TeamStore implements ITeamStore {
       this.db.prepare('DELETE FROM collaboration_recipient_fences WHERE team_id = ?').run(teamId)
       this.db.prepare('DELETE FROM collaboration_recipient_epochs WHERE team_id = ?').run(teamId)
       this.db.prepare('DELETE FROM team_epoch_arrivals WHERE team_id = ?').run(teamId)
+      // Legacy membership rows do not have a cascading foreign key.
+      this.db.prepare('UPDATE team_members SET owner_named = NULL WHERE team_id = ? AND owner_named IS NOT NULL').run(teamId)
       const removed = this.stmtDeleteTeam.run(teamId).changes > 0
       if (removed) this.onWorkRemoved?.(teamId)
       return removed
@@ -941,8 +952,9 @@ export class TeamStore implements ITeamStore {
    * @throws If PRIMARY KEY (team_id, app_id) or the unique
    *   (team_id, member_name) index is violated.
    */
-  addMember(member: TeamMember): void {
+  addMember(member: TeamMember, naming?: OwnerNaming): void {
     this.stmtAddMember.run({
+      owner_named: naming === ownerNaming ? 1 : null,
       team_id: member.teamId,
       app_id: member.appId,
       member_name: member.memberName,
@@ -1023,11 +1035,11 @@ export class TeamStore implements ITeamStore {
     return formerOwner ? this.getMember(teamId, formerOwner) : null
   }
 
-  renameMember(teamId: string, appId: string, memberName: string): boolean {
+  renameMember(teamId: string, appId: string, memberName: string, naming?: OwnerNaming): boolean {
     const current = this.getMember(teamId, appId)
     if (!current || current.memberName === memberName) return false
-    this.db.prepare(`UPDATE team_members SET member_name = ? WHERE team_id = ? AND app_id = ?`)
-      .run(memberName, teamId, appId)
+    this.db.prepare(`UPDATE team_members SET member_name = ?, owner_named = ? WHERE team_id = ? AND app_id = ?`)
+      .run(memberName, naming === ownerNaming ? 1 : null, teamId, appId)
     this.rememberFormerName(teamId, appId, current.memberName, memberName)
     return true
   }
@@ -1116,7 +1128,7 @@ export class TeamStore implements ITeamStore {
         this.db
           .prepare(
             `UPDATE teams
-               SET name = @name, goal = @goal, lead_app_id = @lead_app_id,
+               SET name = @name, owner_named = NULL, goal = @goal, lead_app_id = @lead_app_id,
                    collab_mode = @collab_mode, host_node_id = @host_node_id,
                    current_epoch_id = @current_epoch_id, status = @status,
                    updated_at = @updated_at
@@ -1144,6 +1156,7 @@ export class TeamStore implements ITeamStore {
         this.stmtInsertTeam.run({
           id: officeId,
           name: snapshot.team.name,
+          owner_named: null,
           owning_space_id: officeId,
           goal: snapshot.team.goal,
           lead_app_id: snapshot.team.leadAppId,
@@ -1229,6 +1242,7 @@ export class TeamStore implements ITeamStore {
           team_id: officeId,
           app_id: m.appId,
           member_name: m.memberName,
+          owner_named: null,
           role: m.role,
           is_lead: m.isLead ? 1 : 0,
           ai_provisioned: 0,
@@ -1818,6 +1832,20 @@ export class TeamStore implements ITeamStore {
 
   markRunHumanTurn(epochId: string, at: number): boolean {
     return this.stmtMarkRunHumanTurn.run({ id: epochId, at }).changes > 0
+  }
+
+  getTaskTitles(tasks: readonly { teamId: string; epochId: string }[]): (string | undefined)[] {
+    const titles = new Array<string | undefined>(tasks.length).fill(undefined)
+    if (!tasks.length) return titles
+    const statement = this.stmtTaskTitles ??= this.db.prepare(`
+      SELECT ref.key AS position, substr(COALESCE(NULLIF(trim(e.task_title), ''), e.title), 1, 256) AS title
+      FROM json_each(?) ref CROSS JOIN team_epochs e ON e.id = json_extract(ref.value, '$.epochId')
+        AND e.team_id = json_extract(ref.value, '$.teamId') JOIN teams t ON t.id = e.team_id
+    `)
+    for (const row of statement.iterate(JSON.stringify(tasks)) as Iterable<{ position: number; title: string | null }>) {
+      if (!this.disposalHolds.has(tasks[row.position].teamId)) titles[row.position] = row.title?.trim() || undefined
+    }
+    return titles
   }
 
   getEpochById(epochId: string): TeamEpoch | null {

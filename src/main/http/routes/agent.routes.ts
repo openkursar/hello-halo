@@ -8,12 +8,13 @@ import {
   agentController,
 } from './_shared'
 
-export function registerAgentRoutes(app: Express): void {
+export function registerAgentRoutes(app: Express, options: { assistant?: boolean } = {}): void {
   // ===== Agent Routes =====
   // The controller builds the turn field by field, the same as for IPC, so the
   // canvas context and references reach the model from remote clients too.
   app.post('/api/agent/message', async (req: Request, res: Response) => {
-    const result = await agentController.sendMessage(req.body, undefined, 'remote_web')
+    const fromClient = !options.assistant && (req.body?.clientSource === 'remote_web' || req.body?.clientSource === 'mobile_app')
+    const result = await agentController.sendMessage(req.body, undefined, 'remote_web', fromClient)
     res.json(result)
   })
 

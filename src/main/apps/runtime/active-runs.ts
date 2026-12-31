@@ -19,7 +19,9 @@
 import type { SessionWriter } from './session-store'
 import type { TriggerType } from './types'
 import type { ContentReference } from '../../../shared/types/content-reference'
-import { formatReferencesBlock } from '../../services/agent'
+import { formatReferencesBlock, type V2SDKSession } from '../../services/agent'
+import { inputProfile } from '../../services/agent/input-profile'
+import type { EngineId } from '../../../shared/types/engine'
 import { createTurnGate } from '../../platform/turn-gate'
 import { Emitter } from '../../platform/event'
 
@@ -38,7 +40,8 @@ export interface ActiveRunHandle {
   /** The run's V2 SDK session. Only `send` is required for injection. */
   session: {
     send: (message: string) => void
-    sendIntoLiveTurn?: (message: string, options?: { onWithdrawn?: () => void }) => boolean
+    readonly engineId?: EngineId
+    sendIntoLiveTurn?: V2SDKSession['sendIntoLiveTurn']
     hasPendingInput?: () => boolean
     withdrawUnreadInput?: () => Promise<number>
   }
@@ -53,6 +56,7 @@ export const onActiveRunReady = ready.event
 
 export interface RunSupplement {
   text: string
+  inputSource?: 'task' | 'user' | 'decision'
   references?: ContentReference[]
 }
 
@@ -67,9 +71,16 @@ const liveGate = createTurnGate<{ appId: string; messages: readonly RunSupplemen
   deliverMidTurn: (runId, job) => {
     const run = activeRuns.get(runId)
     if (!run || run.appId !== job.appId || !run.session.sendIntoLiveTurn) return false
-    const text = job.messages.map((message) => formatReferencesBlock(message.references, undefined) + message.text).join('\n\n')
+    const profile = inputProfile(run.session.engineId)
+    const text = job.messages.map((message, index) => {
+      const references = formatReferencesBlock(message.references, undefined)
+      if (index) profile?.add('context', '\n\n')
+      profile?.add('attachment', references)
+      profile?.add(message.inputSource ?? 'context', message.text)
+      return references + message.text
+    }).join('\n\n')
     const inputIds: string[] = []
-    if (!run.session.sendIntoLiveTurn(text, { onWithdrawn: () => job.onWithdrawn(inputIds) })) return false
+    if (!run.session.sendIntoLiveTurn(text, { onWithdrawn: () => job.onWithdrawn(inputIds), inputSegments: profile?.result(text) })) return false
     for (const message of job.messages) {
       try {
         const written = run.writer?.writeTrigger(message.text, undefined, undefined, undefined, message.references)
@@ -153,7 +164,7 @@ export function injectIntoActiveRun(appId: string, runId: string, text: string, 
     throw new Error(`Run ${runId} does not belong to app ${appId}`)
   }
 
-  if (!tryInjectIntoActiveRun(appId, runId, [{ text: trimmed, references }], inputIds => markRunInputsStopped(runId, inputIds))) {
+  if (!tryInjectIntoActiveRun(appId, runId, [{ text: trimmed, references, inputSource: 'user' }], inputIds => markRunInputsStopped(runId, inputIds))) {
     throw new Error(`Run is no longer accepting input: ${runId}`)
   }
 }

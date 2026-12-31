@@ -11,6 +11,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { refreshUsageConfig } from '../../../../src/main/foundation/usage-config'
+import type { InputSegment } from '../../../../src/main/services/agent/input-profile'
 
 const { v2Sessions } = vi.hoisted(() => ({ v2Sessions: new Map<string, any>() }))
 const { writeTrigger, livePreparation, announceLiveInputs, markInputsStopped } = vi.hoisted(() => ({
@@ -486,6 +488,24 @@ describe('live app-chat input preparation', () => {
     expect(writeTrigger).toHaveBeenCalledWith('look', images, undefined, undefined, undefined)
   })
 
+  it('keeps the image fallback separate from the owner’s text and invalidates earlier attachments', () => {
+    const send = vi.fn(() => true)
+    const invalidate = vi.fn()
+    liveTurn(CONVO, vi.fn())
+    v2Sessions.set(CONVO, { engineId: 'halo', session: { sendIntoLiveTurn: send }, spaceId: 'space-1', invalidateImageAttachments: invalidate })
+    const prefix = 'Read saved-image.png\n'
+    livePreparation.handler = text => ({ text: prefix + text, engineId: 'halo', attachmentLength: prefix.length })
+    refreshUsageConfig({ inputProfile: true })
+    try {
+      expect(injectIntoAppChat(CONVO, 'look', { source: 'injection' }, undefined, images)).toBe(true)
+    } finally { refreshUsageConfig() }
+    expect(invalidate).toHaveBeenCalledOnce()
+    const [text, options] = send.mock.calls[0] as unknown as [string, { inputSegments: InputSegment[] }]
+    expect(options.inputSegments.map(item => [item.category, text.slice(item.start, item.end)])).toEqual([
+      ['attachment', prefix], ['user', 'look'],
+    ])
+  })
+
   it.each(['stopped', 'no_turn'])('returns %s for images waiting on a start without delivery or persistence', async outcome => {
     const start = beginAppChatTurnStart(CONVO)
     const prepare = vi.fn(() => ({ text: '' , images }))
@@ -568,6 +588,27 @@ describe('live app-chat input preparation', () => {
     writeTrigger.mockReset()
   })
   afterEach(() => { livePreparation.handler = undefined; livePreparation.identity = 'owner' })
+
+  it('attributes a live batch by each delivery, not by the permission or first message', () => {
+    const send = vi.fn(() => true)
+    liveTurn(CONVO, vi.fn())
+    v2Sessions.set(CONVO, { engineId: 'halo', session: { sendIntoLiveTurn: send }, spaceId: 'space-1' })
+    livePreparation.handler = text => ({ text, engineId: 'halo' })
+    refreshUsageConfig({ inputProfile: true })
+    try {
+      expect(injectIntoAppChatBatch(CONVO, [
+        { text: 'check', recorded: { content: 'check', provenance: { source: 'team-message', metadata: { teamTriggerKind: 'periodic_check' } } } },
+        { text: 'report', recorded: { content: 'report', provenance: { source: 'team-message', metadata: { teamTriggerKind: 'member_stopped' } } } },
+        { text: 'answer', recorded: { content: 'answer', provenance: { source: 'team-message', metadata: { teamTriggerKind: 'message', teamHumanAnswer: true } } } },
+        { text: 'unknown', personal: true },
+      ], () => {})).toBe(true)
+    } finally { refreshUsageConfig() }
+    const [text, options] = send.mock.calls[0] as unknown as [string, { inputSegments: InputSegment[] }]
+    expect(text).toBe('check\n\nreport\n\nanswer\n\nunknown')
+    expect(options.inputSegments.map(item => [item.ref, text.slice(item.start, item.end)])).toEqual([
+      [13, 'check'], [9, '\n\n'], [12, 'report'], [9, '\n\n'], [19, 'answer'], [9, '\n\nunknown'],
+    ])
+  })
 
   it('sends prepared text to the engine while keeping the original content and images in the transcript', () => {
     const send = vi.fn()

@@ -210,16 +210,18 @@ export function serializeEngineHandoff(input: {
   }
 }
 
+export const HANDOFF_SEPARATOR = '\n\nCurrent message:\n'
+
 /** History remains ordinary user content; existing multimodal blocks are preserved in order. */
 export function prependEngineHandoff<T extends string | { message: { content: string | unknown[]; [key: string]: unknown }; [key: string]: unknown }>(message: T, text: string): T {
   if (!text) return message
-  if (typeof message === 'string') return `${text}\n\nCurrent message:\n${message}` as T
+  if (typeof message === 'string') return `${text}${HANDOFF_SEPARATOR}${message}` as T
   const userMessage = message as { message: { content: string | unknown[]; [key: string]: unknown }; [key: string]: unknown }
   const content = userMessage.message.content
   return {
     ...userMessage,
     message: { ...userMessage.message, content: typeof content === 'string'
-      ? `${text}\n\nCurrent message:\n${content}`
+      ? `${text}${HANDOFF_SEPARATOR}${content}`
       : [{ type: 'text', text }, ...content] },
   } as T
 }

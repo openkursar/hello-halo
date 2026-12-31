@@ -18,6 +18,7 @@ import { normalizeAnthropicUsage } from '../converters/response/usage'
 import type { AnthropicStreamEvent } from '../types'
 import type { UsageDispatch } from '../server/usage-dispatch'
 import { NativeUsageStream } from './native-usage-stream'
+import { isRefusal } from '../usage'
 
 export class AnthropicStreamHandler extends BaseStreamHandler {
   private readonly serverTools = new Set<number>()
@@ -33,7 +34,10 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
       const event = frame.data as unknown as AnthropicStreamEvent
       if (this.state.stopReason === 'refusal' && event.type !== 'message_delta') {
         if (event.type === 'error') console.warn('[StreamHandler] Ignored upstream error after refusal')
-        if (event.type === 'error' || event.type === 'message_stop') this.markFinished()
+        if (event.type === 'error' || event.type === 'message_stop') {
+          this.dispatch?.observeEnvelope(event, 'usage_only')
+          this.markFinished()
+        }
         return
       }
       this.processEvent(event)
@@ -41,6 +45,10 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
       const event = data as unknown as AnthropicStreamEvent
       if (event.type === 'message_delta' && (event.delta?.stop_reason === 'refusal' || this.state.stopReason === 'refusal')) {
         this.processEvent(event)
+      } else if (event.type === 'message_start' && !this.state.started) {
+        this.dispatch?.observe(event.message?.model, event.message?.usage)
+      } else if (event.type === 'message_delta' || event.type === 'message_stop' || event.type === 'error') {
+        this.dispatch?.observeEnvelope(event, this.state.stopReason === 'refusal' ? 'usage_only' : 'response')
       }
     })
   }
@@ -88,6 +96,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
       case 'message_delta': {
         if (event.delta?.stop_reason && this.state.stopReason !== 'refusal') {
           this.setStopReason(event.delta.stop_reason)
+          if (isRefusal(event.delta.stop_reason)) this.dispatch?.skipEstimates()
           if (event.delta.stop_reason === 'refusal') {
             this.ensureMessageStarted()
             this.onRefusal?.()
@@ -103,6 +112,7 @@ export class AnthropicStreamHandler extends BaseStreamHandler {
       }
 
       case 'message_stop':
+        if ('usage' in event) this.dispatch?.observe(undefined, event.usage)
         // The upstream ends the message even when it skipped message_delta.
         this.markStreamCompleted()
         this.markFinished()
@@ -246,6 +256,7 @@ export async function pipeAnthropicPassthrough(
     if (!res.writableEnded) res.end()
   } catch {
     dispatch?.fail('stream_failure')
+    usage?.finish()
     // Upstream aborted mid-stream (network drop, client disconnect). Partial
     // SSE has already been written; just close the connection cleanly.
     if (!res.writableEnded) res.end()

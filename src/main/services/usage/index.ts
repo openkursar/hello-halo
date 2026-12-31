@@ -1,74 +1,131 @@
+import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app } from 'electron'
 import { getHaloDir } from '../../foundation/config.service'
 import { createUsageCollector, usageConversationKey } from './collector'
+import { usageChatKey } from './chat-key'
 import type { UsageFactInput, UsageFactKind, UsageContext } from './facts'
-import { createUsageDatabase } from './ledger/database'
 import { createUsageWriter } from './ledger/writer'
-import { createUsageQueries } from './query/read'
 import { createBackgroundReads } from './query/background'
-import { createUsageDetails } from './query/detail'
+import type { ReadMethods } from './query/read-worker'
 import { planUsageCsv } from './query/csv'
 import { createCsvExports } from './export'
-import { findUsageAnomalies } from './query/anomalies'
-import { analytics, isUsageTelemetryEnabled, prepareUsageTelemetryBatch } from '../analytics'
-import { createUsageTelemetryUploader, usageTelemetryLedger } from './telemetry'
+import { analytics } from '../analytics'
+import { createUsageTelemetryUploader } from './telemetry'
 import type { UsageChange, UsageQuery } from '../../../shared/types/usage'
 
 export type { UsageContext } from './facts'
 export type { UsageAttach } from './collector'
+export type { ActivityTitleTarget } from './query/read'
+export { usageConversationKey }
 
 let service: ReturnType<typeof createService> | undefined
+let shuttingDown = false
+let readGeneration = 0
+
+/** Recheck after resolving optional titles outside the isolated reader. */
+export function usageReadGeneration() { return readGeneration }
 
 function createService(changed: (event: UsageChange) => void, workspaceName?: (id: string) => string | undefined, sourceName?: (id: string) => string | undefined) {
   const path = join(getHaloDir(), 'usage.db')
-  const ledger = createUsageDatabase(path, Date.now, notify)
+  let closed = false
   let changedTimer: NodeJS.Timeout | undefined
   let clearing: Promise<void> | undefined
   let pendingReset = false
-  function notify(reset = false) {
+  let pendingWork: Set<string> | null | undefined
+  function notify(reset = false, days?: string[] | null, delivery = false) {
+    if (closed) return
     pendingReset ||= reset
+    if (!delivery && pendingWork !== null) {
+      if (!days) pendingWork = null
+      else {
+        pendingWork ??= new Set()
+        for (const day of days) pendingWork.add(day)
+        if (pendingWork.size > 32) pendingWork = null
+      }
+    }
     if (changedTimer) return
     changedTimer = setTimeout(() => {
       changedTimer = undefined
-      const event = { at: Date.now(), ...(pendingReset ? { reset: true } : {}) }
+      const event: UsageChange = { at: Date.now() }
+      if (pendingReset) event.reset = true
+      else if (pendingWork === undefined) event.delivery = true
+      else if (pendingWork) event.workDays = [...pendingWork]
+      pendingWork = undefined
       pendingReset = false
       try { changed(event) } catch { console.warn('[Usage] Could not notify clients of ledger changes') }
     }, 2_000).unref()
   }
-  const writer = createUsageWriter(ledger, notify)
-  const collector = createUsageCollector(writer.enqueue, Date.now, workspaceName, sourceName, app.getVersion())
+  let deliverySettled = false
+  function retentionStamp() {
+    // A rejected upload still owns its grant. Only activation or revocation changes retention.
+    const channel = analytics.usageChannel()
+    if (channel) return channel.signal.aborted ? null : channel.grant.stamp
+    return deliverySettled || analytics.initialized ? null : undefined
+  }
+  const writer = createUsageWriter(path, (reset, commit) => {
+    if (commit) {
+      background.invalidate(commit)
+      uploader.committed()
+    }
+    notify(reset, commit?.workDays)
+  }, retentionStamp)
+  const background = createBackgroundReads(writer.snapshot)
   const uploader = createUsageTelemetryUploader({
-    ...usageTelemetryLedger(ledger), enabled: isUsageTelemetryEnabled, prepareBatch: prepareUsageTelemetryBatch,
-    isIdle: () => !clearing && collector.activeCount === 0 && writer.pending === 0 && Date.now() - writer.lastEnqueuedAt >= 10_000,
+    async read(grant) {
+      const page = await writer.telemetryRead(grant)
+      if (page && typeof page === 'object' && page.withheld) notify(false, undefined, true)
+      return page
+    },
+    async checkpoint(ack) {
+      await writer.telemetryCheckpoint(ack)
+      notify(false, undefined, true)
+    },
+    paused: () => writer.blocked || closed,
+    suspended: () => writer.suspended,
+    changed: () => notify(false, undefined, true),
   })
-  let closed = false
-  void analytics.whenSettled().then(() => { if (!closed && isUsageTelemetryEnabled()) uploader.start() })
-  const csv = createCsvExports(ledger.exportPath)
+  const collector = createUsageCollector((fact, liveDispatch) => {
+    fact.telemetry = uploader.capture()
+    writer.enqueue(fact, liveDispatch)
+  }, Date.now, workspaceName, sourceName, app.getVersion())
+  void analytics.whenSettled().then(settled => {
+    deliverySettled = settled
+    if (!closed) uploader.start()
+  }).catch(() => console.warn('[Usage] Could not initialize optional delivery'))
+  const csv = createCsvExports(() => writer.snapshot(true))
   let plans = new WeakSet<ReturnType<typeof planUsageCsv>>()
-  const background = createBackgroundReads(ledger)
-  const reads = createUsageQueries(ledger)
-  const detail = createUsageDetails(ledger, reads)
+  const read = <K extends keyof ReadMethods>(method: K) => async (input: Parameters<ReadMethods[K]>[0]) => {
+    const generation = readGeneration
+    const result = await background.read(method, input)
+    if (generation !== readGeneration || closed) throw new Error('USAGE_LEDGER_CHANGED')
+    return result
+  }
+  const readMessages = read('messages')
   const queries = {
-    status: ledger.status,
-    detail: detail.detail,
-    summary: (query: UsageQuery) => query.models?.length ? background.read('summary', query) : reads.summary(query),
-    trend: (query: Parameters<typeof reads.trend>[0]) => query.models?.length && query.metric === 'workMs'
-      ? background.read('trend', query) : reads.trend(query),
-    breakdown: (query: Parameters<typeof reads.breakdown>[0]) => query.models?.length && query.by !== 'model'
-      ? background.read('breakdown', query) : reads.breakdown(query),
-    activities: (query: Parameters<typeof reads.activities>[0]) => query.models?.length || query.status === 'failed'
-      ? background.read('activities', query) : reads.activities(query),
-    tools: (query: Parameters<typeof detail.tools>[0]) => query.models?.length || query.period !== 'week'
-      ? background.read('tools', query) : detail.tools(query),
-    drills: (query: Parameters<typeof detail.drills>[0]) => query.models?.length || query.period === 'year'
-      ? background.read('drills', query) : detail.drills(query),
-    messages: (request: Parameters<typeof detail.messages>[0]) => detail.messages({ ...request,
+    async status() {
+      const stamp = uploader.stamp()
+      let status = await writer.status(stamp)
+      const current = uploader.stamp()
+      if (stamp !== current) {
+        status = await writer.status(current)
+        if (current !== uploader.stamp()) return { ...status, delivery: undefined }
+      }
+      if (current && status.recording === 'on' && !status.storage?.paused && (!status.rebuilding || status.storage?.canRebuild) &&
+          (status.delivery?.pending || status.delivery?.unverified)) uploader.resume(true)
+      return status
+    },
+    work: read('work'), workActivities: read('workActivities'), review: read('review'),
+    runSummary: read('runSummary'),
+    summary: read('summary'), trend: read('trend'), breakdown: read('breakdown'), activities: read('activities'),
+    tools: read('tools'), drills: read('drills'), sources: read('sources'), detail: read('detail'), anomalies: read('anomalies'),
+    messages: (request: Parameters<ReadMethods['messages']>[0]) => readMessages({ ...request,
       conversationId: typeof request?.conversationId === 'string' ? usageConversationKey(request.conversationId) : request?.conversationId }),
-    anomalies: (query: UsageQuery) => findUsageAnomalies(reads, query),
-    planCsv(input: UsageQuery) {
+    async planCsv(input: UsageQuery) {
       const plan = planUsageCsv(input)
-      ledger.exportPath()
+      const current = plans
+      await writer.snapshot(true)
+      if (closed || clearing || current !== plans) throw new Error('USAGE_LEDGER_CLEARING')
       plans.add(plan)
       return plan
     },
@@ -79,23 +136,39 @@ function createService(changed: (event: UsageChange) => void, workspaceName?: (i
     },
   }
 
+  function stopReaders() { return Promise.all([csv.cancelAll(), background.stop()]) }
+
   async function clear() {
     if (clearing) return clearing
+    readGeneration++
     uploader.cancel()
-    clearing = Promise.all([csv.cancelAll(), background.stop()]).then(() => ledger.replaceWithEmpty(() => {
-      writer.reset()
+    clearing = writer.clear(stopReaders, () => {
+      readGeneration++
+      uploader.reset()
       collector.reset()
       plans = new WeakSet()
-      notify(true)
-    }))
-    try { await clearing } finally { clearing = undefined }
+    })
+    try { await clearing } finally { clearing = undefined; uploader.resume() }
   }
 
   return {
     collector,
-    markDeleted(kind: 'app' | 'team' | 'workspace', key: string | readonly string[]) {
-      const keys = typeof key === 'string' ? [key] : key
-      if (ledger.markDeleted(kind, keys, writer.pending > 0 || collector.activeCount > 0)) notify(true)
+    chatChanged(spaceId: string | undefined, conversation: string, deleted: boolean) {
+      if (closed) return
+      const key = usageChatKey(spaceId, conversation)
+      if (!spaceId && deleted) void writer.markChatDeleted(conversation).catch(error => {
+        console.warn('[Usage] Could not retain deleted chat marker', { key, code: error.code ?? error.name })
+      })
+      try { changed({ at: Date.now(), chat: { key, deleted } }) }
+      catch { console.warn('[Usage] Could not notify clients of chat removal', { key, deleted }) }
+    },
+    async markDeleted(kind: 'app' | 'team' | 'workspace', key: string | readonly string[]) {
+      if (closed || clearing) throw new Error('USAGE_LEDGER_BUSY')
+      readGeneration++
+      plans = new WeakSet()
+      uploader.cancel()
+      try { await writer.markDeleted(kind, typeof key === 'string' ? [key] : key, stopReaders) }
+      finally { readGeneration++; uploader.resume() }
     },
     get queries() {
       if (clearing) throw new Error('USAGE_LEDGER_CLEARING')
@@ -105,19 +178,35 @@ function createService(changed: (event: UsageChange) => void, workspaceName?: (i
     async close() {
       closed = true
       uploader.stop()
-      await Promise.all([csv.cancelAll(), background.stop()])
-      if (clearing) await clearing.catch(() => console.warn('[Usage] Usage clear did not finish before shutdown'))
-      collector.shutdown()
-      await writer.shutdown()
-      if (changedTimer) clearTimeout(changedTimer)
-      changedTimer = undefined
+      clearTimeout(changedTimer)
+      let deadline: NodeJS.Timeout | undefined
+      const timeout = new Promise<void>(resolve => {
+        deadline = setTimeout(() => {
+          console.warn('[Usage] Shutdown deadline reached', { pending: writer.pending, bytes: writer.bytes })
+          resolve()
+        }, 1_000)
+      })
+      const drain = async () => {
+        if (clearing) await clearing.catch(() => console.warn('[Usage] Usage clear did not finish before shutdown'))
+        collector.shutdown()
+        await writer.shutdown()
+      }
+      try { await Promise.race([Promise.all([stopReaders(), drain()]), timeout]) }
+      finally { clearTimeout(deadline); writer.terminate() }
     },
   }
 }
 
 export function initUsage(changed: (event: UsageChange) => void, workspaceName?: (id: string) => string | undefined, sourceName?: (id: string) => string | undefined) {
   service ??= createService(changed, workspaceName, sourceName)
+  shuttingDown = false
   return service.collector
+}
+
+/** Remove only the display labels; a chat removal never clears usage or cancels the reader's page. */
+export function notifyUsageChatChange({ spaceId, conversationId, deleted }: { spaceId?: string; conversationId: string; deleted: boolean }) {
+  if (!spaceId && !conversationId.startsWith('app-chat:')) return
+  service?.chatChanged(spaceId, usageConversationKey(conversationId), deleted)
 }
 
 export function observeRunUsage(observation: Parameters<ReturnType<typeof createUsageCollector>['observeRun']>[0]) {
@@ -136,8 +225,22 @@ function observeSafely(kind: string, run: () => void) {
   }
 }
 
-export function markUsageDeleted(kind: 'app' | 'team' | 'workspace', key: string | readonly string[]) {
-  observeSafely(`${kind}_deleted`, () => service?.markDeleted(kind, key))
+/** Await the durable name barrier before permanently removing the owning record. */
+export async function markUsageDeleted(kind: 'app' | 'team' | 'workspace', key: string | readonly string[]) {
+  try {
+    if (!service && !shuttingDown) {
+      // Before initialization there is no queue. Only a genuinely absent ledger needs no barrier.
+      try { await lstat(join(getHaloDir(), 'usage.db')) }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+        if (!service && !shuttingDown) return
+      }
+    }
+    await getUsageService().markDeleted(kind, key)
+  } catch (error) {
+    console.warn('[Usage] Permanent deletion blocked: name removal not confirmed', { kind, count: typeof key === 'string' ? 1 : key.length })
+    throw error
+  }
 }
 
 export function observeUsageFact<K extends UsageFactKind>(input: UsageFactInput<K>) {
@@ -167,6 +270,8 @@ export function getUsageService() {
 
 export async function shutdownUsage() {
   const previous = service
+  shuttingDown = true
+  readGeneration++
   service = undefined
   await previous?.close()
 }

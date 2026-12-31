@@ -2,7 +2,7 @@ import { USAGE_FILTER_LIMIT, type UsageQuery, type UsageRange } from '../../../.
 
 const DAY = 86_400_000
 const periods = new Set(['week', 'month', 'year'])
-const sources = new Set(['all', 'chat', 'automation', 'team', 'other'])
+const sources = new Set(['all', 'chat', 'space_chat', 'human_chat', 'automation', 'team', 'other'])
 
 export function usageId(value: unknown): string {
   if (typeof value !== 'string' || !value.length || value.length > 256 || /[\u0000-\u001f\u007f]/.test(value)) throw new Error('Invalid usage identifier')

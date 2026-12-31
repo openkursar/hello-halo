@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isInputProfileEnabled } from '../../foundation/usage-config'
 import type { EngineId } from '../../../shared/types/engine'
 import type { ActivityOutcome, UsageEndedBy } from '../../../shared/types/usage'
 import type { StreamResult } from './stream-processor'
@@ -18,8 +19,21 @@ export interface SdkReplyUsage {
   readonly deliveryKey: object
 }
 
+export interface DelegationUsage {
+  parentActivityId: string
+  parentActivityIsRun?: boolean
+  parentExecutionId: string
+  rootActivityId: string
+  rootActivityIsRun?: boolean
+  team?: { key: string; name?: string; formal?: boolean }
+  epochId?: string
+  teamTaskId?: string
+}
+
 type SessionEnd = 'closed' | 'error'
 export interface SdkFrameObserver {
+  generation?(): number
+  captureDelegation?(conversationId: string): DelegationUsage | undefined
   opened(info: SdkUsageSession): void
   frame(key: string, frame: unknown): void
   ended(key: string, reason: SessionEnd): void
@@ -77,8 +91,18 @@ export function prepareSdkObservation<T extends Record<string, any>>(
   }
   const observation = makeObservation(receiver, { key, engine, kind, routed, context, mcpOwnership })
   if (engine === 'halo') {
+    if (isInputProfileEnabled()) Object.assign(prepared, { inputProfile: true })
+    else {
+      delete prepared.inputProfile
+      delete prepared.systemPromptSegments
+    }
+    // A warm session can start profiling later, after the host fragments have been joined.
+    const append = prepared.systemPrompt?.append
+    if (typeof append === 'string' && append.length && !prepared.systemPromptSegments?.length) {
+      Object.assign(prepared, { systemPromptSegments: [{ start: 0, end: append.length, category: 'host' }] })
+    }
     Object.assign(prepared, { usageEvents: true, onBackgroundTask: (frame: unknown) => observe('background', () => receiver.frame(key, frame)) },
-      routed ? { usageCorrelation: { sessionKey: key, trustedOrigin } } : {})
+      routed ? { usageCorrelation: { sessionKey: key, trustedOrigin, includeSource: true } } : {})
   } else if (engine === 'anthropic') {
     Object.assign(prepared, { observeEngineUsage: (frame: unknown) => observe('engine', () => receiver.frame(key, frame)) })
     if (routed) {
@@ -100,7 +124,7 @@ function makeObservation(receiver: SdkFrameObserver, info: SdkUsageSession) {
         if (candidate?.type !== 'stream_event' || candidate.event?.type !== 'content_block_delta') {
           observe('frame', () => receiver.frame(info.key, frame))
         }
-        if (candidate?.type === 'system' && (candidate.subtype === 'file_change' || candidate.subtype === 'request_attempt' ||
+        if (candidate?.type === 'system' && (candidate.subtype === 'file_change' || candidate.subtype === 'file_change_identity' || candidate.subtype === 'request_attempt' ||
           candidate.subtype === 'tool_outcome' || candidate.subtype === 'skill_load' || candidate.subtype === 'background_task' || candidate.subtype === 'usage_gap')) continue
         yield frame
       }
@@ -139,6 +163,29 @@ export function claimSdkUsageTurn(session: object) {
       else settle?.('succeeded', 'completed')
     })
   }
+}
+
+/** Only an active local parent can issue a receipt. Clearing the ledger also invalidates in-flight spawns. */
+export function captureDelegationUsage(conversationId: string): (() => DelegationUsage | undefined) | undefined {
+  const receiver = observer
+  if (!receiver?.captureDelegation || !receiver.generation) return
+  let receipt: (() => DelegationUsage | undefined) | undefined
+  observe('capture-delegation', () => {
+    const generation = receiver.generation?.()
+    const captured = receiver.captureDelegation?.(conversationId)
+    if (!captured) return
+    const team = captured.team
+    const bounded = team && team.name && team.name.length > 256
+      ? { ...captured, team: { key: team.key } } : captured
+    receipt = () => {
+      let value: DelegationUsage | undefined
+      observe('read-delegation', () => {
+        if (observer === receiver && generation === receiver.generation?.()) value = bounded
+      })
+      return value
+    }
+  })
+  return receipt
 }
 
 export function attachSdkUsage(session: object | undefined, input: unknown) {

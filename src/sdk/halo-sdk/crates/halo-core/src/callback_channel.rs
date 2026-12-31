@@ -20,6 +20,7 @@ pub struct CallbackChannel {
     interruption: CancellationToken,
     closed: CancellationToken,
     output: mpsc::Sender<Value>,
+    receipts: crate::bridge::ReceiptWindow,
     receiver: AsyncMutex<mpsc::Receiver<Value>>,
     callbacks: Mutex<HashMap<String, oneshot::Sender<Result<Value>>>>,
     terminal_error: Mutex<Option<Error>>,
@@ -52,6 +53,7 @@ impl CallbackChannel {
             interruption: CancellationToken::new(),
             closed: CancellationToken::new(),
             output,
+            receipts: Default::default(),
             receiver: AsyncMutex::new(receiver),
             callbacks: Mutex::new(HashMap::new()),
             terminal_error: Mutex::new(None),
@@ -91,7 +93,7 @@ impl CallbackChannel {
         tokio::select! {_=self.cancellation.cancelled()=>Err(Error::cancelled()),result=self.output.send(envelope)=>result.map_err(|_|Error::new("STREAM_CLOSED","Native operation stream is closed"))}
     }
     pub(crate) fn try_event(&self, event: Value) -> Result<()> {
-        crate::bridge::try_usage_envelope(&self.output, "usage", event)
+        self.receipts.publish(&self.output, "usage", event)
     }
     pub async fn next(&self) -> Result<Option<Value>> {
         let mut receiver = self.receiver.lock().await;

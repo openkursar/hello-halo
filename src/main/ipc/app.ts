@@ -49,6 +49,7 @@
 import { shell } from 'electron'
 import { existsSync } from 'fs'
 import { getAppManager } from '../apps/manager'
+import { ownerNaming } from '../services/analytics/reporting-names'
 import { AppAlreadyInstalledError, McpCommandBlockedError } from '../apps/manager/errors'
 import { MCP_COMMAND_BLOCKED_MESSAGE } from '../services/security-policy'
 import { getSkillDir } from '../apps/manager/skill-sync'
@@ -596,7 +597,7 @@ export function registerAppHandlers(): void {
       try {
         const r = requireManager()
         if (!r.success) return r
-        r.manager.updateSpec(input.appId, input.specPatch)
+        r.manager.updateSpec(input.appId, input.specPatch, ownerNaming)
 
         // Hot-sync subscriptions if subscriptions changed.
         // Uses syncAppSubscriptions() instead of deactivate/activate to avoid

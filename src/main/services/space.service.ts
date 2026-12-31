@@ -469,6 +469,12 @@ export function getCachedSpaceName(spaceId: string): string | undefined {
   return registry?.get(spaceId)?.name
 }
 
+/** Cached storage location for optional reads; never loads the index or probes a drive. */
+export function getRegisteredSpaceLocation(spaceId: string): { path: string; isTemp: boolean } | undefined {
+  const entry = registry?.get(spaceId)
+  return entry && { path: entry.path, isTemp: Boolean(entry.isTemp) }
+}
+
 /** Registration only; an unavailable drive remains registered and no path is probed. */
 export function hasSpace(spaceId: string): boolean {
   return getRegistry().has(spaceId)
@@ -678,6 +684,11 @@ export async function deleteSpace(spaceId: string): Promise<boolean> {
     throw new Error('Digital humans must be relocated before deleting their workspace')
   }
 
+  // Check that the index is replaceable before irreversibly hiding a name in history.
+  try { await persistIndexWithRetry(getRegistry()) } catch { return false }
+  const { markUsageDeleted } = await import('./usage')
+  await markUsageDeleted('workspace', spaceId)
+
   // The entry stays in memory until cleanup is done: app cleanup resolves
   // this space's paths through the registry.
   const withoutSpace = new Map(getRegistry())
@@ -716,12 +727,6 @@ export async function deleteSpace(spaceId: string): Promise<boolean> {
     console.error(`[Space] Deleted space ${spaceId} but could not remove ${target}:`, err)
   }
 
-  try {
-    const { markUsageDeleted } = await import('./usage')
-    markUsageDeleted('workspace', spaceId)
-  } catch {
-    console.warn('[Space] Could not mark deleted workspace in usage history', { spaceId })
-  }
   return true
 }
 

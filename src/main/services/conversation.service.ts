@@ -14,9 +14,10 @@
  */
 
 import { join } from 'path'
+import { lstat, open } from 'node:fs/promises'
 import { existsSync, statSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, renameSync } from 'fs'
 import { isReasoningEffortLevel, type ReasoningEffortLevel } from '../../shared/constants/reasoning-effort'
-import { getHaloSpace, getSpace, hasSpace, listSpaces, touchSpaceActivity } from './space.service'
+import { getHaloSpace, getRegisteredSpaceLocation, getSpace, hasSpace, listSpaces, touchSpaceActivity } from './space.service'
 import { getSeedKBIds } from './tlon'
 import { getConfig } from '../foundation/config.service'
 import type { EngineId } from '../../shared/types/engine'
@@ -648,6 +649,136 @@ function conversationsDirOf(space: { path: string; isTemp?: boolean }): string {
   return space.isTemp
     ? join(space.path, 'conversations')
     : join(space.path, '.halo', 'conversations')
+}
+
+// The index is newest first. Never rebuild it or load a transcript just to decorate a list.
+async function recentIndexEntries(dir: string): Promise<ConversationMeta[]> {
+  const file = await open(getIndexPath(dir), 'r')
+  try {
+    const limit = 128 * 1024
+    const buffer = Buffer.allocUnsafe(limit + 1)
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
+    let text = buffer.toString('utf8', 0, bytesRead)
+    if (bytesRead > limit) {
+      // writeIndex uses two-space indentation. Keep only complete metadata objects.
+      const separator = '\n    },'
+      const end = text.lastIndexOf(separator)
+      if (end < 0) return []
+      text = text.slice(0, end + separator.length - 1) + ']}'
+    }
+    const index: ConversationIndex = JSON.parse(text)
+    return index.version === INDEX_VERSION && Array.isArray(index.conversations) ? index.conversations : []
+  } finally { await file.close() }
+}
+
+async function recentMessageWindow(path: string, spaceId: string, id: string) {
+  const windowOf = (messages: Message[], truncated = false) => ({ messages: messages.slice(-128), truncated: truncated || messages.length > 128 })
+  const cached = conversationCache.get(JSON.stringify([spaceId, id]))
+  if (cached?.filePath === path) return windowOf(cached.conversation.messages)
+  const file = await open(path, 'r')
+  try {
+    const stat = await file.stat()
+    if (!stat.isFile()) return windowOf([])
+    const size = Math.min(stat.size, 128 * 1024)
+    const buffer = Buffer.allocUnsafe(size)
+    const { bytesRead } = await file.read(buffer, 0, size, stat.size - size)
+    if (bytesRead !== size) return windowOf([])
+    const text = buffer.toString('utf8')
+    if (stat.size === size) {
+      const record: Conversation = JSON.parse(text)
+      return windowOf(record.id === id && record.spaceId === spaceId && !record.ephemeral && Array.isArray(record.messages) ? record.messages : [])
+    }
+    // The two-space writer puts complete message objects at depth two. Never parse a cut-off message.
+    const end = text.indexOf('\n  ]')
+    const start = text.indexOf('\n    {')
+    if (start < 0 || end < start) return windowOf([])
+    return windowOf(JSON.parse(`[${text.slice(start, end)}]`), true)
+  } finally { await file.close() }
+}
+
+export async function getConversationTitles(spaceId: string, ids: readonly string[]): Promise<Map<string, string>> {
+  return (await getConversationLabels(spaceId, ids.map(conversationId => ({ conversationId })))).titles
+}
+
+type ConversationLabelRequest = { conversationId: string; replyId?: string; acceptedAt?: number; requirePersonalSource?: boolean }
+
+export async function getConversationLabels(spaceId: string, requests: readonly ConversationLabelRequest[]) {
+  const titles = new Map<string, string>()
+  const previews = new Map<string, string>()
+  const deleted = new Set<string>()
+  const space = getRegisteredSpaceLocation(spaceId)
+  if (!space) return { titles, previews, deleted }
+  const dir = conversationsDirOf(space)
+  const wanted = new Map<string, Map<string, ConversationLabelRequest>>()
+  for (const request of requests) {
+    const { conversationId: id, replyId } = request
+    if (!/^[\w-]{1,128}$/.test(id) || id === 'index') continue
+    const replies = wanted.get(id) ?? new Map<string, ConversationLabelRequest>()
+    if (replyId) replies.set(replyId, request)
+    wanted.set(id, replies)
+  }
+  const indexed = new Map<string, ConversationMeta>()
+  const current = (id: string) => {
+    const entries = pendingIndexWrites.get(dir)?.entries
+    if (entries?.has(id)) return entries.get(id)
+    return conversationCache.get(JSON.stringify([spaceId, id]))?.conversation ?? indexed.get(id)
+  }
+  if ([...wanted.keys()].some(id => current(id) === undefined)) {
+    try {
+      for (const meta of await recentIndexEntries(dir)) {
+        if (wanted.has(meta?.id)) indexed.set(meta.id, meta)
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT') console.warn('[Conversation] Title index unavailable', { spaceId, code: code ?? 'INVALID_INDEX' })
+    }
+  }
+  const missing = new Set<string>()
+  await Promise.all([...wanted].map(async ([id, replies]) => {
+    try {
+      const path = join(dir, `${id}.json`)
+      if (!(await lstat(path)).isFile()) return
+      const meta = current(id)
+      if (meta?.spaceId !== spaceId || meta.id !== id || meta.ephemeral || typeof meta.title !== 'string') return
+      const title = meta.title.slice(0, 256).replace(/[\uD800-\uDBFF]$/, '').trim()
+      if (title) titles.set(id, title)
+      if (!replies.size) return
+      const { messages, truncated } = await recentMessageWindow(path, spaceId, id)
+      if (!current(id) || !(await lstat(path)).isFile()) { titles.delete(id); return }
+      let lastReply: Message | undefined
+      for (let i = 0; i < messages.length; i++) {
+        const reply = messages[i]
+        if (reply?.role !== 'assistant') continue
+        const previousReply = lastReply
+        lastReply = reply
+        const request = replies.get(reply.id)
+        const input = messages[i - 1]
+        if (!request || input?.role !== 'user' || input.source) continue
+        // Concurrent sends can both be saved before the first reply placeholder exists.
+        const previous = messages[i - 2]
+        if ((i === 1 && truncated) || (previous?.role === 'user' && !previous.source)) continue
+        // A deferred turn may predate the preceding reply. The adjacent input then belongs to a later send.
+        if (previousReply && request.acceptedAt != null && Date.parse(previousReply.timestamp) > request.acceptedAt) continue
+        if (input.metadata?.fromClient === false || (request.requirePersonalSource && !input.metadata?.fromClient)) continue
+        if (typeof input.content === 'string') previews.set(reply.id, input.content.slice(0, 256))
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT') { titles.delete(id); missing.add(id) }
+      else console.warn('[Conversation] Could not read conversation labels', { spaceId, id, code: code ?? 'INVALID_RECORD' })
+    }
+  }))
+  // A missing directory can mean an offline workspace, not a deleted conversation.
+  if (missing.size) {
+    try {
+      if ((await lstat(dir)).isDirectory()) for (const id of missing) deleted.add(id)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT') console.warn('[Conversation] Could not verify conversation directory', { spaceId, code })
+    }
+  }
+  if (!hasSpace(spaceId)) { titles.clear(); previews.clear(); deleted.clear() }
+  return { titles, previews, deleted }
 }
 
 // List all conversations for a space (returns lightweight metadata)

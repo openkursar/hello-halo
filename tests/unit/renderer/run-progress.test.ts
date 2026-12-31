@@ -125,12 +125,23 @@ describe('ActivityEntryCard', () => {
     expect(render(entry(1))).toContain('1 scheduled run came due during this run and was skipped.')
   })
 
-  it('shows what the model processed for the run beside its duration, with the split on hover', () => {
+  it('offers run details even without an entry summary, but not for unrelated work', () => {
+    const value = entry()
+    expect(render(value)).toContain('View run usage')
+    value.content.source = { kind: 'chat', appId: value.appId }
+    expect(render(value)).not.toContain('View run usage')
+    value.content.source = { kind: 'automation', appId: value.appId }
+    value.type = 'run_skipped'
+    expect(render(value)).not.toContain('View run usage')
+  })
+
+  it('labels the saved entry separately from the run details available on click', () => {
     const value = entry()
     value.content.tokenUsage = { inputTokens: 1_200, outputTokens: 800, cacheReadTokens: 42_000, cacheCreationTokens: 2_400 }
     const html = render(value)
 
-    expect(html).toContain('46K tokens')
+    expect(html).toContain('Entry summary: 46K tokens')
+    expect(html).toContain('aria-label="View run usage"')
     expect(html).toContain('title="Input: 1.2K\nOutput: 800\nCache read: 42K\nCache write: 2.4K"')
   })
 

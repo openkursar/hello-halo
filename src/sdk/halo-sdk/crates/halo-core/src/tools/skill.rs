@@ -126,7 +126,7 @@ pub(super) async fn execute_observed(
     }
     let Some(entry) = find_entry(catalog, &name) else {
         tracing::warn!(name, reason = "not found", "Skill invocation rejected");
-        report(observation, &name, &Value::Null, "not_found");
+        report(observation, &name, &Value::Null, "not_found", None);
         return failure(harness.render(TextId::ToolsSkillNotFound, &[("name", &name)]));
     };
     let outcome = load_for_model(entry, args, harness).await;
@@ -135,6 +135,7 @@ pub(super) async fn execute_observed(
         entry["name"].as_str().unwrap_or(&name),
         &entry["source"],
         if outcome.is_ok() { "loaded" } else { "failed" },
+        outcome.as_ref().ok().map(String::as_str),
     );
     match outcome {
         Ok(prompt) => success(
@@ -160,9 +161,13 @@ fn report(
     name: &str,
     source: &Value,
     outcome: &str,
+    result: Option<&str>,
 ) {
     let Some((events, id)) = observation else { return; };
-    let frame = crate::skills::usage_frame(Some(&json!(id)), name, source, "agent_tool", outcome);
+    let mut frame = crate::skills::usage_frame(Some(&json!(id)), name, source, "agent_tool", outcome);
+    if let Some(text) = result.filter(|_| events.observes_input()) {
+        frame["result_tokens"] = json!(crate::core::tokens::estimate_tokens(text) as u64);
+    }
     if let Err(error) = events.try_usage(frame) {
         tracing::warn!(code=%error.code, "Skill usage frame delivery unavailable");
     }

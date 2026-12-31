@@ -18,7 +18,9 @@ import { useEffect, useMemo, useRef } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useChatStore } from '../stores/chat.store'
 import { useComposerReferencesStore } from '../stores/composer-references.store'
+import { api } from '../api'
 import { useCollabSummary } from './useCollabSummary'
+import { useSettledUsage } from './useSettledUsage'
 import { useConversationDetail } from './useConversationDetail'
 import { describeThoughtActivity, latestTodos, type ThoughtActivity, type TodoItem } from '../utils/thought-activity'
 import {
@@ -139,14 +141,12 @@ export function useReviewProgress(record: GitReviewRecord | null, spaceId: strin
     [heldTodos, latestReply]
   )
 
-  return useMemo(() => {
+  const progress = useMemo(() => {
     if (!record) return EMPTY_REVIEW_PROGRESS
     return deriveReviewProgress({
       record,
       loadError,
-      conversation: conversation
-        ? { title: conversation.title, updatedAt: conversation.updatedAt, messages: conversation.messages }
-        : null,
+      conversation,
       isGenerating,
       sessionError,
       sessionErrorType,
@@ -156,6 +156,12 @@ export function useReviewProgress(record: GitReviewRecord | null, spaceId: strin
       collab: team ? collab : null,
     })
   }, [record, loadError, conversation, isGenerating, sessionError, sessionErrorType, liveTodos, liveActivity, earlierTodos, team, collab])
+
+  const usage = useSettledUsage('Read review usage',
+    progress.report ? JSON.stringify([spaceId, conversationId, progress.report.messageId]) : null,
+    () => api.usageGetReview({ spaceId, conversationId: conversationId! }))
+  if (!progress.report) return progress
+  return { ...progress, usage: usage.data ?? null, retryUsage: usage.failed ? usage.reload : undefined }
 }
 
 /** The source-chat stop also cancels its collaboration and pending callbacks. */

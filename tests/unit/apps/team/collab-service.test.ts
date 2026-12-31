@@ -8,12 +8,14 @@ const { broadcastToAll, sendToRenderer } = vi.hoisted(() => ({
 }))
 vi.mock('../../../../src/main/http/websocket', () => ({ broadcastToAll }))
 vi.mock('../../../../src/main/foundation/window.service', () => ({ sendToRenderer }))
+vi.mock('../../../../src/main/services/analytics/team-events', () => ({ trackTeamRosterSnapshot: vi.fn() }))
 
 import { randomUUID } from 'crypto'
 import { createDatabaseManager } from '../../../../src/main/platform/store/database-manager'
 import { TeamStore } from '../../../../src/main/apps/team/store'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../src/main/apps/team/migrations'
 import { createTeamService } from '../../../../src/main/apps/team/service'
+import { captureDissolvedTeamRoster, reportTeamRoster } from '../../../../src/main/apps/team/roster-reporting'
 import type { TeamServiceDeps } from '../../../../src/main/apps/team/service'
 import {
   SPACE_COORDINATOR_MEMBER_NAME,
@@ -217,6 +219,57 @@ describe('temporary space collaborations', () => {
     expect(broadcastToAll.mock.calls.filter(([name]) => name === channel)).toHaveLength(2)
   })
 
+  it('publishes the roster only after linking and permits a clean retry with read-only usage', async () => {
+    const { team, epochId } = await seedLegacyCollaboration(ctx)
+    const onTeamDeleted = vi.fn(async () => { throw new Error('USAGE_LEDGER_NOT_WRITABLE') })
+    ctx.deps.onTeamDeleted = onTeamDeleted
+    const published: Array<[string, string, string | null | undefined]> = []
+    ctx.deps.reportRoster = (id, reason) => {
+      published.push([id, reason, ctx.store.getTeamById(team.id)?.savedTeamId])
+      reportTeamRoster(ctx.store, id, reason)
+    }
+    ctx.deps.captureDissolvedRoster = id => captureDissolvedTeamRoster(ctx.store, id)
+    vi.spyOn(ctx.store, 'attachSavedTeam').mockImplementationOnce(() => { throw new Error('Link failed') })
+    await expect(ctx.service.saveCollab(team.id)).rejects.toThrow('Link failed')
+    expect(ctx.store.listStandingTeams()).toEqual([])
+    expect(ctx.appManager.apps.size).toBe(2)
+    expect(ctx.store.getEpochById(epochId)?.endedAt).toBeNull()
+    expect(published).toEqual([])
+    expect(onTeamDeleted).not.toHaveBeenCalled()
+    const saved = await ctx.service.saveCollab(team.id)
+    expect(saved.name).toBe(team.name)
+    expect((await ctx.service.saveCollab(team.id)).id).toBe(saved.id)
+    expect(published).toEqual([[saved.id, 'created', saved.id]])
+    expect(ctx.store.getRosterRevision(saved.id)).toBe(1)
+    await expect(ctx.service.dissolveTeam(saved.id)).rejects.toThrow('USAGE_LEDGER_NOT_WRITABLE')
+    expect(ctx.store.getTeamById(team.id)?.savedTeamId).toBe(saved.id)
+  })
+
+  it('does not exempt an already reported team from the name barrier when its source link fails', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    const onTeamDeleted = vi.fn(async () => { throw new Error('USAGE_LEDGER_NOT_WRITABLE') })
+    ctx.deps.onTeamDeleted = onTeamDeleted
+    vi.spyOn(ctx.store, 'attachSavedTeam').mockImplementationOnce((_sourceId, id) => {
+      reportTeamRoster(ctx.store, id, 'updated')
+      throw new Error('Link failed')
+    })
+    await expect(ctx.service.saveCollab(team.id)).rejects.toThrow('Link failed')
+    const [saved] = ctx.store.listStandingTeams()
+    expect(saved.leadAppId).toBeTruthy()
+    expect(onTeamDeleted).toHaveBeenCalledWith(saved.id)
+    expect(ctx.store.getTeamById(team.id)).not.toBeNull()
+  })
+
+  it('retains the committed team and its members if roster reporting fails after linking', async () => {
+    const { team } = await seedLegacyCollaboration(ctx)
+    ctx.deps.reportRoster = () => { throw new Error('Report unavailable') }
+    ctx.deps.onTeamDeleted = vi.fn()
+    const saved = await ctx.service.saveCollab(team.id)
+    expect(ctx.store.getTeamById(team.id)?.savedTeamId).toBe(saved.id)
+    expect(ctx.store.listMembersByTeam(saved.id)).toHaveLength(3)
+    expect(ctx.deps.onTeamDeleted).not.toHaveBeenCalled()
+  })
+
   it('keeps the saved team when the post-write visibility read fails', async () => {
     const { team } = await seedLegacyCollaboration(ctx)
     const readFailure = new Error('Could not read updated membership visibility')
@@ -403,11 +456,17 @@ describe('temporary space collaborations', () => {
   it('rolls back the saved team if the source was deleted while installing its lead', async () => {
     const { team } = await seedLegacyCollaboration(ctx)
     const install = ctx.appManager.install.getMockImplementation()!
+    const onTeamDeleted = vi.fn(async (id: string) => {
+      if (id !== team.id) throw new Error('USAGE_LEDGER_NOT_WRITABLE')
+    })
+    ctx.deps.onTeamDeleted = onTeamDeleted
+    ctx.deps.reportRoster = (id, reason) => reportTeamRoster(ctx.store, id, reason)
     ctx.appManager.install.mockImplementationOnce(async (spaceId, spec) => {
       await ctx.service.dissolveTeam(team.id)
       return install(spaceId, spec)
     })
     await expect(ctx.service.saveCollab(team.id)).rejects.toThrow(/collaboration changed/)
+    expect(onTeamDeleted.mock.calls).toEqual([[team.id]])
     expect(ctx.store.listTeams()).toHaveLength(0)
     expect(ctx.appManager.apps.size).toBe(0)
   })

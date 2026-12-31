@@ -1,12 +1,14 @@
 /** Shared digital-human context, independent of its current channel or team. */
 
 import type { AppSpec } from '../../spec'
+import type { InputProfile } from '../../../services/agent/input-profile'
 import { buildSystemPrompt, buildSystemPromptWithAIBrowser } from '../../../services/agent'
 import { AI_BROWSER_SYSTEM_PROMPT } from '../../../services/ai-browser'
 import { HALO_API_USAGE_GUIDE } from '../../../services/api-ref'
 import { getKBReferencesForApp } from '../../../services/tlon'
 
 export interface IdentityFragmentsInput {
+  profile?: InputProfile
   appId: string
   appSpec: AppSpec
   memoryInstructions: string
@@ -34,7 +36,9 @@ export interface IdentityFragmentsInput {
 export function buildIdentityFragments(input: IdentityFragmentsInput): string[] {
   const fragments: string[] = []
 
+  const profile = input.profile
   const promptCtx = {
+    profile,
     workDir: input.workDir,
     modelInfo: input.modelInfo,
     knowledgeBases: getKBReferencesForApp(input.appId),
@@ -45,7 +49,9 @@ export function buildIdentityFragments(input: IdentityFragmentsInput): string[] 
     ? buildSystemPromptWithAIBrowser(promptCtx, AI_BROWSER_SYSTEM_PROMPT)
     : buildSystemPrompt(promptCtx)
   if (input.usesHaloApi) {
-    base += '\n\n' + HALO_API_USAGE_GUIDE.trim()
+    const guide = '\n\n' + HALO_API_USAGE_GUIDE.trim()
+    profile?.add('guide', guide)
+    base += guide
   }
   fragments.push(base)
 
@@ -53,6 +59,7 @@ export function buildIdentityFragments(input: IdentityFragmentsInput): string[] 
   // re-enable them. Sits right after the base (tool) layer so the model reads it
   // alongside what it *can* do.
   if (input.disabledCapabilities) {
+    profile?.section('guide', input.disabledCapabilities)
     fragments.push(input.disabledCapabilities)
   }
 
@@ -60,15 +67,19 @@ export function buildIdentityFragments(input: IdentityFragmentsInput): string[] 
   // until a channel/contact is configured. Keeps the model from claiming a tool
   // it does not actually have loaded.
   if (input.unconfiguredCapabilities) {
+    profile?.section('guide', input.unconfiguredCapabilities)
     fragments.push(input.unconfiguredCapabilities)
   }
 
   // App "soul" — the spec's system_prompt defines what this digital human does.
   if (input.appSpec.type === 'automation' && input.appSpec.system_prompt) {
-    fragments.push(`## App Instructions\n\n${input.appSpec.system_prompt}`)
+    const instructions = `## App Instructions\n\n${input.appSpec.system_prompt}`
+    profile?.section('instructions', instructions)
+    fragments.push(instructions)
   }
 
   if (input.memoryInstructions) {
+    profile?.section('memory', input.memoryInstructions)
     fragments.push(input.memoryInstructions)
   }
 
@@ -78,6 +89,7 @@ export function buildIdentityFragments(input: IdentityFragmentsInput): string[] 
       `The user has configured the following settings for this App:\n\n` +
       `\`\`\`json\n${JSON.stringify(input.userConfig, null, 2)}\n\`\`\``
     )
+    profile?.section('environment', fragments.at(-1)!)
   }
 
   return fragments

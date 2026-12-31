@@ -3,6 +3,7 @@ export type { BuiltinSkillDefinition } from '../contracts/skills/builtins.js';
 export { WorkerRuntime, createWorkerRuntime, getWorkerEntryUrl } from './runtime.js';
 export type { WorkerRuntimeOptions, WorkerSessionOptions, WorkerPlacement, WorkerDiagnostics } from './runtime.js';
 export type { WorkerSession, WorkerSessionQuery } from './session.js';
+export type { InputSegment, InputCategory, SDKInputProfile } from '../contracts/core/input-profile.js';
 export type { WorkerSetup } from './options.js';
 export { tool, createSdkMcpServer } from '../tools/mcp/sdk-server.js';
 export { setLogger, getRootLogger } from '../utils/logger.js';

@@ -2,6 +2,7 @@ import type { PermissionMode } from "../../types/config.js";
 import type { Goal,GoalInput } from "../../types/goal.js";
 import type { SDKMessage } from "./query-types.js";
 export interface InputOptions {
+    inputSegments?: import('./input-profile.js').InputSegment[];
     onConsumed?: () => void;
 }
 export interface LiveInputOptions extends InputOptions {
@@ -27,6 +28,8 @@ export interface SDKSession {
     flush(): Promise<void>;
     interrupt(): Promise<void>;
     setModel(model: string | undefined): Promise<void>;
+    /** Does not change provider requests or enable wire correlation. */
+    setInputProfile(enabled: boolean): Promise<void>;
     setMaxThinkingTokens(maxThinkingTokens: number | null): Promise<void>;
     setPermissionMode(mode: PermissionMode): Promise<void>;
     getGoal(): Goal | null;

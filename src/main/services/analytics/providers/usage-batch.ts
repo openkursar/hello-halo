@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+import { projectInputProfile, sourceRefPattern } from './usage-profile'
 import { ALL_BUILTIN_TOOLS } from '../../../../shared/apps/capability-policy'
 import { ENGINE_IDS } from '../../../../shared/types/engine'
 import { USAGE_FORMAT_VERSION } from '../../../../shared/types/usage'
@@ -13,6 +15,7 @@ const commonFields = new Set([
   'epochId', 'teamTaskId', 'toolCallId',
 ])
 const fields: Record<string, readonly string[]> = {
+  [events.USAGE_INPUT_PROFILE]: ['boundary'],
   [events.ACTIVITY_STARTED]: ['appVersion', 'platform', 'arch', 'conversationName'],
   [events.ACTIVITY_ENDED]: ['outcome', 'endedBy', 'synthetic'],
   [events.SEGMENT_ENDED]: ['endedBy', 'synthetic'],
@@ -49,17 +52,21 @@ const NUMBER_FIELDS = new Set([
   'v', 'occurredAt', 'tzOffsetMin', 'attempt', 'dispatch', 'waitMs',
   'rawRetryAttempt', 'httpStatus', 'durationMs', 'firstTokenMs', 'inputTokens',
   'outputTokens', 'cacheReadTokens', 'cacheCreationTokens', 'reasoningTokens', 'linesAdded', 'linesRemoved',
-  'questionCount', 'knownLost', 'connectMs', 'contextBefore', 'contextAfter',
+  'questionCount', 'knownLost', 'connectMs', 'contextBefore', 'contextAfter', 'revision', 'normalizationVersion',
+  'totalTokens', 'estimatedTokens', 'providerTotalTokens', 'unsettledInput', 'unsettledOutput', 'from', 'to',
 ])
-const BOOLEAN_FIELDS = new Set(['synthetic', 'retriesExhausted', 'inputInclusive', 'background', 'excludedFromTotal', 'blocking'])
+const BOOLEAN_FIELDS = new Set(['inputIncludesCacheRead', 'inputIncludesCacheCreation', 'outputIncludesReasoning', 'unsplittable', 'synthetic', 'retriesExhausted', 'inputInclusive', 'background', 'excludedFromTotal', 'blocking'])
 const SENSITIVE_NAMES = new Set(['modelName', 'responseModel', 'sourceName', 'mcpId', 'mcpToolName', 'skillId', 'conversationName', 'taskName'])
 const ID_FIELDS = new Set(['requestId', 'activityId', 'segmentId', 'ownerNodeId', 'appId', 'teamId', 'spaceId', 'conversationId',
-  'runId', 'epochId', 'teamTaskId', 'decisionId', 'deliveryId', 'assigneeAppId'])
+  'runId', 'epochId', 'teamTaskId', 'decisionId', 'deliveryId', 'assigneeAppId', 'rootActivityId', 'parentActivityId', 'parentExecutionId'])
 const QUALITY = ['reported', 'estimated', 'zero_filled', 'absent']
 const OUTCOME = ['succeeded', 'failed', 'cancelled', 'unknown', 'skipped', 'never_ran']
 const APP_STATES = ['active', 'paused', 'error', 'needs_login', 'waiting_user', 'uninstalled']
 const ENUMS: Record<string, readonly string[]> = {
   source: ['agent', 'app-chat', 'app-run', 'consolidation', 'connection_test'],
+  authority: ['sdk', 'router', 'engine_stream'], boundary: ['engine', 'dispatch'], route: ['direct', 'routed'],
+  coverage: ['complete', 'partial', 'none'], providerTotalQ: QUALITY,
+  protocol: ['anthropic', 'openai', 'responses', 'chat_completions', 'anthropic_passthrough', 'custom', 'kiro'],
   scene: ['runtime'], status: ['ok', 'error', 'cancelled', 'unknown', 'connected', 'failed', 'disconnected'],
   workKind: ['space_chat', 'human_chat', 'automation', 'team', 'consolidation', 'connection_test'],
   feature: ['knowledge_ask', 'code_review', 'team_setup', 'mcp_test', 'api_test'],
@@ -94,7 +101,7 @@ const ENUMS: Record<string, readonly string[]> = {
   intervalKind: ['queue', 'ask_user', 'decision_wait', 'elicitation', 'retry_backoff', 'session_setup'],
   method: ['write', 'edit', 'patch'], closeReason: ['answered', 'expired', 'cancelled', 'superseded'],
   deliveryState: ['requested', 'accepted', 'delivered', 'failed', 'unknown'], channelType: ['conversation', 'im', 'email', 'http', 'desktop', 'internal', 'webhook', 'wecom', 'weixin', 'feishu', 'dingtalk'],
-  gapReason: ['unclean_shutdown', 'missing_context', 'not_attributable', 'router_session_unlinked', 'db_reset', 'queue_overflow',
+  gapReason: ['sdk_overflow', 'unsupported_input_profile', 'storage_paused', 'invalid_fact', 'detail_overflow', 'profile_overflow', 'sources_overflow', 'unclean_shutdown', 'missing_context', 'not_attributable', 'router_session_unlinked', 'db_reset', 'queue_overflow',
     'disk_full', 'db_error', 'write_failed', 'invalid_model_attempt', 'collector_overflow', 'observer_failed', 'capacity', 'file_change_unavailable', 'background_settlement_unavailable', 'unsupported_engine_event', 'unknown'],
   taskStatus: ['pending', 'running', 'in_progress', 'completed', 'done', 'failed', 'cancelled', 'blocked', 'rejected', 'skipped'],
   triggerDecision: ['accepted', 'skipped', 'rejected', 'merged'],
@@ -106,7 +113,7 @@ const ENUMS: Record<string, readonly string[]> = {
 }
 const VERSION_PATTERN = /^v?\d{1,5}(?:\.\d{1,5}){1,3}(?:-[a-z0-9.-]{1,30})?$/i
 const UUID_PATTERN = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i
-const REQUEST_ID_PATTERN = /^(?:rq_[0-7][0-9A-HJKMNP-TV-Z]{25}|es_[a-f\d]{32}|(?:rr_|es_)?[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/
+const REQUEST_ID_PATTERN = /^(?:rq_[0-7][0-9A-HJKMNP-TV-Z]{25}|es_[a-f\d]{32}|(?:rr_(?:\d{13}_)?|es_)?[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/
 const EVENT_ID_PATTERN = /^[a-f\d]{64}$/
 const NAME_PATTERN = /^[\p{L}\p{N}_][\p{L}\p{N}_.:+@ -]{0,127}$/u
 const KEY_OR_SECRET = /^(?:sk[-_]|gh[pousr]_|github_pat_|eyJ|AKIA)|\S+@[^ .]+\.[^ .]+/i
@@ -119,7 +126,7 @@ function sanitizeValue(key: string, value: unknown): string | number | boolean |
   if (key === 'spaceId' && value === 'halo-temp') return value
   if (key === 'conversationId' && (/^chat:[a-f\d]{64}$/.test(value) ||
       (value.startsWith('app-run:') && value.split(':').length === 3 && value.split(':').slice(1).every(id => UUID_PATTERN.test(id))))) return value
-  if (key === 'activityId' && value.startsWith('run:') && UUID_PATTERN.test(value.slice(4))) return value
+  if (activityFields.has(key) && value.startsWith('run:') && UUID_PATTERN.test(value.slice(4))) return value
   if (ID_FIELDS.has(key)) return (key === 'requestId' ? REQUEST_ID_PATTERN : UUID_PATTERN).test(value) ? value : undefined
   if (key === 'appVersion') return VERSION_PATTERN.test(value) ? value : undefined
   if ((key === 'modelName' || key === 'responseModel') && value.includes('/')) {
@@ -130,12 +137,42 @@ function sanitizeValue(key: string, value: unknown): string | number | boolean |
   if (Object.hasOwn(ENUMS, key) && ENUMS[key].includes(value)) return value
 }
 
-function sanitizeUsageEvent(event: AnalyticsEvent, allowedSensitive: ReadonlySet<string>): string | null {
+const modelEvidence = new Set(['authority', 'route', 'coverage', 'normalizationVersion', 'protocol', 'inputIncludesCacheRead',
+  'inputIncludesCacheCreation', 'outputIncludesReasoning', 'unsplittable', 'providerTotalTokens', 'providerTotalQ', 'totalTokens',
+  'estimatedTokens', 'unsettledInput', 'unsettledOutput'])
+const extraScope = new Set(['parentActivityId', 'rootActivityId', 'parentExecutionId', 'revision'])
+const activityFields = new Set(['activityId', 'parentActivityId', 'rootActivityId'])
+
+function requiresRunGrant(key: string, value: unknown, properties: Record<string, unknown>): boolean {
+  if (typeof value !== 'string' || !activityFields.has(key)) return false
+  if (value.startsWith('run:') || value === properties.runId) return true
+  // Bare ancestor UUIDs from older records may be member run IDs.
+  if (key === 'parentActivityId') return properties.parentActivityIsRun !== false
+  if (key === 'rootActivityId') return properties.rootActivityIsRun !== false
+  return properties.workKind === 'team'
+}
+const gatedMeasures = new Set(['totalTokens', 'estimatedTokens', 'providerTotalTokens', 'unsettledInput', 'unsettledOutput', 'contextBefore', 'contextAfter'])
+
+function sanitizeUsageEvent(event: AnalyticsEvent, allowedSensitive: ReadonlySet<string>, reliable: boolean): string | null {
   if (!Object.hasOwn(fields, event.name) || !event.properties || !requiresUsageBatch(event.name, event.properties)) return null
   const allowed = fields[event.name]
-  const properties: Record<string, string | number | boolean> = {}
+  const properties: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(event.properties)) {
-    if (value === undefined || (!commonFields.has(key) && !allowed.includes(key))) continue
+    const extra = reliable && (extraScope.has(key) || (event.name === events.LLM_INVOCATION && modelEvidence.has(key)) ||
+      (event.name === events.USAGE_RECORDING_GAP && (key === 'from' || key === 'to')))
+    if (value === undefined || (!extra && !commonFields.has(key) && !allowed.includes(key))) continue
+    if (!reliable && (key === 'requestId' || key === 'attempt' || key === 'dispatch')) {
+      if (event.name === events.SKILL_LOAD || event.name === events.FILE_CHANGE ||
+          (event.name === events.TOOL_CALL && key !== 'requestId')) continue
+    }
+    if (reliable && (ID_FIELDS.has(key) || key === 'toolCallId' || gatedMeasures.has(key)) && !allowedSensitive.has(key)) continue
+    if (reliable && (key === 'attempt' || key === 'dispatch') && !allowedSensitive.has('requestId')) continue
+    if (reliable && (key === 'epochId' || key === 'teamTaskId') && !allowedSensitive.has('teamId')) continue
+    if (reliable && (key === 'mcpId' || key === 'mcpToolName' || key === 'skillId' || key === 'toolName') &&
+        (!allowedSensitive.has(key) || !allowedSensitive.has('inputSources') || !allowedSensitive.has('inputCategories'))) continue
+    if (reliable && !allowedSensitive.has('runId') && requiresRunGrant(key, value, event.properties)) continue
+    if (reliable && key === 'conversationId' && typeof value === 'string' && value.startsWith('app-run:') &&
+        (!allowedSensitive.has('appId') || !allowedSensitive.has('runId'))) continue
     if (!allowsTelemetryField(event.name, key, allowedSensitive, event.properties.workKind === 'team')) continue
     if (key === 'toolName' && event.properties.toolKind !== 'builtin') continue
     if (key === 'mcpToolName' && (event.properties.toolKind !== 'mcp' || typeof value !== 'string' || value.startsWith('mcp__'))) continue
@@ -143,23 +180,44 @@ function sanitizeUsageEvent(event: AnalyticsEvent, allowedSensitive: ReadonlySet
     if (clean !== undefined) properties[key] = clean
   }
   if (!properties.eventId || properties.v !== USAGE_FORMAT_VERSION || typeof properties.occurredAt !== 'number') return null
+  if (reliable && !properties.revision) return null
+  const sourcesAllowed = reliable && allowedSensitive.has('inputCategories') && allowedSensitive.has('inputSources')
+  if (event.name === events.USAGE_INPUT_PROFILE) {
+    if (!reliable || !allowedSensitive.has('inputCategories') || !properties.requestId || !properties.attempt || !properties.boundary ||
+        (properties.boundary === 'dispatch' && !properties.dispatch)) return null
+    const profile = projectInputProfile(event.properties.inputProfile, sourcesAllowed)
+    if (!profile) return null
+    properties.inputProfile = profile
+  } else if (sourcesAllowed && (event.name === events.TOOL_CALL || event.name === events.SKILL_LOAD)) {
+    const { sourceRef, resultTokens } = event.properties
+    if (properties.excludedFromTotal !== true && typeof sourceRef === 'string' && sourceRefPattern.test(sourceRef)) {
+      properties.sourceRef = sourceRef
+      if ((event.name === events.TOOL_CALL || properties.skillOutcome === 'loaded') &&
+          typeof resultTokens === 'number' && Number.isSafeInteger(resultTokens) && resultTokens >= 0) {
+        properties.resultTokens = resultTokens
+      }
+    }
+  }
   return JSON.stringify({ name: event.name, properties, timestamp: properties.occurredAt })
 }
 
 /** Prepare only the oldest fitting prefix. Invalid rows still occupy a position for cursor accounting. */
-export function encodeUsageBatch(events: readonly AnalyticsEvent[], context: UserContext, allowedSensitive: ReadonlySet<string>, now: number) {
-  const header = JSON.stringify({ sent_at: now, context: {
+export function encodeUsageBatch(events: readonly AnalyticsEvent[], context: UsageGrant['context'], allowedSensitive: ReadonlySet<string>, now: number, reliable = false) {
+  const batchId = reliable ? randomUUID() : undefined
+  const header = JSON.stringify({ sent_at: now, version: reliable ? 2 : undefined, batchId, context: {
     userId: context.userId, runtimeMode: context.runtimeMode,
     appVersion: sanitizeValue('appVersion', context.appVersion),
     platform: sanitizeValue('platform', context.platform), arch: sanitizeValue('arch', context.arch),
   } }).slice(0, -1) + ',"events":['
   let bytes = Buffer.byteLength(header) + 2
   const encoded: string[] = []
+  const indices: number[] = []
+  const keys: UsageBatch['keys'] = []
   let consumed = 0
   let skipped = 0
   for (const event of events) {
     if (consumed >= USAGE_BATCH_EVENTS) break
-    const item = sanitizeUsageEvent(event, allowedSensitive)
+    const item = sanitizeUsageEvent(event, allowedSensitive, reliable)
     if (!item) {
       consumed++
       skipped++
@@ -172,15 +230,44 @@ export function encodeUsageBatch(events: readonly AnalyticsEvent[], context: Use
       skipped++
       continue
     }
+    indices.push(consumed)
+    keys.push({ eventId: event.properties!.eventId as string, revision: event.properties!.revision as number })
     encoded.push(item)
     consumed++
     bytes += itemBytes
   }
-  return { consumed, skipped, body: encoded.length ? `${header}${encoded.join(',')}]}` : null }
+  return { consumed, skipped, indices, keys, batchId, body: encoded.length ? `${header}${encoded.join(',')}]}` : null }
+}
+
+export interface UsageStamp {
+  readonly generation: string
+  readonly target: string
+  readonly policy: string
+  readonly revisions: boolean
+  readonly profiles: boolean
+}
+
+export interface UsageGrant {
+  stamp: UsageStamp
+  fields: readonly string[]
+  ack: 'legacy' | 'atomic' | 'items'
+  context: Pick<UserContext, 'userId' | 'runtimeMode' | 'appVersion' | 'arch' | 'platform'>
+}
+
+export interface UsageBatch {
+  body: string
+  batchId?: string
+  keys: { eventId: string; revision: number }[]
+}
+
+export interface UsageChannel {
+  grant: UsageGrant
+  signal: AbortSignal
+  send(batch: UsageBatch, signal: AbortSignal): Promise<UsageTelemetrySendResult>
 }
 
 export type UsageTelemetrySendResult = 'accepted' | 'cancelled' | 'unavailable' |
-  { kind: 'retry' | 'rejected'; status?: number }
+  { kind: 'retry' | 'rejected'; status?: number; retryAfterMs?: number; accepted?: number }
 
 export interface PreparedUsageTelemetryBatch {
   consumed: number

@@ -1,4 +1,5 @@
 import { AsyncResource } from 'node:async_hooks';
+import { boundedSegments } from '../core/input-profile.js';
 import type { Options } from '../types/config.js';
 import type { McpSdkServerConfigWithInstance } from '../tools/mcp/sdk-server.js';
 import { zodToJsonSchema } from '../tools/mcp/zod-to-json-schema.js';
@@ -26,6 +27,7 @@ export class HostCallbacks {
       throw new TypeError('Use providerConfig for a standard worker provider, or a worker setup module for custom providers and tools');
     }
     const { abortController: _abort, onBackgroundTask: _observeBackground, mcpServers, ...plain } = options;
+    if (plain.systemPromptSegments) plain.systemPromptSegments = boundedSegments(plain.systemPromptSegments);
     const servers: Record<string, unknown> = {};
     const mcpTools: EncodedOptions['mcpTools'] = [];
     for (const [name, config] of Object.entries(mcpServers ?? {})) {

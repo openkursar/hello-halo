@@ -6,6 +6,7 @@
  */
 
 import type { AppSpec, AppType, McpSpec, SkillSpec } from '../spec'
+import type { CatalogNaming, OwnerNaming } from '../../services/analytics/reporting-names'
 import type { SkillInstallationState } from '../../../shared/types/skills'
 import { isBuiltinApp } from '../../../shared/apps/app-types'
 import type { SpecUpgradeOutcome } from '../../../shared/apps/app-types'
@@ -209,7 +210,7 @@ export type AppUninstalledHandler = (app: InstalledApp, reason: AppUninstallReas
 export type SpecUpgradedHandler = (appId: string, outcome: SpecUpgradeOutcome) => void
 
 /** Callback fired after a spec change gave an App a different `name`. */
-export type AppRenamedHandler = (appId: string, previousName: string, name: string) => void
+export type AppRenamedHandler = (appId: string, previousName: string, name: string, naming?: OwnerNaming) => void
 export type AppAuthorityChangedHandler = (appId: string) => void
 
 /** Unsubscribe function returned by event registration */
@@ -284,7 +285,7 @@ export interface AppManagerService {
    * @throws AutomationSpaceRequiredError if a digital human is installed with a null spaceId
    * @throws AppAlreadyInstalledError if same specId+spaceId combination exists
    */
-  install(spaceId: string | null, spec: AppSpec, userConfig?: Record<string, unknown>): Promise<string>
+  install(spaceId: string | null, spec: AppSpec, userConfig?: Record<string, unknown>, naming?: CatalogNaming): Promise<string>
 
   /**
    * Explicitly import an MCP connection. An installed same-name MCP keeps its
@@ -351,7 +352,7 @@ export interface AppManagerService {
    * @param retentionMs - Retention period in milliseconds (default: 30 days)
    * @returns Number of apps pruned
    */
-  pruneUninstalledApps(retentionMs?: number): number
+  pruneUninstalledApps(retentionMs?: number): Promise<number>
 
   // ── Status Management ──────────────────────────
 
@@ -437,7 +438,7 @@ export interface AppManagerService {
    * @throws AppNotFoundError if the App does not exist
    * @throws AppSpecValidationError if the merged spec is invalid
    */
-  updateSpec(appId: string, specPatch: Record<string, unknown>): void
+  updateSpec(appId: string, specPatch: Record<string, unknown>, naming?: OwnerNaming): void
 
   /** Internal record-only commit after a validated file operation; performs no file writes. */
   updateSkillRecord(appId: string, change: {

@@ -72,6 +72,20 @@ describe('read-only build defaults', () => {
   })
 })
 
+describe('local input composition in HTTP config', () => {
+  it('rejects enable, disable and replacement, and strips unchanged snapshots', () => {
+    vi.mocked(saveConfig).mockClear()
+    vi.mocked(getConfig).mockReturnValue({} as ReturnType<typeof getConfig>)
+    expect(setConfig({ usage: { inputProfile: true } }).success).toBe(false)
+    vi.mocked(getConfig).mockReturnValue({ usage: { inputProfile: true } } as ReturnType<typeof getConfig>)
+    expect(setConfig({ usage: { inputProfile: false } }).success).toBe(false)
+    expect(setConfig({ usage: null }).success).toBe(false)
+    expect(saveConfig).not.toHaveBeenCalled()
+    expect(setConfig({ usage: { inputProfile: true }, appearance: { theme: 'dark' } }).success).toBe(true)
+    expect(saveConfig).toHaveBeenCalledWith({ appearance: { theme: 'dark' } })
+  })
+})
+
 describe('SMTP password in HTTP config responses', () => {
   it('masks reads and save acknowledgements for both unchanged and replaced passwords', () => {
     const configWithPassword = (password: string) => ({

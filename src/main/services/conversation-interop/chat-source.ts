@@ -14,6 +14,7 @@
 
 import { addMessage, getConversation, listConversations, updateMessageById } from '../conversation.service'
 import { formatMessageAttachmentsBrief, getWorkingDir, onAgentEvent, sendMessage, sendIntoLiveTurn, hasPendingSessionInput, emitAgentEvent } from '../agent'
+import { describeDeliveredInputs } from '../agent/input-profile'
 import { isSpaceConversationId } from '../../../shared/apps/im-keys'
 import { shortConversationId } from '../../../shared/conversation-reference'
 import { isNativeConversationBusy, hasLiveNativeSession } from './busy'
@@ -42,7 +43,9 @@ async function dispatchBatch(
   const outcomes: DispatchOutcome[] = messages.map(() => ({}))
   const excludedHistoryMessageIds = messages.flatMap(message => message.recordedInputIds ?? [])
   let recorded = false
-  await sendMessage({ spaceId, conversationId, message: messages.map(message => message.turnInput).join('\n\n') }, {
+  const text = messages.map(message => message.turnInput).join('\n\n')
+  await sendMessage({ spaceId, conversationId, message: text }, {
+    inputSegments: describeDeliveredInputs(text, messages),
     excludedHistoryMessageIds,
     onUserMessageRecorded: (messageId) => {
       recorded = true
@@ -141,7 +144,10 @@ export function createChatConversationSource(): ConversationSource {
 
     deliverMidTurn(spaceId, conversationId, messages, onWithdrawn) {
       const recordedInputIds = messages.map(message => [...message.recordedInputIds ?? []])
-      if (!sendIntoLiveTurn(conversationId, messages.map((message) => message.turnInput).join('\n\n'), undefined, { onWithdrawn: () => onWithdrawn(recordedInputIds) })) return false
+      const text = messages.map(message => message.turnInput).join('\n\n')
+      if (!sendIntoLiveTurn(conversationId, text, undefined, {
+        inputSegments: describeDeliveredInputs(text, messages), onWithdrawn: () => onWithdrawn(recordedInputIds),
+      })) return false
       const transcript = getConversation(spaceId, conversationId)?.messages ?? []
       let at = transcript.length - 1
       while (at >= 0 && (transcript[at].role === 'system' || transcript[at].source === 'injection')) at--

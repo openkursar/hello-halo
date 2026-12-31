@@ -82,6 +82,7 @@ export const AnalyticsEvents = {
   MESSAGE_DELIVERY: 'message.delivery',
   APP_STATE_CHANGED: 'app.state.changed',
   USAGE_RECORDING_GAP: 'usage.recording_gap',
+  USAGE_INPUT_PROFILE: 'usage.input_profile',
   ERROR_SURFACE: 'error.surface',             // Coarse error map (area + errorCode)
 
   // ── Telemetry: team usage reports ─────────────────────────────────

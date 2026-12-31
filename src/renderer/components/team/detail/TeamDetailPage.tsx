@@ -42,7 +42,7 @@ const STACK_FACES = 5
 // Same button family as the digital human header (AutomationHeader): blue primary, outlined secondary, square-cornered icon buttons.
 const ICON_ACTION = 'inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'
 const SECONDARY_ACTION = 'inline-flex h-9 min-w-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border-soft px-2.5 text-xs text-foreground transition-colors hover:bg-secondary sm:px-3 disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary'
-const PRIMARY_ACTION = 'inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-primary bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2'
+const PRIMARY_ACTION = 'inline-flex h-9 min-w-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-primary bg-primary text-xs font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2'
 
 /** `openFile` opens outputs there (the canvas) instead of in the system application. */
 export function TeamDetailPage({ detail, onBack, openFile }: { detail: TeamDetail; onBack?: () => void; openFile?: OpenOutput }) {
@@ -187,10 +187,10 @@ export function TeamDetailPage({ detail, onBack, openFile }: { detail: TeamDetai
   }
 
   // Leads the row like "Chat" on a digital human's header: same icon, same place.
-  const startButton = <button onClick={startTask} disabled={!taskSpaceId} className={PRIMARY_ACTION}>
-    <MessageSquare size={14} aria-hidden="true" />{t('Start task')}
+  const startButton = <button onClick={startTask} disabled={!taskSpaceId} className={`${PRIMARY_ACTION} ${compact ? 'px-2' : 'px-3.5'}`}>
+    <MessageSquare size={14} aria-hidden="true" className="shrink-0" /><span className="truncate">{t('Start task')}</span>
   </button>
-  const actions = <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+  const actions = <div className={`flex items-center whitespace-nowrap ${compact ? 'min-w-0 gap-1' : 'shrink-0 gap-2'}`}>
     {startButton}
     {ownerOnly(<button onClick={() => setInviteOpen(true)} disabled={joined} aria-label={compact ? t('Invite') : undefined} title={joined ? undefined : t('Invite members')} className={SECONDARY_ACTION}>
       <UserPlus size={14} aria-hidden="true" />{!compact && t('Invite')}
@@ -270,7 +270,7 @@ export function TeamDetailPage({ detail, onBack, openFile }: { detail: TeamDetai
   }, [panelOpen])
 
   // The collapsed header, the same whether scrolled past the title or sitting over the list and a panel.
-  const teamBar = (className: string, tools: ReactNode, ref?: (node: HTMLDivElement | null) => void) => <div ref={ref} className={`flex items-center gap-2.5 border-b border-border-soft bg-background px-3 py-2.5 sm:px-4 ${className}`}>
+  const teamBar = (className: string, tools: ReactNode, ref?: (node: HTMLDivElement | null) => void) => <div ref={ref} className={`flex items-center gap-2.5 border-b border-border-soft bg-background px-3 py-2.5 sm:px-4 ${compact ? 'flex-wrap gap-y-1' : ''} ${className}`}>
     {back}
     <button onClick={openMembers} aria-label={t('View team members')} title={t('View team members')} className="shrink-0 rounded-full p-0.5 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
       <TeamAvatar mark={mark} size={36} />
@@ -284,7 +284,7 @@ export function TeamDetailPage({ detail, onBack, openFile }: { detail: TeamDetai
       </div>
       {team.goal.trim() && <TeamGoal goal={team.goal} />}
     </div>
-    {tools}
+    {compact ? <div className="flex w-full min-w-0 justify-end">{tools}</div> : tools}
   </div>
 
   return <div ref={rootRef} className="relative flex h-full min-h-0 flex-col bg-background">

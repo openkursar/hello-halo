@@ -1,6 +1,8 @@
 import { createTurnGate } from '../../platform/turn-gate'
 import { onAgentEvent, emitAgentEvent, formatCanvasContext } from '../../services/agent'
 import type { AppChatRequest } from './app-chat'
+import { recipientNameFields, teamNameFields } from '../../services/analytics/reporting-names'
+import { describeAppInput, messageSegments, pendingInputProfile } from './app-input-profile'
 import type { TranscriptMessage, TranscriptProvenance } from '../../../shared/types/transcript'
 import {
   appChatMessageIdentity,
@@ -181,11 +183,11 @@ function reportAdmittedCommunicationUnsafe(request: AppChatRequest): void {
       messageId,
       scope,
       ...(team ? { teamId: team.teamId } : {}),
-      ...(teamName ? { teamName } : {}),
+      ...teamNameFields(team?.teamId, teamName),
       senderType: request.clientChannel === 'http_api' ? 'api_client' : 'human',
       recipientType: 'digital_human',
       recipientAppId: request.appId,
-      ...(scope === 'standalone' && app?.spec.name ? { recipientAppName: app.spec.name } : {}),
+      ...recipientNameFields(app),
       channel: request.clientChannel ?? 'unknown',
       messageKind: 'message',
     })
@@ -214,11 +216,12 @@ function reportAdmittedCommunicationUnsafe(request: AppChatRequest): void {
       messageId: teamMessageId,
       scope: 'team',
       teamId: team.teamId,
-      ...(teamName ? { teamName } : {}),
+      ...teamNameFields(team?.teamId, teamName),
       senderType: 'digital_human',
       recipientType: 'digital_human',
       senderAppId: fromAppId,
       recipientAppId: request.appId,
+      ...recipientNameFields(app),
       channel: 'team_internal',
       messageKind: 'message',
     })
@@ -339,20 +342,28 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
       // Restricted file grants are part of session assembly, not a text supplement.
       if (job.identity !== 'owner' && messages.some(({ request }) => request.attachedFiles?.length)) return false
       const observations: AppChatRoundHandle[] = []
-      if (!injectIntoAppChatBatch(conversationId, messages.map(({ request }) => ({
-        text: formatCanvasContext(request.canvasContext) + request.message,
-        recorded: request.teamInputAuthor && request.teamContext ? {
-          ...request.recorded,
-          content: request.recorded?.content ?? request.message,
-          teamOrigin: { kind: request.teamContext.kind, correlationId: request.teamContext.correlationId, author: request.teamInputAuthor },
-        } : request.recorded,
-        references: request.references,
-        images: request.images,
-        recordedMessages: request.recordedMessages,
-        inputRecorded: request.inputRecorded,
-        recordedInputIds: request.recordedInputIds,
-        personal: isPersonRequest(request),
-      })), (indexes, recordedInputIds) => {
+      if (!injectIntoAppChatBatch(conversationId, messages.map(({ request }) => {
+        const canvas = formatCanvasContext(request.canvasContext)
+        const profile = pendingInputProfile()
+        profile?.add('canvas', canvas)
+        profile?.append(request.message, describeAppInput(request))
+        const text = canvas + request.message
+        return {
+          text,
+          ...(profile ? { [messageSegments]: profile.result(text) } : {}),
+          recorded: request.teamInputAuthor && request.teamContext ? {
+            ...request.recorded,
+            content: request.recorded?.content ?? request.message,
+            teamOrigin: { kind: request.teamContext.kind, correlationId: request.teamContext.correlationId, author: request.teamInputAuthor },
+          } : request.recorded,
+          references: request.references,
+          images: request.images,
+          recordedMessages: request.recordedMessages,
+          inputRecorded: request.inputRecorded,
+          recordedInputIds: request.recordedInputIds,
+          personal: isPersonRequest(request),
+        }
+      }), (indexes, recordedInputIds) => {
         // The stopped turn never read these: its reply is not their answer.
         for (const index of indexes) observations[index]?.cancel()
         gate.putBack(conversationId, [{ identity: job.identity, messages: indexes.map(index => takenBack(messages[index], true, recordedInputIds?.[index])) }])
@@ -412,9 +423,18 @@ export function createAppChatDelivery(run: (request: AppChatRequest) => Promise<
       }
       const recordedCallbacks = requests.length > 1 && requests.some(item => item.onInputRecorded)
         ? new Map(requests.map(item => [item.teamContext?.correlationId, item.onInputRecorded])) : undefined
+      const profile = requests.length > 1 ? pendingInputProfile() : undefined
+      const combined = requests.length === 1 ? first.message : requests.map((item, index) => {
+        const canvas = formatCanvasContext(item.canvasContext)
+        if (index) profile?.add('context', '\n\n')
+        profile?.add('canvas', canvas)
+        profile?.append(item.message, describeAppInput(item))
+        return canvas + item.message
+      }).join('\n\n')
       const request: AppChatRequest = requests.length === 1 ? first : {
         ...first,
-        message: requests.map(item => formatCanvasContext(item.canvasContext) + item.message).join('\n\n'),
+        message: combined,
+        [messageSegments]: profile?.result(combined),
         canvasContext: undefined,
         images: requests.flatMap(item => item.images ?? []),
         references: requests.flatMap(item => item.references ?? []),

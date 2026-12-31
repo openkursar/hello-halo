@@ -13,6 +13,7 @@ import type Database from 'better-sqlite3'
 import type { AppSpec, McpSpec } from '../spec'
 import type { InstalledApp, AppStatus, RunOutcome, AppListFilter, UpgradeStrategy } from './types'
 import { renameInTags } from '../../../shared/apps/app-tags'
+import { catalogNaming, markAppName, ownerNaming, type CatalogNaming, type OwnerNaming } from '../../services/analytics/reporting-names'
 
 // ============================================
 // SQLite Row Type (flat DB representation)
@@ -22,6 +23,7 @@ import { renameInTags } from '../../../shared/apps/app-tags'
 interface AppRow {
   id: string
   spec_id: string
+  name_source: string | null
   space_id: string | null
   spec_json: string
   status: string
@@ -48,7 +50,7 @@ interface AppRow {
 const APP_COLUMNS = `id, spec_id, space_id, spec_json, status, pending_escalation_id,
   user_config_json, user_overrides_json, permissions_json, installed_at, last_run_at,
   last_run_outcome, error_message, uninstalled_at, upgrade_strategy, ignored_versions,
-  knowledge_seeded, data_path`
+  knowledge_seeded, data_path, name_source`
 
 // ============================================
 // Row <-> Domain Mapping
@@ -63,7 +65,7 @@ function rowToInstalledApp(row: AppRow): InstalledApp {
   if (skill?.owners) {
     skill.owners = skill.owners.map(owner => ({ ...owner, kind: owner.kind ?? 'digital-human' }))
   }
-  return {
+  const app: InstalledApp = {
     id: row.id,
     specId: row.spec_id,
     spaceId: row.space_id,  // null for global apps
@@ -83,6 +85,9 @@ function rowToInstalledApp(row: AppRow): InstalledApp {
     ignoredVersions: row.ignored_versions ? (JSON.parse(row.ignored_versions) as string[]) : [],
     knowledgeSeeded: row.knowledge_seeded === 1,
   }
+  if (row.name_source === 'owner') return markAppName(app, ownerNaming)
+  if (row.name_source === 'catalog') return markAppName(app, catalogNaming)
+  return app
 }
 
 function directoryDisplayExpressions(language?: string) {
@@ -238,12 +243,12 @@ export class AppManagerStore {
         id, spec_id, space_id, spec_json, status,
         pending_escalation_id, user_config_json, user_overrides_json,
         permissions_json, installed_at, last_run_at, last_run_outcome, error_message,
-        upgrade_strategy, ignored_versions, knowledge_seeded, author_spec_json
+        upgrade_strategy, ignored_versions, knowledge_seeded, author_spec_json, name_source
       ) VALUES (
         @id, @spec_id, @space_id, @spec_json, @status,
         @pending_escalation_id, @user_config_json, @user_overrides_json,
         @permissions_json, @installed_at, @last_run_at, @last_run_outcome, @error_message,
-        @upgrade_strategy, @ignored_versions, @knowledge_seeded, @author_spec_json
+        @upgrade_strategy, @ignored_versions, @knowledge_seeded, @author_spec_json, @name_source
       )
     `)
 
@@ -309,7 +314,8 @@ export class AppManagerStore {
     this.stmtUpdateSpec = db.prepare(`
       UPDATE installed_apps
       SET spec_json = @spec_json,
-          spec_id = @spec_id
+          spec_id = @spec_id,
+          name_source = CASE WHEN spec_id = @spec_id THEN name_source ELSE @name_source END
       WHERE id = @id
     `)
 
@@ -358,7 +364,7 @@ export class AppManagerStore {
    *
    * @throws If the UNIQUE(spec_id, space_id) constraint is violated.
    */
-  insert(app: InstalledApp, authorSpec: AppSpec | null = null): void {
+  insert(app: InstalledApp, authorSpec: AppSpec | null = null, naming?: CatalogNaming): void {
     this.stmtInsert.run({
       id: app.id,
       spec_id: app.specId,
@@ -377,7 +383,9 @@ export class AppManagerStore {
       ignored_versions: JSON.stringify(app.ignoredVersions ?? []),
       knowledge_seeded: app.knowledgeSeeded ? 1 : 0,
       author_spec_json: authorSpec ? JSON.stringify(authorSpec) : null,
+      name_source: naming === catalogNaming ? 'catalog' : null,
     })
+    if (naming === catalogNaming) markAppName(app, naming)
   }
 
   /**
@@ -529,10 +537,12 @@ export class AppManagerStore {
   }
 
   /** Commit the file operation's metadata without exposing a partly updated record. */
-  updateSkillRecord(app: InstalledApp): void {
+  updateSkillRecord(app: InstalledApp, install?: { catalog?: CatalogNaming }): void {
     this.db.prepare(`UPDATE installed_apps SET spec_json = ?, spec_id = ?,
+      name_source = CASE WHEN ? THEN ? WHEN spec_id = ? AND json_extract(spec_json, '$.name') = ? THEN name_source END,
       user_overrides_json = ?, space_id = ?, status = ?, uninstalled_at = ? WHERE id = ?`)
-      .run(JSON.stringify(app.spec), app.specId, JSON.stringify(app.userOverrides),
+      .run(JSON.stringify(app.spec), app.specId, install ? 1 : 0, install?.catalog === catalogNaming ? 'catalog' : null,
+        app.specId, app.spec.name, JSON.stringify(app.userOverrides),
         app.spaceId, app.status, app.status === 'uninstalled' ? (app.uninstalledAt ?? Date.now()) : null, app.id)
   }
 
@@ -588,9 +598,10 @@ export class AppManagerStore {
   /**
    * Update the App spec and spec_id for an installed App.
    */
-  updateSpec(appId: string, spec: AppSpec): void {
+  updateSpec(appId: string, spec: AppSpec, naming?: OwnerNaming): void {
     this.stmtUpdateSpec.run({
       id: appId,
+      name_source: naming === ownerNaming ? 'owner' : null,
       spec_json: JSON.stringify(spec),
       spec_id: spec.name,
     })
@@ -617,9 +628,11 @@ export class AppManagerStore {
    * Replace the spec and the author's original together, in one statement, so
    * an upgrade can never leave one without the other.
    */
-  updateSpecAndAuthorSpec(appId: string, spec: AppSpec, authorSpec: AppSpec | null): void {
-    this.db.prepare('UPDATE installed_apps SET spec_json = ?, spec_id = ?, author_spec_json = ? WHERE id = ?')
-      .run(JSON.stringify(spec), spec.name, authorSpec ? JSON.stringify(authorSpec) : null, appId)
+  updateSpecAndAuthorSpec(appId: string, spec: AppSpec, authorSpec: AppSpec | null, install?: { catalog?: CatalogNaming }): void {
+    this.db.prepare(`UPDATE installed_apps SET spec_json = ?, spec_id = ?, author_spec_json = ?,
+      name_source = CASE WHEN ? THEN ? WHEN spec_id = ? THEN name_source END WHERE id = ?`)
+      .run(JSON.stringify(spec), spec.name, authorSpec ? JSON.stringify(authorSpec) : null,
+        install ? 1 : 0, install?.catalog === catalogNaming ? 'catalog' : null, spec.name, appId)
   }
 
   /** Record the author's original only where none exists. Returns whether it was written. */
@@ -696,18 +709,23 @@ export class AppManagerStore {
    *
    * @param retentionMs - Retention period in milliseconds (e.g., 30 days)
    */
-  pruneUninstalledApps(retentionMs: number, onDigitalHumansDeleted?: (ids: readonly string[]) => void): number {
+  async pruneUninstalledApps(retentionMs: number, removePeople: (ids: readonly string[], remove: () => number) => Promise<number>): Promise<number> {
     const cutoff = Date.now() - retentionMs
-    const stmt = this.db.prepare(`
-      DELETE FROM installed_apps
-      WHERE status = 'uninstalled' AND uninstalled_at IS NOT NULL AND uninstalled_at < ?
-        AND json_extract(spec_json, '$.type') != 'skill'
-        AND NOT EXISTS (SELECT 1 FROM app_data_relocations relocation WHERE relocation.app_id = installed_apps.id)
-      RETURNING CASE WHEN json_extract(spec_json, '$.type') = 'automation' THEN id END
-    `)
-    const removed = stmt.pluck().all(cutoff) as (string | null)[]
-    const people = removed.filter((id): id is string => id !== null)
-    if (people.length) onDigitalHumansDeleted?.(people)
-    return removed.length
+    const eligible = `status = 'uninstalled' AND uninstalled_at IS NOT NULL AND uninstalled_at < ?
+      AND json_extract(spec_json, '$.type') != 'skill'
+      AND NOT EXISTS (SELECT 1 FROM app_data_relocations relocation WHERE relocation.app_id = installed_apps.id)`
+    const candidates = this.db.prepare(`SELECT id, json_extract(spec_json, '$.type') AS type FROM installed_apps
+      WHERE ${eligible} AND id > ? ORDER BY id LIMIT 100`)
+    const prune = this.db.prepare(`DELETE FROM installed_apps WHERE ${eligible} AND id IN (SELECT value FROM json_each(?))`)
+    let cursor = ''
+    let count = 0
+    for (;;) {
+      const rows = candidates.all(cutoff, cursor) as { id: string; type: string }[]
+      if (!rows.length) return count
+      const people = rows.filter(row => row.type === 'automation').map(row => row.id)
+      const ids = JSON.stringify(rows.map(row => row.id))
+      count += await removePeople(people, () => prune.run(cutoff, ids).changes)
+      cursor = rows[rows.length - 1].id
+    }
   }
 }

@@ -540,7 +540,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
               <div className="border-t border-border">
                 {/* Hint */}
                 <p className="px-4 pt-3 pb-2 text-xs text-muted-foreground">
-                  {t('Extra tools consume additional tokens per message. Enable only what you need. Changes apply to new sessions; running work is not interrupted.')}
+                  {t('More tools can increase the input sent to the model. Changes apply to new sessions without interrupting current work.')}
                 </p>
 
                 {/* Capability toggles */}

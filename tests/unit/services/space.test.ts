@@ -37,6 +37,7 @@ import {
   createSpace,
   getSpace,
   getSpaceWithPreferences,
+  getRegisteredSpaceLocation,
   getSpaceDir,
   setSpaceWorkingDir,
   deleteSpace,
@@ -202,6 +203,17 @@ describe('Space Service', () => {
 
       // .halo should be deleted, but space directory may remain (for custom paths)
       expect(fs.existsSync(haloDir)).toBe(false)
+    })
+
+    it('keeps the space registered across restart when durable name removal fails', async () => {
+      const space = await createSpace({ name: 'Retained', icon: 'folder' })
+      markUsageDeleted.mockRejectedValueOnce(new Error('Not durable'))
+      await expect(deleteSpace(space.id)).rejects.toThrow('Not durable')
+      expect(getRegisteredSpaceLocation(space.id)).toEqual({ path: space.path, isTemp: false })
+      _resetSpaceRegistry()
+      expect(getRegisteredSpaceLocation(space.id)).toBeUndefined()
+      expect(getSpace(space.id)?.path).toBe(space.path)
+      expect(fs.existsSync(path.join(space.path, '.halo'))).toBe(true)
     })
 
     it('should not allow deleting Halo temp space', async () => {

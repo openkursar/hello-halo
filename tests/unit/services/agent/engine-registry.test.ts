@@ -16,6 +16,7 @@ vi.mock('../../../../src/main/foundation/config.service', () => ({
   onNetworkConfigChange: vi.fn(),
 }))
 vi.mock('../../../../src/main/foundation/logging', () => ({ installSdkLogger: vi.fn() }))
+vi.mock('../../../../src/main/openai-compat-router', () => ({ getRouterInfo: () => ({ baseUrl: 'http://127.0.0.1:39001' }) }))
 vi.mock('../../../../src/main/services/agent/engine-availability', () => ({
   getEngineAvailability: async (ids: string[]) => {
     state.probed.push(...ids)
@@ -39,6 +40,7 @@ class Session {
   #model: string
   close = vi.fn()
   flush = vi.fn(async () => {})
+  setInputProfile = vi.fn(async (_enabled: boolean) => {})
   constructor(readonly options: Record<string, any>) { this.#model = options.model }
   getModel() { return this.#model }
 }
@@ -71,6 +73,33 @@ beforeEach(async () => {
 afterEach(async () => { await sdk.closeSdkRuntime() })
 
 describe('session-owned engine registry', () => {
+  it('switches observation without rebuilding a session or changing another engine', async () => {
+    const { setSdkFrameObserver } = await import('../../../../src/main/services/agent/sdk-frame-observer')
+    const { refreshUsageConfig } = await import('../../../../src/main/foundation/usage-config')
+    setSdkFrameObserver({ opened: vi.fn(), frame: vi.fn(), ended: vi.fn() })
+    await sdk.initSdk()
+    const options = { model: 'test', systemPrompt: 'original', env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:39001' } }
+    const session = await sdk.createSession(options)
+    const other = await sdk.createSession({ ...options, engineId: 'codex' })
+    expect(session.options).toMatchObject({ usageEvents: true, usageCorrelation: { includeSource: true } })
+    expect(session.options.inputProfile).toBeUndefined()
+    refreshUsageConfig({ inputProfile: true })
+    refreshUsageConfig({ inputProfile: true })
+    const second = await sdk.createSession(options)
+    expect(second.options).toMatchObject({ inputProfile: true, systemPrompt: 'original' })
+    session.close()
+    refreshUsageConfig({ inputProfile: false })
+    const [firstNative, secondNative] = await Promise.all(state.modules.get('halo')![0].createSession.mock.results.map((item: any) => item.value))
+    const otherNative = await state.modules.get('codex')![0].createSession.mock.results[0].value
+    expect(firstNative.setInputProfile.mock.calls).toEqual([[true]])
+    expect(secondNative.setInputProfile.mock.calls).toEqual([[false]])
+    expect(otherNative.setInputProfile).not.toHaveBeenCalled()
+    expect(state.modules.get('halo')![0].createSession).toHaveBeenCalledTimes(2)
+    other.close(); second.close()
+    await Promise.all([session.flush(), second.flush(), other.flush()])
+    setSdkFrameObserver()
+  })
+
   it.each(['', '/old-automatic-selection'])('starts and continues ordinary upgrades without probing CC (%s)', async selectedPath => {
     state.configured = 'anthropic'
     state.selectedPath = selectedPath

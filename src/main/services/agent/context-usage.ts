@@ -6,6 +6,7 @@
 import { modelCapabilitiesService } from '../model-capabilities.service'
 import { hasPromptAccounting } from '../../../shared/assistant-usage'
 import type { SingleCallUsage, TokenUsage } from './types'
+import { defaultCapabilitiesFor, type EngineId } from './capabilities'
 
 export { isSyntheticAssistantMessage, extractRealAssistantUsage, extractStreamDeltaUsage, hasPromptAccounting } from '../../../shared/assistant-usage'
 
@@ -35,12 +36,16 @@ export function buildTokenUsage(
   resultMsg: { total_cost_usd?: number },
   lastPerCallUsage: SingleCallUsage | null,
   model: string,
-  contextWindow?: number
+  contextWindow?: number,
+  engineId?: EngineId
 ): TokenUsage | null {
   if (!lastPerCallUsage) return null
+  const costScope = engineId && defaultCapabilitiesFor(engineId).costScope
+  const cost = resultMsg.total_cost_usd
   return {
     ...lastPerCallUsage,
-    totalCostUsd: resultMsg.total_cost_usd || 0,
+    totalCostUsd: cost != null && Number.isFinite(cost) && cost > 0 ? cost : 0,
+    ...(costScope ? { costScope } : {}),
     contextWindow: contextWindow ?? resolveContextWindow(model)
   }
 }

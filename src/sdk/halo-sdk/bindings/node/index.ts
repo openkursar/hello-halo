@@ -134,8 +134,9 @@ export {
 export type { BuiltinSkillDefinition, SkillCatalog, SkillEntry, SkillMetadata, SkillSource } from './contracts/skills/index.js';
 export type { SDKSession, SessionCloseOptions, SessionRuntimeStats } from './contracts/core/session.js';
 export type { SDKMessage, QueryLoopOptions, MutableConfigOverrides, SDKRequestAttempt, SDKToolOutcome,
-  SDKBackgroundTask, SDKSkillLoad, SDKFileChange, UsageRequestPurpose, UsageRetryReason, UsageRetryLayer, UsageRaw } from './contracts/core/query-types.js';
+  SDKBackgroundTask, SDKSkillLoad, SDKFileChange, SDKFileChangeIdentity, UsageRequestPurpose, UsageRetryReason, UsageRetryLayer, UsageRaw } from './contracts/core/query-types.js';
 export type { UsageCorrelation } from './types/config.js';
+export type { InputSegment, InputCategory, SDKInputProfile } from './contracts/core/input-profile.js';
 export type { ModelUsageEntry, ModelPricing, ModelPricingTable } from './contracts/core/cost.js';
 export type { PromptProfile } from './contracts/prompt/profiles/index.js';
 export type { PromptProfileId, PromptProfileSelection } from './types/config.js';
@@ -314,6 +315,8 @@ export interface Query extends AsyncGenerator<SDKMessage, void, undefined> {
   setPermissionMode(mode: PermissionMode): Promise<void>;
   /** Change the model mid-conversation. */
   setModel(model?: string): Promise<void>;
+  /** Enable or disable local estimates for subsequent requests. */
+  setInputProfile(enabled: boolean): Promise<void>;
   /** Change max thinking tokens mid-conversation. */
   setMaxThinkingTokens(n: number | null): Promise<void>;
   /** Get the full initialization response. */

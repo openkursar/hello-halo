@@ -9,6 +9,7 @@
 
 import { v2Sessions } from './session-manager'
 import { hasLiveTurn, sendIntoLiveTurn } from './live-turn'
+import { inputProfile } from './input-profile'
 import { emitAgentEvent } from './events'
 import { addMessage, updateMessageById, type Message } from '../conversation.service'
 import { getProjectMcpMount } from './project-mcp'
@@ -35,7 +36,7 @@ export function injectMessage(conversationId: string, message: string, reference
   const { spaceId } = v2SessionInfo
 
   const workDir = getWorkingDir(spaceId)
-  let text = formatReferencesBlock(references, workDir) + message
+  let prefix = formatReferencesBlock(references, workDir)
   let engineImages = images
   if (images?.length) {
     const capability = v2SessionInfo.imageInput
@@ -47,13 +48,17 @@ export function injectMessage(conversationId: string, message: string, reference
       if (fallback.filePaths.length !== images.length) {
         throw Object.assign(new Error('Could not prepare all attached images. Please try again.'), { retryable: false })
       }
-      text = fallback.contextBlock + text
+      prefix = fallback.contextBlock + prefix
       engineImages = undefined
     } else if (!modelAcceptsImages(capability)) {
       throw Object.assign(new Error('Could not prepare attached images. Please try again.'), { retryable: false })
     }
   }
   const inputBatch = (input: Message) => engineImages?.length ? conversationImageBatch(conversationId, input) : [input]
+  const profile = inputProfile(v2SessionInfo.engineId)
+  profile?.add('attachment', prefix)
+  profile?.add('user', message)
+  const text = prefix + message
   let recorded: Message | undefined
   const onWithdrawn = () => {
     if (!recorded) {
@@ -69,7 +74,9 @@ export function injectMessage(conversationId: string, message: string, reference
     }
     emitAgentEvent('agent:input-stopped', spaceId, conversationId, { messages: inputBatch(stopped) })
   }
-  if (!sendIntoLiveTurn(conversationId, text, engineImages, { onWithdrawn, hadImages: !!images?.length }, requester)) {
+  if (!sendIntoLiveTurn(conversationId, text, engineImages, {
+    onWithdrawn, hadImages: !!images?.length, inputSegments: profile?.result(text),
+  }, requester)) {
     throw Object.assign(new Error('The live turn cannot accept input. Please try again.'), { retryable: false })
   }
   try {

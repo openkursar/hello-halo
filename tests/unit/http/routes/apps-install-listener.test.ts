@@ -13,6 +13,7 @@ import type { Server } from 'http'
 const state = vi.hoisted(() => ({
   installApp: vi.fn(),
   createAutomationApp: vi.fn(),
+  updateSpec: vi.fn(),
   mcpSafe: false,
 }))
 
@@ -20,6 +21,7 @@ vi.mock('../../../../src/main/http/routes/_shared', () => ({
   AppAlreadyInstalledError: class extends Error {},
   McpCommandBlockedError: class extends Error {},
   MCP_COMMAND_BLOCKED: 'MCP_COMMAND_BLOCKED',
+  getAppManager: () => ({ updateSpec: state.updateSpec }),
   appController: {
     installApp: state.installApp,
     createAutomationApp: state.createAutomationApp,
@@ -34,6 +36,7 @@ vi.mock('../../../../src/main/http/routes/_shared', () => ({
 }))
 
 import { registerAppsRoutes } from '../../../../src/main/http/routes/apps.routes'
+import { ownerNaming } from '../../../../src/main/services/analytics/reporting-names'
 
 const automationSpec = {
   spec_version: '1',
@@ -45,16 +48,16 @@ const automationSpec = {
   system_prompt: 'run report-builder',
 }
 
-async function withServer(assistant: boolean, fn: (post: (path: string, body: unknown) => Promise<{ status: number; body: any }>) => Promise<void>) {
+async function withServer(assistant: boolean, fn: (send: (path: string, body: unknown, method?: string) => Promise<{ status: number; body: any }>) => Promise<void>) {
   const app = express()
   app.use(express.json())
   registerAppsRoutes(app, { assistant })
   const server: Server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)) })
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
   try {
-    await fn(async (path, body) => {
+    await fn(async (path, body, method = 'POST') => {
       const res = await fetch(`${base}${path}`, {
-        method: 'POST',
+        method,
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
       })
@@ -74,6 +77,15 @@ beforeEach(() => {
   state.installApp.mockResolvedValue({ success: true, data: { appId: 'raw-app' } })
   state.createAutomationApp.mockResolvedValue({ success: true, data: { appId: 'formal-app' } })
   vi.spyOn(console, 'log').mockImplementation(() => {})
+})
+
+it.each([true, false])('uses the listener, not JSON, to recognize an owner rename (assistant=%s)', async assistant => {
+  const patch = { name: 'Chosen', clientSource: 'remote_web', ownerNaming: true, name_source: 'owner' }
+  await withServer(assistant, async send => {
+    const result = await send('/api/apps/person/spec', patch, 'PATCH')
+    expect(result.body.success).toBe(true)
+  })
+  expect(state.updateSpec).toHaveBeenCalledWith('person', patch, assistant ? undefined : ownerNaming)
 })
 
 describe('POST /api/apps/install listener contract', () => {

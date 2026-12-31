@@ -32,6 +32,8 @@ import type { DatabaseManager } from '../../../../../src/main/platform/store/typ
 import { TeamStore } from '../../../../../src/main/apps/team/store'
 import { MIGRATION_NAMESPACE, migrations } from '../../../../../src/main/apps/team/migrations'
 import { createMessageBus } from '../../../../../src/main/apps/runtime/team/message-bus'
+import { messageSegments } from '../../../../../src/main/apps/runtime/app-input-profile'
+import { refreshUsageConfig } from '../../../../../src/main/foundation/usage-config'
 import type { MessageBus, TurnCompletion } from '../../../../../src/main/apps/runtime/team/message-bus'
 import { createOrchestration } from '../../../../../src/main/apps/runtime/team/orchestration'
 import { makeLocationAwareSessionDeps } from '../../../../../src/main/apps/runtime/federation/session-deps'
@@ -288,6 +290,33 @@ describe('TeamOrchestration', () => {
     expect(returned.id).toBe(first.id)
     expect(returned.workItem!.title).toBe('Long-lived task')
     expect(store.listEpochsByTeam(TEAM_ID)).toHaveLength(1)
+  })
+
+  it('profiles each locally rendered wake even when a redelivery skips its transcript record', async () => {
+    seedTeam(store)
+    const { deps, pendings } = makeSession()
+    const orch = build(deps)
+    const epoch = orch.ensureConversationEpoch(TEAM_ID, 'native:batch')
+    const sessionKey = buildTeamSessionKey(LEAD_APP, TEAM_ID, epoch.id)
+    const deliveries = (['member_stopped', 'periodic_check', 'human_message'] as const).map((kind, index) => ({
+      trigger: { teamId: TEAM_ID, epochId: epoch.id, fromAppId: null, correlationId: kind, wait: false, kind },
+      envelope: { id: kind, teamId: TEAM_ID, epochId: epoch.id, fromAppId: LEAD_APP, toAppId: LEAD_APP,
+        body: 'identical 🧩', correlationId: kind, createdAt: Date.now() },
+      inputRecorded: index === 0,
+    }))
+    refreshUsageConfig({ inputProfile: true })
+    try {
+      await orch.wakeTarget({ sessionKey, appId: LEAD_APP, teamId: TEAM_ID, epochId: epoch.id, ...deliveries[0], deliveries })
+      await flush()
+    } finally { refreshUsageConfig() }
+    const request = vi.mocked(deps.sendAppChatMessage).mock.calls[0][0]
+    expect(request.recordedMessages).toHaveLength(2)
+    expect(request[messageSegments]!.map(item => [item.ref, request.message.slice(item.start, item.end)])).toEqual([
+      [12, 'identical 🧩'], [9, '\n\n'], [13, 'identical 🧩'], [9, '\n\n'], [7, 'identical 🧩'],
+    ])
+    expect(JSON.stringify(request)).not.toContain('messageSegments')
+    pendings[0].resolve()
+    await flush()
   })
 
   it.each(['sealed', 'completed'] as const)('drops a buffered ending notice after its task is %s without preventing human resume', async state => {

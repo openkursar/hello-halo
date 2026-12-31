@@ -250,8 +250,11 @@ test('a file skill tells the provider where to find its resources on tool and sl
       try {
         const events = await send(session, invokeTool ? 'Read the package receipt' : '/receipt');
         assert.equal(result(events).result, 'receipt read');
+        const requestId = events.find(event => event.subtype === 'request_attempt').request_id;
+        assert.match(requestId, /^rq_/);
         assert.deepEqual(events.filter(event => event.subtype === 'skill_load'), [{
           type: 'system', subtype: 'skill_load', v: 1, tool_use_id: invokeTool ? 'load-receipt' : null,
+          ...(invokeTool ? { request_id: requestId, attempt: 1 } : {}),
           name: 'receipt', scope: 'plugin', entry_mode: invokeTool ? 'agent_tool' : 'user_command', outcome: 'loaded',
         }]);
       } finally { await session[Symbol.asyncDispose](); }
@@ -272,7 +275,11 @@ test('a pinned but unreadable skill reports failed for both tool and slash invoc
     await rm(path);
     const expected = { type: 'system', subtype: 'skill_load', v: 1, name: 'receipt', scope: 'global', outcome: 'failed' };
     const tool = await send(session, 'Load the receipt skill.');
-    assert.deepEqual(tool.filter(event => event.subtype === 'skill_load'), [{ ...expected, tool_use_id: 'load-removed', entry_mode: 'agent_tool' }]);
+    const requestId = tool.find(event => event.subtype === 'request_attempt').request_id;
+    assert.match(requestId, /^rq_/);
+    assert.deepEqual(tool.filter(event => event.subtype === 'skill_load'), [{
+      ...expected, tool_use_id: 'load-removed', entry_mode: 'agent_tool', request_id: requestId, attempt: 1,
+    }]);
     const feedback = model.requests[1].messages.flatMap(message => Array.isArray(message.content) ? message.content : []).find(block => block.tool_use_id === 'load-removed');
     assert.equal(feedback?.is_error, true);
     const slash = await send(session, '/RECEIPT private arguments');

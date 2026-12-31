@@ -3,6 +3,8 @@
  * Split from the monolithic routes/index.ts; mirrors the IPC API for this domain.
  */
 import type { Express, Request, Response } from 'express'
+import { ownerNaming } from '../../services/analytics/reporting-names'
+import { getOfficeCredential } from '../auth/middleware'
 import {
   AppAlreadyInstalledError,
   MCP_COMMAND_BLOCKED,
@@ -987,7 +989,7 @@ export function registerAppsRoutes(app: Express, options: { assistant?: boolean 
           'PATCH /api/apps/:appId/spec',
         )
       ) return
-      manager.updateSpec(appId, specPatch)
+      manager.updateSpec(appId, specPatch, assistant || getOfficeCredential(req) ? undefined : ownerNaming)
 
       // Hot-sync subscriptions if subscriptions changed.
       // Uses syncAppSubscriptions() instead of deactivate/activate to avoid
@@ -1119,7 +1121,7 @@ export function registerAppsRoutes(app: Express, options: { assistant?: boolean 
       // the request shape carries identity (teamContext, senderIdentity,
       // relayOrigin) that decides how a turn is attributed and what it may do.
       // Everything identity-bearing is derived server-side.
-      const built = toAppChatRequest(appId, req.body, appChatClientChannel(req))
+      const built = toAppChatRequest(appId, req.body, assistant ? 'http_api' : appChatClientChannel(req))
       if (!built.ok) {
         res.status(built.status).json({ success: false, error: built.error })
         return

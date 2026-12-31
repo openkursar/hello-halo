@@ -5,12 +5,17 @@ import { usageReadHandlers } from '../../../../src/main/controllers/usage.contro
 
 vi.mock('../../../../src/main/services/space.service', () => ({
   getSpace: (id: string) => id === 'space' ? { path: globalThis.__HALO_TEST_DIR__, isTemp: true } : null,
+  getRegisteredSpaceLocation: (id: string) => id === 'space' ? { path: globalThis.__HALO_TEST_DIR__, isTemp: true } : undefined,
+  hasSpace: (id: string) => id === 'space',
 }))
 vi.mock('../../../../src/main/services/tlon', () => ({ getSeedKBIds: () => [] }))
 vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: () => undefined }))
 vi.mock('../../../../src/main/apps/runtime', () => ({ hasAppRunTranscript: vi.fn() }))
-vi.mock('../../../../src/main/services/usage', () => ({ getUsageService: () => ({ queries: {
-  detail: ({ activityId }: { activityId: string }) => ({ link: { conversationId: 'cold', target: { kind: 'space', spaceId: activityId } } }),
+vi.mock('../../../../src/main/apps/team', () => ({ getTeamStore: () => null }))
+vi.mock('../../../../src/main/services/usage', () => ({ usageReadGeneration: () => 0, getUsageService: () => ({ queries: {
+  detail: ({ activityId }: { activityId: string }) => ({ row: { activityId, label: { kind: 'space_chat' } },
+    titleTargets: [{ activityId, spaceId: activityId, conversationId: 'cold' }],
+    link: { conversationId: 'cold', target: { kind: 'space', spaceId: activityId } } }),
 } }) }))
 vi.mock('fs', async importOriginal => {
   const actual = await importOriginal<typeof fs>()
@@ -26,9 +31,9 @@ it('checks a cold legacy transcript without reading, caching, or migrating its c
   vi.mocked(readFileSync).mockClear(); vi.mocked(writeFileSync).mockClear()
   const before = fs.statSync(file)
   const start = performance.now()
-  expect(usageReadHandlers.usageGetActivityDetail({ activityId: 'space' })?.link?.exists).toBe(true)
+  expect((await usageReadHandlers.usageGetActivityDetail({ activityId: 'space' }))?.link?.exists).toBe(true)
   const duration = performance.now() - start
-  expect(usageReadHandlers.usageGetActivityDetail({ activityId: 'deleted-space' })?.link?.exists).toBe(false)
+  expect((await usageReadHandlers.usageGetActivityDetail({ activityId: 'deleted-space' }))?.link?.exists).toBe(false)
   expect(readFileSync).not.toHaveBeenCalled()
   expect(writeFileSync).not.toHaveBeenCalled()
   expect(fs.statSync(file).mtimeMs).toBe(before.mtimeMs)

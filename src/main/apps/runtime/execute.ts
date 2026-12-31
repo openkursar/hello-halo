@@ -81,7 +81,9 @@ import { withheldWebSearch, withholdWebSearchBuiltins } from './web-search-switc
 import { buildRunSenderKey } from '../../../shared/apps/im-keys'
 import { closeRunSender, openRunSender } from './run-conversation-source'
 import { attachSdkUsage, captureSdkUsageReply, finishSdkUsage } from '../../services/agent'
+import { inputProfile, type InputSegment } from '../../services/agent/input-profile'
 import { trackUsageReply } from './usage-reply'
+import { usageApp, runUsageName } from './usage-identity'
 import type { UsageAttach } from '../../services/usage'
 import { runResultFailed, type RunUsageObserver, type RunUsageResult } from '../../../shared/apps/run-usage'
 import { getConfig, resolveClaudeConfigDir } from '../../foundation/config.service'
@@ -239,7 +241,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
   const selfTag = formatInstanceTag(selfInstance)
   console.log(
     `[Runtime][${runTag}] ▶ Starting run: app=${app.id}, trigger=${trigger.type}, ` +
-    `appName="${app.spec.name}", spaceId=${app.spaceId}` +
+    `spaceId=${app.spaceId}` +
     (isResuming ? ` (resuming existing run)` : '')
   )
 
@@ -264,7 +266,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
   if (executionId) {
     try {
       settleUsage = options.observeUsage?.({ kind: 'execution_admitted', runId, executionId, resumed: isResuming,
-        appId: app.id, appName: app.spec.name, workspaceId: app.spaceId ?? undefined, trigger: usageTrigger, at: options.queuedAt ?? startedAt })
+        appId: app.id, ...runUsageName(app), workspaceId: app.spaceId ?? undefined, trigger: usageTrigger, at: options.queuedAt ?? startedAt })
     } catch {
       console.warn('[Runtime] Run admission usage was dropped', { runId })
     }
@@ -460,7 +462,9 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     const mailboxAvailable = mailboxes.length > 0
     const mailCalendar = calendarOffered(mailboxes)
 
+    const systemProfile = inputProfile(engineId)
     const systemPrompt = buildAppSystemPrompt({
+      profile: systemProfile,
       appId: app.id,
       appSpec,
       memoryInstructions,
@@ -481,12 +485,6 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       notifyToolsAvailable: notifyAvail.anyNotifyToolAvailable,
     })
 
-    console.log(
-      `[Runtime][${runTag}] ── SYSTEM PROMPT ──────────────────────────\n` +
-      systemPrompt +
-      `\n[Runtime][${runTag}] ── END SYSTEM PROMPT ──────────────────────`
-    )
-
     // ── 3. Build initial message ───────────────────────────
     //    Build memory snapshot + pre-insert History heading. With memory off
     //    the run neither reads nor writes it.
@@ -502,23 +500,19 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     // Resuming runs (continue or escalation follow-up) send minimal messages
     // so the model can resume naturally from its restored session context.
     // A full trigger message would interfere with the in-progress task state.
+    const initialProfile = inputProfile(engineId)
     const initialMessage = trigger.type === 'continue_followup'
       ? (trigger.continue?.userMessage ?? USER_CONTINUE_MESSAGE)
       : (trigger.type === 'escalation_followup' && existingRunId && trigger.escalation)
         ? buildEscalationResumeMessage(trigger.escalation)
         : buildInitialMessage({
+            profile: initialProfile,
             triggerContext: renderTriggerContext(trigger),
             userConfig: mergedConfig,
             appName: app.spec.name,
             memorySnapshot,
             spaceTopics,
           })
-
-    console.log(
-      `[Runtime][${runTag}] ── INITIAL MESSAGE ────────────────────────\n` +
-      initialMessage +
-      `\n[Runtime][${runTag}] ── END INITIAL MESSAGE ────────────────────`
-    )
 
     // ── 3b. Create scoped browser context for this run ────
     //    Scoped context isolates activeViewId from user's interactive browser
@@ -570,7 +564,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       runId,
       usage: { workKind: 'automation', trigger: trigger.usageEvent?.trigger ?? trigger.type,
         initiator: 'ai', channel: 'internal', conversationId: runSender, runId,
-        app: { key: app.id, name: app.spec.name }, workspace: { key: environment.spaceId! } },
+        app: usageApp(app), workspace: { key: environment.spaceId! } },
       imSessions,
       usesImPush,
       exportGate,
@@ -650,6 +644,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     // An unattended run is not a conversation the owner opened; desktop plugin instructions stay out.
     sdkOptions.omitClaudePluginSkills = true
     sdkOptions.systemPrompt = toEngineSystemPrompt(systemPrompt, engineId)
+    if (systemProfile) sdkOptions.systemPromptSegments = systemProfile.result(systemPrompt)
     withholdWebSearchBuiltins(sdkOptions, webSearch)
     // Token-level partials OFF: a run is headless and emits no renderer events,
     // so there is no live consumer for token frames. processStream persists one
@@ -719,7 +714,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     const usageInitiator = usageTrigger === 'manual' || usageTrigger === 'continue_followup' || usageTrigger === 'escalation_followup' ? 'owner' : 'system'
     if (executionId) attachSdkUsage(session, { executionId, runStopReason: usageStopReason,
       context: { workKind: 'automation', trigger: usageTrigger, initiator: usageInitiator, channel: usageTrigger === 'http' || usageTrigger === 'webhook' ? 'http' : 'internal',
-        app: { key: app.id, name: app.spec.name }, workspace: { key: app.spaceId! }, conversationId: runSender, runId },
+        app: usageApp(app), workspace: { key: app.spaceId! }, conversationId: runSender, runId },
       queuedAt: options.queuedAt ?? startedAt, preparingAt: startedAt, provenance: isResuming ? 'resumed' : 'new',
     } satisfies UsageAttach)
     console.log(`[Runtime][${runTag}] V2 session created, sending initial message`)
@@ -747,7 +742,8 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     //    the run JSONL and pushes it into the live SDK session. The run itself is
     //    headless — it emits no renderer events; the run-detail view reads the JSONL.
     agentExecution.bind(session, {
-      send: sessionLease ? message => sessionLease!.send(message) : undefined,
+      send: sessionLease ? (message, settings) => settings?.inputSegments
+        ? sessionLease!.send(message, undefined, undefined, settings.inputSegments) : sessionLease!.send(message) : undefined,
       record: sessionWriter
         ? input => { sessionWriter!.writeTrigger(input.content, undefined, undefined, input.provenance) }
         : undefined,
@@ -810,12 +806,19 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       },
       spaceId: app.spaceId ?? undefined,
     }
-    const streamResult = await processStream(
-      formatReferencesBlock(followupReferences, workDir)
-        + orgReminder.context
-        + (workspaceNotice.context && !opensWithSlashCommand(initialMessage) ? `${workspaceNotice.context}\n\n` : '') + initialMessage,
-      turnContext
-    )
+    const references = formatReferencesBlock(followupReferences, workDir)
+    const notice = workspaceNotice.context && !opensWithSlashCommand(initialMessage) ? `${workspaceNotice.context}\n\n` : ''
+    const profile = inputProfile(engineId)
+    profile?.add('attachment', references)
+    profile?.add('environment', orgReminder.context)
+    profile?.add('environment', notice)
+    if (trigger.type === 'continue_followup') {
+      profile?.add(trigger.continue?.userMessage == null ? 'task' : options.recordedInputs ? 'context' : 'user', initialMessage)
+    } else if (trigger.type === 'escalation_followup' && existingRunId && trigger.escalation) {
+      profile?.add('decision', initialMessage)
+    } else profile?.append(initialMessage, initialProfile?.result(initialMessage))
+    const outbound = references + orgReminder.context + notice + initialMessage
+    const streamResult = await processStream(outbound, turnContext, profile?.result(outbound))
 
     // Everything the run owns is stopped before its cost is read.
     await agentExecution.close()
@@ -1095,7 +1098,7 @@ interface RunTurnContext {
  *
  * Returns the StreamResult shape the completion logic in executeRun expects.
  */
-async function processStream(message: string, turn: RunTurnContext): Promise<StreamResult> {
+async function processStream(message: string, turn: RunTurnContext, ranges?: InputSegment[]): Promise<StreamResult> {
   const {
     execution,
     abortController,
@@ -1194,7 +1197,7 @@ async function processStream(message: string, turn: RunTurnContext): Promise<Str
     await execution.submit(message, {
       onSent: () => { turn.onSent?.(); if (runId) notifyActiveRunReady(runId) },
       onMessage: readMessage,
-    })
+    }, ranges)
   } catch (streamErr) {
     if (abortController.signal.aborted) {
       console.log(`[Runtime][${runTag}] Stream aborted (expected)`)

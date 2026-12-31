@@ -79,11 +79,16 @@ fn message_key(message: &Value) -> [u8; 32] {
     digest(&without_cache(&normalized))
 }
 
-fn system_tokens(text: &str) -> f64 {
-    if text.is_empty() {
-        0.0
-    } else {
-        ((estimate_tokens(text) + 4.0) * 1.2).ceil()
+#[derive(Default)]
+pub(crate) struct RequestEstimate {
+    pub budget: f64,
+    pub text: u64,
+}
+
+impl RequestEstimate {
+    fn add(&mut self, tokens: f64, text: u64) {
+        self.budget += ((tokens + 4.0) * 1.2).ceil();
+        self.text += text;
     }
 }
 
@@ -92,23 +97,29 @@ pub(super) fn estimate_input_message(message: &Value) -> f64 {
 }
 
 pub fn estimate_local_request(request: &Value) -> f64 {
-    let messages: f64 = array(&request["messages"])
-        .iter()
-        .map(estimate_input_message)
-        .sum();
-    let system = if let Some(text) = request["systemPrompt"].as_str() {
-        system_tokens(text)
-    } else {
-        array(&request["systemPrompt"])
-            .iter()
-            .map(|block| system_tokens(block["text"].as_str().unwrap_or("")))
-            .sum()
-    };
-    let tools: f64 = array(&request["tools"])
-        .iter()
-        .map(|tool| ((estimate_tokens(&stringify(tool)) + 4.0) * 1.2).ceil())
-        .sum();
-    messages + system + tools
+    estimate_with_messages(request, |_, _| false).budget
+}
+
+fn estimate_with_messages(request: &Value, mut submitted: impl FnMut(usize, &Value) -> bool) -> RequestEstimate {
+    let mut estimate = RequestEstimate::default();
+    for (index, message) in array(&request["messages"]).iter().enumerate() {
+        let mut allowance = 0.0;
+        let tokens = super::tokens::content_tokens(&message["content"], &mut allowance);
+        let text = if submitted(index, message) { (tokens - allowance) as u64 + 4 } else { 0 };
+        estimate.add(tokens, text);
+    }
+    let system = &request["systemPrompt"];
+    for text in system.as_str().into_iter().chain(array(system).iter().filter_map(|block| block["text"].as_str())) {
+        if !text.is_empty() {
+            let tokens = estimate_tokens(text);
+            estimate.add(tokens, tokens as u64 + 4);
+        }
+    }
+    for tool in array(&request["tools"]) {
+        let tokens = estimate_tokens(&stringify(tool));
+        estimate.add(tokens, tokens as u64 + 4);
+    }
+    estimate
 }
 
 impl TokenBudget {
@@ -168,7 +179,16 @@ impl TokenBudget {
     }
 
     pub fn estimate_request(&self, request: &Value) -> f64 {
-        let local = estimate_local_request(request);
+        self.calibrated(request, estimate_local_request(request))
+    }
+
+    pub(crate) fn estimate_observed(&self, request: &Value, submitted: impl FnMut(usize, &Value) -> bool) -> RequestEstimate {
+        let mut estimate = estimate_with_messages(request, submitted);
+        estimate.budget = self.calibrated(request, estimate.budget);
+        estimate
+    }
+
+    fn calibrated(&self, request: &Value, local: f64) -> f64 {
         let Some(anchor) = &self.anchor else {
             return local;
         };
@@ -365,6 +385,24 @@ mod tests {
         assert_eq!(budget.estimate_request(&request), estimate_local_request(&request));
         assert!(budget.estimate_request(&request) > original);
         assert_eq!(budget.current_input_tokens(&[]), 0.0);
+    }
+
+    #[test]
+    fn submitted_text_excludes_budget_padding_media_calibration_and_filtered_messages() {
+        let mut budget = TokenBudget::new(200_000.0, 1024.0);
+        let request = json!({"model":"test","systemPrompt":"Test","messages":[
+            {"role":"user","content":[{"type":"tool_result","content":[
+                {"type":"text","text":"你好"},{"type":"image","source":{"data":"A".repeat(10000)}},
+                {"type":"document","source":{"data":"B".repeat(10000)}}]}]},
+            {"role":"user","content":"Excluded reminder"}
+        ]});
+        let local = budget.estimate_observed(&request, |index, _| index == 0);
+        assert_eq!(local.text, 12);
+        assert!(local.budget > 1600.0);
+        budget.observe(&request, &json!({"input_tokens":9876}));
+        let calibrated = budget.estimate_observed(&request, |index, _| index == 0);
+        assert_eq!(calibrated.budget, 9876.0);
+        assert_eq!(calibrated.text, local.text);
     }
 
     #[test]

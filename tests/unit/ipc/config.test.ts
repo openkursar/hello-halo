@@ -92,7 +92,7 @@ describe('config IPC model fetching', () => {
     registerRawRpcHandlersMock.mockReset()
   })
 
-  it('allows only the main frame of the desktop window to change project MCP', async () => {
+  it.each([{ agent: { includeProjectMcp: true } }, { usage: { inputProfile: true } }])('allows only the desktop main frame to change %j', async updates => {
     const mainFrame = {}, subFrame = {}
     const sender = { mainFrame }
     getMainWindowMock.mockReturnValueOnce({ webContents: sender, isDestroyed: () => false })
@@ -101,7 +101,6 @@ describe('config IPC model fetching', () => {
     vi.mocked(saveConfig).mockClear()
     registerConfigHandlers()
     const [, save] = registerConfigSave.mock.calls.at(-1)!
-    const updates = { agent: { includeProjectMcp: true } }
 
     expect(await save({ sender, senderFrame: subFrame }, updates)).toMatchObject({ success: false })
     expect(saveConfig).not.toHaveBeenCalled()

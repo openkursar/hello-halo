@@ -37,7 +37,7 @@ import { CONTINUITY_NOTICE_TEXT, roleForTranscriptSource } from '../../../shared
 import { randomUUID } from 'crypto'
 import { emitAgentEvent } from '../../services/agent/events'
 import type { ContentReference } from '../../../shared/types/content-reference'
-import { parseAppChatKey } from '../../../shared/apps/im-keys'
+import { parseAppChatKey, parseNativeChatKey } from '../../../shared/apps/im-keys'
 import { classifySessionSource, LOCAL_SESSION_CHANNEL } from '../../../shared/types/im-channel'
 import { getImSessionRegistry } from './im-session-registry'
 import { getActiveImChannelManager } from './im-channels'
@@ -57,6 +57,8 @@ import { trackUsageReply } from './usage-reply'
 // ============================================
 
 export interface PreparedAppChatInput {
+  engineId?: EngineId
+  attachmentLength?: number
   text: string
   images?: ImageAttachment[]
 }
@@ -65,6 +67,8 @@ export type PrepareAppChatInput = (text: string, images?: ImageAttachment[]) => 
 
 /** Per-round callbacks supplied by whoever sent the message. */
 export interface AppChatRoundHooks {
+  /** The opening input written for the person, never a later live addition. */
+  personalInputId?: string
   /** An inbound chat still needs to close its stream when the model finishes without text. */
   replyOnEmpty?: boolean
   readTeamTurnTimeoutMs?: () => number | undefined
@@ -416,10 +420,10 @@ class AppChatSink implements TurnSink {
 
   onTurnStart(usage?: SdkReplyUsage): void {
     if (this.disposed) return
-    this.usageReply.reset(usage)
     this.turn = newTurnState()
     this.turn.deliveryKey = usage?.deliveryKey
     this.current = this.queue.shift() ?? null
+    this.usageReply.reset(usage, parseNativeChatKey(this.conversationId) ? this.current?.hooks.personalInputId ?? null : undefined)
     this.turnRunning = true
     // The engine is producing again; whatever is still queued is waiting on
     // this turn rather than on a session that will never answer.

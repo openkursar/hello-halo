@@ -36,30 +36,48 @@ pub trait HostBridge: Send + Sync {
     }
 }
 
-pub(crate) fn try_usage_envelope(output: &tokio::sync::mpsc::Sender<Value>, kind: &str, event: Value) -> Result<()> {
-    let permit = output.try_reserve().map_err(|error| crate::error::Error::new("USAGE_UNAVAILABLE", error.to_string()))?;
-    if output.capacity() < 16 {
-        return Err(crate::error::Error::new("USAGE_BACKPRESSURE", "Output capacity reserved for execution events"));
+#[derive(Default)]
+pub(crate) struct ReceiptWindow(std::sync::atomic::AtomicU64);
+
+impl ReceiptWindow {
+    pub(crate) fn publish(&self, output: &tokio::sync::mpsc::Sender<Value>, kind: &str, mut event: Value) -> Result<()> {
+        use std::sync::atomic::Ordering;
+        let Ok(permit) = output.try_reserve() else { return self.dropped(); };
+        if output.capacity() < 16 { return self.dropped(); }
+        let dropped = self.0.swap(0, Ordering::Relaxed);
+        if dropped > 0 { event["usage_dropped"] = dropped.into(); }
+        let mut envelope = serde_json::json!({"kind":kind});
+        envelope["event"] = event;
+        permit.send(envelope);
+        Ok(())
     }
-    permit.send(serde_json::json!({"kind":kind,"event":event}));
-    Ok(())
+
+    fn dropped(&self) -> Result<()> {
+        if self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            tracing::warn!("Usage receipts unavailable under output pressure; carrying the gap to the next receipt");
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 #[test]
 fn optional_receipts_leave_capacity_for_execution_without_a_consumer() {
     let (output, mut receiver) = tokio::sync::mpsc::channel(20);
-    for _ in 0..4 { try_usage_envelope(&output, "usage", Value::Null).unwrap(); }
-    assert_eq!(try_usage_envelope(&output, "usage", Value::Null).unwrap_err().code, "USAGE_BACKPRESSURE");
+    let window = ReceiptWindow::default();
+    for _ in 0..10 { window.publish(&output, "usage", Value::Null).unwrap(); }
     assert_eq!(output.capacity(), 16);
     output.try_send(Value::Bool(true)).unwrap();
     for _ in 0..4 { assert_eq!(receiver.try_recv().unwrap()["kind"], "usage"); }
     assert_eq!(receiver.try_recv().unwrap(), Value::Bool(true));
+    window.publish(&output, "usage", serde_json::json!({})).unwrap();
+    assert_eq!(receiver.try_recv().unwrap()["event"]["usage_dropped"], 6);
 }
 
 #[async_trait]
 pub trait EventSink: Send + Sync {
     async fn emit(&self, event: Value) -> Result<()>;
+    fn observes_input(&self) -> bool { false }
     fn try_usage(&self, _event: Value) -> Result<()> {
         Err(crate::error::Error::new("USAGE_UNAVAILABLE", "This output does not accept usage receipts"))
     }

@@ -164,6 +164,25 @@ export const injectIntoAppChatWhenLive: typeof injectWhenLive = (id, text, prove
   injectWhenLive(id, text, provenance, references, images, channel,
     (teamId, epochId) => getActiveTeamRuntime()?.noteLiveHumanInput(teamId, epochId))
 export type { AppChatAdditionResult } from './app-chat-live-turn'
+// Scheduled checks must use the same name provenance as chat and automation.
+export { usageApp } from './usage-identity'
+
+/** Resolve a usage page's own local chat openers by persisted reply id, without retaining their text. */
+export async function getChatTurnPreviews(
+  targets: readonly { appId: string; conversationKey: string; replyId: string; requirePersonalSource?: boolean }[],
+  keyOf: (conversationId: string) => string,
+): Promise<Map<string, string>> {
+  if (!targets.length) return new Map()
+  try {
+    const { readChatTurnPreviews } = await import('./chat-turn-previews')
+    return activityStoreRef ? await readChatTurnPreviews(activityStoreRef, targets, keyOf) : new Map()
+  } catch (error) {
+    const reason = (error as NodeJS.ErrnoException).code ?? (error as Error).name
+    console.warn('[ChatPreview] Page lookup unavailable', { count: targets.length, reason })
+    return new Map()
+  }
+}
+
 export { createDigitalHumanConversationSource } from './conversation-source'
 export { createRunConversationSource } from './run-conversation-source'
 export { deliverRunCollaborationSource } from './team/run-work'

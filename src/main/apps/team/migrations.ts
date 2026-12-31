@@ -5,6 +5,13 @@ import { TEAM_MIGRATION_NAMESPACE } from '../../../shared/apps/team-types'
 
 export const MIGRATION_NAMESPACE = TEAM_MIGRATION_NAMESPACE
 
+const taskAttentionIndexes = `
+  CREATE INDEX IF NOT EXISTS idx_activity_failed_tasks ON team_activity(team_id, epoch_id)
+    WHERE status IN ('undelivered', 'error', 'timeout');
+  CREATE INDEX IF NOT EXISTS idx_epochs_finished ON team_epochs(team_id, ended_at)
+    WHERE end_reason IN ('completed', 'ended');
+`
+
 export const migrations: Migration[] = [
   {
     version: 1,
@@ -596,12 +603,7 @@ export const migrations: Migration[] = [
     version: 30,
     description: 'Index task attention candidates independently of homepage recency',
     up(db) {
-      db.exec(`
-        CREATE INDEX idx_activity_failed_tasks ON team_activity(team_id, epoch_id)
-          WHERE status IN ('undelivered', 'error', 'timeout');
-        CREATE INDEX idx_epochs_finished ON team_epochs(team_id, ended_at)
-          WHERE end_reason IN ('completed', 'ended');
-      `)
+      db.exec(taskAttentionIndexes)
     }
   },
   {
@@ -637,6 +639,18 @@ export const migrations: Migration[] = [
           WHERE task_status IS NOT 'completed' AND end_reason IS NOT 'completed'
             AND end_reason IS NOT 'ended' AND end_reason IS NOT 'cleared';
       `)
+    }
+  },
+  {
+    version: 34,
+    description: 'Reconcile task attention indexes and explicit team and member names',
+    up(db) {
+      // Two v30 layouts shipped: one added naming flags instead of the task indexes.
+      db.exec(taskAttentionIndexes)
+      const named = db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = 'owner_named'")
+      for (const table of ['teams', 'team_members']) {
+        if (!named.get(table)) db.exec(`ALTER TABLE ${table} ADD COLUMN owner_named INTEGER`)
+      }
     }
   }
 ]

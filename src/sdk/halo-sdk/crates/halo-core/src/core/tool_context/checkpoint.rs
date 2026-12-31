@@ -4,6 +4,7 @@ use super::{
     presentation,
 };
 use crate::{
+    core::input_profile::{CheckpointOrigins, Recovery},
     error::{Error, Result},
     harness::{ResolvedHarness,TextId},
     js::{compare_text, stringify, utf16_len},
@@ -87,7 +88,10 @@ fn delivered(
     }
     (definitions, guides)
 }
-fn render_recovery(snapshot: &Value, delivered: (HashSet<String>, HashSet<String>),harness:&ResolvedHarness) -> String {
+fn render_recovery(
+    snapshot: &Value, delivered: (HashSet<String>, HashSet<String>), harness: &ResolvedHarness,
+    mut recovery: Option<&mut Recovery>,
+) -> String {
     let (shown, mut guides) = delivered;
     let mut definitions = snapshot["definitions"]
         .as_array()
@@ -105,6 +109,9 @@ fn render_recovery(snapshot: &Value, delivered: (HashSet<String>, HashSet<String
             continue;
         }
         let item = presentation::target(definition, crate::js::truthy(&definition["usageGuide"]) && guides.insert(guide_key(definition)));
+        if let (Some(parts), Some(guide)) = (recovery.as_deref_mut(), item.get("usage_guide")) {
+            parts.embedded_guides += crate::core::tokens::estimate_tokens(&stringify(guide)) as u64;
+        }
         missing.push(item);
     }
     let mut missing_guides = Vec::new();
@@ -117,10 +124,13 @@ fn render_recovery(snapshot: &Value, delivered: (HashSet<String>, HashSet<String
     }
     let mut text = Vec::new();
     if let Some(directory) = snapshot["directory"].as_str().filter(|s| !s.is_empty()) {
+        if let Some(parts) = recovery.as_deref_mut() { parts.directory = directory.len(); }
         text.push(directory.to_owned());
     }
     if !missing.is_empty() {
-        text.push(harness.render(TextId::ContextDiscoveryDefinitions,&[("definitions",&stringify(&presentation::payload(missing)))]));
+        let rendered = harness.render(TextId::ContextDiscoveryDefinitions,&[("definitions",&stringify(&presentation::payload(missing)))]);
+        if let Some(parts) = recovery { parts.definitions = rendered.len(); }
+        text.push(rendered);
     }
     if !missing_guides.is_empty() {
         text.push(harness.render(TextId::ContextDiscoveryGuides,&[("guides",&stringify(&json!(missing_guides)))]));
@@ -160,6 +170,15 @@ pub fn prepare_with_harness(
     snapshot: Option<&Value>,
     harness:&ResolvedHarness,
 ) -> Result<Vec<Value>> {
+    prepare_with_origins(candidate, source, snapshot, harness, &mut CheckpointOrigins::default(), false)
+}
+
+pub(crate) fn prepare_with_origins(
+    candidate: &[Value], source: &[Value], snapshot: Option<&Value>, harness: &ResolvedHarness,
+    profile: &mut CheckpointOrigins,
+    observe: bool,
+) -> Result<Vec<Value>> {
+    let origins = &mut profile.messages;
     let mut messages = candidate.to_vec();
     let baseline_index = messages
         .iter()
@@ -241,6 +260,7 @@ pub fn prepare_with_harness(
                     && message["content"].is_string()
                     && record.as_object().unwrap().len() == 1
                 {
+                    if !origins.is_empty() { origins.remove(retained.len()); }
                     continue;
                 }
             }
@@ -322,7 +342,8 @@ pub fn prepare_with_harness(
     if messages[selected_index]["isMeta"] == true
         && messages[selected_index]["toolContext"]["baselineAttachment"] == true
     {
-        let content = render_recovery(&snapshot, delivered(&messages, &current),harness);
+        profile.recovery = observe.then(|| Recovery { index: selected_index, ..Recovery::default() });
+        let content = render_recovery(&snapshot, delivered(&messages, &current), harness, profile.recovery.as_mut());
         messages[selected_index]["content"] = json!(content);
         if content.is_empty()
             && selected_index != 0
@@ -345,6 +366,8 @@ pub fn prepare_with_harness(
                 messages[0]["isMeta"] = json!(true);
             }
             messages.remove(selected_index);
+            profile.recovery = None;
+            if !origins.is_empty() { origins.remove(selected_index); }
         }
     }
     read_snapshot(&messages)?;

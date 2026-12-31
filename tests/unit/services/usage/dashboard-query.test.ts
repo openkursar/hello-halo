@@ -69,6 +69,10 @@ describe('dashboard scopes and historical anomalies', () => {
     for (const filter of [{ models: ['chosen'] }, { workspaceIds: ['project'] }, { teamIds: ['team'] }]) {
       expect(await anomalies(filter)).toMatchObject([{ type: 'consecutive_failures', count: 6 }])
     }
+    ledger.setMeta('evicted_through', at + 21)
+    expect(await anomalies({ teamIds: ['team'] })).toEqual([])
+    ledger.setMeta('evicted_through', at - 1)
+    expect(await anomalies({ teamIds: ['team'] })).toMatchObject([{ type: 'consecutive_failures', count: 6 }])
     expect(await anomalies({ models: ['other-model'] })).toEqual([])
     expect(await anomalies()).toEqual([])
     ledger.append([materializeFact({ kind: 'trigger', eventId: 'skipped', context, occurredAt: at + 120,
@@ -85,15 +89,20 @@ describe('dashboard scopes and historical anomalies', () => {
     const db = ledger.open()
     db.pragma('temp_store = MEMORY')
     ledger.setMeta('recording_started_at', first)
-    db.exec(`INSERT INTO dim VALUES(1,'model','main','main',0,1,1),(2,'model','alt','alt',0,1,1);
+    db.exec(`INSERT INTO dim(id,kind,key,display_name,deleted,first_seen_at,last_seen_at) VALUES(1,'model','main','main',0,1,1),(2,'model','alt','alt',0,1,1);
       WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<364999)
       INSERT INTO p_activity(activity_id,execution_seq,accepted_at,first_started_at,ended_at,last_fact_at,work_kind,trigger,app_dim,team_dim,workspace_dim,status,tokens,complete)
       SELECT 'activity-' || i,i,${first}+(i/1000)*86400000+i%1000*1000,${first}+(i/1000)*86400000+i%1000*1000,
         ${first}+(i/1000)*86400000+i%1000*1000+200,${first}+(i/1000)*86400000+i%1000*1000+200,'space_chat','user_message',0,0,1+i%12,'succeeded',120,1 FROM n;
-      INSERT INTO p_activity_day(day,activity_id,occurred_at,started,work_ms) SELECT date(ended_at/1000,'unixepoch'),activity_id,ended_at,1,200 FROM p_activity;
+      INSERT INTO p_activity_day(day,activity_id,workspace_dim,occurred_at,started,work_ms) SELECT date(ended_at/1000,'unixepoch'),activity_id,workspace_dim,ended_at,1,200 FROM p_activity;
       INSERT INTO p_model SELECT execution_seq+1,activity_id,activity_id,activity_id,1,0,work_kind,0,0,workspace_dim,CASE WHEN execution_seq%8=0 THEN 2 ELSE 1 END,
-        date(ended_at/1000,'unixepoch'),ended_at,1,'succeeded',120,0,'complete',120,first_started_at FROM p_activity;
-      INSERT INTO p_daily_tokens SELECT day,work_kind,0,0,workspace_dim,model_dim,SUM(tokens),0,COUNT(*),0,0,COUNT(*),0,0 FROM p_model GROUP BY day,work_kind,workspace_dim,model_dim;`)
+        date(ended_at/1000,'unixepoch'),ended_at,1,'succeeded',120,0,'complete',120,first_started_at,NULL,NULL,first_started_at FROM p_activity;
+      INSERT INTO p_daily_tokens (day,work_kind,app_dim,team_dim,workspace_dim,model_dim,total,estimated,complete,partial,missing,attempts,retries,failed,
+        observations,input,input_known,output,output_known,cache_known,creation_known)
+        SELECT day,work_kind,0,0,workspace_dim,model_dim,SUM(tokens),0,COUNT(*),0,0,COUNT(*),0,0,
+          COUNT(*),100*COUNT(*),COUNT(*),20*COUNT(*),COUNT(*),COUNT(*),COUNT(*) FROM p_model GROUP BY day,work_kind,workspace_dim,model_dim;
+      INSERT INTO p_activity_tokens (day,activity_id,workspace_dim,model_dim,total,estimated,complete,partial,missing,observations,cache_read,cache_known,cache_estimated)
+        SELECT day,activity_id,workspace_dim,model_dim,tokens,0,1,0,0,1,0,1,0 FROM p_model;`)
     const reads = createUsageQueries(ledger, now)
     const details = createUsageDetails(ledger, reads, now)
     function sample(name: string, run: () => number, expected: number) {
@@ -127,7 +136,8 @@ describe('dashboard scopes and historical anomalies', () => {
     const first = Date.UTC(2026, 0, 1)
     const end = first + 364 * day
     const db = ledger.open()
-    const insert = db.prepare("INSERT INTO p_daily_tokens VALUES (?, 'human_chat', ?, 0, 1, 2, 12000, 0, 1, 0, 0, 1, 0, 0)")
+    const insert = db.prepare(`INSERT INTO p_daily_tokens (day,work_kind,app_dim,team_dim,workspace_dim,model_dim,total,estimated,
+      complete,partial,missing,attempts,retries,failed) VALUES (?, 'human_chat', ?, 0, 1, 2, 12000, 0, 1, 0, 0, 1, 0, 0)`)
     db.transaction(() => {
       for (let d = 0; d < 364; d++) {
         const date = new Date(first + d * day).toISOString().slice(0, 10)
@@ -157,6 +167,47 @@ describe('dashboard scopes and historical anomalies', () => {
     } finally { clearImmediate(heartbeat) }
     expect(yields).toBeGreaterThan(1)
     console.log('[Usage anomaly benchmark]', { elapsedMs: times, longestTurnMs, yields })
+  })
+
+  it('keeps daily estimates separate from the baseline and applies model filters before both', async () => {
+    const today = at + 22 * day
+    const reads = createUsageQueries(ledger, () => today)
+    const input = { ...query, period: 'year' as const }
+    const estimate = (id: string, time: number, tokens: number) => {
+      const fact = model(id, time, tokens, context, 'estimated')
+      fact.payload.usage = normalizeUsage({}, { input: tokens })
+      return fact
+    }
+    for (let i = 0; i < 14; i++) ledger.append([model(`base-${i}`, at + i * day, 10_000)])
+    ledger.append([estimate('baseline-estimate', at, 100), model('yesterday', today - day, 21_000), estimate('extra', today - day, 300)])
+    for (const [models, expected] of [[undefined, { value: 21_300, estimated: 300, p95: 10_100, baselineIncludesEstimates: true }],
+      [['chosen'], { value: 21_000, estimated: 0, p95: 10_000, baselineIncludesEstimates: false }]] as const) {
+      const rows = await findUsageAnomalies(reads, { ...input, models: models?.slice() }, today)
+      expect(rows).toHaveLength(2)
+      for (const row of rows) expect(row).toMatchObject({ type: 'token_surge', ...expected })
+    }
+  })
+
+  it.each(['succeeded', 'failed', 'cancelled'] as const)('does not turn unmetered %s calls into zero-usage baseline days', async outcome => {
+    const today = at + 22 * day
+    const reads = createUsageQueries(ledger, () => today)
+    const anomalies = () => findUsageAnomalies(reads, { ...query, period: 'year' }, today)
+    const missing = Array.from({ length: 14 }, (_, i) => {
+      const fact = model(`missing-${i}`, at + i * day, 0)
+      fact.payload.outcome = outcome
+      fact.payload.usage = normalizeUsage()
+      return fact
+    })
+    ledger.append([...missing, model('yesterday', today - day, 20_000)])
+    expect(await anomalies()).toEqual([])
+    ledger.append(Array.from({ length: 13 }, (_, i) => model(`zero-${i}`, at + i * day, 0)))
+    expect(await anomalies()).toEqual([])
+    const last = model('total-only', at + 13 * day, 0)
+    last.payload.usage = normalizeUsage({ total: 0 })
+    ledger.append([last])
+    const surges = await anomalies()
+    expect(surges).toHaveLength(2)
+    for (const row of surges) expect(row).toMatchObject({ type: 'token_surge', p95: 0, value: 20_000, baselineIncludesEstimates: false })
   })
 
   it('excludes today and gap days, invalidates late measurements, and requires fourteen prior measured days', async () => {

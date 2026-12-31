@@ -80,10 +80,24 @@ export const usageApi = {
   usageGetSummary: input => isElectron() ? desktop(() => window.halo.usageGetSummary(input)) : request(usageRpc.usageGetSummary, input),
   usageGetBreakdown: input => isElectron() ? desktop(() => window.halo.usageGetBreakdown(input)) : request(usageRpc.usageGetBreakdown, input),
   usageGetTrend: input => isElectron() ? desktop(() => window.halo.usageGetTrend(input)) : request(usageRpc.usageGetTrend, input),
+  usageGetInputSources: input => isElectron() ? desktop(() => window.halo.usageGetInputSources(input)) : request(usageRpc.usageGetInputSources, input),
   usageGetTools: input => isElectron() ? desktop(() => window.halo.usageGetTools(input)) : request(usageRpc.usageGetTools, input),
   usageGetFactList: input => isElectron() ? desktop(() => window.halo.usageGetFactList(input)) : request(usageRpc.usageGetFactList, input),
   usageGetActivities: input => isElectron() ? desktop(() => window.halo.usageGetActivities(input)) : request(usageRpc.usageGetActivities, input),
-  usageGetActivityDetail: input => isElectron() ? desktop(() => window.halo.usageGetActivityDetail(input)) : request(usageRpc.usageGetActivityDetail, input),
+  usageGetWork: input => isElectron() ? desktop(() => window.halo.usageGetWork(input)) : request(usageRpc.usageGetWork, input),
+  usageGetWorkActivities: input => isElectron() ? desktop(() => window.halo.usageGetWorkActivities(input)) : request(usageRpc.usageGetWorkActivities, input),
+  usageGetReview: input => isElectron() ? desktop(() => window.halo.usageGetReview(input)) : request(usageRpc.usageGetReview, input),
+  usageGetRunSummary: input => isElectron() ? desktop(() => window.halo.usageGetRunSummary(input)) : request(usageRpc.usageGetRunSummary, input),
+  usageGetActivityDetail: async input => {
+    const result = isElectron() ? await desktop(() => window.halo.usageGetActivityDetail(input)) : await request(usageRpc.usageGetActivityDetail, input)
+    const detail = result.data
+    if (!result.success || detail === null) return result
+    // Older hosts return a successful detail without request counts or per-attempt composition.
+    if (!detail?.counts || !Array.isArray(detail.attempts) || detail.attempts.some(attempt => !attempt?.components)) {
+      return { success: false, code: 'USAGE_INCOMPATIBLE_ACTIVITY_DETAIL' }
+    }
+    return result
+  },
   usageGetAnomalies: input => isElectron() ? desktop(() => window.halo.usageGetAnomalies(input)) : request(usageRpc.usageGetAnomalies, input),
   usageGetMessageUsage: input => isElectron() ? desktop(() => window.halo.usageGetMessageUsage(input)) : request(usageRpc.usageGetMessageUsage, input),
   usageExportCsv: exportCsv,

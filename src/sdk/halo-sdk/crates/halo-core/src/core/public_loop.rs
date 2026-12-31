@@ -94,6 +94,7 @@ impl PublicLoop {
         let run_id = uuid::Uuid::new_v4().to_string();
         config["nativeCatalogOwner"] = json!(run_id);
         let (start, receiver) = tokio::sync::oneshot::channel::<Arc<PublicLoop>>();
+        let profile = super::input_profile::Observer::new(&config);
         let run_options = options.clone();
         let channel = CallbackChannel::spawn_graceful(move |_| async move {
             let execution = receiver.await.map_err(|_| Error::cancelled())?;
@@ -124,6 +125,8 @@ impl PublicLoop {
         });
         let execution = Arc::new(LoopExecution {
             session_id,
+            profile,
+            usage_stream: Default::default(),
             harness,
             cost,
             tool_context: context,
@@ -231,18 +234,18 @@ impl PublicLoop {
                     messages[0]["toolContext"]["baselineAttachment"] = json!(false);
                 } else {
                     self.execution.owner.context_message(&notice).await?;
-                    if messages
-                        .iter()
-                        .any(|message| message.get("toolContext").is_some())
-                    {
-                        messages.push(notice);
-                    } else {
-                        messages.insert(0, notice);
-                    }
+                    let index = if messages.iter().any(|message| message.get("toolContext").is_some()) {
+                        messages.len()
+                    } else { 0 };
+                    messages.insert(index, notice);
+                    self.execution.profile.with(|state| state.insert(index, super::input_profile::Origin::text("mcp_directory")));
                 }
                 state.lock().unwrap().baseline_pending = false;
             }
             state.lock().unwrap().finish_step();
+        }
+        if initial.is_string() {
+            self.execution.profile.with(|state| state.insert(messages.len() - 1, super::input_profile::Origin::default()));
         }
         let mut environment = if config["systemPrompt"].is_string() {
             json!({})

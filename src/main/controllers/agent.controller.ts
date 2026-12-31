@@ -76,14 +76,14 @@ export function toAgentRequest(body: unknown): { ok: true; request: AgentRequest
 /**
  * Send a message to the agent
  */
-export async function sendMessage(body: unknown, requester?: 'desktop-owner', usageChannel: 'desktop' | 'remote_web' = 'desktop'): Promise<ControllerResponse> {
+export async function sendMessage(body: unknown, requester?: 'desktop-owner', usageChannel: 'desktop' | 'remote_web' = 'desktop', fromClient = false): Promise<ControllerResponse> {
   const parsed = toAgentRequest(body)
   if (!parsed.ok) {
     console.warn(`[Agent] Send refused at the boundary: ${parsed.error}`)
     return { success: false, error: parsed.error }
   }
   try {
-    await agentSendMessage({ ...parsed.request, usageChannel }, undefined, requester)
+    await agentSendMessage({ ...parsed.request, usageChannel, ...(usageChannel === 'remote_web' && { fromClient }) }, undefined, requester)
     return { success: true }
   } catch (error: unknown) {
     const err = error as Error

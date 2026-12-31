@@ -76,6 +76,7 @@ pub fn is_context_exceeded(error: &Error) -> bool {
 }
 #[async_trait]
 pub trait SummaryProvider: Send + Sync {
+    fn record_offset(&self, _offset: Option<usize>) {}
     async fn complete(
         &self,
         request: &mut Value,

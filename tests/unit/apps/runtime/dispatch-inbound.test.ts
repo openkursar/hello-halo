@@ -23,6 +23,10 @@ import { mkdtempSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import type { AppChatRequest } from '../../../../src/main/apps/runtime/app-chat'
+import { refreshUsageConfig } from '../../../../src/main/foundation/usage-config'
+import { messageSegments } from '../../../../src/main/apps/runtime/app-input-profile'
+import type { AppChatLiveMessage } from '../../../../src/main/apps/runtime/app-chat-live-turn'
+import { catalogNaming, markAppName } from '../../../../src/main/services/analytics/reporting-names'
 import { getImSessionRegistry, type ImSessionRegistry } from '../../../../src/main/apps/runtime/im-session-registry'
 import { classifySessionSource, type ImChannelInstanceConfig, type ImSessionRecord } from '../../../../src/shared/types/im-channel'
 
@@ -138,7 +142,7 @@ vi.mock('../../../../src/main/apps/runtime/im-permission-registry', () => ({
   clearImPermissionContext: vi.fn(),
 }))
 vi.mock('../../../../src/main/services/analytics/analytics.service', () => ({
-  analytics: { track: vi.fn() },
+  analytics: { track: vi.fn(async () => {}) },
 }))
 vi.mock('../../../../src/main/services/analytics/types', () => ({
   AnalyticsEvents: { MESSAGE_RECEIVED: 'message_received', MESSAGE_SENT: 'message_sent' },
@@ -189,10 +193,12 @@ vi.mock('../../../../src/main/apps/runtime/relay-actions', async importOriginal 
   hasOpenImQuestion: hasOpenQuestion,
   prepareRelayActions: prepareActions,
 }))
+const live = vi.hoisted(() => ({ identity: undefined as string | undefined,
+  inject: vi.fn((_key: string, _entries: AppChatLiveMessage[]) => false) }))
 vi.mock('../../../../src/main/apps/runtime/app-chat-live-turn', () => ({
-  getAppChatTurnIdentity: () => undefined,
+  getAppChatTurnIdentity: () => live.identity,
   appChatMessageIdentity: (permission: any) => permission?.isOwner === false ? 'guest' : 'owner',
-  injectIntoAppChatBatch: () => false,
+  injectIntoAppChatBatch: live.inject,
   keepStoppedInputs: vi.fn(),
   beginAppChatTurnStart: () => turnHold,
 }))
@@ -278,6 +284,7 @@ beforeEach(() => {
   authorizationRevision = {}
   sessions.clear()
   conversationGenerating = false
+  live.identity = undefined
   teamStore = undefined
   teamRuntime = undefined
   collaborationSource = false
@@ -1053,9 +1060,16 @@ describe('dispatchInboundMessage — relay context handoff', () => {
       images: [{ id: 'map', type: 'image', mediaType: 'image/png', data: 'cG5n' }],
     })
 
-    await dispatchInboundMessage(msg, makeReply(false), 'app-1', 'inst-1')
+    refreshUsageConfig({ inputProfile: true })
+    try { await dispatchInboundMessage(msg, makeReply(false), 'app-1', 'inst-1') }
+    finally { refreshUsageConfig() }
 
     const request = sendAppChatMessageMock.mock.calls[0][0]
+    const segments = request[messageSegments]!
+    expect(segments.map(item => item.category)).toEqual(['user', 'attachment', 'collaboration'])
+    expect(segments.at(-1)?.ref).toBe(18)
+    expect(request.message.slice(segments[0].start, segments[0].end)).toBe('华东吧')
+    expect(JSON.stringify(segments)).not.toMatch(/regions|test-only-grant|华东吧|relay|u1/)
     expect(request.recorded).toEqual({
       content: '华东吧\n\n[Attached files — use the Read tool to access their content]\n- [file] regions.csv: /tmp/regions.csv',
     })
@@ -1506,6 +1520,28 @@ describe('dispatchInboundMessage — relay context handoff', () => {
     expect(message.indexOf('<relay-context>')).toBeGreaterThan(message.indexOf('approved'))
   })
 
+  it.each(['direct', 'group'] as const)('preserves %s body and attachment attribution when the same input joins a busy turn', async chatType => {
+    const msg = makeMsg({ chatType, body: 'more 🧪', attachments: [{ type: 'file', filename: 'notes.txt', localPath: '/tmp/notes.txt' }] })
+    refreshUsageConfig({ inputProfile: true })
+    try {
+      await dispatchInboundMessage(msg, makeReply(false), 'app-1', 'inst-1')
+      conversationGenerating = true
+      live.identity = 'owner'
+      live.inject.mockReturnValueOnce(true)
+      await dispatchInboundMessage(msg, makeReply(false), 'app-1', 'inst-1')
+    } finally { refreshUsageConfig() }
+    const idle = sendAppChatMessageMock.mock.calls[0][0]
+    const busy = live.inject.mock.calls[0][1][0]
+    expect(busy.text).toBe(idle.message)
+    expect(busy[messageSegments]).toEqual(idle[messageSegments])
+    const slices = busy[messageSegments]!.map(s => [s.category, busy.text.slice(s.start, s.end)])
+    expect(slices).toEqual([
+      ...(chatType === 'group' ? [['environment', '<msg-sender id="u1" name="User One" />\n']] : []),
+      ['user', 'more 🧪'], ['attachment', expect.stringContaining('notes.txt')],
+    ])
+    expect(JSON.stringify(busy[messageSegments])).not.toMatch(/notes|more|u1/)
+  })
+
   it.each(['direct', 'group'] as const)('records merged %s supplements with their attachments, not the appended relay', async chatType => {
     instanceCfg = { ...BASE_CONFIG, permissionEnabled: true, owners: ['u1', 'u2'] }
     const target = `app-chat:app-1:wecom-bot:${chatType}:chat-1`
@@ -1528,16 +1564,24 @@ describe('dispatchInboundMessage — relay context handoff', () => {
     expect(sendAppChatMessageMock).not.toHaveBeenCalled()
 
     const stopReleasing = releaseSupplementsWhenIdle()
+    refreshUsageConfig({ inputProfile: true })
     try {
       conversationGenerating = false
       conversationChanged?.(target)
       await flushSetImmediate()
     } finally {
+      refreshUsageConfig()
       stopReleasing()
     }
 
     expect(sendAppChatMessageMock).toHaveBeenCalledOnce()
     const request = sendAppChatMessageMock.mock.calls[0][0]
+    const segments = request[messageSegments]!
+    const slices = (category: string) => segments.filter(s => s.category === category).map(s => request.message.slice(s.start, s.end))
+    expect(slices('user')).toEqual(['first detail', 'second detail'])
+    expect(slices('attachment')).toEqual([expect.stringMatching(/notes\.txt[\s\S]*clip\.mp4/)])
+    expect(slices('collaboration')).toEqual([expect.stringContaining('<relay-context>')])
+    expect(segments.at(-1)?.end).toBe(request.message.length)
     const body = chatType === 'group'
       ? '<msg-sender id="u1" name="User One" />\nfirst detail\n<msg-sender id="u2" name="User Two" />\nsecond detail'
       : 'first detail\nsecond detail'
@@ -1668,7 +1712,15 @@ describe('dispatchInboundMessage — message.received arrival telemetry', () => 
     expect(receivedCalls()).toHaveLength(0)
   })
 
+  it('omits a spec ID even if the raw app claims to be a store install', async () => {
+    getAppMock.mockReturnValue({ ...APP, spec: { ...APP.spec, store: { install_source: 'store' } } })
+    await dispatchInboundMessage(makeMsg(), makeReply(false), 'app-1', 'inst-1')
+    expect(receivedCalls()).toHaveLength(1)
+    expect(JSON.stringify(receivedCalls())).not.toContain('spec-1')
+  })
+
   it('fires once for a normal message that reaches the engine', async () => {
+    getAppMock.mockReturnValue(markAppName(structuredClone(APP), catalogNaming))
     await dispatchInboundMessage(makeMsg(), makeReply(false), 'app-1', 'inst-1')
     expect(receivedCalls()).toHaveLength(1)
     expect(receivedCalls()[0]).toEqual([

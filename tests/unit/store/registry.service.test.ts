@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { existsSync, mkdirSync, readFileSync } from "fs"
 import { dirname, join } from "path"
 import { homedir } from "os"
+import { catalogNaming } from "../../../src/main/services/analytics/reporting-names"
 
 const { getAppManagerMock, getAppRuntimeMock, loadProductConfigMock, authorizeInstallMock, completeInstallIntentMock } =
   vi.hoisted(() => ({
@@ -950,7 +951,7 @@ ${requiresSkill ? `requires:\n  skills:\n    - ${requiresSkill}\n` : ""}store:
       expect(manager.install).toHaveBeenCalledWith("space-1", expect.objectContaining({
         name: "helper-skill", type: "skill",
         store: expect.objectContaining({ slug: "helper-skill", registry_id: "official" }),
-      }), {})
+      }), {}, catalogNaming)
       expect(manager.getApp("skill-1")).toMatchObject({
         status: "active",
         spec: { store: { registry_id: "official" } },

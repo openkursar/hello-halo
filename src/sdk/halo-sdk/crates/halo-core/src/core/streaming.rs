@@ -394,6 +394,9 @@ impl Accumulator {
         }
         Ok(frames)
     }
+    pub(crate) fn output_estimate(&self) -> u64 {
+        self.blocks.values().map(|block| super::tokens::output_tokens(&block.content)).sum()
+    }
     pub fn content(&self) -> Vec<Value> {
         self.blocks
             .values()

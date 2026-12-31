@@ -6,6 +6,7 @@ import { shell } from 'electron'
 import type { SkillSpec } from '../spec'
 import { validateAppSpec } from '../spec'
 import type { InstalledApp, AppStatus } from './types'
+import { markAppName, type CatalogNaming } from '../../services/analytics/reporting-names'
 import type { AppManagerDeps } from './service'
 import type { SkillInstallationState } from '../../../shared/types/skills'
 import { setSkillMdName } from '../../../shared/skill-frontmatter'
@@ -175,7 +176,7 @@ export function createSkillLifecycle(deps: AppManagerDeps) {
 
   return {
     ...managedToolSkills,
-    install(spaceId: string | null, spec: SkillSpec, userConfig?: Record<string, unknown>): { app: InstalledApp; reused: boolean } {
+    install(spaceId: string | null, spec: SkillSpec, userConfig?: Record<string, unknown>, catalog?: CatalogNaming): { app: InstalledApp; reused: boolean } {
       const match = findInstallation(spec, spaceId)
       const existing = match ? store.getById(match.id)! : undefined
       const specId = specIdFor(spec, spaceId, existing)
@@ -220,8 +221,10 @@ export function createSkillLifecycle(deps: AppManagerDeps) {
         version: 1, filePath, digest: skillPackageDigest(written), owners: existing?.userOverrides.skill?.owners,
       } }
       try {
-        if (existing) commit(app)
-        else store.insert(app)
+        if (existing) {
+          store.updateSkillRecord(app, { catalog })
+          markAppName(app, catalog)
+        } else store.insert(app, null, catalog)
       } catch (error) {
         if (!occupied) discardCreated(filePath, revision, app.id)
         console.error('[SkillLifecycle] Install record failed after writing package', { appId: app.id, error })

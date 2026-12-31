@@ -39,9 +39,8 @@ import { useTranslation } from '../../i18n'
 import type { Message } from '../../types'
 import type { ContentReference } from '../../../shared/types/content-reference'
 import { applyTranscriptUpdate, type TranscriptUpdate } from '../../../shared/transcript-update'
-import { addRunTokenUsage, type RunTokenUsage } from '../../../shared/apps/app-types'
 import { buildRunSenderKey } from '../../../shared/apps/im-keys'
-import { runTokenBreakdown, runTokenTotal } from './run-tokens'
+import { SessionUsage } from './RunUsageButton'
 
 interface SessionDetailViewProps {
   /** App ID that owns this run */
@@ -83,9 +82,8 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
     e => e.runId === runId && e.type === 'run_error' && e.content.resumeAvailable === true
   )
   const canResume = !!errorEntry
-  // Each execution of the run notes its usage on the entry that was latest then.
-  const tokenUsage = activityEntries?.filter(e => e.runId === runId)
-    .reduce<RunTokenUsage | undefined>((sum, e) => addRunTokenUsage(sum, e.content.tokenUsage), undefined)
+  const entrySummary = activityEntries?.find(entry => entry.runId === runId && entry.content.tokenUsage)?.content.tokenUsage
+  const usage = <SessionUsage key={runId} runId={runId} summary={entrySummary} live={isLive} />
   const isAppBusy = runtimeState?.status === 'running' || runtimeState?.status === 'queued'
 
   const handleContinue = async () => {
@@ -255,6 +253,7 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
           <AlertCircle className="w-5 h-5 text-destructive" />
           <p className="text-sm">{t('Failed to load session')}</p>
           {errorMsg && <p className="text-xs text-muted-foreground/60">{errorMsg}</p>}
+          {usage}
         </div>
       </div>
     )
@@ -263,10 +262,11 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
   // ── Cleared by the retention rule: nothing left to show or continue ──
   if (loadState === 'cleared') {
     return (
-      <div className="h-full flex items-center justify-center p-8">
+      <div className="h-full flex flex-col items-center justify-center gap-2 p-8">
         <p className="max-w-sm text-center text-sm text-muted-foreground">
           {t('The detailed process of this run was cleared under the retention rule. Its result stays on the timeline.')}
         </p>
+        {usage}
       </div>
     )
   }
@@ -274,8 +274,9 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
   // ── Empty + not live: nothing to show ──
   if (loadState === 'empty' && !isLive) {
     return (
-      <div className="h-full flex items-center justify-center p-8">
+      <div className="h-full flex flex-col items-center justify-center gap-2 p-8">
         <p className="text-sm text-muted-foreground">{t('No messages in this session')}</p>
+        {usage}
       </div>
     )
   }
@@ -320,11 +321,7 @@ export function SessionDetailView({ appId, runId }: SessionDetailViewProps) {
         </div>
       )}
 
-      {tokenUsage && !isLive && (
-        <p title={runTokenBreakdown(tokenUsage, t)} className="mx-4 mt-3 shrink-0 text-xs text-muted-foreground sm:mx-10">
-          {t('Tokens used by this run: {{tokens}}', { tokens: runTokenTotal(tokenUsage) })}
-        </p>
-      )}
+      <div className="mx-4 mt-2 shrink-0 sm:mx-10">{usage}</div>
 
       <div className="flex-1 relative overflow-hidden">
         <div className="h-full">

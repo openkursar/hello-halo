@@ -15,6 +15,7 @@
  */
 
 import { existsSync, mkdirSync, appendFileSync, readFileSync, writeFileSync, fstatSync, statSync, copyFileSync, linkSync, readdirSync, readSync, rmSync, renameSync } from 'fs'
+import { open } from 'node:fs/promises'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 import type { LiveInputOutcome } from '../../../shared/types/agent-input'
@@ -756,6 +757,23 @@ export function deleteRunTranscript(spacePath: string, appId: string, runId: str
   parsedSessions.delete(filePath)
   tailCheckpoints.delete(filePath)
   deleteChatSessionId(spacePath, appId, runId)
+}
+
+/** Complete JSONL lines only; no parse cache, sparse index or history repair for a preview. */
+export async function readSessionPreviewTail(spacePath: string, appId: string, runId: string) {
+  const file = await open(getSessionFilePath(spacePath, appId, runId), 'r')
+  try {
+    const { size } = await file.stat()
+    const start = Math.max(0, size - 128 * 1024)
+    const buffer = Buffer.alloc(size - start)
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, start)
+    const data = buffer.subarray(0, bytesRead)
+    const first = start ? data.indexOf(10) + 1 : 0
+    const end = data.lastIndexOf(10)
+    return { truncated: start > 0, lines: end > first ? data.toString('utf8', first, end).split('\n') : [] }
+  } finally {
+    await file.close()
+  }
 }
 
 /**

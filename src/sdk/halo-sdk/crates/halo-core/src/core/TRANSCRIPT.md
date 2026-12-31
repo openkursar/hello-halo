@@ -63,6 +63,24 @@ Hosts must request an upgrade rather than retry with a fresh session. Writers
 using that representation put the marker first on every subsequent journal
 record, so a bounded tail and even a truncated record can identify it.
 
+## Optional input origins
+
+With input observation enabled, a user or result record may carry `inputOrigin`
+alongside `message`. Checkpoints may carry `inputOrigins`, a sparse list of
+`[messageIndex, origin]` pairs outside `messages`. Version 1 origins describe
+UTF-16 host ranges without references, result block categories, a summary or
+skill kind, or the recovery layout (directory and definition byte lengths plus
+the estimated share of embedded guides). They contain no extra message text,
+tool names, host references or runtime handles. The reader accepts at most 64
+host ranges or 1,024 result positions per record, within a retained budget of
+8,192 origin parts. Up to 1 MiB of ordinary origin fields is budgeted separately
+from retained conversation bytes, regardless of the current observation setting.
+Physical line, checkpoint and tail limits are unchanged. Grouping remaps result
+positions. Missing, incompatible or
+invalid metadata cannot invalidate conversation history or authorize tools;
+changed or ambiguous positions lose their attribution. Disabled observation
+builds no origin index. Public pages and model messages omit these fields.
+
 ## Compaction checkpoints
 
 Main-session results are recorded once per batch. The public stream emits one

@@ -4,7 +4,7 @@ import type {
 import type { EngineId } from '../../../shared/types/engine'
 import type { EpochEndReason, EpochOutcome } from '../../../shared/apps/team-types'
 
-export interface UsageDimension { key: string; name?: string; deleted?: boolean }
+export interface UsageDimension { key: string; name?: string; deleted?: boolean; formal?: boolean; localOnly?: boolean }
 
 export interface UsageContext {
   workKind: WorkKind | null
@@ -24,9 +24,16 @@ export interface UsageContext {
   epochId?: string
   setupId?: string
   parentActivityId?: string
+  parentActivityIsRun?: boolean
+  rootActivityId?: string
+  rootActivityIsRun?: boolean
+  parentExecutionId?: string
 }
 
 export interface UsageIdentity {
+  sourceRun?: string
+  sourceSeq?: number
+  telemetry?: import('./telemetry-contract').UsageTelemetryStamp
   activityId?: string
   segmentId?: string
   requestId?: string
@@ -41,6 +48,8 @@ export type IntervalKind = 'queue' | 'ask_user' | 'decision_wait' | 'elicitation
 export interface UsageInterval { startedAt: number; endedAt: number }
 export interface ModelMeasurement {
   authority: 'sdk' | 'router' | 'engine_stream'
+  route?: 'direct' | 'routed'
+  inputProfile?: import('../../../shared/types/usage').UsageInputProfile
   model: UsageDimension
   responseModel?: UsageDimension
   source?: UsageDimension
@@ -54,6 +63,7 @@ export interface ModelMeasurement {
   dispatchReason?: string
   requestIdSource?: 'sdk_header' | 'router_minted'
   startedAt: number | null
+  firstByteAt?: number | null
   firstTokenAt: number | null
   endedAt: number
   outcome: ModelOutcome
@@ -78,6 +88,7 @@ interface FactPayloads {
   model_attempt: ModelMeasurement
   model_dispatch: ModelMeasurement
   tool_call: {
+    sourceRef?: string; resultTokens?: number
     tool: UsageDimension; toolKind: 'builtin' | 'mcp'; mcpServer?: UsageDimension
     ownership: 'halo_builtin' | 'user_configured' | 'unknown'
     outcome: ToolOutcome; rejectStage?: string; decisionSource?: string; errorClass?: string
@@ -85,10 +96,11 @@ interface FactPayloads {
     excludedFromTotal: boolean; parentToolCallId?: string; backgroundTaskId?: string
   }
   skill_load: {
+    sourceRef?: string; resultTokens?: number
     skill: UsageDimension; scope: string; entryMode: 'user_command' | 'agent_tool' | 'engine_auto'
     outcome: 'loaded' | 'failed' | 'denied' | 'not_found'
   }
-  file_change: { fileKey: string; added: number; removed: number; method: 'write' | 'edit' | 'patch' }
+  file_change: { fileKey: string; added: number | null; removed: number | null; method: 'write' | 'edit' | 'patch' }
   interval: UsageInterval & { intervalKind: IntervalKind; blocking: boolean }
   decision_opened: { decisionId: string; questionCount: number }
   decision_closed: { decisionId: string; closeReason: 'answered' | 'expired' | 'cancelled' | 'superseded'; firstAnsweredAt?: number }

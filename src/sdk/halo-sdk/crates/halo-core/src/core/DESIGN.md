@@ -282,6 +282,36 @@ unchanged context, without a successful compact boundary. In a session with no
 history yet, that outcome records an empty history so the session stays resumable;
 see [the journal contract](TRANSCRIPT.md).
 
+## Optional input observation
+
+`input_profile` owns only session-local numeric estimates, bounded source handles
+and content origins. The inbox owns host ranges until consumption or withdrawal.
+Assembly supplies injection and prompt boundaries; the normal projection and
+budget passes expose the effective messages. Immutable history reuses its running
+contributions. A history rewrite invalidates affected projections, preserving
+only proven origins. Compaction observes the filtered request, never a proposed
+checkpoint, and transfers retained origins only after checkpoint success.
+Recovery uses the rendered directory, missing definitions and service guides,
+not the full discovery snapshot. Image repair invalidates projected totals, not
+submission evidence for unchanged text. A text notice in a former tool image
+slot has unknown repetition, independent of neighboring text.
+
+`llm/usage` freezes a bounded snapshot at transport submission (custom providers:
+callback entry). Only a submission advances repetition evidence. A retry is an
+orthogonal flag, not additional input. The estimator uses the local UTF-16/CJK
+weights without budget padding, calibration, image allowances or billing data.
+Source selection favors continuity and category representation with bounded
+work; overflow affects identified details, not category estimates. Controls and
+accounting never depend on these estimates. Disabled observation holds no history
+index. Re-enabling after work began leaves the next system prefix's repetition
+unknown without affecting newly authored input, even for a shared source. Prompt
+tool adapters account for the rendered wrapper separately from the result body
+and reuse both estimates for unchanged history.
+The journal restores bounded categorical origins while grouping records;
+only unchanged user messages carry those origins through pairing repair. The
+observer does not search prose for sources or treat restored content as newly
+authored. References and repetition evidence never cross the journal boundary.
+
 ## Context capacity and caching
 
 The loop's normal history is append-only. Per-result truncation happens at tool

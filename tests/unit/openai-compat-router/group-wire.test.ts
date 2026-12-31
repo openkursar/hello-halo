@@ -39,6 +39,7 @@ import type { AnthropicRequest, BackendConfig } from '../../../src/main/openai-c
 import { eventStreamFrame } from '../../e2e/fixtures/acceptance-kiro-upstream'
 import { ATTEMPT_FIRST_CONTENT_TIMEOUT_MS, handleGroupMessagesRequest } from '../../../src/main/openai-compat-router/server/group-dispatch'
 import { onUsageDispatch, type UsageDispatchFact } from '../../../src/main/openai-compat-router'
+import { estimateUsageTokens } from '../../../src/main/openai-compat-router/utils/usage-estimator'
 
 const CONFIGS: Record<string, BackendConfig> = {
   openai: { sourceId: 'openai', url: 'http://openai.test/v1/chat/completions', key: 'k1', model: 'gpt-x', apiType: 'chat_completions' },
@@ -562,6 +563,17 @@ describe('Anthropic refusal routing on the wire', () => {
     }
   }
 
+  it.each([undefined, 3])('keeps context repair out of refusal statistics (late output: %s)', async output => {
+    const late = output === undefined ? '' : anthropicFrame('message_delta', { delta: {}, usage: { output_tokens: output } })
+    upstreams.set('claude.test', () => sse(anthropicFrame('message_start', { message: { model: 'claude-x' } }),
+      anthropicFrame('message_delta', { delta: { stop_reason: 'refusal', stop_details: details } }), late, stop))
+    const { text } = await ask(plan)
+    expectRefusal(text, output ?? 0, 7)
+    expect(facts).toMatchObject([{ outcome: 'succeeded', estimator: null, usageEstimated: { input: false, output: false } }])
+    expect(facts[0].usageEstimateValues).toBeUndefined()
+    expect(facts[0].usageRaw).toEqual(output === undefined ? {} : { output_tokens: output })
+  })
+
   it.each([['message_stop', stop], ['[DONE]', 'data: [DONE]\n\n']])('ends a refusal on %s without waiting for the connection to close', async (_name, terminal) => {
     vi.useFakeTimers()
     const stream = openStream(start + refusal + usage + terminal)
@@ -602,6 +614,21 @@ describe('Anthropic refusal routing on the wire', () => {
     upstreams.set('claude.test', () => sse(start, refusal, usage, anthropicFrame('error', { error: { type: 'api_error', message: 'late error' } })))
     const { text } = await ask(plan)
     expectRefusal(text, 37)
+  })
+
+  describe.each(['newline', 'EOF'])('refusal accounting at %s', ending => {
+    it.each([
+      ['message_stop', anthropicFrame('message_stop', { usage: { output_tokens: 9 } }), 9],
+      ['late error', anthropicFrame('error', { error: { type: 'api_error', message: 'late error' } }), 4],
+      ['late error with usage', anthropicFrame('error', { error: { type: 'api_error', message: 'late error', usage: { output_tokens: 9 } } }), 9],
+    ] as const)('keeps the refusal and records only final usage from %s', async (_name, terminal, output) => {
+      upstreams.set('claude.test', () => sse(start, refusal, ending === 'EOF' ? terminal.trimEnd() : terminal))
+      const { text } = await ask(plan)
+      expectRefusal(text, 4)
+      expect(facts).toMatchObject([{
+        outcome: 'succeeded', errorClass: null, usageRaw: { input_tokens: 3, output_tokens: output },
+      }])
+    })
   })
 
   it.each([['after message_start', start], ['as the only event', '']])('recognizes a refusal without a trailing newline %s', async (_name, prefix) => {
@@ -743,6 +770,35 @@ describe('dispatch usage on the wire', () => {
     }
   })
 
+  it('retains a stable SDK sequence across attempts without changing the outbound body or headers', async () => {
+    upstreams.set('openai.test', () => openAiText('unchanged'))
+    const sourceRun = '978b1fc3-6bd7-45f5-bf25-b1faedf8575f'
+    const requestId = 'rq_01ARZ3NDEKTSV4RRFFQ69G5FAV'
+    const request = { stream: true, tools: [{ name: 'inspect', input_schema: { type: 'object' } }] }
+    for (const attempt of [1, 2]) {
+      const headers = { ...correlationHeaders, 'x-halo-usage-request': `${requestId};${attempt};${sourceRun};123` }
+      await askDirect(CONFIGS.openai, request, { headers })
+    }
+    expect(facts).toMatchObject([1, 2].map(attempt => ({ requestId, attempt, sourceRun, sourceSeq: 123, dispatch: 1 })))
+    stopObserving()
+    await askDirect(CONFIGS.openai, request)
+    for (const send of seen) {
+      expect(send.body).toEqual(seen[2].body)
+      expect(send.headers.has('x-halo-usage-request')).toBe(false)
+      expect(send.headers.has('x-halo-usage-session')).toBe(false)
+    }
+    expect(facts).toHaveLength(2)
+  })
+
+  it.each(['0', '9007199254740992', '1;2'])('rejects an invalid source sequence %s without rejecting the request', async sequence => {
+    upstreams.set('openai.test', () => openAiText('answer'))
+    const forged = `${correlationHeaders['x-halo-usage-request']};978b1fc3-6bd7-45f5-bf25-b1faedf8575f;${sequence}`
+    const { text } = await askDirect(CONFIGS.openai, { stream: true }, { headers: { 'x-halo-usage-request': forged } })
+    expect(text).toContain('answer')
+    expect(facts).toMatchObject([{ requestIdSource: 'router_minted', attempt: 1 }])
+    expect(seen[0].headers.has('x-halo-usage-request')).toBe(false)
+  })
+
   it('does not allocate a dispatch when the proxy guard refuses before sending', async () => {
     upstreams.set('openai.test', () => { throw Object.assign(new Error('refused [proxy-required:none]'), { name: 'ProxyRequiredError', reason: 'none' }) })
     upstreams.set('claude.test', () => anthropicText('next real send'))
@@ -757,6 +813,165 @@ describe('dispatch usage on the wire', () => {
     const { text } = await askDirect(CONFIGS.openai, { stream: true }, { headers: correlationHeaders })
     expect(text).toContain('unchanged reply')
     expect(facts).toEqual([])
+  })
+
+  it('estimates only missing native Anthropic components without modifying client bytes', async () => {
+    const begin = anthropicFrame('message_start', { message: { model: 'claude-real' } })
+    const text = 'private answer'
+    const delta = anthropicFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text } })
+    const stop = anthropicFrame('message_stop', {})
+    for (const usage of [undefined, { input_tokens: 0 }, { output_tokens: 0 }, { total_tokens: 0 }, { cache_read_input_tokens: 45 }]) {
+      const wire = begin + delta + anthropicFrame('message_delta', { usage, delta: { stop_reason: 'end_turn' } }) + stop
+      upstreams.set('api.anthropic.com', () => sse(wire))
+      const result = await askDirect(CONFIGS.native, { stream: true })
+      expect(result.text).toBe(wire)
+    }
+    const output = estimateUsageTokens(text)
+    expect(facts.map(f => f.usageEstimateValues)).toEqual([
+      { input: expect.any(Number), output }, { output }, { input: expect.any(Number) }, undefined, { output },
+    ])
+    expect(facts[0].usageRaw).toEqual({})
+    expect(facts[0].estimator).toEqual({ method: 'chars_x1.35', version: 1 })
+    expect(JSON.stringify(facts)).not.toContain(text)
+  })
+
+  it('keeps native non-stream context repair separate from reported zero and estimated usage', async () => {
+    const content = [{ type: 'text', text: 'answer' }]
+    for (const usage of [undefined, { input_tokens: 0, output_tokens: 0 }]) {
+      upstreams.set('api.anthropic.com', () => json(200, { type: 'message', model: 'actual', content, usage }))
+      const reply = await askDirect(CONFIGS.native, { stream: false })
+      expect(JSON.parse(reply.text).usage.output_tokens).toBe(estimateUsageTokens('answer'))
+    }
+    expect(facts[0].usageEstimateValues).toEqual({ input: expect.any(Number), output: estimateUsageTokens('answer') })
+    expect(facts[1].usageEstimateValues).toBeUndefined()
+    expect(facts[1].usageRaw).toEqual({ input_tokens: 0, output_tokens: 0 })
+  })
+
+  it('does not estimate refused or broken native streams and keeps reported partial usage', async () => {
+    const content = anthropicFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'partial' } })
+    for (const terminal of [anthropicFrame('message_delta', { delta: { stop_reason: 'refusal' } }) + anthropicFrame('message_stop', {}),
+      anthropicFrame('error', { error: { usage: { output_tokens: 3 } } }), '']) {
+      upstreams.set('api.anthropic.com', () => sse(content, terminal))
+      await askDirect(CONFIGS.native, { stream: true })
+    }
+    for (const terminal of ['response.failed', 'response.cancelled', 'response.incomplete']) {
+      upstreams.set('responses.test', () => sse('data: {"type":"response.output_text.delta","delta":"partial"}\n\n',
+        `data: ${JSON.stringify({ type: terminal, response: { usage: { input_tokens: 4 } } })}\n\n`))
+      await askDirect(CONFIGS.responses, { stream: true, input: 'hello' }, { endpoint: 'responses' })
+    }
+    expect(facts.map(f => f.usageEstimateValues)).toEqual(Array(6).fill(undefined))
+    expect(facts[1].usageRaw).toEqual({ output_tokens: 3 })
+    expect(facts[4]).toMatchObject({ outcome: 'cancelled', usageRaw: { input_tokens: 4 } })
+  })
+
+  it.each([true, false])('honors native refusal.done before a status-only completion (namespaced: %s)', async namespaced => {
+    const tools = namespaced ? [{ type: 'namespace', name: 'mcp__local__', tools: [{ type: 'function', name: 'read', parameters: { type: 'object' } }] }] : []
+    const wire = 'event: response.refusal.done\ndata: {"type":"response.refusal.done","refusal":"declined"}\n\n'
+      + 'data: {"type":"response.completed","response":{"status":"completed"}}\n\n'
+    upstreams.set('responses.test', () => sse(wire))
+    const reply = await askDirect(CONFIGS.responses, { stream: true, input: 'hello', tools }, { endpoint: 'responses' })
+    expect(reply.text).toBe(wire)
+    expect(facts).toMatchObject([{ outcome: 'succeeded', estimator: null }])
+    expect(facts[0].usageEstimateValues).toBeUndefined()
+  })
+
+  it.each([true, false])('recognizes a native refusal reported only in a part or item (namespaced: %s)', async namespaced => {
+    const tools = namespaced ? [{ type: 'namespace', name: 'mcp__local__', tools: [{ type: 'function', name: 'read', parameters: { type: 'object' } }] }] : []
+    const part = { type: 'refusal', refusal: 'declined' }
+    const item = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'x'.repeat(9000) }, part] }
+    for (const event of [{ type: 'response.content_part.done', part }, { type: 'response.output_item.done', item },
+      { type: 'response.content_part.added', part: { type: 'output_text', text: 'refusal' } }]) {
+      const wire = `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n` +
+        'data: {"type":"response.completed","response":{"status":"completed","usage":{"output_tokens":3}}}\n\n'
+      upstreams.set('responses.test', () => sse(wire))
+      const reply = await askDirect(CONFIGS.responses, { stream: true, input: 'hello', tools }, { endpoint: 'responses' })
+      expect(reply.text).toBe(wire)
+    }
+    expect(facts.map(f => f.usageRaw)).toEqual(Array(3).fill({ output_tokens: 3 }))
+    expect(facts.map(f => f.usageEstimateValues)).toEqual([undefined, undefined, { input: expect.any(Number) }])
+  })
+
+  it('does not estimate a refusal in a large terminal snapshot after native deltas', async () => {
+    const output = [{ type: 'message', content: [{ type: 'output_text', text: 'x'.repeat(30_000) }, { type: 'refusal', refusal: 'no' }] }]
+    const terminal = `data: ${JSON.stringify({ type: 'response.completed', response: { output } })}\n\n`
+    upstreams.set('responses.test', () => sse('data: {"type":"response.output_text.delta","delta":"x"}\n\n', terminal))
+    await askDirect(CONFIGS.responses, { stream: true, input: 'hello' }, { endpoint: 'responses' })
+    expect(facts).toMatchObject([{ outcome: 'succeeded', estimator: null }])
+    expect(facts[0].usageEstimateValues).toBeUndefined()
+  })
+
+  it.each(['claude', 'openai', 'responses'])('keeps partial %s text and counts only late reported usage on refusal', async provider => {
+    const partial = 'partial reply'
+    const output = [{ type: 'message', content: [{ type: 'refusal', refusal: 'declined' }] }]
+    const wire = provider === 'claude' ? [
+      anthropicFrame('message_start', { message: { model: 'claude-x' } }),
+      anthropicFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: partial } }),
+      anthropicFrame('message_delta', { delta: { stop_reason: 'refusal' } }), anthropicFrame('message_stop', { usage: { output_tokens: 3 } }),
+    ] : provider === 'openai' ? [openAiChunk({ content: partial }), openAiChunk({}, 'content_filter'),
+      'data: {"choices":[],"usage":{"completion_tokens":3}}\n\n', 'data: [DONE]\n\n'] : [
+      `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: partial })}\n\n`,
+      `data: ${JSON.stringify({ type: 'response.completed', response: { output, usage: { output_tokens: 3 } } })}\n\n`,
+    ]
+    upstreams.set(`${provider}.test`, () => sse(...wire))
+    const { text } = await askDirect(CONFIGS[provider], { stream: true })
+    expect(text).toContain(partial)
+    expect(text).toContain('event: message_stop')
+    expect(facts).toMatchObject([{ outcome: 'succeeded', estimator: null }])
+    expect(facts[0].usageEstimateValues).toBeUndefined()
+    expect(facts[0].usageRaw).toEqual(provider === 'openai' ? { completion_tokens: 3 } : { output_tokens: 3 })
+  })
+
+  it.each(['claude', 'openai', 'responses'])('keeps %s JSON refusal unestimated without removing client context repair', async provider => {
+    const body = provider === 'claude' ? { type: 'message', content: [], stop_reason: 'refusal' }
+      : provider === 'openai' ? { choices: [{ message: { role: 'assistant', content: 'partial' }, finish_reason: 'content_filter' }] }
+        : { status: 'completed', output: [{ type: 'message', content: [{ type: 'refusal', refusal: 'declined' }] }] }
+    upstreams.set(`${provider}.test`, () => json(200, body))
+    const { text } = await askDirect(CONFIGS[provider], { stream: false })
+    expect(JSON.parse(text).usage.input_tokens).toBeGreaterThan(0)
+    expect(facts).toMatchObject([{ outcome: 'succeeded', estimator: null, usageEstimated: { input: false, output: false } }])
+    expect(facts[0].usageRaw).toEqual({})
+    expect(facts[0].usageEstimateValues).toBeUndefined()
+  })
+
+  it('does not infer a refusal from empty text or a normal stop sequence', async () => {
+    upstreams.set('claude.test', () => json(200, { type: 'message', content: [], stop_reason: 'stop_sequence' }))
+    await askDirect(CONFIGS.claude, { stream: false })
+    expect(facts[0].usageEstimateValues).toEqual({ input: expect.any(Number) })
+  })
+
+  it.each(['refusal', 'content_filter'])('does not add estimates for a compatible %s snapshot', async stop_reason => {
+    const response = { stop_reason, output: [{ type: 'message', content: [{ type: 'output_text', text: 'not a normal reply' }] }] }
+    upstreams.set('responses.test', () => sse(`data: ${JSON.stringify({ type: 'response.completed', response })}\n\n`))
+    await askDirect(CONFIGS.responses, { stream: true })
+    expect(facts).toMatchObject([{ usageEstimated: { input: false, output: false }, estimator: null }])
+  })
+
+  it.each([true, false])('estimates native Codex output with and without namespace handling (namespaced: %s)', async namespaced => {
+    const tools = namespaced ? [{ type: 'namespace', name: 'mcp__local__', tools: [{ type: 'function', name: 'read', parameters: { type: 'object' } }] }] : []
+    const text = 'private reply'
+    const delta = `data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\r\n\r\n`
+    const terminal = 'data: {"type":"response.completed","response":{"status":"completed"}}\r\n\r\n'
+    const image = 'data:image/png;base64,' + 'A'.repeat(64_000)
+    const input = [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }, { type: 'input_image', image_url: image }] }]
+    upstreams.set('responses.test', () => sse(delta, terminal))
+    const reply = await askDirect(CONFIGS.responses, { stream: true, input, tools }, { endpoint: 'responses' })
+    expect(reply.text).toBe(delta + terminal)
+    expect(facts).toMatchObject([{ outcome: 'succeeded', usageRaw: {}, usageEstimateValues: { input: expect.any(Number), output: estimateUsageTokens(text) } }])
+    expect(facts[0].usageEstimateValues!.input).toBeLessThan(500)
+    expect(JSON.stringify(facts)).not.toContain(text)
+  })
+
+  it.each(['messages', 'responses'] as const)('accounts for a Responses snapshot without text deltas on /%s', async endpoint => {
+    const text = 'private terminal reply'
+    const response = { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }] }
+    const wire = `data: ${JSON.stringify({ type: 'response.completed', response })}\n\n`
+    upstreams.set('responses.test', () => sse(wire))
+    const reply = await askDirect(CONFIGS.responses, { stream: true, input: 'hello' }, { endpoint })
+    if (endpoint === 'responses') expect(reply.text).toBe(wire)
+    else expect(reply.text).not.toContain(text)
+    upstreams.set('responses.test', () => json(200, response))
+    await askDirect(CONFIGS.responses, { stream: false, input: 'hello' }, { endpoint })
+    expect(facts.map(f => f.usageEstimateValues)).toEqual(Array(2).fill({ input: expect.any(Number), output: estimateUsageTokens(text) }))
   })
 
   it('preserves raw native Anthropic SSE while privately observing model and usage', async () => {
@@ -815,7 +1030,7 @@ describe('dispatch usage on the wire', () => {
         prompt_tokens: 10, completion_tokens: 4, prompt_tokens_details: { cached_tokens: 3 }, completion_tokens_details: { reasoning_tokens: 1 },
       } },
     ])
-    expect(facts[0]).toMatchObject({ requestId: expect.stringMatching(/^rr_[a-f\d-]+$/), requestIdSource: 'router_minted', sessionKey: null, attempt: 1 })
+    expect(facts[0]).toMatchObject({ requestId: expect.stringMatching(/^rr_\d{13}_[a-f\d-]+$/), requestIdSource: 'router_minted', sessionKey: null, attempt: 1 })
     expect(facts[1].requestId).toBe(facts[0].requestId)
   })
 
@@ -831,7 +1046,7 @@ describe('dispatch usage on the wire', () => {
       expect(text).toContain('known text')
       expect(facts).toMatchObject([{
         outcome: 'succeeded', usageRaw: { prompt_tokens: 0, prompt_tokens_details: { cached_tokens: 0 } },
-        usageEstimated: { input: true, output: true }, usageEstimateValues: { input: expect.any(Number), output: expect.any(Number) },
+        usageEstimated: { input: false, output: true }, usageEstimateValues: { output: expect.any(Number) },
         usageZeroFilled: { input: false, output: false, cacheRead: false, cacheCreation: true },
       }])
       expect(facts[0].usageRaw.prompt_tokens_details).toEqual({ cached_tokens: 0 })
@@ -839,6 +1054,90 @@ describe('dispatch usage on the wire', () => {
     } finally {
       unlisten()
     }
+  })
+
+  it('observes each failed and successful send including provider totals before a resend', async () => {
+    let sends = 0
+    upstreams.set('openai.test', () => ++sends === 1
+      ? json(400, { error: { message: 'stream must be set to true' }, usage: { total_tokens: 10 } })
+      : json(503, { error: { message: 'unavailable', usage: { total_tokens: 0 } } }))
+    upstreams.set('claude.test', () => json(200, {
+      type: 'message', model: 'claude-server', stop_reason: 'end_turn', content: [{ type: 'text', text: 'answer' }],
+      usage: { input_tokens: 0, cache_read_input_tokens: 90, output_tokens: 0 },
+    }))
+    await ask(planOf('openai', 'claude'), { stream: false })
+    expect(facts).toMatchObject([
+      { dispatch: 1, outcome: 'failed', usageRaw: { total_tokens: 10 } },
+      { dispatch: 2, outcome: 'failed', usageRaw: { total_tokens: 0 } },
+      { dispatch: 3, outcome: 'succeeded', dispatchedModel: 'claude-x', responseModel: 'claude-server',
+        usageEstimated: { input: false, output: false }, usageRaw: { input_tokens: 0, cache_read_input_tokens: 90, output_tokens: 0 } },
+    ])
+    expect(facts[0].sourceRun).toEqual(expect.any(String))
+    expect(facts[0].sourceSeq).toBeGreaterThan(0)
+    expect(new Set(facts.map(fact => fact.sourceSeq)).size).toBe(1)
+    await askDirect(CONFIGS.claude, { stream: false })
+    expect(facts[3].sourceRun).toBe(facts[0].sourceRun)
+    expect(facts[3].sourceSeq).toBeGreaterThan(facts[0].sourceSeq!)
+  })
+
+  it.each(['chat_completions', 'responses', 'anthropic_passthrough'] as const)('retains %s usage on the final line without a newline', async apiType => {
+    const total = { total_tokens: 103 }
+    const config = apiType === 'anthropic_passthrough' ? CONFIGS.claude : { ...CONFIGS.openai, apiType }
+    const tail = apiType === 'chat_completions' ? openAiChunk({}, 'stop', total)
+      : apiType === 'responses' ? `data: ${JSON.stringify({ type: 'response.completed', response: { usage: total } })}`
+        : anthropicFrame('message_delta', { delta: { stop_reason: 'end_turn' }, usage: total })
+    const start = apiType === 'chat_completions' ? openAiChunk({ content: 'answer' })
+      : apiType === 'responses' ? 'data: {"type":"response.output_text.delta","delta":"answer"}\n\n'
+        : anthropicFrame('message_start', { message: { id: 'm', model: 'claude-x' } }) +
+          anthropicFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'answer' } })
+    upstreams.set(new URL(config.url).hostname, () => sse(start, tail.slice(0, 9), tail.slice(9).trimEnd()))
+    const { text } = await askDirect(config, { stream: true }, { headers: correlationHeaders })
+    expect(text).toContain('answer')
+    expect(facts).toMatchObject([{ usageRaw: total, firstTokenAt: expect.any(Number), usageEstimated: { input: false, output: false } }])
+    expect(facts[0].sourceSeq).toBeUndefined()
+    expect(facts[0].usageEstimateValues).toBeUndefined()
+  })
+
+  it.each([100, 9000])('accounts for an unterminated Chat error after content (%i characters)', async length => {
+    const error = { message: 'Provider unavailable. Authorization: Bearer undelivered'.padEnd(length, 'x'), usage: { total_tokens: 7 } }
+    upstreams.set('openai.test', () => sse(openAiChunk({ content: 'answer' }), `data: ${JSON.stringify({ error })}`))
+    const { text } = await askDirect(CONFIGS.openai, { stream: true })
+    expect(text).toContain('answer')
+    expect(text).toContain('event: error')
+    expect(text).toContain('Provider unavailable')
+    expect(text).not.toContain('event: message_stop')
+    expect(text).not.toContain('undelivered')
+    expect(facts).toMatchObject([{ outcome: 'failed', usageRaw: { total_tokens: 7 } }])
+    expect(JSON.stringify(facts)).not.toContain('undelivered')
+  })
+
+  it('captures usage in an error frame without treating a role as a content token', async () => {
+    upstreams.set('openai.test', () => sse(openAiChunk({ role: 'assistant', content: '' }),
+      'data: {"error":{"message":"busy"},"usage":{"total_tokens":7}}\n\n'))
+    await askDirect(CONFIGS.openai, { stream: true })
+    expect(facts).toMatchObject([{ outcome: 'failed', usageRaw: { total_tokens: 7 } }])
+    expect(facts[0].firstTokenAt).toBeUndefined()
+    expect(facts[0].usageEstimateValues).toBeUndefined()
+  })
+
+  it('preserves partial reports when a Responses stream is cancelled', async () => {
+    const config = { ...CONFIGS.openai, apiType: 'responses' as const }
+    upstreams.set('openai.test', () => sse(
+      'data: {"type":"response.output_text.delta","delta":"started"}\n\n',
+      'data: {"type":"response.cancelled","response":{"usage":{"input_tokens":0,"total_tokens":10}}}',
+    ))
+    await askDirect(config, { stream: true })
+    expect(facts).toMatchObject([{ outcome: 'cancelled', usageRaw: { input_tokens: 0, total_tokens: 10 }, estimator: null }])
+  })
+
+  it('preserves a large Responses accounting tail without delivering unfinished text or tools', async () => {
+    const config = { ...CONFIGS.openai, apiType: 'responses' as const }
+    const response = { output: [{ text: 'undelivered'.repeat(8192), usage: { total_tokens: 777 } }], usage: { total_tokens: 0 } }
+    upstreams.set('openai.test', () => sse('data: {"type":"response.output_text.delta","delta":"answer"}\n\n',
+      `data: ${JSON.stringify({ type: 'response.completed', response })}`))
+    const { text } = await askDirect(config, { stream: true })
+    expect(text).not.toContain('undelivered')
+    expect(facts).toMatchObject([{ usageRaw: { total_tokens: 0 }, estimator: null }])
   })
 
   it('records one Codex native Responses send without rewriting the stream', async () => {
@@ -867,6 +1166,20 @@ describe('dispatch usage on the wire', () => {
     expect(facts).toMatchObject([{ outcome: 'succeeded', usageRaw: { output_tokens: 7 } }])
   })
 
+  it('keeps usage but never delivers a pending native tool call after a read failure', async () => {
+    const tools = [{ type: 'namespace', name: 'mcp__local__', tools: [{ type: 'function', name: 'record', parameters: { type: 'object' } }] }]
+    const output = [{ type: 'function_call', name: 'mcp__local__record', arguments: '{}' }]
+    const tail = { type: 'response.completed', response: { output, usage: { total_tokens: 12 } } }
+    upstreams.set('responses.test', () => new Response(new ReadableStream({ start(controller) {
+      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(tail)}`))
+      setImmediate(() => controller.error(new Error('connection reset')))
+    } })))
+    const { text } = await askDirect(CONFIGS.responses, { stream: true, input: 'hello', tools }, { endpoint: 'responses' })
+    expect(text).toContain('event: response.failed')
+    expect(text).not.toContain('function_call')
+    expect(facts).toMatchObject([{ outcome: 'failed', errorClass: 'stream_failure', usageRaw: { total_tokens: 12 } }])
+  })
+
   it('marks absent Codex non-stream output as filled zero rather than reported', async () => {
     upstreams.set('openai.test', () => json(200, {
       id: 'reply', model: 'actual', choices: [{ message: { role: 'assistant', content: '' }, finish_reason: 'stop' }], usage: { prompt_tokens: 5 },
@@ -879,10 +1192,24 @@ describe('dispatch usage on the wire', () => {
     }])
   })
 
+  it('records only numeric usage when a Kiro rejection echoes private image input', async () => {
+    const data = 'aW1hZ2Vjb250ZW50'
+    upstreams.set('kiro.test', () => json(400, {
+      model: data, error: { message: `Invalid image. ${data}`, usage: { input_tokens: 8, output_tokens: 0, detail: data } },
+    }))
+    const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data } }
+    const { text } = await askDirect({ ...CONFIGS.kiro, visionOverride: true }, { messages: [{ role: 'user', content: [image] }] })
+    expect(JSON.stringify(seen[0].body)).toContain(data)
+    expect(JSON.parse(text).error.message).toBe('Invalid image.')
+    expect(facts).toMatchObject([{ outcome: 'failed', usageRaw: { input_tokens: 8, output_tokens: 0 } }])
+    expect(JSON.stringify(facts)).not.toContain(data)
+  })
+
   it.each([
-    { metering: { outputTokens: 7 }, raw: { output_tokens: 7 } },
-    { metering: 7, raw: {} },
-  ])('records Kiro input as estimated and only named token fields as reported', async ({ metering, raw }) => {
+    { metering: { inputTokens: 0, outputTokens: 7, totalTokens: 7 }, raw: { input_tokens: 0, output_tokens: 7, total_tokens: 7 }, estimated: false },
+    { metering: { outputTokens: 7 }, raw: { output_tokens: 7 }, estimated: true },
+    { metering: 7, raw: {}, estimated: true },
+  ])('records only named Kiro token fields as reported ($metering)', async ({ metering, raw, estimated }) => {
     const usage = eventStreamFrame(
       { ':message-type': 'event', ':event-type': 'meteringEvent', ':content-type': 'application/json' },
       { usage: metering },
@@ -898,9 +1225,10 @@ describe('dispatch usage on the wire', () => {
     expect(facts[0]?.usageRaw).toEqual(raw)
     expect(facts).toMatchObject([{
       dispatch: 1, dispatchReason: 'internal', usageWire: 'kiro', outcome: 'succeeded',
-      usageRaw: raw, usageZeroFilled: { output: false }, usageEstimated: { input: true, output: false },
-      usageEstimateValues: { input: expect.any(Number) }, estimator: { method: 'kiro_input', version: 1 },
+      usageRaw: raw, usageZeroFilled: { output: false }, usageEstimated: { input: estimated, output: false },
+      estimator: estimated ? { method: 'kiro_input', version: 1 } : null,
     }])
+    expect(facts[0].usageEstimateValues).toEqual(estimated ? { input: expect.any(Number) } : undefined)
   })
 })
 
@@ -975,6 +1303,9 @@ describe('a group on the wire', () => {
     expect(response.status).toBe(200)
     expect(text).toContain('from claude')
     expect(hosts()).toEqual(['openai', 'claude'])
+    expect(facts[0].outcome).toBe('failed')
+    expect(facts[0].firstTokenAt).toBeUndefined()
+    expect(facts[0].usageEstimateValues).toBeUndefined()
   })
 
   it('moves on when an upstream answers 200 and says nothing at all', async () => {
@@ -1047,7 +1378,8 @@ describe('a group on the wire', () => {
     expect(text).toContain('half an answ')
     expect(text).not.toContain('from claude')
     expect(hosts()).toEqual(['openai'])
-    expect(facts).toMatchObject([{ dispatch: 1, outcome: 'failed', errorClass: 'stream_failure', httpStatus: 200 }])
+    expect(facts).toMatchObject([{ dispatch: 1, outcome: 'failed', errorClass: 'stream_failure', httpStatus: 200,
+      firstTokenAt: expect.any(Number), usageEstimateValues: { input: expect.any(Number), output: expect.any(Number) } }])
   })
 
   it('passes on the last error and forbids the engine another round when every member failed', async () => {
@@ -1093,6 +1425,24 @@ describe('a group on the wire', () => {
     const { response, text } = await ask(planOf('claude', 'backup'), { stream: false })
     expect(response.status).toBe(200)
     expect(JSON.parse(text).content[0].text).toBe('from backup')
+  })
+
+  it('keeps already observed estimates when the client disconnects after content', async () => {
+    upstreams.set('openai.test', init => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(openAiChunk({ content: 'partial reply' })))
+        init.signal?.addEventListener('abort', () => controller.error(new Error('aborted')), { once: true })
+      },
+    })))
+    const response = await fetch(`${baseUrl}/v1/messages`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': encodeBackendConfig(CONFIGS.openai) },
+      body: JSON.stringify({ model: 'picked', max_tokens: 100, stream: true, messages: [{ role: 'user', content: 'hello' }] }),
+    })
+    const reader = response.body!.getReader()
+    await reader.read()
+    await reader.cancel()
+    await vi.waitFor(() => expect(facts).toMatchObject([{ outcome: 'cancelled', firstTokenAt: expect.any(Number),
+      usageEstimateValues: { input: expect.any(Number) } }]))
   })
 
   it('releases the upstream when the engine goes away', async () => {

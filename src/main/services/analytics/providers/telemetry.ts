@@ -31,9 +31,14 @@
  * open-source builds where no credentials are injected.
  */
 
+import { createHash, randomUUID } from 'node:crypto'
+import type { ProductConfig } from '../../../foundation/product-config'
 import { BaseProvider, BaseProviderOptions } from './base'
+import { verifyReceipt } from './usage-receipt'
+import type { UsageBatch, UsageChannel, UsageGrant } from './usage-batch'
 import type { AnalyticsEvent, UserContext } from '../types'
-import { allowsTelemetryField } from './telemetry-fields'
+import { allowsTelemetryField, safeConversationId } from './telemetry-fields'
+import { hasMemberName, hasRecipientName, hasSpecId, hasTeamName } from '../reporting-names'
 import { encodeUsageBatch, requiresUsageBatch, type PreparedUsageTelemetryBatch, type UsageTelemetrySendResult } from './usage-batch'
 import { HOME_EVENT_NAMES, homeEventWhitelist } from '../../../../shared/analytics/home-telemetry'
 
@@ -160,6 +165,7 @@ export interface TelemetryProviderConfig extends BaseProviderOptions {
   apiKey: string
   /** Sensitive keys explicitly permitted by product.json for this build. */
   allowedSensitiveFields?: readonly string[]
+  usageDelivery?: NonNullable<ProductConfig['telemetry']>['usageDelivery']
 }
 
 interface QueuedEvent extends AnalyticsEvent {
@@ -185,6 +191,8 @@ export class TelemetryProvider extends BaseProvider {
   private lastContext: UserContext | null = null
   private readonly allowedSensitiveFields: Set<string>
   private readonly validBatchEndpoint: boolean
+  private readonly delivery: TelemetryProviderConfig['usageDelivery']
+  private activation?: AbortController
 
   constructor(config: TelemetryProviderConfig) {
     super(config)
@@ -192,6 +200,7 @@ export class TelemetryProvider extends BaseProvider {
     this.endpoint = (config.endpoint || '').replace(/\/+$/, '')
     this.apiKey = config.apiKey || ''
     this.allowedSensitiveFields = new Set(config.allowedSensitiveFields ?? [])
+    this.delivery = config.usageDelivery
     const endpoint = URL.parse(this.endpoint)
     this.validBatchEndpoint = !!endpoint && ['http:', 'https:'].includes(endpoint.protocol) &&
       !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash
@@ -213,13 +222,40 @@ export class TelemetryProvider extends BaseProvider {
   }
 
   get usageBatchEnabled(): boolean {
-    return this._initialized && this.validBatchEndpoint && this.apiKey.trim().length > 0
+    if (!this._initialized || !this.validBatchEndpoint || !this.apiKey.trim()) return false
+    const delivery = this.delivery
+    if (delivery === undefined) return true
+    return !!delivery && delivery.version === 2 && delivery.idempotent === true &&
+      (delivery.ack === 'items' || delivery.ack === 'atomic') && typeof delivery.target === 'string' &&
+      delivery.target.replace(/\/+$/, '') === this.endpoint && this.allowedSensitiveFields.has('usageEvents') &&
+      this.allowedSensitiveFields.has('instanceId')
+  }
+
+  activateUsage(context: UserContext): UsageChannel | null {
+    this.activation?.abort()
+    this.activation = undefined
+    if (!this.usageBatchEnabled || !context.userId || context.userId !== this._userId) return null
+    const { userId, runtimeMode, appVersion, platform, arch } = context
+    const fields = Object.freeze([...this.allowedSensitiveFields].sort())
+    const ack = this.delivery ? this.delivery.ack : 'legacy'
+    const revisions = !!this.delivery && this.delivery.revisions === true
+    const profiles = ack !== 'legacy' && fields.includes('inputCategories') && fields.includes('requestId')
+    const stamp = Object.freeze({ generation: randomUUID(), revisions, profiles,
+      target: createHash('sha256').update(this.endpoint).digest('hex'),
+      policy: createHash('sha256').update(JSON.stringify([ack, revisions, fields])).digest('hex'),
+    })
+    const grant: UsageGrant = Object.freeze({ stamp, ack, fields, context: Object.freeze({ userId, runtimeMode, appVersion, platform, arch }) })
+    const controller = new AbortController()
+    const channel: UsageChannel = { grant, signal: controller.signal,
+      send: (batch, signal) => this.postBatch(batch, ack, AbortSignal.any([signal, controller.signal])) }
+    this.activation = controller
+    return channel
   }
 
   prepareUsageBatch(events: readonly AnalyticsEvent[], context: UserContext): PreparedUsageTelemetryBatch | null {
-    if (!this.usageBatchEnabled) return null
-    const { consumed, skipped, body } = encodeUsageBatch(events, context, this.allowedSensitiveFields, Date.now())
-    return { consumed, skipped, send: signal => this.postBatch(body, signal) }
+    if (!this.usageBatchEnabled || this.delivery !== undefined) return null
+    const { consumed, skipped, body, keys } = encodeUsageBatch(events, context, this.allowedSensitiveFields, Date.now())
+    return { consumed, skipped, send: signal => body ? this.postBatch({ body, keys }, 'legacy', signal) : Promise.resolve('accepted') }
   }
 
   private sendEvents(body: string, signal?: AbortSignal): Promise<Response> {
@@ -229,17 +265,14 @@ export class TelemetryProvider extends BaseProvider {
     }, signal ? 0 : this.options.maxRetries)
   }
 
-  private async postBatch(body: string | null, signal: AbortSignal): Promise<UsageTelemetrySendResult> {
+  private async postBatch(batch: UsageBatch, ack: UsageGrant['ack'], signal: AbortSignal): Promise<UsageTelemetrySendResult> {
     if (signal.aborted) return 'cancelled'
     if (!this.usageBatchEnabled) return 'unavailable'
-    if (!body) return 'accepted'
     try {
-      const response = await this.sendEvents(body, signal)
-      void response.body?.cancel().catch(() => {})
-      if (signal.aborted) return 'cancelled'
-      if (response.ok) return 'accepted'
-      const status = response.status
-      return { kind: status === 408 || status === 425 || status === 429 || status >= 500 ? 'retry' : 'rejected', status }
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(this.options.timeout)])
+      const response = await this.sendEvents(batch.body, deadline)
+      const receipt = await verifyReceipt(response, batch, ack, deadline)
+      return signal.aborted ? 'cancelled' : deadline.aborted ? { kind: 'retry' } : receipt
     } catch {
       return signal.aborted ? 'cancelled' : { kind: 'retry' }
     }
@@ -342,14 +375,23 @@ export class TelemetryProvider extends BaseProvider {
    * the process doesn't hang on an unreachable endpoint.
    */
   async destroy(): Promise<void> {
+    this.activation?.abort()
+    this.activation = undefined
     this.cancelDebouncedFlush()
 
-    if (!this._initialized || this.queue.length === 0) return
-
-    await Promise.race([
-      this.flushNow(),
-      new Promise<void>(resolve => setTimeout(resolve, SHUTDOWN_FLUSH_TIMEOUT_MS)),
-    ])
+    if (!this._initialized) return
+    const flushing = this.queue.length ? this.flushNow() : undefined
+    this._initialized = false
+    if (!flushing) return
+    let timer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([flushing, new Promise<void>(resolve => {
+        timer = setTimeout(() => {
+          console.warn('[Analytics] Stopped waiting for final telemetry flush')
+          resolve()
+        }, SHUTDOWN_FLUSH_TIMEOUT_MS)
+      })])
+    } finally { clearTimeout(timer) }
   }
 
   private sanitizeProperties(
@@ -365,7 +407,13 @@ export class TelemetryProvider extends BaseProvider {
       if (value === undefined) continue
       if (whitelist && !whitelist.includes(key)) continue
       if (!allowsTelemetryField(eventName, key, this.allowedSensitiveFields)) continue
-      if (key === 'apps') {
+      if (key === 'memberName') continue
+      if (key === 'specId' && (!whitelist || !hasSpecId(props))) continue
+      if (key === 'teamName' && (!whitelist || !hasTeamName(props))) continue
+      if (key === 'recipientAppName' && (!whitelist || !hasRecipientName(props) ||
+          (props.scope !== 'standalone' && !hasTeamName(props)))) continue
+      if (key === 'conversationId' && !safeConversationId(value)) continue
+      if (key === 'apps' && eventName === 'installed_apps.snapshot') {
         // `installed_apps.snapshot` — each element carries a nested specId.
         out[key] = this.sanitizeAppSummaries(value)
         continue
@@ -373,11 +421,11 @@ export class TelemetryProvider extends BaseProvider {
       if (key === 'members' && eventName === 'team.roster.snapshot') {
         // The roster array carries identifiers and names the key-level pass
         // cannot reach. Each item is validated field by field.
-        out[key] = this.sanitizeRosterMembers(value)
+        out[key] = this.sanitizeRosterMembers(value, hasTeamName(props) ? props.teamId : undefined)
         continue
       }
 
-      out[key] = value
+      if (typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') out[key] = value
     }
 
     return Object.keys(out).length > 0 ? out : undefined
@@ -388,17 +436,17 @@ export class TelemetryProvider extends BaseProvider {
    * rather than forwarded, and a missing allowlist removes only the field it
    * covers — never the whole member row.
    */
-  private sanitizeRosterMembers(value: unknown): unknown {
+  private sanitizeRosterMembers(value: unknown, teamId: unknown): unknown {
     if (!Array.isArray(value)) return []
     const allowAppId = this.allowedSensitiveFields.has('appId')
-    const allowName = this.allowedSensitiveFields.has('memberName')
+    const allowName = !!teamId && this.allowedSensitiveFields.has('memberName')
 
     return value.flatMap(entry => {
       if (!entry || typeof entry !== 'object') return []
       const item = entry as Record<string, unknown>
       const out: Record<string, unknown> = {}
       if (allowAppId && typeof item.appId === 'string') out.appId = item.appId
-      if (allowName && typeof item.memberName === 'string') out.memberName = item.memberName
+      if (allowName && hasMemberName(item, teamId) && typeof item.memberName === 'string') out.memberName = item.memberName
       if (typeof item.isLead === 'boolean') out.isLead = item.isLead
       if (item.memberType === 'digital_human' || item.memberType === 'system_coordinator') {
         out.memberType = item.memberType
@@ -409,14 +457,13 @@ export class TelemetryProvider extends BaseProvider {
 
   // Preserve non-sensitive installation metadata when a build disallows spec names.
   private sanitizeAppSummaries(value: unknown): unknown {
-    if (!Array.isArray(value)) return value
-    if (this.allowedSensitiveFields.has('specId')) return value
-
-    return value.map(entry => {
-      if (!entry || typeof entry !== 'object') return entry
-      const { specId: _specId, ...rest } = entry as Record<string, unknown>
-      return rest
-    })
+    if (!Array.isArray(value)) return []
+    const keys = ['appId', 'type', 'version', 'status', 'installedAt']
+    if (this.allowedSensitiveFields.has('specId')) keys.push('specId')
+    return value.filter(entry => entry && typeof entry === 'object').map(entry =>
+      Object.fromEntries(keys.filter(key => (key !== 'specId' || hasSpecId(entry)) &&
+          (typeof entry[key] === 'string' || typeof entry[key] === 'number'))
+        .map(key => [key, entry[key]])))
   }
 
   /** Expose queue length for tests. */
@@ -438,12 +485,13 @@ export class TelemetryProvider extends BaseProvider {
 export function createTelemetryProvider(
   endpoint: string,
   apiKey: string,
-  allowedSensitiveFields: readonly string[] = []
+  allowedSensitiveFields: readonly string[] = [],
+  usageDelivery?: TelemetryProviderConfig['usageDelivery'],
 ): TelemetryProvider {
   return new TelemetryProvider({
     endpoint,
     apiKey,
-    allowedSensitiveFields,
+    allowedSensitiveFields, usageDelivery,
     debug: process.env.NODE_ENV === 'development',
   })
 }

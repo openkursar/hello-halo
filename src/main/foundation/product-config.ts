@@ -516,6 +516,14 @@ export interface ProductConfig {
     endpoint?: string
     apiKey?: string
     allowedSensitiveFields?: string[]
+    /** Absent preserves legacy events. A newer protocol requires an explicit receiver contract. */
+    usageDelivery?: false | {
+      version: 2
+      target: string
+      idempotent: true
+      ack: 'atomic' | 'items'
+      revisions?: boolean
+    }
     /**
      * When true, `UserContext.hostIdentity` (OS username/domain, hostname,
      * and all non-internal network interfaces) is collected on every

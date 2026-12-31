@@ -127,9 +127,13 @@ describe('local usage ledger', () => {
     const details = createUsageDetails(ledger, query)
     const target = { by: 'model' as const, key: 'fixture' }
     expect(query.breakdown({ ...period, offset: -1, by: 'model' }).rows).toMatchObject([{ tokens: 112, attempts: 0, failedAttempts: 0 }])
-    expect(details.drills({ ...period, offset: -1, target }).rows).toEqual([])
+    expect(details.drills({ ...period, offset: -1, target }).rows).toMatchObject([
+      { requestId: 'rq_one', attempt: 1, tokens: 112, durationMs: 4, outcome: 'failed', occurredAt: monday - 1 },
+    ])
     expect(query.breakdown({ ...period, by: 'model' }).rows).toMatchObject([{ tokens: 112, attempts: 1, failedAttempts: 0 }])
-    expect(details.drills({ ...period, target }).rows).toMatchObject([{ tokens: 224, durationMs: 10, outcome: 'succeeded' }])
+    expect(details.drills({ ...period, target }).rows).toMatchObject([{ requestId: 'rq_one', attempt: 1, tokens: 112, durationMs: 4, outcome: 'succeeded' }])
+    expect(details.drills({ ...period, period: 'month', target }).rows).toMatchObject([{ tokens: 224, durationMs: 10, outcome: 'succeeded' }])
+    expect(details.detail({ activityId: 'a', requestId: 'rq_one', attempt: 1 })?.attempts).toMatchObject([{ total: 224, dispatches: 2 }])
   })
 
   it('keeps unavailable usage, reported zero and a missing reply distinct', () => {

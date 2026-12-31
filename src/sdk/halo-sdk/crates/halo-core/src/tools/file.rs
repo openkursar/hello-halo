@@ -41,12 +41,16 @@ fn record_usage(
         tracing::debug!(tool_use_id=%ctx.tool_use_id, "File usage lines unavailable for undecodable text");
         return;
     };
-    let Some((added, removed)) = line_delta(before, &after.text) else {
+    let mut receipt = json!({"type":"system","subtype":"file_change_identity","v":1,
+        "tool_use_id":ctx.tool_use_id,"operation_index":0,"path":path,"method":method});
+    if let Some((added, removed)) = line_delta(before, &after.text) {
+        receipt["subtype"] = json!("file_change");
+        receipt["added"] = json!(added);
+        receipt["removed"] = json!(removed);
+    } else {
         tracing::debug!(tool_use_id=%ctx.tool_use_id, "File usage lines unavailable within the exact diff budget");
-        return;
-    };
-    emit(json!({"type":"system","subtype":"file_change","v":1,"tool_use_id":ctx.tool_use_id,"operation_index":0,
-        "path":path,"added":added,"removed":removed,"method":method}));
+    }
+    emit(receipt);
 }
 
 fn line_delta(before: &str, after: &str) -> Option<(usize, usize)> {

@@ -29,6 +29,10 @@ pub fn inject(system: &Value, tools: &str) -> Value {
 }
 
 pub fn convert(messages: &[Value], harness: &ResolvedHarness) -> Vec<Value> {
+    convert_observed(messages, harness, None)
+}
+
+pub(super) fn convert_observed(messages: &[Value], harness: &ResolvedHarness, usage: Option<&crate::llm::usage::RequestUsage>) -> Vec<Value> {
     let mut names = HashMap::new();
     for message in messages
         .iter()
@@ -47,8 +51,8 @@ pub fn convert(messages: &[Value], harness: &ResolvedHarness) -> Vec<Value> {
         }
     }
     messages
-        .iter()
-        .map(|message| {
+        .iter().enumerate()
+        .map(|(index, message)| {
             if message["content"].is_string() {
                 return message.clone();
             }
@@ -83,7 +87,9 @@ pub fn convert(messages: &[Value], harness: &ResolvedHarness) -> Vec<Value> {
                                 }
                             }
                             call.push(format!("</{name}>"));
-                            parts.push(call.join("\n"));
+                            let rendered = call.join("\n");
+                            if let Some(usage) = usage { usage.observe(|draft| draft.rendered_call(index, &rendered)); }
+                            parts.push(rendered);
                         }
                         _ => {}
                     }
@@ -111,14 +117,17 @@ pub fn convert(messages: &[Value], harness: &ResolvedHarness) -> Vec<Value> {
                                         .collect::<Vec<_>>()
                                         .join("\n")
                                 });
-                            parts.push(harness.render(
-                                if truthy(&block["is_error"]) {
-                                    TextId::ProvidersHistoryToolError
-                                } else {
-                                    TextId::ProvidersHistoryToolResult
-                                },
-                                &[("name", name), ("content", &content)],
-                            ));
+                            let template = if truthy(&block["is_error"]) {
+                                TextId::ProvidersHistoryToolError
+                            } else {
+                                TextId::ProvidersHistoryToolResult
+                            };
+                            let render = |body: &str| harness.render(template, &[("name", name), ("content", body)]);
+                            let rendered = render(&content);
+                            if let Some(usage) = usage {
+                                usage.observe(|draft| draft.rendered_result(index, rendered.len().saturating_sub(content.len()), || render("")));
+                            }
+                            parts.push(rendered);
                             images.extend(
                                 block["content"]
                                     .as_array()

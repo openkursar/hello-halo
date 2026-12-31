@@ -188,54 +188,86 @@ struct Summary<'a> {
     harness: &'a ResolvedHarness,
     manual_replay: Option<&'a Mutex<ManualReplay>>,
     options: &'a Value,
+    record_offset: Mutex<Option<usize>>,
     resumed_usage: Mutex<Option<Arc<RequestUsage>>>,
     last_usage: Mutex<Option<Arc<RequestUsage>>>,
 }
 impl Summary<'_> {
-    fn output_for(&self, request: &Value, requested: f64) -> f64 {
+    fn output_for(&self, request: &Value, requested: f64) -> (f64, u64) {
         let limit = self.allowance.lock().unwrap().limit;
         let ceiling = requested.min(limit.unwrap_or(f64::INFINITY));
         let budget = self.budget.lock().unwrap();
-        let input = budget.estimate_request(request);
+        let input = budget.estimate_observed(request, |_, message| !super::context::is_context(message));
         let thinking = if request["thinking"]["type"] == "enabled" {
             request["thinking"]["budgetTokens"].as_f64().unwrap_or(0.0)
         } else {
             0.0
         };
         let minimum = thinking + 1024.0_f64.min((ceiling - thinking).max(1.0));
-        let available = budget.request_max_tokens(input, Some(ceiling));
-        if available >= minimum { available } else { ceiling }
+        let available = budget.request_max_tokens(input.budget, Some(ceiling));
+        (if available >= minimum { available } else { ceiling }, input.text)
     }
 }
 
 #[async_trait]
 impl SummaryProvider for Summary<'_> {
+    fn record_offset(&self, offset: Option<usize>) { *self.record_offset.lock().unwrap() = offset; }
     async fn complete(&self, sent: &mut Value, cancel: &CancellationToken) -> Result<Value> {
         let requested = sent["maxTokens"].as_f64().unwrap_or(0.0);
         let mut measure_output = true;
+        let mut input_estimate = 0;
         let mut attempt = 0u32;
         let request_usage = self.resumed_usage.lock().unwrap().take()
-            .or_else(|| RequestUsage::new(self.options, "compaction", || self.session.usage_events()));
+            .or_else(|| RequestUsage::new(self.options, "compaction", self.session));
         if request_usage.is_some() {
             *self.last_usage.lock().unwrap() = request_usage.clone();
         }
         loop {
             check_cancel(cancel)?;
             let mut request = sent.clone();
-            let mut records: Vec<_> = sent["messages"].as_array().into_iter().flatten()
-                .filter(|message| !super::context::is_context(message)).cloned().collect();
+            let profile = self.session.profile.active();
+            let offset = *self.record_offset.lock().unwrap();
+            let mut removed = Vec::new();
+            let mut records: Vec<_> = sent["messages"].as_array().into_iter().flatten().enumerate()
+                .filter_map(|(index, message)| {
+                    if super::context::is_context(message) {
+                        if profile.is_some() && removed.len() <= 4096 { removed.push(index); }
+                        None
+                    } else { Some(message.clone()) }
+                }).collect();
             let repaired = self.manual_replay.is_some_and(|replay| {
                 replay.lock().unwrap().prepare(
                     &mut records, sent["model"].as_str().unwrap_or(""), self.provider.capabilities["imageInput"] != false,
                     self.harness, &self.session.session_id,
                 )
             });
-            request["messages"] = json!(crate::core::tool_context::history::project(&records));
+            let mut observation = None;
+            if let (Some(owner), Some(_)) = (profile, &request_usage) {
+                let mut state = owner.lock().unwrap();
+                let (openai, prompt_tools) = self.provider.input_format(&request);
+                let mut draft = Box::new(state.begin(openai, prompt_tools, true));
+                draft.summary_length = records.len();
+                let mut skipped = 0;
+                let projected = crate::core::tool_context::history::project_observed(&records, |index, message| {
+                    while removed.get(skipped) == Some(&(index + skipped)) { skipped += 1; }
+                    let original = offset.filter(|_| index + 1 < records.len() && removed.len() <= 4096)
+                        .map(|start| start + index + skipped);
+                    state.message(&mut draft, index, message, original, &[]);
+                });
+                drop(state);
+                observation = Some((owner, draft));
+                request["messages"] = json!(projected);
+            } else {
+                request["messages"] = json!(crate::core::tool_context::history::project(&records));
+            }
             if measure_output {
                 let input = if repaired { &request } else { &*sent };
-                sent["maxTokens"] = json!(self.output_for(input, requested));
+                let (maximum, text) = self.output_for(input, requested);
+                sent["maxTokens"] = json!(maximum);
+                input_estimate = text;
                 measure_output = false;
             }
+            if let Some(usage) = &request_usage { usage.prepare(observation, input_estimate); }
             request["maxTokens"] = sent["maxTokens"].clone();
             let replay = self.manual_replay.map(move |state| (state, records));
             match self
@@ -311,6 +343,7 @@ struct Callbacks<'a> {
     transient: &'a [usize],
     pending_tokens: f64,
     discovery: Option<Value>,
+    recovery_layout: Mutex<Option<crate::core::input_profile::Recovery>>,
     harness: Arc<ResolvedHarness>,
     manual_replay: Option<&'a Mutex<ManualReplay>>,
 }
@@ -340,27 +373,20 @@ impl CompactCallbacks for Callbacks<'_> {
             replay.lock().unwrap().remove_unsigned_thinking(&mut candidate.messages, &self.harness);
         }
         if self.discovery.is_some() {
-            let messages = crate::core::tool_context::checkpoint::prepare_with_harness(
-                &candidate.messages,
-                self.history,
-                self.discovery.as_ref(),
-                &self.harness,
+            let mut origins = crate::core::input_profile::CheckpointOrigins {
+                messages: candidate.origins,
+                recovery: None,
+            };
+            let observe = self.session.profile.enabled();
+            candidate.messages = crate::core::tool_context::checkpoint::prepare_with_origins(
+                &candidate.messages, self.history, self.discovery.as_ref(), &self.harness, &mut origins, observe,
             )?;
-            // Discovery may remove old baseline carriers, but it never reorders user input.
-            if messages.len() != candidate.origins.len() {
-                let mut retained = candidate.messages.iter().zip(candidate.origins).rev()
-                    .filter(|(source, _)| source["isMeta"] != true);
-                let mut origins: Vec<_> = messages.iter().rev().map(|message| {
-                    if message["isMeta"] == true { None } else { retained.next().and_then(|(_, origin)| origin) }
-                }).collect();
-                origins.reverse();
-                candidate.origins = origins;
+            candidate.origins = origins.messages;
+            if observe {
+                *self.recovery_layout.lock().unwrap() = origins.recovery;
             }
-            candidate.messages = messages;
-            Ok(candidate)
-        } else {
-            Ok(candidate)
         }
+        Ok(candidate)
     }
     async fn response(&self, response: &mut Value) -> Result<()> {
         self.session
@@ -489,6 +515,7 @@ pub(crate) async fn compact_request(
         harness: &harness,
         manual_replay: manual_replay.as_ref(),
         options,
+        record_offset: Mutex::new(Some(0)),
         resumed_usage: Mutex::new(retry_usage.take()),
         last_usage: Mutex::default(),
     };
@@ -507,6 +534,7 @@ pub(crate) async fn compact_request(
         injected,
         history: messages,
         discovery,
+        recovery_layout: Mutex::default(),
         harness: harness.clone(),
         manual_replay: manual_replay.as_ref(),
     };
@@ -567,9 +595,22 @@ pub(crate) async fn compact_request(
         ));
     }
     check_cancel(cancel)?;
+    let candidate = session.profile.active().map(|owner| {
+        let recovery = callbacks.recovery_layout.into_inner().unwrap();
+        let mut next = owner.lock().unwrap().compacted(&result.origins, recovery);
+        // Local dialogue recovery may remove media blocks and shift host text ranges.
+        next.retain(|&index, _| match result.origins.get(index) {
+            Some(Some(super::MessageOrigin::History { index: old })) => {
+                messages[*old]["content"].as_array().map(Vec::len) == result.messages[index]["content"].as_array().map(Vec::len)
+            }
+            _ => true,
+        });
+        (owner, next)
+    });
+    let metadata = candidate.as_ref().and_then(|(_, next)| crate::core::input_profile::checkpoint(next, result.messages.len()));
     if let Err(error) = session
         .owner
-        .compact(&result.messages, &result.summary)
+        .compact_observed(&result.messages, &result.summary, metadata)
         .await
     {
         if cancel.is_cancelled() {
@@ -580,6 +621,9 @@ pub(crate) async fn compact_request(
             crate::harness::TextId::ContextCompactionCheckpointFailed,
             &[("error", error.as_harness_message())],
         ));
+    }
+    if let Some((owner, next)) = candidate {
+        owner.lock().unwrap().install(next);
     }
     *messages = result.messages.clone();
     session.owner.history_replaced(messages).await?;
@@ -615,7 +659,7 @@ pub(crate) async fn compact_request(
     if let Some(usage) = last_usage {
         usage.tag(&mut boundary, None);
     }
-    if options["usageEvents"] == true {
+    if options["usageEvents"] == true || session.profile.enabled() {
         boundary["compact_metadata"]["post_tokens"] = json!(post_tokens);
     }
     session.emit(boundary).await?;

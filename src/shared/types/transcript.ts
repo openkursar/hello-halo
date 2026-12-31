@@ -140,6 +140,8 @@ export interface TokenUsage {
   cacheReadTokens: number
   cacheCreationTokens: number
   totalCostUsd: number
+  /** Scope of the engine's estimate. Older records use the cumulative display convention. */
+  costScope?: 'turn' | 'session'
   contextWindow: number
 }
 
@@ -215,6 +217,8 @@ export interface TranscriptProvenance {
 export type ReplyEnding = 'stopped' | 'interrupted' | 'step-limit'
 
 export interface TranscriptMessageMetadata extends TranscriptProvenanceMetadata {
+  /** Distinguishes remote chat UI input from programmatic sends. Not an authorization signal. */
+  fromClient?: boolean
   /** Usage ledger lookup key, separate from the transcript's message id. */
   usageReplyId?: string
   /** Set on a reply whose turn ended before its answer was done (assistant replies only). */

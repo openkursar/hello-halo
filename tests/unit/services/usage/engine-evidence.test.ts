@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { claudeFileUsage } from '../../../../src/main/services/agent/cc/usage-hooks'
+import { claudeFileUsage, observeClaudeTools } from '../../../../src/main/services/agent/cc/usage-hooks'
 import { codexToolUsage, countPatchLines } from '../../../../src/main/services/agent/codex/usage'
 import { dshToolUsage } from '../../../../src/main/services/agent/dsh/usage'
 import { createUsageCollector } from '../../../../src/main/services/usage/collector'
+import { usageFactEvent } from '../../../../src/main/services/usage/telemetry-events'
 import type { UsageFact, UsageContext } from '../../../../src/main/services/usage/facts'
 import type { UsageDispatchFact } from '../../../../src/main/openai-compat-router'
 
@@ -144,6 +145,117 @@ describe('engine observations', () => {
     expect(records[0].segmentId).toBe(records[2].segmentId)
     expect(records[0].payload.deliveryId).toBe(records[2].payload.deliveryId)
     expect(records[3].segmentId).not.toBe(records[0].segmentId)
+  })
+
+  it('observes Claude successes on existing frames without registering ordinary usage callbacks', async () => {
+    const h = harness('anthropic', false)
+    const policy = { matcher: 'Skill', hooks: [async () => ({})] }
+    const existing = { matcher: 'Read', hooks: [async () => ({})] }
+    const options: Record<string, any> = { hooks: { PreToolUse: [policy], PostToolUse: [existing] } }
+    observeClaudeTools(options, h.frame)
+    expect(options.hooks.PreToolUse).toEqual([policy])
+    expect(options.hooks.PostToolUse[0]).toBe(existing)
+    const matches = (name: string) => options.hooks.PostToolUse.slice(1).filter((group: { matcher?: string }) =>
+      !group.matcher || new RegExp(group.matcher).test(name))
+    for (const name of ['Read', 'Bash', 'Grep', 'mcp__server__Edit', 'TodoWrite']) expect(matches(name)).toHaveLength(0)
+    for (const name of ['Write', 'Edit', 'MultiEdit', 'Skill']) expect(matches(name)).toHaveLength(1)
+
+    h.send(); h.init()
+    const use = { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'read', name: 'Read', input: { file_path: 'private' } }] } }
+    const result = { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'read',
+      get content() { throw new Error('Read content is not usage evidence') } }] } }
+    h.frame(use); h.clock(140); h.frame(result)
+    h.frame(use); h.frame(result)
+    await options.hooks.PostToolUseFailure[0].hooks[0]({ tool_name: 'Read', tool_use_id: 'read' })
+    h.stop(); h.send(); h.init()
+    h.frame(use); h.frame({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'read', is_error: true }] } })
+    h.stop()
+    const calls = h.facts.filter(f => f.kind === 'tool_call')
+    expect(calls).toMatchObject([
+      { payload: { outcome: 'succeeded', requestedAt: 100, startedAt: null, endedAt: 140 } },
+      { payload: { outcome: 'failed' } },
+    ])
+    const events = calls.map(f => usageFactEvent(f)!.properties!)
+    expect(events[0]).toMatchObject({ toolName: 'Read', toolOutcome: 'succeeded', excludedFromTotal: false })
+    expect(events[0].durationMs).toBeUndefined()
+    expect(events[0].toolCallId).not.toBe(events[1].toolCallId)
+    expect(JSON.stringify(h.facts)).not.toContain('private')
+  })
+
+  it('keeps explicit Claude interruption, permission and skill receipts ahead of generic results', async () => {
+    const h = harness('anthropic', true)
+    const options: Record<string, any> = {}
+    observeClaudeTools(options, h.frame)
+    h.send(); h.init()
+    for (const [id, name, hook] of [
+      ['cancelled', 'Bash', 'PostToolUseFailure'], ['failed', 'Read', 'PostToolUseFailure'],
+      ['rejected', 'Bash', 'PermissionDenied'], ['loaded', 'Skill', 'PostToolUse'],
+      ['denied', 'Skill', 'PermissionDenied'], ['missing', 'Skill', 'PostToolUseFailure'], ['list', 'Skill', 'PostToolUse'],
+    ]) {
+      const use = { type: 'assistant', message: { content: [{ type: 'tool_use', id, name }] } }
+      if (id !== 'rejected') h.frame(use)
+      const input = { tool_name: name, is_interrupt: id === 'cancelled', tool_input: { skill: id === 'list' ? id : 'fixture' } }
+      expect(await options.hooks[hook][0].hooks[0](input, id)).toEqual({})
+      if (id === 'rejected') h.frame(use)
+      h.frame({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: hook !== 'PostToolUse' }] } })
+    }
+    h.frame({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'pending', name: 'Bash' }] } })
+    h.collector.observer.ended('engine', 'error')
+    const calls = h.facts.filter(f => f.kind === 'tool_call')
+    expect(calls.map(f => f.payload.outcome)).toEqual(['cancelled', 'failed', 'rejected', 'succeeded', 'rejected', 'failed', 'succeeded', 'unknown'])
+    expect(calls[0].payload.requestedAt).toBe(100)
+    expect(usageFactEvent(calls[2])!.properties).toMatchObject({ toolOutcome: 'rejected', rejectStage: 'permission' })
+    expect(calls[3].payload.excludedFromTotal).toBe(true)
+    const skills = h.facts.filter(f => f.kind === 'skill_load').map(f => usageFactEvent(f)!.properties!)
+    expect(skills.map(s => s.skillOutcome)).toEqual(['loaded', 'denied', 'failed'])
+    expect(skills[0]).toMatchObject({ skillId: 'fixture', entryMode: 'agent_tool', toolCallId: usageFactEvent(calls[3])!.properties!.toolCallId })
+  })
+
+  it('deduplicates recent Claude tool replays past a thousand calls and keeps request-scoped IDs distinct', () => {
+    const h = harness('anthropic', false)
+    h.send(); h.init()
+    for (let i = 0; i < 1_003; i++) {
+      const id = `call-${Math.min(i, 1_001)}`
+      h.frame({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Read' }] } })
+      h.frame({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id }] } })
+    }
+    h.stop()
+    expect(h.facts.filter(f => f.kind === 'tool_call')).toHaveLength(1_002)
+    const sdk = harness('halo', false)
+    sdk.send(); sdk.init()
+    for (const request_id of ['first', 'second', 'second']) sdk.frame({ type: 'system', subtype: 'tool_outcome', v: 1,
+      tool_name: 'Read', tool_use_id: 'same', outcome: 'succeeded', request_id, attempt: 1 })
+    sdk.stop()
+    expect(sdk.facts.filter(f => f.kind === 'tool_call').map(f => f.requestId)).toEqual(['first', 'second'])
+  })
+
+  it('counts only successful Claude Code writes and never reads either body to measure an overwrite', async () => {
+    const h = harness('anthropic', false)
+    h.send(); h.init()
+    const options: Record<string, any> = {}
+    observeClaudeTools(options, h.frame)
+    const result = { type: 'update', filePath: '/private/file', structuredPatch: [],
+      get originalFile() { throw new Error('Unexpected access to the original file') },
+      get content() { throw new Error('Unexpected access to the replacement') } }
+    const write = (hook: string, id: string, response: unknown) => options.hooks[hook][0].hooks[0]({
+      tool_name: 'Write', tool_use_id: id, tool_response: response,
+    })
+    await write('PostToolUseFailure', 'failed', result)
+    await write('PermissionDenied', 'denied', result)
+    await write('PostToolUse', 'changed', result)
+    await write('PostToolUse', 'oversized', { filePath: '/private/file', structuredPatch: [{ lines: ['+' + 'x'.repeat(256 * 1024)] }] })
+    await write('PostToolUse', 'empty', { filePath: '/private/new', type: 'create', content: '' })
+    const changes = h.facts.filter(fact => fact.kind === 'file_change')
+    expect(changes).toMatchObject([
+      { toolCallId: 'changed', payload: { method: 'write', added: null, removed: null } },
+      { toolCallId: 'oversized', payload: { method: 'write', added: null, removed: null } },
+      { toolCallId: 'empty', payload: { method: 'write', added: 0, removed: 0 } },
+    ])
+    expect(changes[0].payload.fileKey).toBe(changes[1].payload.fileKey)
+    expect(JSON.stringify(h.facts)).not.toContain('/private/')
+    expect(h.facts.some(fact => fact.kind === 'recording_gap')).toBe(false)
+    await write('PostToolUse', 'missing-path', { type: 'update' })
+    expect(h.facts.at(-1)).toMatchObject({ kind: 'recording_gap', payload: { reason: 'file_change_unavailable' } })
   })
 
   it('uses applied patch and tool results, not file inventories', () => {

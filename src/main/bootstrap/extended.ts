@@ -61,7 +61,7 @@ import {
 import { setConversationInteropFactory } from '../services/agent/toolsets/broker'
 import { followOrganizationSignIn, getAISourceManager, startGroupRouting, watchListedSources } from '../services/ai-sources'
 import { onUsageDispatch, setRequestCredentialResolver } from '../openai-compat-router'
-import { initUsage, markUsageDeleted, observeRunUsage, observeUsageFact, shutdownUsage } from '../services/usage'
+import { initUsage, markUsageDeleted, notifyUsageChatChange, observeRunUsage, observeUsageFact, shutdownUsage } from '../services/usage'
 import { registerUsageHandlers } from '../ipc/usage'
 import { USAGE_CHANGED_EVENT } from '../../shared/types/usage'
 import { initSpaceMemoryConsolidation, disposeSpaceMemoryConsolidation } from '../services/memory-consolidation'
@@ -89,8 +89,8 @@ import { initMemory } from '../platform/memory'
 import { watchAppSignals } from '../platform/refresh'
 import { initAppManager, shutdownAppManager, getAppManager } from '../apps/manager'
 import { createSavedModelCheck } from '../services/saved-model-check'
-import { initAppRuntime, shutdownAppRuntime, getEventRouter, getActivityStore, getImSessionRegistry, isNativeChatGone, onNativeChatDeleted, createDigitalHumanConversationSource, createRunConversationSource, deliverRunCollaborationSource, releaseTeamEpochSessions, getAppRuntime, beginWorkspaceRecovery, setWorkspaceInitialization } from '../apps/runtime'
-import { initTeamStore, shutdownTeamStore, getTeamStore, initTeamService, shutdownTeamService, getTeamService, collabReportOwnership, releaseCollaboration, releaseCollaborationsOfApp } from '../apps/team'
+import { initAppRuntime, shutdownAppRuntime, getEventRouter, getActivityStore, getImSessionRegistry, isNativeChatGone, onNativeChatDeleted, createDigitalHumanConversationSource, createRunConversationSource, deliverRunCollaborationSource, releaseTeamEpochSessions, getAppRuntime, beginWorkspaceRecovery, setWorkspaceInitialization, usageApp } from '../apps/runtime'
+import { initTeamStore, shutdownTeamStore, getTeamStore, initTeamService, shutdownTeamService, getTeamService, collabReportOwnership, releaseCollaboration, releaseCollaborationsOfApp, reportableTeamName } from '../apps/team'
 import { captureDissolvedTeamRoster, reportTeamRoster } from '../apps/team/roster-reporting'
 import type { TeamStore } from '../apps/team'
 import { initFederationStore, shutdownFederationStore, getFederationStore, getAuthorityStore } from '../apps/federation'
@@ -1181,7 +1181,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           observeUsageFact({ kind: 'trigger', eventId: `team-start:${epoch.id}`, occurredAt: epoch.startedAt,
             context: { workKind: 'team', trigger, initiator: trigger === 'manual' || trigger === 'http' ? 'owner' : 'system',
               channel: trigger === 'http' || trigger === 'webhook' ? 'http' : trigger === 'im_message' ? 'im' : 'internal',
-              team: { key: epoch.teamId, name: team.name }, epochId: epoch.id,
+              team: { key: epoch.teamId, name: team.name, formal: !!reportableTeamName(team) }, epochId: epoch.id,
               workspace: team.owningSpaceId ? { key: team.owningSpaceId } : undefined },
             payload: { trigger, decision: 'accepted' } })
         },
@@ -1213,8 +1213,8 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           const app = appManager.getApp(check.targetAppId)
           observeUsageFact({ kind: 'trigger', eventId: `team-check:${randomUUID()}`, occurredAt: at,
             context: { workKind: 'team', trigger: 'periodic_check', initiator: 'system', channel: 'internal',
-              team: { key: check.teamId, name: team?.name }, epochId: check.epochId,
-              app: { key: check.targetAppId, name: app?.spec.name }, workspace: team?.owningSpaceId ? { key: team.owningSpaceId } : undefined },
+              team: { key: check.teamId, name: team?.name, formal: !!reportableTeamName(team ?? null) }, epochId: check.epochId,
+              app: app ? usageApp(app) : { key: check.targetAppId }, workspace: team?.owningSpaceId ? { key: team.owningSpaceId } : undefined },
             payload: { trigger: 'periodic_check', decision, reasonCode } })
         },
         onChecksChanged: (teamId) => {
@@ -1601,7 +1601,11 @@ export function initializeExtendedServices(): void {
     broadcastToAll(USAGE_CHANGED_EVENT, event)
   }, getCachedSpaceName, id => groupRouting?.sourceName(id))
   setSdkFrameObserver(usageCollector.observer)
-  unsubscribeUsageDispatch ??= onUsageDispatch(usageCollector.dispatch)
+  if (!unsubscribeUsageDispatch) {
+    const stopDispatch = onUsageDispatch({ capture: usageCollector.captureDispatch })
+    const stopDeletion = onConversationDeleted((spaceId, conversationId) => notifyUsageChatChange({ spaceId, conversationId, deleted: true }))
+    unsubscribeUsageDispatch = () => { stopDispatch(); stopDeletion() }
+  }
   registerUsageHandlers()
   void initializeSdkRuntime().catch(error => console.error('[Bootstrap] SDK worker prewarm failed:', error))
   initEnterpriseIdentity({

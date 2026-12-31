@@ -258,6 +258,7 @@ impl ActorState<'_> {
         } else {
             self.messages.clear();
         }
+        if let Some((execution, _)) = self.manual { execution.profile.with(|state| state.clear()); }
         self.tools
             .tool_context_call("readFileState.clear", json!([]))?;
         self.budget.reset();
@@ -390,6 +391,8 @@ pub(crate) async fn intercept(
     payloads: Vec<Value>,
     state: &mut ActorState<'_>,
     cancellation: &CancellationToken,
+    segments: &mut super::input_profile::Segments,
+    skill_ref: &mut Option<i32>,
 ) -> Result<InputOutcome> {
     if payloads.len() != 1 {
         return Ok(InputOutcome::Continue(payloads));
@@ -440,7 +443,8 @@ pub(crate) async fn intercept(
             _ = cancellation.cancelled() => break Err(Error::cancelled()),
         }
     };
-    if state.options["usageEvents"] == true {
+    if matches!(&outcome, Ok(DispatchOutcome::PromptReplacement { .. })) { *segments = Default::default(); }
+    if state.options["usageEvents"] == true || session.profile.enabled() {
         if let Some(skill) = prepared.registry.skill(&invocation.name) {
             let status = match &outcome {
                 Ok(DispatchOutcome::PromptReplacement { .. }) => Some("loaded"),
@@ -450,7 +454,15 @@ pub(crate) async fn intercept(
             };
             if let Some(status) = status {
                 let name = skill["name"].as_str().unwrap_or(&invocation.name);
-                let frame = crate::skills::usage_frame(None, name, &skill["source"], "user_command", status);
+                let mut frame = crate::skills::usage_frame(None, name, &skill["source"], "user_command", status);
+                if let Ok(DispatchOutcome::PromptReplacement { messages, .. }) = &outcome {
+                    if session.profile.enabled() {
+                        *skill_ref = Some(session.profile.bind(&mut frame).unwrap_or(0));
+                        let tokens: f64 = messages.iter().filter(|message| message["role"] == "user")
+                            .map(|message| super::tokens::estimate_content_tokens(&message["content"])).sum();
+                        frame["result_tokens"] = json!(tokens as u64);
+                    }
+                }
                 if let Err(error) = super::loop_owner::LoopOutput::try_usage(session, frame) { tracing::warn!(code=%error.code, "Skill usage frame delivery unavailable"); }
             }
         }

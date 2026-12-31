@@ -141,6 +141,26 @@ as an explicit team. Source conversation keys provide the discriminator; no sche
 migration or public participant purpose field is needed. Ordinary source-chat
 collaboration and existing standing teams keep their shared behavior.
 
+Usage attribution captures an already active local execution when it delegates.
+`participant-service` keeps up to 2,048 recent assignment receipts keyed by request
+and checked against the exact child session. A receipt identifies the direct
+parent execution, root activity and original team work, not the latest sender.
+Clearing the ledger invalidates receipts; eviction or restart loses the evidence.
+Nothing is written to the participant's execution record, replicated or used for
+permission decisions.
+
+Team and member rows independently preserve explicit naming (`owner_named`, v34).
+Two v30 layouts exist. The migration supplies missing naming flags and task
+attention indexes without rewriting previously recorded naming decisions.
+Only the owner transport can attest an explicit input; assistant and office
+requests cannot. Saved collaborations may inherit a request as a label. Neither
+saving such a label nor echoing an unchanged name in a settings update proves it.
+A member following an owner rename inherits the proof only for the exact name,
+not an automatically disambiguated one. Unverified renames clear the flag in
+the same write. Legacy rows and replica imports start unverified. The store binds
+the flag to the exact in-memory row projection for `reporting-name.ts`; no
+serialized team or member can supply it. Removing the row removes the flag.
+
 The local owner can read the private scope through its parent member session;
 remote members cannot. `disposePrivateCollaborations(teamId, epochId?)` removes
 these scopes recursively through the normal dissolution path. Parent-epoch
@@ -151,6 +171,15 @@ Workspace deletion uses `dissolveTeam(..., { preserveInstalledMembers: true })`
 after its scoped allocation/engine barriers; the option propagates to private
 scopes and skips orphan app removal. Normal explicit team deletion retains its
 existing orphan-cleanup behavior.
+
+Only a failed create with no execution or roster publication can discard its
+snapshot or ordinary draft without a usage name barrier. Saving links the new
+team to its source before publishing the team and its roster. A link failure
+therefore uses the same guarded creation rollback.
+
+When a private assistant has stopped but its name cannot be removed, keep its
+records for retry. This does not prevent the parent task from closing; permanent
+parent deletion still requires every descendant to be removed.
 
 Deletion fences admission and cancels requests without sealing business epochs.
 Both host dissolution and joined-office cleanup await descendant disposal, then
@@ -317,8 +346,8 @@ baseline: an existing team enters the report on its first roster change. The
 roster page idempotency key includes the authority term; see
 `services/analytics/DESIGN.md`. The service receives reporting as injected
 callbacks (`reportRoster`, `captureDissolvedRoster`); bootstrap supplies the
-implementation, so the persistence/service layer carries no analytics
-dependency.
+implementation. The store and service use only the dependency-free naming
+contract, never the event pipeline or its delivery policy.
 
 Only a formal team's name may leave through telemetry. Run and communication
 events read it through `reportingTeamName`, which returns undefined for an

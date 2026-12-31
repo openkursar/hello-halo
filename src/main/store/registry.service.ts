@@ -18,6 +18,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { z } from 'zod'
 import { getConfig, saveConfig as saveHaloConfig } from '../foundation/config.service'
 import { getAppManager, AppAlreadyInstalledError } from '../apps/manager'
+import { catalogNaming } from '../services/analytics/reporting-names'
 import { sameSkillSource } from '../services/skills'
 import { getAppRuntime } from '../apps/runtime'
 import type { AppSpec, SkillSpec } from '../apps/spec'
@@ -570,7 +571,7 @@ export async function installFromStore(
   }
 
   const targetSpaceId = resolveInstallSpaceId(spaceId, specWithStore.type)
-  const appId = await manager.install(targetSpaceId, specWithStore, userConfig)
+  const appId = await manager.install(targetSpaceId, specWithStore, userConfig, catalogNaming)
 
   // Auto-activate in runtime if available
   const runtime = getAppRuntime()
@@ -679,7 +680,7 @@ export async function installRequiredSkills(
     }
     let id: string
     try {
-      id = await manager.install(spaceId, dependency, {})
+      id = await manager.install(spaceId, dependency, {}, catalogNaming)
     } catch (error) {
       // A skill of the same name that is not this package's own already stands in the shared folder; it keeps the name.
       if (error instanceof AppAlreadyInstalledError && !existing) {

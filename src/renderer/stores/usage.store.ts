@@ -6,11 +6,11 @@ import { useAppStore } from './app.store'
 import { usePeopleViewStore, type TeamNavigationTarget } from './people-view.store'
 import { useAppsPageStore, type AppsDetailView, type AppsPageTab } from './apps-page.store'
 
-export type UsageTab = UsageBreakdown | 'tools' | 'trend'
+export type UsageTab = UsageBreakdown | 'work' | 'tools' | 'trend'
 type Scope = Pick<UsageQuery, 'appIds' | 'teamIds'>
-export type UsageTeamLabel = Pick<BreakdownRow, 'key' | 'name' | 'deleted'>
-const localTabs: readonly UsageTab[] = ['source', 'app', 'team', 'workspace', 'model', 'tools', 'trend']
-const teamTabs: readonly UsageTab[] = ['app', 'source', 'model', 'tools', 'trend']
+export type UsageScopeLabel = Pick<BreakdownRow, 'key' | 'name' | 'deleted'>
+const localTabs: readonly UsageTab[] = ['source', 'work', 'app', 'team', 'workspace', 'model', 'tools', 'trend']
+const teamTabs: readonly UsageTab[] = ['app', 'work', 'source', 'model', 'tools', 'trend']
 
 export function usageTabsFor(scope?: Scope | null): readonly UsageTab[] {
   return scope?.teamIds?.length === 1 ? teamTabs : localTabs
@@ -22,13 +22,14 @@ export function usageQuery(period: UsagePeriod = 'week'): UsageQuery {
   return { period, offset: 0, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }
 }
 
-export type UsageBookmark<P> = { current?: { key: string; page: P; pages: number } }
+export type UsageBookmark<P> = { current?: { key: string; chatRevision: number; page: P; pages: number } }
 export interface UsagePosition {
   status: ActivityStatusFilter
   breakdown: UsageBookmark<UsagePage<BreakdownRow> & { total: number }>
-  activities: UsageBookmark<UsagePage<RecentActivityRow>>
+  activities: UsageBookmark<UsagePage<RecentActivityRow>> & { sort?: 'recent' | 'tokens' }
   tools: UsageBookmark<UsagePage<ToolRow | SkillRow>>
-  toolView?: UsageToolView
+  workspace?: UsageScopeLabel
+  toolView?: UsageToolView | 'input'
   server?: string
   metric?: 'tokens' | 'workMs'
 }
@@ -43,8 +44,8 @@ interface UsageNavigation {
     appId: string; activityStatus: ActivityStatusFilter
     previous: { currentTab: AppsPageTab; selectedAppId: string | null; detailView: AppsDetailView }
   } | null
-  teamLabels: ReadonlyMap<string, UsageTeamLabel>
-  setQuery: (query: UsageQuery, team?: UsageTeamLabel) => void
+  teamLabels: ReadonlyMap<string, UsageScopeLabel>
+  setQuery: (query: UsageQuery, team?: UsageScopeLabel) => void
   setTab: (tab: UsageTab) => void
 }
 
@@ -55,7 +56,7 @@ export const useUsageStore = create<UsageNavigation>(set => ({
     const tabs = usageTabsFor(query)
     const tab = tabs === usageTabsFor(state.query) ? state.tab : tabs[0]
     if (state.query?.teamIds === query.teamIds && !team) return { query, tab }
-    const teamLabels = new Map<string, UsageTeamLabel>()
+    const teamLabels = new Map<string, UsageScopeLabel>()
     for (const key of query.teamIds ?? []) {
       const label = team?.key === key ? team : state.teamLabels.get(key)
       if (label) teamLabels.set(key, { key, name: label.name, deleted: label.deleted })

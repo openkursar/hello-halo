@@ -22,7 +22,7 @@ import type {
   AnthropicImageBlock
 } from '../types/anthropic'
 import type { BackendConfig } from '../types'
-import { readGatewayError } from '../../../shared/gateway-error-text'
+import { formatGatewayError, parseGatewayError } from '../../../shared/gateway-error-text'
 import { supportsVisionById } from '../../../shared/constants/model-capabilities'
 import { parseProxyRequired, proxyRequiredMessage } from '../../../shared/constants/proxy-required'
 import { getImageRequestError, PRIVATE_INPUT_FAILURE, sendUpstreamError, statusForErrorType } from '../server/error-response'
@@ -1168,7 +1168,9 @@ function readOutputTokens(data: unknown, current: number, dispatch?: UsageDispat
   if (typeof data === 'object' && data !== null) {
     const usage = data as Record<string, number>
     const reported = usage.outputTokens ?? usage.output_tokens
-    if (dispatch) dispatch.observe(undefined, { output_tokens: reported })
+    if (dispatch) dispatch.observe(undefined, {
+      input_tokens: usage.inputTokens ?? usage.input_tokens, output_tokens: reported, total_tokens: usage.totalTokens ?? usage.total_tokens,
+    })
     return reported ?? current
   }
   // Bare metering values do not identify their unit. Keep the legacy wire
@@ -1229,6 +1231,7 @@ async function streamKiroResponseAsAnthropicSSE(
   }
   const emitDelta = (kind: 'text' | 'thinking', value: string): void => {
     if (!value) return
+    dispatch?.content(value)
     if (openBlock !== kind) {
       closeBlock()
       sseEvent(res, 'content_block_start', {
@@ -1325,6 +1328,7 @@ async function streamKiroResponseAsAnthropicSSE(
   }
 
   for (const tc of toolCalls) {
+    dispatch?.content()
     sseEvent(res, 'content_block_start', {
       type: 'content_block_start',
       index: blockIndex,
@@ -1582,12 +1586,14 @@ export async function handleKiroRequest(
     if (!upstreamResp.ok) {
       const body = await upstreamResp.text().catch(() => '')
       if (privateInput) {
-        const failure = getImageRequestError(upstreamResp.status, body)
+        const failure = getImageRequestError(upstreamResp.status, body, undefined, dispatch)
         console.error(`[KiroAdapter] Image request rejected status=${upstreamResp.status} type=${failure.type}`)
         return sendUpstreamError(res, failure, upstreamResp, upstreamResp.status)
       }
+      const error = parseGatewayError(body)
+      dispatch?.observeEnvelope(error.json)
       // The credential here is the bearer token in the headers, not an API key.
-      const message = readGatewayError(body, bearerToken(configHeaders)).message ?? `HTTP ${upstreamResp.status}`
+      const message = formatGatewayError(error, bearerToken(configHeaders)).message ?? `HTTP ${upstreamResp.status}`
       console.error(`[KiroAdapter] Kiro error ${upstreamResp.status}: ${message}`)
 
       const httpErrorMap: Record<number, string> = {

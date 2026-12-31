@@ -112,6 +112,12 @@ pub fn resolve(options: &Value) -> Result<Value> {
         "settingSources":optional(options,"settingSources"),"conventions":conventions,"toolCallingMode":crate::llm::tool_calling::mode(options),
         "turnEndChecks":{"openWork":nullish(&options["turnEndChecks"],"openWork",json!(true)),"completion":nullish(&options["turnEndChecks"],"completion",json!(false))}
     });
+    if options["inputProfile"] == true {
+        result["inputProfile"] = json!(true);
+        if options["systemPromptSegments"].is_array() {
+            result["systemPromptSegments"] = options["systemPromptSegments"].clone();
+        }
+    }
     if options["usageEvents"] == true {
         result["usageEvents"] = json!(true);
         if options["usageCorrelation"].is_object() {

@@ -50,6 +50,8 @@ src/main/services/analytics/
   so product channels never see process/memory events and no event-name prefix
   routing exists. The product `track()` refuses a stray `perf.*` name rather
   than letting it reach product channels.
+- `analytics.usageChannel()` — the active writer grant, cancellation signal
+  and sender, or null. Only the grant crosses the writer boundary.
 - `analytics.destroy()` — called from `cleanupExtendedServices`. Triggers
   provider teardown (Telemetry flushes its batching queue).
 - `analytics.whenSettled(timeoutMs)` — returns a promise that resolves once
@@ -138,7 +140,7 @@ failure in one cannot starve the others.
 | Baidu     | Image beacon    | none     | immediate                  | upstream only  |
 | GA4       | Measurement API | none     | immediate                  | upstream only  |
 | Telemetry (ordinary) | POST /v1/events | memory | 5 s quiet, 100 events or shutdown | event keys + shared policy |
-| Telemetry (usage) | POST /v1/events | ledger cursor | idle, acknowledged batches | scalar schemas + shared policy |
+| Telemetry (usage) | POST /v1/events | ledger references | staggered, single flight | versioned schemas + shared policy |
 
 `telemetry-fields.ts` blocks content, paths and credentials, even if a build
 opts in. Sensitive names, token counts, error codes and scoped identifiers
@@ -150,7 +152,20 @@ fields. Missing endpoint or API key disables the provider.
 Collection points never apply build policy themselves. The telemetry provider
 applies the product's sensitive-field allowlist to both delivery strategies,
 including optional `conversationName` and `taskName`. No name is inferred from
-message text, a task description or an identifier.
+message text, a task description or an identifier. The host must attest formal
+team names before the provider considers name permissions. No such attestation
+can be submitted as JSON. `reporting-names.ts` is the dependency-free public
+host contract for the transport, stores and event producers. Owner edits and
+catalog installations are identified by host symbols, never request fields.
+Stores retain provenance alongside the name, not an upload grant, and bind it
+to the exact local identity and value on read. App lifecycle, replay, startup
+inventory and message events carry a spec ID only for verified catalog installs
+or explicit owner renames. Message conversation IDs must be UUIDs, never IM
+session keys. Recipient names require app provenance. A team-scoped recipient
+or roster member also requires a verified team; a member must separately have
+an explicit name. The provider checks field permissions independently. Product
+providers do not receive sensitive keys or nested app data. The internal
+sender excludes request and response bodies from developer HTTP diagnostics.
 
 ### Team usage reports (`team.*`, `digital_human.communication.*`)
 
@@ -244,30 +259,65 @@ reported once on the next launch.
 
 ### Acknowledged usage batches
 
-`usage/telemetry.ts` maps ledger records to business events. Both delivery paths
-share the HTTP sender, authorization, server overrides and `context.userId`
-(desktop installation or server instance). Delayed batches include runtime mode
-and app/platform/architecture, not the current login or host details. No extra
-installation ID, generic `usage.fact` event or `kind` discriminator is sent.
+`analytics/usage.ts` is the Node-only public contract for the writer. It has no
+network or desktop dependencies. `usage/telemetry-ledger.ts` maps committed
+facts to named events and encodes one bounded page there. Main holds the active
+grant and sends that page through the existing provider; credentials, the
+current login and host details never go to the writer. Only the installation or
+server instance (`context.userId`), runtime mode and app/platform metadata
+identify the sender. It does not identify a natural person.
 
-The receiver must persist before acknowledging and deduplicate by
-`(context.userId, properties.eventId)`, including across different event names
-for a live run and its replay. Usage IDs are stable digests. Raw tool call IDs
-and recipient-bearing conversation keys never leave the ledger channel in clear.
+`telemetry.usageDelivery` absent keeps the existing event vocabulary and legacy
+best-effort semantics, without profiles, new linkage or ambiguous retransmission.
+Of the request fields, legacy tool calls retain only `requestId`; skill loads and
+file changes carry none. `false` disables the channel. Reliable delivery requires an explicit version 2
+contract for the effective endpoint, `idempotent: true`, `ack: atomic | items`,
+and both `usageEvents` and `instanceId` in `allowedSensitiveFields`. An invalid
+contract disables delivery, including a server override pointing elsewhere.
+V2 identifiers and token fields require individual grants. Activity, parent and root
+references that identify runs also require the run grant. Ancestor UUIDs with
+unknown provenance use the stricter policy; ordinary chat ancestors with known
+provenance need only their own field grant. `inputCategories`
+permits estimates, not source identity; `inputSources` additionally permits
+opaque source references and their contributions. Neither enables local capture.
+Without a permitted request key no input profile is sent. A team name may reach
+ordinary telemetry only with formal provenance and field permission. No usage
+batch contains team names, credentials, file paths or user content.
 
-After a five-minute delay the uploader checks once per minute for no active
-work, no pending writes and ten seconds of quiet. It reads at most ten pages of
-200 rows per tick, limits each serialized request to 256 KiB and never follows
-redirects. A 2xx acknowledges a prefix. Local-only, invalid and expired (older
-than seven days) rows can be passed without delivery. Network failures, 408,
-425, 429 and 5xx retain the cursor and back off from one to thirty minutes;
-other rejections pause until restart. Clearing fences late acknowledgements.
+Facts capture the active target, generation and field-policy digest on admission.
+No stamp means local only, including migrated history. A provider activation is
+one grant lifetime. Teardown cancels in-flight work; a new activation, even for
+the same target, cannot revive it. Writer restarts keep the host's activation.
+Ready references, not another payload copy, get ordered delivery positions. A
+routed SDK mirror never becomes an independent bill. Its input profile belongs
+to one attempt, not each resend. Only same-grant evidence may enrich dispatches.
+A late change after transmission requires `revisions: true` and reuses the event
+key with a higher revision; otherwise it counts as a local delivery gap.
+
+V2 requests add `version: 2` and a fresh `batchId`. After durable storage the
+receiver echoes both, with `accepted: true` for atomic batches or `accepted`
+listing `{eventId, revision}` for individually persisted items. It keeps the
+highest revision per `(context.userId, eventId)`. An HTTP status alone is never
+a V2 receipt. Only a contiguous verified or intentionally skipped prefix can
+advance. While work is pending, the sender checks every minute, regardless of
+active AI work, and yields between at most ten pages (200 events / 256 KiB each).
+It refuses redirects, expires observations after seven days, backs off with jitter
+and Retry-After on transient failures and pauses on rejection. No database lock
+spans the network.
+
+Startup does not scan for pending records. An empty, read-only or storage-blocked
+ledger puts the sender to sleep. New work or a status read after recovery can
+wake it under the current grant. A status read checks the oldest 200 pending
+references against that grant and the age limit without issuing tickets or
+changing acknowledgements. The remainder is `unverified`, not confirmed pending.
+Without an active grant all outstanding references count as restricted.
 
 | Event | Observation |
 |---|---|
 | `activity.started`, `activity.ended` | Work without an existing automation or team member run lifecycle |
 | `activity.segment.ended`, `activity.interval` | Execution segment end or measured queue, setup, wait or retry interval |
 | `llm.invocation`, `llm.fallback`, `context.compaction` | Accounted request, model switch or context compression |
+| `usage.input_profile` | Independent input estimate for one attempt or dispatch; never added to token totals |
 | `tool.call`, `skill.load`, `file.change` | Tool outcome, skill load outcome or changed line counts without paths |
 | `mcp.connect` | Runtime status change only on this path |
 | `trigger.decision`, `app.state.changed` | Trigger disposition or app state transition |
@@ -302,8 +352,10 @@ The runtime isolates subscriber failures and never awaits telemetry.
 ### Model + tool observability
 
 `llm.invocation` follows the local accounting projection: each observed
-upstream dispatch owns its usage. Without dispatch evidence the SDK attempt
-or direct native stream is the source. Group by `requestId` and `attempt` for
+upstream dispatch owns its usage. A direct SDK attempt or a direct native
+stream owns its own usage; a routed mirror never substitutes for a missing
+send. Header-correlated dispatches wait up to two minutes for same-grant SDK
+evidence, then report only the observed send. Group by `requestId` and `attempt` for
 logical calls; `dispatch` distinguishes physical sends. Only the last dispatch
 inherits SDK response metadata. A failed turn without a request does not create
 a model call. Token quality distinguishes reported, estimated, zero-filled and

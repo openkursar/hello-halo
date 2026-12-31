@@ -7,14 +7,16 @@ import { describe, expect, it, vi } from 'vitest'
 import { normalizeOpenAIUsage } from '../../../../src/main/openai-compat-router/converters/response/usage'
 import { createUsageRequest, onUsageDispatch } from '../../../../src/main/openai-compat-router/server/usage-dispatch'
 import { createUsageCollector } from '../../../../src/main/services/usage/collector'
-import { encodeUsageBatch } from '../../../../src/main/services/analytics/providers/usage-batch'
+import type { UsageChannel } from '../../../../src/main/services/analytics/usage'
 import { materializeFact, type UsageFact } from '../../../../src/main/services/usage/facts'
 import { normalizeUsage } from '../../../../src/main/services/usage/metrics'
 import { createUsageDatabase } from '../../../../src/main/services/usage/ledger/database'
 import { planUsageCsv, usageCsvLines } from '../../../../src/main/services/usage/query/csv'
 import { createUsageQueries } from '../../../../src/main/services/usage/query/read'
 import { createUsageDetails } from '../../../../src/main/services/usage/query/detail'
-import { createUsageTelemetryUploader, usageFactEvent, usageTelemetryLedger } from '../../../../src/main/services/usage/telemetry'
+import { createUsageTelemetryUploader } from '../../../../src/main/services/usage/telemetry'
+import { usageFactEvent } from '../../../../src/main/services/usage/telemetry-events'
+import { usageTelemetryLedger } from '../../../../src/main/services/usage/telemetry-ledger'
 import { TelemetryProvider } from '../../../../src/main/services/analytics/providers/telemetry'
 import type { AnalyticsEvent, UserContext } from '../../../../src/main/services/analytics/types'
 
@@ -26,11 +28,18 @@ vi.mock('@electron-toolkit/utils', () => ({ is: { dev: false } }))
 const query = { period: 'month', offset: 0, timezone: 'UTC' } as const
 const client: UserContext = { userId: randomUUID(), platform: 'darwin', arch: 'arm64', electronVersion: '42.0.0', appVersion: '1.2.3' }
 
+async function legacyChannel(allowedSensitiveFields: string[]) {
+  const provider = new TelemetryProvider({ endpoint: 'http://127.0.0.1:1', apiKey: 'fixture', allowedSensitiveFields })
+  await provider.init(client.userId)
+  return provider.activateUsage(client)!
+}
+
 describe('usage across the protocol and storage boundaries', () => {
-  it('preserves native stream correlation and safe SDK diagnostics in the final encoded events', () => {
+  it('preserves native stream correlation and safe SDK diagnostics in the final encoded events', async () => {
     const ledger = createUsageDatabase(':memory:')
     try {
-      const collector = createUsageCollector(fact => ledger.append([fact]))
+      const { grant } = await legacyChannel(['modelName', 'responseModel', 'inputTokens', 'outputTokens'])
+      const collector = createUsageCollector(fact => ledger.append([{ ...fact, telemetry: grant.stamp }]))
       const { observer } = collector
       const requestId = 'rq_01H12345678901234567890123'
       const context = { workKind: 'space_chat', trigger: 'user_message', channel: 'desktop', initiator: 'owner' } as const
@@ -49,10 +58,9 @@ describe('usage across the protocol and storage boundaries', () => {
       system('skill_load', { name: 'fixture', scope: 'plugin', outcome: 'loaded', entry_mode: 'agent_tool' })
       collector.observeRun({ appId: randomUUID(), kind: 'app_state_changed', from: 'active', to: 'paused', at: Date.now() })
       for (const outcome of ['escalation', null] as const) collector.add({ kind: 'epoch_ended', eventId: randomUUID(), payload: { epochId: randomUUID(), outcome, endReason: 'completed' } })
-      const page = usageTelemetryLedger(ledger).read()!
-      const events = page.rows.flatMap(({ fact }) => fact ? usageFactEvent(fact) ?? [] : [])
+      const page = usageTelemetryLedger(ledger).read(grant)!
       expect(JSON.stringify(page)).not.toMatch(/private\/provider-text|private\/summary/)
-      const encoded = encodeUsageBatch(events, client, new Set(['modelName', 'responseModel', 'inputTokens', 'outputTokens']), Date.now())
+      const encoded = page.batch!
       const fields = JSON.parse(encoded.body!).events.map((row: AnalyticsEvent) => ({ name: row.name, ...row.properties }))
       expect(encoded.body).not.toMatch(/originInstanceId|"kind"|opaque-provider-id|tool-1|tool-2/)
       expect(fields).toEqual(expect.arrayContaining([
@@ -66,6 +74,51 @@ describe('usage across the protocol and storage boundaries', () => {
         { name: 'team.run.ended', epochOutcome: 'escalation', endReason: 'completed' },
       ].map(row => expect.objectContaining(row))))
       expect(fields.filter((row: Record<string, unknown>) => row.name === 'team.run.ended' && !Object.hasOwn(row, 'epochOutcome'))).toHaveLength(1)
+    } finally { ledger.close(true) }
+  })
+
+  it('keeps direct estimates distinct from reports across retries, replay, replies, dashboard and export', () => {
+    const ledger = createUsageDatabase(':memory:')
+    const now = Date.now()
+    const collector = createUsageCollector(fact => ledger.append([fact]), () => now)
+    const { observer } = collector
+    const conversationId = randomUUID()
+    const context = { workKind: 'space_chat', trigger: 'user_message', channel: 'desktop', initiator: 'owner', conversationId } as const
+    try {
+      observer.opened({ key: 'direct', engine: 'halo', kind: 'session', routed: false, context: { context } })
+      observer.frame('direct', { type: 'system', subtype: 'init' })
+      const send = (request: string, attempt: number, outcome: string, raw: Record<string, number>) => observer.frame('direct', {
+        type: 'system', subtype: 'request_attempt', v: 1, request_id: request, attempt, model: 'fixture', protocol: 'anthropic',
+        started_at: now - 10, ended_at: now, outcome, usage_raw: raw, usage_estimate: { input: 80, output: 20, total: 999, cacheRead: 999 },
+      })
+      send('retry', 1, 'failed', { input: 3 })
+      send('retry', 2, 'succeeded', {})
+      send('retry', 2, 'succeeded', {})
+      send('partial', 1, 'succeeded', { input: 0 })
+      send('reported', 1, 'succeeded', { total: 0 })
+      send('cache', 1, 'succeeded', { cache_read: 10, output: 0 })
+      send('cancel', 1, 'cancelled', {})
+      send('unfinished', 1, 'unknown', {})
+      observer.captureReply!('direct')!.linkReply('reply')
+      observer.frame('direct', { type: 'result', subtype: 'success' })
+      const reads = createUsageQueries(ledger, () => now)
+      const details = createUsageDetails(ledger, reads)
+      expect(reads.summary(query).tokens).toMatchObject({ total: 133, estimated: 120 })
+      expect(details.messages({ conversationId, messageIds: ['reply'] }).reply).toMatchObject({ total: 133, estimated: 120, attempts: 7, retries: 1 })
+      const calls = details.drills({ ...query, target: { by: 'model', key: 'fixture' } }).rows
+      expect(calls).toHaveLength(7)
+      expect(calls).toEqual(expect.arrayContaining([
+        expect.objectContaining({ requestId: 'retry', attempt: 1, tokens: 3, estimated: 0 }),
+        expect.objectContaining({ requestId: 'retry', attempt: 2, tokens: 100, estimated: 100 }),
+        expect.objectContaining({ requestId: 'partial', tokens: 20, estimated: 20 }),
+        expect.objectContaining({ requestId: 'reported', tokens: 0, estimated: 0 }),
+        expect.objectContaining({ requestId: 'cache', tokens: 10, estimated: 0 }),
+        expect.objectContaining({ requestId: 'cancel', tokens: null }),
+        expect.objectContaining({ requestId: 'unfinished', tokens: null }),
+      ]))
+      const csv = [...usageCsvLines(ledger.open(), planUsageCsv(query, now))].join('')
+      expect(csv.match(/,100,100,80,20,/g)).toHaveLength(1)
+      expect(csv).toContain(',20,20,0,20,')
     } finally { ledger.close(true) }
   })
 
@@ -86,15 +139,11 @@ describe('usage across the protocol and storage boundaries', () => {
           usage: normalizeUsage({ input: dispatch * 10 }) } }))
       const local = Array.from({ length: 200 }, (_, index) => materializeFact({ kind: 'mid_turn_input', eventId: `local:${index}`, payload: { disposition: 'merged' } }))
       const facts: UsageFact[] = sdkFirst ? [sdk, ...local, ...dispatches] : [...dispatches, ...local, sdk]
-      expect(ledger.append(facts).inserted).toBe(facts.length)
       const sent: AnalyticsEvent[] = []
-      await createUsageTelemetryUploader({ ...usageTelemetryLedger(ledger), enabled: () => true, isIdle: () => true,
-        prepareBatch(events) {
-          const batch = encodeUsageBatch(events, client, new Set(['inputTokens', 'modelName']), now)
-          sent.push(...JSON.parse(batch.body!).events)
-          return { ...batch, send: async () => 'accepted' }
-        },
-      }).tick()
+      const channel = await legacyChannel(['inputTokens', 'modelName'])
+      channel.send = async batch => { sent.push(...JSON.parse(batch.body).events); return 'accepted' }
+      expect(ledger.append(facts.map(fact => ({ ...fact, telemetry: channel.grant.stamp }))).inserted).toBe(facts.length)
+      await createUsageTelemetryUploader({ ...usageTelemetryLedger(ledger), channel: () => channel, paused: () => false }).tick()
       expect(sent.map(row => row.name)).toEqual(['llm.invocation', 'llm.invocation'])
       expect(sent[0].properties).toMatchObject({ eventId: usageFactEvent(sdk)!.properties!.eventId, activityId, conversationId,
         requestId, attempt: 2, dispatch: 1, inputTokens: 10, modelName: 'actual-1', modelProvider: 'openai', status: 'error', engine: 'halo' })
@@ -104,7 +153,7 @@ describe('usage across the protocol and storage boundaries', () => {
         modelName: 'actual-2', stopReason: 'end_turn', retryReason: 'timeout', purpose: 'main' })
       expect(sent[1].properties!.eventId).not.toBe(sent[0].properties!.eventId)
       expect(createUsageQueries(ledger).summary(query).tokens.total).toBe(30)
-      expect(usageTelemetryLedger(ledger).read()!.rows).toHaveLength(0)
+      expect(usageTelemetryLedger(ledger).read(channel.grant)!.pending).toBe(0)
       ledger.append([
         { ...dispatches[0], eventId: `md:${requestId}#1#1`, attempt: 1,
           payload: { ...dispatches[0].payload, dispatchReason: 'failover' } },
@@ -122,7 +171,8 @@ describe('usage across the protocol and storage boundaries', () => {
 
   it('keeps a gateway cache increment in the reply, dashboard, CSV and acknowledged upload', async () => {
     const ledger = createUsageDatabase(':memory:')
-    const collector = createUsageCollector(fact => ledger.append([fact]), Date.now, undefined, () => 'Fixture Account')
+    let channel: UsageChannel
+    const collector = createUsageCollector(fact => ledger.append([{ ...fact, telemetry: channel.grant.stamp }]), Date.now, undefined, () => 'Fixture Account')
     const unsubscribe = onUsageDispatch(collector.dispatch)
     const model = 'openai/gpt-fixture'
     const gateway = { prompt_tokens: 5, cache_read_input_tokens: 100, completion_tokens: 2 }
@@ -143,7 +193,8 @@ describe('usage across the protocol and storage boundaries', () => {
     const provider = new TelemetryProvider({ endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, apiKey: 'fixture',
       allowedSensitiveFields: ['modelName', 'responseModel', 'sourceName', 'inputTokens', 'cacheReadTokens', 'outputTokens'] })
     try {
-      await provider.init('fixture')
+      await provider.init(client.userId)
+      channel = provider.activateUsage(client)!
       const { observer } = collector
       expect(normalizeOpenAIUsage(gateway)).toMatchObject({ inputTokens: 5, cacheReadTokens: 100, outputTokens: 2 })
       for (const runId of runs) {
@@ -171,11 +222,13 @@ describe('usage across the protocol and storage boundaries', () => {
         components: { input: { value: 5, quality: 'reported' }, cacheRead: { value: 100, quality: 'reported' }, cacheCreation: { quality: 'zero_filled' } } })
       const csv = [...usageCsvLines(ledger.open(), planUsageCsv(query))].join('')
       expect(csv.match(/,107,0,5,2,100,,/g)).toHaveLength(2)
-      const uploader = createUsageTelemetryUploader({ ...usageTelemetryLedger(ledger), enabled: () => true, isIdle: () => true,
-        prepareBatch: events => provider.prepareUsageBatch(events, client) })
-      await uploader.tick()
-      ledger.setMeta('telemetry_cursor_seq', 0)
-      await uploader.tick()
+      const upload = usageTelemetryLedger(ledger)
+      const page = upload.read(channel.grant)!
+      const signal = new AbortController().signal
+      expect(await channel.send(page.batch!, signal)).toBe('accepted')
+      expect(await channel.send(page.batch!, signal)).toBe('accepted')
+      upload.checkpoint({ ...page.receipt, through: page.tickets.at(-1)!, accepted: page.tickets.length })
+      expect(upload.read(channel.grant)?.pending).toBe(0)
       expect(received).toHaveLength(2)
       expect(received[0]).toEqual(received[1])
       expect(receiptIds.size).toBe(received[0].length)

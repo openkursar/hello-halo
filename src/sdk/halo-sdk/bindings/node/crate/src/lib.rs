@@ -161,10 +161,10 @@ impl NativeSession {
     }
 
     #[napi]
-    pub fn send(&self, env: Env, input: String, input_id: String, live: bool) -> Result<bool> {
+    pub fn send(&self, env: Env, input: String, input_id: String, live: bool, segments: Option<String>) -> Result<bool> {
         let result = self
             .inner
-            .send(decode(&input)?, input_id, live)
+            .send_with_segments(decode(&input)?, input_id, live, segments.map(|raw| decode(&raw).unwrap_or(serde_json::Value::Bool(false))))
             .map_err(failure);
         self.refresh_activity(env)?;
         result

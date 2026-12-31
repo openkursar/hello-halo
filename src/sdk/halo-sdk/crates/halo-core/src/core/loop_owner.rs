@@ -31,6 +31,9 @@ pub trait LoopOwner: Send + Sync {
     async fn pending_input(&self, _options: &Value) -> Result<Option<Value>> {
         Ok(None)
     }
+    async fn pending_input_at(&self, options: &Value, _index: usize) -> Result<Option<Value>> {
+        self.pending_input(options).await
+    }
     async fn changed_tools(&self) -> Result<Option<Vec<Value>>> {
         Ok(None)
     }
@@ -63,6 +66,12 @@ pub trait LoopOwner: Send + Sync {
     }
     async fn tool_result_message(&self, _message: &Value) -> Result<()> {
         Ok(())
+    }
+    async fn tool_result_at(&self, message: &Value, _index: usize) -> Result<()> {
+        self.tool_result_message(message).await
+    }
+    async fn compact_observed(&self, messages: &[Value], summary: &str, _origins: Option<Value>) -> Result<()> {
+        self.compact(messages, summary).await
     }
     async fn compact(&self, _messages: &[Value], _summary: &str) -> Result<()> {
         Ok(())
@@ -150,6 +159,8 @@ pub struct SharedToolState {
 #[derive(Clone)]
 pub struct LoopExecution {
     pub session_id: String,
+    pub(crate) profile: Arc<super::input_profile::Observer>,
+    pub(crate) usage_stream: Arc<crate::llm::usage::UsageStream>,
     pub harness: Arc<Harness>,
     pub cost: Arc<Mutex<CostTracker>>,
     pub tool_context: Arc<ToolContextBridge>,

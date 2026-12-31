@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { ArrowLeft, Download } from 'lucide-react'
 import type { ActivityStatusFilter, UsageQuery } from '../../shared/types/usage'
 import { api } from '../api'
+import { isElectron } from '../api/transport'
 import { Header } from '../components/layout/Header'
 import { UsageDashboard } from '../components/usage/UsageDashboard'
 import { usageButton } from '../components/usage/UsageParts'
@@ -61,7 +62,7 @@ export function UsagePage() {
       if (!result.success || !result.data) {
         const matches = (code: string) => result.code === code || result.error?.endsWith(code)
         if (matches('USAGE_EXPORT_TOO_LARGE')) { setExportError('too-large'); return }
-        if (['USAGE_LEDGER_REBUILDING', 'USAGE_LEDGER_NOT_WRITABLE', 'USAGE_LEDGER_CLEARING'].some(matches)) {
+        if (['USAGE_LEDGER_REBUILDING', 'USAGE_LEDGER_NOT_WRITABLE', 'USAGE_LEDGER_CLEARING', 'USAGE_STORAGE_PAUSED'].some(matches)) {
           setExportError('unavailable')
           return
         }
@@ -86,18 +87,28 @@ export function UsagePage() {
   const teamCount = query.teamIds?.length ?? 0
   const teamId = teamCount === 1 ? query.teamIds?.[0] : undefined
   const team = useUsageStore(state => teamId ? state.teamLabels.get(teamId) : undefined)
-  const title = teamCount === 0 ? t('AI usage on this device')
-    : teamCount === 1 ? t('{{team}} usage · This device only', { team: team ? dimensionLabel('team', team.key, team.name, team.deleted, t) : t('Selected team') })
-      : t('{{count}} teams · Usage on this device', { count: teamCount })
+  const teamName = team ? dimensionLabel('team', team.key, team.name, team.deleted, t) : t('Selected team')
+  const title = isElectron()
+    ? teamCount === 0 ? t('AI usage on this device')
+      : teamCount === 1 ? t('{{team}} usage · This device only', { team: teamName }) : t('{{count}} teams · Usage on this device', { count: teamCount })
+    : [teamCount === 1 ? teamName : teamCount > 1 ? t('{{count}} teams', { count: teamCount }) : null, t('AI usage on the computer running Halo')].filter(Boolean).join(' · ')
   const backLabel = origin?.view === 'settings' || !origin ? t('Settings') : origin.label || t('Back')
   return <>
     <Header left={<button type="button" title={backLabel} aria-label={backLabel} onClick={closeUsageDashboard} className={`${usageButton} flex min-w-0 items-center gap-1.5`}><ArrowLeft size={15} aria-hidden="true" /><span className="hidden max-w-36 truncate sm:inline">{backLabel}</span></button>}
       title={<h1 title={title} className="line-clamp-2 whitespace-normal break-words text-sm font-semibold leading-4 text-foreground sm:block sm:truncate">{title}</h1>}
-      right={<button type="button" disabled={!busy && readyQuery !== query} className={`${usageButton} flex items-center gap-1.5 whitespace-nowrap text-xs`} onClick={() => { if (busy) { cancelExport(); setBusy(false) } else void exportCsv() }}><Download size={14} aria-hidden="true" />{busy ? t('Cancel') : t('Export CSV')}</button>} />
+    />
     <main ref={content} onKeyDown={() => { restore.current = 0 }} onPointerDown={() => { restore.current = 0 }} onWheel={() => { restore.current = 0 }} onTouchMove={() => { restore.current = 0 }} className="h-full overflow-y-auto">
       <div className="mx-auto max-w-5xl px-4 py-4 sm:px-10 sm:py-5">
         {exportError && <p className="mb-2 text-xs text-destructive" role="alert">{exportError === 'too-large' ? t('Range too large — narrow the period or filters') : exportError === 'unavailable' ? t('Usage statistics are unavailable. Try exporting again later.') : t("Couldn't export usage. Try again.")}</p>}
-        <UsageDashboard query={query} setQuery={setQuery} workspace={{ tab, setTab, onPerson: openPerson, onExportReady: setReadyQuery }} />
+        <UsageDashboard query={query} setQuery={setQuery} workspace={{
+          tab, setTab, onPerson: openPerson, onExportReady: setReadyQuery,
+          exportAction: <button type="button" disabled={!busy && readyQuery !== query}
+            title={busy ? t('Cancel') : t('Export usage for the selected period and filters')}
+            className={`${usageButton} ml-auto flex items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground hover:text-foreground`}
+            onClick={() => { if (busy) { cancelExport(); setBusy(false) } else void exportCsv() }}>
+            <Download size={14} aria-hidden="true" />{busy ? t('Cancel') : t('Export CSV')}
+          </button>,
+        }} />
       </div>
     </main>
   </>

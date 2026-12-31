@@ -41,6 +41,7 @@ export interface MigrationData {
   entries: Row[]
   activityForeignKeys: Row[]
   runtimeActorForeignKeys: Row[]
+  installedActors: Row[]
   foreignKeyViolations: Row[]
   integrity: string
 }
@@ -66,6 +67,8 @@ function snapshot(db: Database.Database, records: MigrationRecords): MigrationDa
     entries: db.prepare('SELECT id, app_id, run_id, type, ts, session_key, content_json, user_response_json FROM activity_entries WHERE id IN (?, ?) ORDER BY id').all(records.entryId, records.orphanId) as Row[],
     activityForeignKeys: db.pragma('foreign_key_list(activity_entries)') as Row[],
     runtimeActorForeignKeys: db.pragma('foreign_key_list(runtime_execution_actors)') as Row[],
+    installedActors: version('app_runtime') >= 9 ? db.prepare(`SELECT id, installed_app_id FROM runtime_execution_actors
+      WHERE id IN (${placeholders}) ORDER BY id`).all(...records.appIds) as Row[] : [],
     foreignKeyViolations: db.pragma('foreign_key_check') as Row[],
     integrity: db.pragma('integrity_check', { simple: true }) as string,
   }

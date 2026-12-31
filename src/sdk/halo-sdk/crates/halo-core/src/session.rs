@@ -15,6 +15,7 @@ mod tests;
 
 pub(crate) struct PendingInput {
     pub payload: Value,
+    pub segments: Option<crate::core::input_profile::Segments>,
     pub id: String,
     pub live: bool,
     bytes: usize,
@@ -56,6 +57,7 @@ pub struct NativeSession {
     event_flow: crate::core::event_flow::EventFlow,
     pub(crate) harness: Arc<crate::harness::Harness>,
     pub(crate) controls: crate::core::command_runtime::SessionControls,
+    pub(crate) profile: Arc<crate::core::input_profile::Observer>,
     pub(crate) session_id: String,
     pub(crate) explicit_session_id: bool,
     inbox: Mutex<Inbox>,
@@ -70,6 +72,7 @@ pub struct NativeSession {
     pub(crate) turn_count: Arc<std::sync::atomic::AtomicU32>,
     pub(crate) api_time_ms: Arc<std::sync::atomic::AtomicU64>,
     output: mpsc::Sender<Value>,
+    receipts: crate::bridge::ReceiptWindow,
     receiver: AsyncMutex<mpsc::Receiver<Value>>,
     callbacks: Mutex<HashMap<String, oneshot::Sender<Result<Value>>>>,
     commands: mpsc::Sender<Command>,
@@ -349,6 +352,7 @@ impl NativeSession {
                 .unwrap_or_else(|| Arc::new(crate::resource_activity::ResourceActivity::default())),
             harness: crate::harness::Harness::from_config(&options["harnessText"])?,
             controls: crate::core::command_runtime::SessionControls::new(&options),
+            profile: crate::core::input_profile::Observer::new(&options),
             options,
             session_id,
             explicit_session_id,
@@ -372,6 +376,7 @@ impl NativeSession {
             turn_count: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             api_time_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             output,
+            receipts: Default::default(),
             receiver: AsyncMutex::new(receiver),
             callbacks: Mutex::new(HashMap::new()),
             commands,
@@ -436,6 +441,10 @@ impl NativeSession {
     }
 
     pub fn send(&self, input: Value, id: String, live: bool) -> Result<bool> {
+        self.send_with_segments(input, id, live, None)
+    }
+
+    pub fn send_with_segments(&self, input: Value, id: String, live: bool, segments: Option<Value>) -> Result<bool> {
         let mut inbox = self.inbox.lock().unwrap();
         if inbox.closed {
             return if live {
@@ -462,6 +471,7 @@ impl NativeSession {
         inbox.bytes += bytes;
         inbox.inputs.push_back(PendingInput {
             payload: normalize_input(input),
+            segments: segments.filter(|_| self.profile.enabled()).map(|value| crate::core::input_profile::Segments::parse(&value)),
             id,
             live,
             bytes,
@@ -822,6 +832,10 @@ impl NativeSession {
         name: &str,
         payload: &Value,
     ) -> Option<Result<Value>> {
+        if name == "setInputProfile" {
+            self.profile.set(payload[0] == true);
+            return Some(Ok(Value::Null));
+        }
         if self.controls.update(name, payload) {
             if let Some(owner) = self.owned_collaboration.lock().unwrap().as_ref() {
                 owner.update_options(self.controls.options(&self.options));
@@ -1142,7 +1156,7 @@ impl crate::core::loop_owner::LoopOutput for NativeSession {
 
     fn try_usage(&self, event: Value) -> Result<()> {
         let kind = if event["subtype"] == "background_task" { "backgroundTask" } else { "usage" };
-        crate::bridge::try_usage_envelope(&self.output, kind, event)
+        self.receipts.publish(&self.output, kind, event)
     }
 }
 

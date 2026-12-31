@@ -5,6 +5,7 @@ import { isCollaborationEnabled } from '../user-agent-settings'
 import { driveSession } from './drive'
 import { createEngineStop, type EngineStop } from './engine-stop'
 import { createUsageLedger } from './usage'
+import { deliveredInputSource, inputProfile, type InputSegment } from '../input-profile'
 import type {
   AgentExecution,
   AgentExecutionOptions,
@@ -55,6 +56,11 @@ export function openAgentExecution(options: AgentExecutionOptions): AgentExecuti
     changed.fire()
   }
 
+  function send(live: ExecutionSessionPort, message: string, ranges?: InputSegment[]) {
+    if (binding.send) return ranges ? binding.send(message, { inputSegments: ranges }) : binding.send(message)
+    return ranges ? live.send(message, { inputSegments: ranges }) : live.send(message)
+  }
+
   const input: ExecutionInputPort = {
     async accept(authorizedInput: AuthorizedInput, authorized: () => boolean): Promise<InputDisposition> {
       const admissible = () => isLive() && session !== undefined && authorized()
@@ -70,11 +76,15 @@ export function openAgentExecution(options: AgentExecutionOptions): AgentExecuti
           return
         }
         const live = session!
-        const accepted = live.sendIntoLiveTurn?.(authorizedInput.text) === true
+        const profile = inputProfile(live.engineId)
+        profile?.add(deliveredInputSource(authorizedInput.record.provenance), authorizedInput.text)
+        const ranges = profile?.result(authorizedInput.text)
+        const accepted = (ranges ? live.sendIntoLiveTurn?.(authorizedInput.text, { inputSegments: ranges })
+          : live.sendIntoLiveTurn?.(authorizedInput.text)) === true
         if (accepted) noteInput()
         else {
           // The lease is what refuses a send whose engine instance was replaced.
-          await (binding.send ? binding.send(authorizedInput.text) : live.send(authorizedInput.text))
+          await send(live, authorizedInput.text, ranges)
           noteInput()
         }
         disposition = accepted ? 'mid_turn' : 'buffered'
@@ -132,6 +142,7 @@ export function openAgentExecution(options: AgentExecutionOptions): AgentExecuti
     session = value
     binding = next
     handle = {
+      engineId: value.engineId,
       send: message => {
         if (!open) throw new Error('The execution has ended and no longer accepts input.')
         return value.send(message)
@@ -149,13 +160,13 @@ export function openAgentExecution(options: AgentExecutionOptions): AgentExecuti
     }
   }
 
-  async function read(message: string, reader: ExecutionReader): Promise<void> {
+  async function read(message: string, reader: ExecutionReader, ranges?: InputSegment[]): Promise<void> {
     const live = session
     if (!live) throw new Error('The execution has no engine session bound.')
     if (!isLive()) return
     reading = true
     try {
-      await (binding.send ? binding.send(message) : live.send(message))
+      await send(live, message, ranges)
       reader.onSent?.()
       await driveSession(live, { isLive, awaitContinuation, addUsage: ledger.add, closeAdmission }, reader)
     } finally {
@@ -164,8 +175,8 @@ export function openAgentExecution(options: AgentExecutionOptions): AgentExecuti
     }
   }
 
-  function submit(message: string, reader: ExecutionReader): Promise<void> {
-    const run = read(message, reader)
+  function submit(message: string, reader: ExecutionReader, ranges?: InputSegment[]): Promise<void> {
+    const run = read(message, reader, ranges)
     readEnded = run.then(() => undefined, () => undefined)
     return run
   }

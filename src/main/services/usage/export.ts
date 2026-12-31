@@ -13,7 +13,13 @@ async function writeSnapshot(job: CsvJob, signal: AbortSignal) {
     const child = utilityProcess.fork(workerPath, [], { serviceName: 'Halo usage export' })
     let result: string | undefined
     const stop = () => { child.kill() }
+    const deadline = setTimeout(() => {
+      console.warn('[Usage] Stopping stalled CSV writer')
+      stop()
+    }, 60_000).unref()
+    child.once('error', () => { console.warn('[Usage] CSV process failed'); stop() })
     child.once('exit', () => {
+      clearTimeout(deadline)
       signal.removeEventListener('abort', stop)
       if (signal.aborted) reject(signal.reason)
       else if (result === 'ok') resolve()
@@ -25,7 +31,7 @@ async function writeSnapshot(job: CsvJob, signal: AbortSignal) {
   })
 }
 
-export function createCsvExports(openDatabase: () => string) {
+export function createCsvExports(snapshot: () => Promise<Pick<CsvJob, 'database' | 'ledgerId'>>) {
   const active = new Map<AbortController, Promise<unknown>>()
   return {
     async write<T>(plan: ReturnType<typeof planUsageCsv>, signal: AbortSignal,
@@ -36,11 +42,12 @@ export function createCsvExports(openDatabase: () => string) {
       signal.throwIfAborted()
       signal.addEventListener('abort', abort, { once: true })
       const task = (async () => {
-        const database = openDatabase()
+        const { database, ledgerId } = await snapshot()
+        controller.signal.throwIfAborted()
         const dir = await mkdtemp(join(destination ? dirname(destination) : tmpdir(), '.halo-usage-export-'))
         const output = join(dir, plan.fileName)
         try {
-          await writeSnapshot({ database, output, plan }, controller.signal)
+          await writeSnapshot({ database, ledgerId, output, plan }, controller.signal)
           controller.signal.throwIfAborted()
           if (destination) await rename(output, destination)
           return await deliver(destination ?? output, controller.signal)

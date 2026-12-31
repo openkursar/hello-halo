@@ -49,17 +49,25 @@ pub fn adapt_request(
     capabilities: &Value,
     harness: &ResolvedHarness,
 ) -> Result<Value> {
+    adapt_observed(request, mode, provider, capabilities, harness, None)
+}
+
+pub(super) fn adapt_observed(
+    request: &Value, mode: &str, provider: &str, capabilities: &Value, harness: &ResolvedHarness,
+    usage: Option<&super::usage::RequestUsage>,
+) -> Result<Value> {
     let tools = request["tools"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let block = render::render_tools(tools, mode, harness);
-    let messages = message::convert(
+    let usage = usage.filter(|request| request.observes_input());
+    let block = render::render_observed(tools, mode, harness, usage);
+    let messages = message::convert_observed(
         request["messages"]
             .as_array()
             .map(Vec::as_slice)
             .unwrap_or(&[]),
-        harness,
+        harness, usage,
     );
     if !js::truthy(&capabilities["imageInput"])
         && messages.iter().any(|message| {

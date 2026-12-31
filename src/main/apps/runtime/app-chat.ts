@@ -174,6 +174,12 @@ import { getAppMemoryService, getActivityStore, getAppRuntime } from './index'
 import { resolveExecutionEnvironment, validateExecutionEnvironment, legacySessionEnvironmentKey, resolveChatEnvironment, appChatRunId, validateEnvironmentConnections } from './execution-environment'
 import { getTeamStore, getTeamService, reportingTeamName } from '../team'
 import { resolveParticipantExecution } from './team/participant-execution'
+import { inputProfile, type InputSegment } from '../../services/agent/input-profile'
+import { describeAppInput, messageSegments } from './app-input-profile'
+import { isInputProfileEnabled } from '../../foundation/usage-config'
+import { usageApp } from './usage-identity'
+import { notifyUsageChatChange } from '../../services/usage'
+import { appSpecFields, teamNameFields } from '../../services/analytics/reporting-names'
 import { listStandingTeams } from './standing-teams'
 import {
   prepareMemoryForTurn,
@@ -248,6 +254,7 @@ const turnSenders = new Map<string, ImPermissionContext | undefined>()
 
 /** Request parameters for sending a chat message to an App */
 export interface AppChatRequest {
+  [messageSegments]?: InputSegment[]
   /** Host-assigned identity for a human input, carried through admission and queuing. */
   collaborationRequestId?: string
   /** The mailbox dispatched only due reminders with no existing assignment or channel authority. */
@@ -909,7 +916,7 @@ async function runAppChatTurn(
     direction: 'inbound',
     channel: parseAppChatKey(conversationId)?.channel ?? 'native',
     appId,
-    specId: app.specId,
+    ...appSpecFields(app),
     conversationId,
     hasImages: Array.isArray(images) && images.length > 0,
   })
@@ -1161,7 +1168,7 @@ async function runAppChatTurn(
     appName: app.spec.name,
     runId: deriveRunId(conversationId, appId),
     usage: { workKind: teamContext ? 'team' : 'human_chat', trigger: 'system', initiator: 'ai', channel: 'internal', conversationId,
-      app: { key: app.id, name: app.spec.name }, workspace: { key: spaceId },
+      app: usageApp(app), workspace: { key: spaceId },
       team: teamContext ? { key: teamContext.teamId, name: teamPromptCtx?.teamName } : undefined, epochId: teamContext?.epochId },
     imSessions,
     usesImPush,
@@ -1509,7 +1516,9 @@ async function runAppChatTurn(
   const mounted = sdkOptions.mcpServers ?? mcpServers
   const haloApiAvailable = usesHaloApi && !!mounted['halo-api-ref']
   const notificationsAvailable = !!mounted['halo-notify']
+  const systemProfile = inputProfile(engineId)
   const systemPrompt = buildDigitalHumanChatPrompt({
+    profile: systemProfile,
     appId: app.id,
     appName: app.spec.name,
     appSpec: app.spec,
@@ -1543,6 +1552,7 @@ async function runAppChatTurn(
     collaborationGuide: teamToolset && mounted[TEAM_MCP_SERVER_NAME] ? teamToolset.usageGuide : undefined,
   })
   sdkOptions.systemPrompt = toEngineSystemPrompt(systemPrompt, engineId)
+  if (systemProfile) sdkOptions.systemPromptSegments = systemProfile.result(systemPrompt)
 
   // Recorded calls come from the session's hooks, fixed when it was built.
   const recordsCalls = !!applied?.enforced || colleagueFullReach
@@ -1623,7 +1633,8 @@ async function runAppChatTurn(
       return false
     }
     const input = (fallback?.contextBlock ?? '') + text
-    return { text: applied?.enforced || opensWithWithheldSkill(input, withheldSkills) ? inertCommandText(input) : input, images: fallback ? undefined : liveImages }
+    return { ...(engineId === 'halo' && isInputProfileEnabled() ? { engineId, attachmentLength: fallback?.contextBlock.length } : {}),
+      text: applied?.enforced || opensWithWithheldSkill(input, withheldSkills) ? inertCommandText(input) : input, images: fallback ? undefined : liveImages }
   })
   stampTurnIdentity()
 
@@ -1888,11 +1899,11 @@ async function runAppChatTurn(
     // With the non-vision fallback active, image blocks are replaced by the
     // injected attachment-paths block.
     const orgReminder = prepareOrgReminder(orgConversationKey(spaceId, conversationId), message, servesOwner)
-    const turnText = formatCanvasContext(request.canvasContext)
-      + orgReminder.context
-      + formatTurnAttachments({ references: request.references, workDir })
-      + (imageFallback?.contextBlock ?? '') + (restrictionNotice ? `${restrictionNotice}\n\n` : '')
-      + (workspaceNotice.context && !opensWithSlashCommand(message) ? `${workspaceNotice.context}\n\n` : '') + message
+    const canvas = formatCanvasContext(request.canvasContext)
+    const references = formatTurnAttachments({ references: request.references, workDir })
+    const notices = (restrictionNotice ? `${restrictionNotice}\n\n` : '')
+      + (workspaceNotice.context && !opensWithSlashCommand(message) ? `${workspaceNotice.context}\n\n` : '')
+    const turnText = canvas + orgReminder.context + references + (imageFallback?.contextBlock ?? '') + notices + message
     const memoryPreamble = resumeSessionId || !memoryActive || opensWithSlashCommand(turnText)
       ? ''
       : await buildSessionMemoryPreamble(
@@ -1905,10 +1916,20 @@ async function runAppChatTurn(
 
     const messageText = memoryPreamble + turnText
     // A borrowed turn's message never runs as a command, nor runs a skill the turn may not load (turn-skills).
-    const messageContent = buildMessageContent(
-      applied?.enforced || opensWithWithheldSkill(messageText, withheldSkills) ? inertCommandText(messageText) : messageText,
-      imageFallback ? undefined : images
-    )
+    const outbound = applied?.enforced || opensWithWithheldSkill(messageText, withheldSkills) ? inertCommandText(messageText) : messageText
+    const profile = inputProfile(engineId)
+    if (profile) {
+      profile.advance('context', outbound.length - messageText.length)
+      profile.add('memory', memoryPreamble)
+      profile.add('canvas', canvas)
+      profile.add('environment', orgReminder.context)
+      profile.add('attachment', references)
+      profile.add('attachment', imageFallback?.contextBlock ?? '')
+      profile.add('environment', notices)
+      profile.append(message, describeAppInput(request))
+    }
+    const messageContent = buildMessageContent(outbound, imageFallback ? undefined : images)
+    const ranges = typeof messageContent === 'string' || messageContent[0]?.type === 'text' ? profile?.result(outbound) : undefined
 
     if (!sessionLease.isCurrent) throw new Error('The acquired session is no longer available')
 
@@ -1932,11 +1953,16 @@ async function runAppChatTurn(
     }
     recordUserMessage()
 
+    // A merged request carries its first sender's channel and the original inputs in order.
+    const personal = request.humanInput && !request.wakeSource && !request.imSession && !teamContext
+      && (request.clientChannel === 'desktop' || request.clientChannel === 'remote_web' || request.clientChannel === 'mobile_app')
+
     // Claim the next turn for this message. Enqueued immediately before send so
     // the window in which an autonomous turn could start first — and therefore
     // claim this round — is as narrow as the SDK allows. From here the queued
     // round, not the start, is what holds the conversation.
     round = sink.beginRound({
+      personalInputId: personal && userRecords.length ? sink.getRecordedInputIds([userRecords[0]])[0] : undefined,
       onProgress, onWorkProgress: request.onWorkProgress, onMessageAccepted, onResult: request.onResult,
       readTeamTurnTimeoutMs: request.readTeamTurnTimeoutMs,
       replyOnEmpty: request.replyOnEmpty,
@@ -1953,15 +1979,23 @@ async function runAppChatTurn(
     turnContext.start.end()
     const memberRunId = startedTeamSession && teamContext ? randomUUID() : undefined
     const epochTrigger = teamStartTrigger(teamContext)
+    const delegationUsage = participant && teamRequestId ? participants?.delegationUsage?.(conversationId, teamRequestId) : undefined
+    const formalName = startedTeamSession ? reportingTeamName(startedTeamSession.teamId) : undefined
+    const ownTeam = startedTeamSession ? { key: startedTeamSession.teamId, name: formalName ?? teamPromptCtx?.teamName,
+      formal: !!formalName } : undefined
     discardUsageInput = attachSdkUsage(sessionLease.session, {
       context: { workKind: startedTeamSession ? 'team' : 'human_chat',
         channel: imSession ? 'im' : request.usageChannel ?? 'internal',
         trigger: request.wakeSource ?? (teamContext?.kind === 'periodic_check' ? 'periodic_check'
           : teamContext && teamContext.kind !== 'human_message' && !request.humanInput ? 'team_dispatch' : imSession ? 'im_message' : 'user_message'),
         initiator: usageInitiator(request, epochTrigger),
-        conversationId, app: { key: appId, name: app.spec.name }, workspace: { key: spaceId },
-        team: startedTeamSession ? { key: startedTeamSession.teamId, name: teamPromptCtx?.teamName } : undefined,
-        epochId: startedTeamSession?.epochId, teamTaskId: teamContext?.taskId, runId: memberRunId,
+        conversationId, app: usageApp(app), workspace: { key: spaceId },
+        team: delegationUsage?.team ?? ownTeam,
+        epochId: delegationUsage?.team ? delegationUsage.epochId : startedTeamSession?.epochId,
+        teamTaskId: delegationUsage?.team ? delegationUsage.teamTaskId : teamContext?.taskId, runId: memberRunId,
+        parentActivityId: delegationUsage?.parentActivityId, parentExecutionId: delegationUsage?.parentExecutionId,
+        parentActivityIsRun: delegationUsage?.parentActivityIsRun,
+        rootActivityId: delegationUsage?.rootActivityId, rootActivityIsRun: delegationUsage?.rootActivityIsRun,
       },
       preparingAt,
     })
@@ -1971,21 +2005,20 @@ async function runAppChatTurn(
       const attachments = images?.length && request.recordedMessages && (
         request.recordedMessages.length !== 1 || request.recordedMessages[0].images?.length !== images.length
       ) ? null : images
-      if (typeof messageContent === 'string') {
-        await sessionLease.send(messageContent, error => reportPreInitFailure(error as Error), attachments)
-      } else {
-        await sessionLease.send({ type: 'user', message: { role: 'user', content: messageContent } } as any, error => reportPreInitFailure(error as Error), attachments)
-      }
+      const payload = typeof messageContent === 'string' ? messageContent : { type: 'user', message: { role: 'user', content: messageContent } }
+      const onFailure = (error: unknown) => reportPreInitFailure(error as Error)
+      if (ranges) await sessionLease.send(payload, onFailure, attachments, ranges)
+      else await sessionLease.send(payload, onFailure, attachments)
       dispatchAccepted = true
       // The engine accepted the message: from here this is one actual run,
       // however many model/tool rounds it takes. A send that failed never ran.
       if (startedTeamSession && teamContext && memberRunId) {
         try {
-          const teamName = reportingTeamName(startedTeamSession.teamId)
+          const teamName = formalName
           memberRun = { runId: memberRunId, startedAt: Date.now(), teamName }
           trackTeamMemberRunStarted({
             teamId: startedTeamSession.teamId,
-            ...(teamName ? { teamName } : {}),
+            ...teamNameFields(startedTeamSession.teamId, teamName),
             appId: startedTeamSession.appId,
             runId: memberRun.runId, activityId: memberRun.runId,
             epochId: startedTeamSession.epochId, teamTaskId: teamContext.taskId,
@@ -2021,7 +2054,7 @@ async function runAppChatTurn(
         messageId: randomUUID(),
         scope: teamContext ? 'team' : 'standalone',
         ...(teamContext ? { teamId: teamContext.teamId } : {}),
-        ...(replyTeamName ? { teamName: replyTeamName } : {}),
+        ...teamNameFields(teamContext?.teamId, replyTeamName),
         senderType: 'digital_human',
         recipientType: 'human',
         senderAppId: app.id,
@@ -2098,7 +2131,7 @@ async function runAppChatTurn(
         }
         trackTeamMemberRunFinished({
           teamId: endedTeamSession.teamId,
-          ...(memberRun.teamName ? { teamName: memberRun.teamName } : {}),
+          ...teamNameFields(endedTeamSession.teamId, memberRun.teamName),
           appId: endedTeamSession.appId,
           runId: memberRun.runId, activityId: memberRun.runId,
           epochId: endedTeamSession.epochId, teamTaskId: teamContext?.taskId,
@@ -2648,6 +2681,7 @@ export async function clearAppChat(appId: string, spaceId: string, conversationI
     }
   }
   await clearSessionByConversationId(convId, appId, spaceId)
+  if (parseNativeChatKey(convId)) notifyUsageChatChange({ conversationId: convId, deleted: false })
   // A cleared conversation has nothing left to come back to.
   getTaskStateService()?.remove(convId)
   console.log(`[AppChat][${appId}] Chat history cleared: ${convId}`)
@@ -3019,6 +3053,7 @@ export async function deleteNativeChatSession(
 
   await clearSessionByConversationId(conversationId, appId, spaceId)
   getImSessionRegistry()?.removeSession(appId, parsed.channel, parsed.chatId)
+  notifyUsageChatChange({ conversationId, deleted: true })
   getTaskStateService()?.remove(conversationId)
   emitSessionUpdated(appId, { channel: parsed.channel, chatId: parsed.chatId, chatType: parsed.chatType }, {})
   console.log(`[AppChat][${appId}] Native local session deleted: ${conversationId}`)

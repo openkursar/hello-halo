@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createSession, query, createSdkMcpServer, tool, type SDKSession } from '../../index.js';
+import { createSession, query, createSdkMcpServer, tool, estimateTokens, type SDKSession } from '../../index.js';
 import type { ContentBlock, LlmProvider, ProviderRequest, StreamEvent } from '../../types/provider.js';
 import type { Options } from '../../types/config.js';
 import type { SDKMessage } from '../../contracts/core/query-types.js';
@@ -103,6 +103,76 @@ describe('tool discovery execution boundary', () => {
     const names = events.filter(event => event.type === 'assistant').flatMap(event => event.message.content)
       .filter(block => block.type === 'tool_use').map(block => block.name);
     expect(names).toEqual(['ToolSearch', 'mcp__crm__lookup']);
+  });
+
+  it('attributes only presented MCP schemas and the real target result', async () => {
+    const { options, handler } = await fixture([[search()], [invoke()], [done]], { inputProfile: true });
+    const session = await sessionFor(options);
+    await session.send('Find customer 42.');
+    const events = await collect(session.stream());
+    const calls = events.filter(event => event.type === 'system' && event.subtype === 'tool_outcome');
+    const profiles = events.filter(event => event.type === 'system' && event.subtype === 'request_attempt')
+      .map(event => event.input_profile!);
+    expect(handler).toHaveBeenCalledOnce();
+    expect(calls.map(call => call.tool_name)).toEqual(['ToolSearch', 'mcp__crm__lookup']);
+    expect(calls[1].mcp_server).toBe('crm');
+    expect(Object.fromEntries(profiles[0].categories).mcp_definition).toBeUndefined();
+    expect(Object.fromEntries(profiles[1].categories).mcp_definition).toBeGreaterThan(0);
+    expect(Object.fromEntries(profiles[1].categories).tool_result).toBeUndefined();
+    expect(profiles[2].sources).toContainEqual(['mcp_result', calls[1].source_ref, calls[1].result_tokens, 0, calls[1].result_tokens, 0]);
+  });
+
+  it.each([true, false])('does not infer first submission from an empty failed response (profiling=%s)', async inputProfile => {
+    const text = 'ABCXYZ'.repeat(10);
+    const { options } = await fixture([], {
+      inputProfile, systemPrompt: { type: 'preset', preset: 'default', append: text },
+      systemPromptSegments: [{ start: 0, end: text.length, category: 'knowledge', ref: 4 }],
+    });
+    const model = provider([[done]]).llm;
+    const respond = model.createMessageStream.bind(model);
+    let calls = 0;
+    model.createMessageStream = async function* (request) {
+      if (!calls++) throw Object.assign(new Error('Invalid request'), { status: 400 });
+      yield* respond(request);
+    };
+    const session = await sessionFor({ ...options, provider: model });
+    await session.send('First');
+    const failed = await collect(session.stream());
+    expect(failed.at(-1)).toMatchObject({ is_error: true });
+    const attempts = (frames: SDKMessage[]) => frames.filter(frame => frame.type === 'system' && frame.subtype === 'request_attempt');
+    if (inputProfile) {
+      expect(attempts(failed)).toMatchObject([{ outcome: 'failed', usage_raw: {} }]);
+      expect(attempts(failed)[0].input_profile!.sources).toContainEqual(['knowledge', 4, 18, 0, 18, 0]);
+    } else expect(attempts(failed)).toHaveLength(0);
+    await session.setInputProfile(false);
+    await session.setInputProfile(true);
+    await session.send('Next');
+    const next = await collect(session.stream());
+    expect(next.at(-1)).toMatchObject({ is_error: false });
+    expect(calls).toBe(2);
+    expect(attempts(next)[0].input_profile!.sources).toContainEqual(['knowledge', 4, 18, 0, 0, 18]);
+  });
+
+  it('does not count a shared system segment as new after a gap inside one tool turn', async () => {
+    const text = 'ABCXYZ'.repeat(10);
+    const { options, requests, handler } = await fixture([[search()], [invoke()], [done]], {
+      inputProfile: true, systemPrompt: { type: 'preset', preset: 'default', append: text },
+      systemPromptSegments: [{ start: 0, end: text.length, category: 'knowledge', ref: 4 }],
+    });
+    const session = await sessionFor(options);
+    handler.mockImplementationOnce(async () => {
+      await session.setInputProfile(false);
+      await session.setInputProfile(true);
+      return { content: [{ type: 'text', text: 'found' }] };
+    });
+    await session.send('Find customer 42.');
+    const events = await collect(session.stream());
+    expect(handler).toHaveBeenCalledOnce();
+    expect(events.at(-1)).toMatchObject({ is_error: false });
+    expect(requests.map(item => item.systemPrompt)).toEqual(Array(3).fill(requests[0].systemPrompt));
+    const rows = events.filter(event => event.type === 'system' && event.subtype === 'request_attempt')
+      .map(event => event.input_profile!.sources.find(([type]) => type === 'knowledge'));
+    expect(rows).toEqual([['knowledge', 4, 18, 0, 18, 0], ['knowledge', 4, 18, 18, 0, 0], ['knowledge', 4, 18, 0, 0, 18]]);
   });
 
   it('applies permissions and hook edits to the real target without changing model history', async () => {
@@ -456,7 +526,7 @@ describe('tool discovery execution boundary', () => {
   it('compacts and reopens even when every summary omits tool names and schemas', async () => {
     const { options, handler, requests } = await fixture([[search()],
       ...Array.from({ length: 8 }, (_, index) => [invoke(`invoke-${index}`)]), [done]], {
-      contextWindow: 9000, maxOutputTokens: 512, toolResultBudget: 6000, maxTurns: 20,
+      contextWindow: 9000, maxOutputTokens: 512, toolResultBudget: 6000, maxTurns: 20, inputProfile: true,
     });
     handler.mockImplementation(async () => ({ content: [{ type: 'text', text: 'Customer order evidence. '.repeat(220) }] }));
     const session = await sessionFor(options);
@@ -466,11 +536,35 @@ describe('tool discovery execution boundary', () => {
     expect(events.some(event => event.type === 'system' && event.subtype === 'compact_boundary')).toBe(true);
     expect(handler).toHaveBeenCalledTimes(8);
     expect(requests.every(request => JSON.stringify(request.tools) === JSON.stringify(requests[0].tools))).toBe(true);
+    const profiles = events.filter(event => event.type === 'system' && event.subtype === 'request_attempt')
+      .filter(event => event.purpose === 'main').map(event => Object.fromEntries(event.input_profile!.categories));
+    expect(profiles).toHaveLength(requests.length);
+    const header = 'Previously discovered tool definitions:';
+    const boundary = events.findIndex(event => event.type === 'system' && event.subtype === 'compact_boundary');
+    const recovered = events.slice(0, boundary).filter(event => event.type === 'system'
+      && event.subtype === 'request_attempt' && event.purpose === 'main').length;
+    expect(recovered).toBeGreaterThan(1);
+    const messages = requests[recovered].messages;
+    const body = messages.find(message => typeof message.content === 'string' && message.content.includes(header))!.content as string;
+    const guide = JSON.stringify('Service guide that must survive summaries.');
+    expect(body).toContain(guide);
+    expect(JSON.stringify(messages).match(/complete private definition/g)).toHaveLength(1);
+    expect(profiles[recovered].mcp_definition).toBe(estimateTokens(body.slice(body.indexOf(header))) - estimateTokens(guide));
+    expect(profiles[recovered].mcp_guide).toBe(estimateTokens(guide));
+    expect(JSON.stringify(requests)).not.toContain('embedded_guides');
     await session.close();
     const next = provider([[invoke('reopened')], [done]]);
     const resumed = await sessionFor({ ...options, provider: next.llm, resume: session.sessionId, strictResume: true });
     await resumed.send('Continue using that tool.');
-    expect((await collect(resumed.stream())).at(-1)).toMatchObject({ is_error: false });
+    const reopened = await collect(resumed.stream());
+    expect(reopened.at(-1)).toMatchObject({ is_error: false });
+    const receipt = reopened.find(event => event.type === 'system' && event.subtype === 'request_attempt' && event.purpose === 'main');
+    if (receipt?.type !== 'system' || receipt.subtype !== 'request_attempt') throw new Error('Missing resumed receipt');
+    const restored = Object.fromEntries(receipt.input_profile!.categories);
+    expect(restored.mcp_guide).toBe(estimateTokens(guide));
+    expect(restored.mcp_definition).toBe(profiles[recovered].mcp_definition);
+    expect(restored.summary).toBeGreaterThan(0);
+    expect(JSON.stringify(next.requests[0])).not.toMatch(/inputOrigins?|embedded_guides/);
     expect(handler).toHaveBeenCalledTimes(9);
   });
 });

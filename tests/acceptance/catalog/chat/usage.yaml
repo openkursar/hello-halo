@@ -11,6 +11,7 @@ basis: observed
 references:
   - src/renderer/components/chat/TokenUsageIndicator.tsx
   - tests/e2e/specs/token-usage-popup.spec.ts
+  - tests/e2e/specs/acceptance-usage-fallback.spec.ts
   - tests/e2e/specs/acceptance-context-compaction.spec.ts
 promises:
   display:
@@ -48,11 +49,11 @@ scenarios:
       - en: A seeded transcript contains known usage values.
         zh: 预置对话含已知用量值。
     steps:
-      - en: Open the usage popup, scroll its reply and leave the pointer or tap away.
-        zh: 打开用量浮层，滚动回复后移出指针或点击外部。
+      - en: Hover the context label, scroll the reply, then move the pointer away. On narrow and short screens tap the label and tap outside.
+        zh: 悬停在上下文标签上，滚动回复，再移出指针。在窄屏和短屏上分别轻触标签，再轻触外部。
     expected:
-      - en: The popup follows its anchor and dismisses through the supported interaction.
-        zh: 浮层跟随锚点，并按支持的交互关闭。
+      - en: The popup follows its context label, stays in view on narrow and short screens, and closes when the pointer leaves or the user taps away.
+        zh: 浮层跟随上下文标签，窄屏和短屏均能完整显示，移出指针或轻触外部即可关闭。
   - id: chat.usage.values
     title:
       en: Read a known usage record
@@ -76,6 +77,26 @@ scenarios:
     expected:
       - en: Displayed values follow the documented calculation and missing price data is not a fabricated invoice.
         zh: 显示符合文档计算，缺失价格数据不伪造账单。
+  - id: chat.usage.reply-cost
+    title:
+      en: Read each reply’s estimated cost before and after reopening the conversation
+      zh: 重新打开对话前后，每条回复都显示自己的估算费用
+    verifies: [display, meaning]
+    platforms: *a1
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    variants:
+      surface: [space-chat, digital-human-chat]
+    steps:
+      - en: Send three messages in one conversation with a priced model. Inspect each reply’s usage, restart Halo, reopen the conversation and inspect the same replies again.
+        zh: 在同一对话中使用有定价的模型连续发送三条消息，逐条查看用量；重启 Halo，重新打开对话并核对同三条回复。
+    expected:
+      - en: Each estimate matches that turn’s reported token counts at the model’s list price, even when the cost rises and then falls. No earlier turn is subtracted again.
+        zh: 每条估算费用都按该轮报告的用量和模型标价计算，即使费用先升后降，也不再扣除上一轮的金额。
+    notes: The local scripted provider supplies token counts. No paid model, external engine or provider invoice is involved.
   - id: chat.usage.reply-attribution
     title: Read two replies with distinct totals before and after restart
     verifies: [display, attribution]
@@ -121,8 +142,8 @@ scenarios:
       surface: [space-chat, team-member-chat, team-task-replay]
     steps: [Complete a reply with two differently sized model calls and a real file read between them. Inspect the same reply and reopen it after restarting Halo.]
     expected:
-      - The number and ring reflect only the second call’s prompt and caches. The separate turn total includes both calls and their generated output.
-      - The popup shows the total and call count first, followed by input, output and reported cache components. The separate context section shows a percentage and used versus available tokens for the recorded window.
+      - The reply labels its ring and number as context. The popup starts with that same last recorded input, including cache, alongside the original window size and percentage used.
+      - A separate turn total includes both calls and their generated output. The popup shows the call count, identifies incomplete records and lists uncached input, cache reads, cache writes and output when these can be separated. If only one call reports cache reads, its count stays visible and is marked partially known.
   - id: chat.usage.historical-team-context
     title:
       en: Inspect a team reply with or without evidence of its historical window
@@ -150,7 +171,9 @@ scenarios:
     requirements: [halo-sdk]
     variants:
       record: [legacy-summary, no-record, failed-reply, stopped-reply]
-    expected: [The popup presents only known figures for the selected reply and distinguishes an unavailable value from zero.]
+    expected:
+      - The popup presents only known figures for the selected reply and distinguishes an unavailable value from zero.
+      - With only a saved summary, the popup shows the recorded context first and labels the summary separately. With neither a summary nor a usage record it shows a single missing record message. Neither case shows a turn total or a heading for one.
     notes: The archived-history cases seed saved conversation messages, never ledger facts. The failure and stop cases drive real turns against a scripted provider. On the stopped turn the provider explicitly sends zero output at stream start and omits the cache fields.
   - id: chat.usage.compaction-accounting
     title: Count summary usage without billing local context estimates

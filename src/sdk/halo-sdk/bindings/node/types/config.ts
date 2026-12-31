@@ -632,6 +632,10 @@ export interface Options {
   requestIdentity?: import('../contracts/llm/request-identity.js').RequestIdentity;
   /** Opt in to versioned native execution usage frames. Off by default. */
   usageEvents?: boolean;
+  /** Opt in to numeric input profiles independently of basic usage events. */
+  inputProfile?: boolean;
+  /** Ranges relative to a complete system prompt string or the preset's append text. */
+  systemPromptSegments?: import('../contracts/core/input-profile.js').InputSegment[];
   /** With usageEvents, receives background process settlements even between turns. Takes the place of their stream frames. */
   onBackgroundTask?: (frame: import('../contracts/core/query-types.js').SDKBackgroundTask) => void;
   /** Optional wire correlation for an explicitly trusted literal loopback origin. */
@@ -639,6 +643,8 @@ export interface Options {
 }
 
 export interface UsageCorrelation {
+  /** Append the runtime stream ID and logical sequence to the trusted loopback request header. */
+  includeSource?: boolean;
   sessionKey: string;
   trustedOrigin: string;
 }
@@ -650,6 +656,10 @@ export interface UsageCorrelation {
 /** Internal resolved configuration derived from Options. */
 export interface QueryConfig {
   usageEvents?: boolean;
+  /** Opt in to numeric input profiles independently of basic usage events. */
+  inputProfile?: boolean;
+  /** Ranges relative to a complete system prompt string or the preset's append text. */
+  systemPromptSegments?: import('../contracts/core/input-profile.js').InputSegment[];
   usageCorrelation?: UsageCorrelation;
   harnessText?: HarnessTextConfiguration;
   toolDiscovery?: ToolDiscoveryOptions;

@@ -11,6 +11,7 @@
 import { hasReviewReport } from '../../shared/code-review-report'
 import type { CollabSummary } from '../../shared/apps/team-types'
 import type { GitReviewRecord } from '../../shared/types/git'
+import type { ReviewUsage } from '../../shared/types/usage'
 import type { Message } from '../types'
 import type { ThoughtActivity, TodoItem } from './thought-activity'
 
@@ -25,14 +26,12 @@ export interface ReviewMember {
 export interface ReviewProgress {
   status: ReviewProgressStatus
   startedAt: number | null
-  /** When the review stopped running (done, error or stopped). */
-  endedAt: number | null
+  usage: ReviewUsage | null
+  retryUsage?: () => void
   /** The reviewer's latest todo list. */
   todos: TodoItem[] | null
   /** What the reviewer is doing right now, as an i18n key; only while a turn runs. */
   activity: ThoughtActivity | null
-  /** Tokens the review conversation used (input, output and cache), when reported. */
-  tokens: number | null
   /** The review's last reply, once it is done. */
   report: { messageId: string; content: string } | null
   conversationTitle: string | null
@@ -44,10 +43,9 @@ export interface ReviewProgress {
 export const EMPTY_REVIEW_PROGRESS: ReviewProgress = Object.freeze({
   status: 'loading',
   startedAt: null,
-  endedAt: null,
+  usage: null,
   todos: null,
   activity: null,
-  tokens: null,
   report: null,
   conversationTitle: null,
   members: null,
@@ -75,7 +73,6 @@ export function reviewSpan(messages: readonly Message[]): { start: number; end: 
 
 export interface ReviewConversationView {
   title: string
-  updatedAt: string
   messages: readonly Message[]
 }
 
@@ -105,16 +102,6 @@ function memberState(status: CollabSummary['members'][number]['status']): Review
   }
 }
 
-function sumTokens(messages: readonly Message[]): number | null {
-  let total: number | null = null
-  for (const message of messages) {
-    const usage = message.role === 'assistant' ? message.tokenUsage : undefined
-    if (!usage) continue
-    total = (total ?? 0) + usage.inputTokens + usage.outputTokens + usage.cacheReadTokens + usage.cacheCreationTokens
-  }
-  return total
-}
-
 export function deriveReviewProgress(input: ReviewProgressInput): ReviewProgress {
   const { record, conversation } = input
   if (input.loadError) {
@@ -123,10 +110,9 @@ export function deriveReviewProgress(input: ReviewProgressInput): ReviewProgress
   if (!conversation) return { ...EMPTY_REVIEW_PROGRESS, startedAt: record.startedAt }
 
   const span = reviewSpan(conversation.messages) ?? { start: 0, end: conversation.messages.length }
-  const own = conversation.messages.slice(span.start, span.end)
   let lastReply: Message | undefined
-  for (let i = own.length - 1; i >= 0; i--) {
-    if (own[i].role === 'assistant') { lastReply = own[i]; break }
+  for (let i = span.end - 1; i >= span.start; i--) {
+    if (conversation.messages[i].role === 'assistant') { lastReply = conversation.messages[i]; break }
   }
 
   const team = record.variant === 'team'
@@ -139,13 +125,11 @@ export function deriveReviewProgress(input: ReviewProgressInput): ReviewProgress
     ...EMPTY_REVIEW_PROGRESS,
     startedAt: record.startedAt,
     todos: input.liveTodos ?? input.earlierTodos,
-    tokens: sumTokens(own),
     conversationTitle: conversation.title,
     members,
   }
   const ended = (status: ReviewProgressStatus, extra: Partial<ReviewProgress> = {}): ReviewProgress => {
-    const at = Date.parse(conversation.updatedAt)
-    return { ...base, status, endedAt: Number.isFinite(at) ? at : null, ...extra }
+    return { ...base, status, ...extra }
   }
 
   const historical = span.end < conversation.messages.length
@@ -164,7 +148,7 @@ export function deriveReviewProgress(input: ReviewProgressInput): ReviewProgress
   // The task is recorded before its first turn starts.
   if (!lastReply) return { ...base, status: historical ? 'incomplete' : 'running' }
   if (!lastReply.content.trim()) return ended('stopped')
-  const task = own[0]?.metadata?.task
+  const task = conversation.messages[span.start]?.metadata?.task
   const language = task?.type === 'code-review' ? task.language : 'en'
   if (!historical && members?.some(member => member.state === 'failed')) return ended('incomplete')
   if (!hasReviewReport(lastReply.content, language)) return ended('incomplete')

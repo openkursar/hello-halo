@@ -1756,11 +1756,31 @@
   },
   {
     "method": "POST",
+    "path": "/api/usage/get-input-sources"
+  },
+  {
+    "method": "POST",
     "path": "/api/usage/get-fact-list"
   },
   {
     "method": "POST",
     "path": "/api/usage/get-activities"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-work"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-work-activities"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-review"
+  },
+  {
+    "method": "POST",
+    "path": "/api/usage/get-run-summary"
   },
   {
     "method": "POST",

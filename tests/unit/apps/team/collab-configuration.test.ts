@@ -11,6 +11,9 @@ import { TeamStore } from '../../../../src/main/apps/team/store'
 import { AppManagerStore } from '../../../../src/main/apps/manager/store'
 import { createAppManagerService } from '../../../../src/main/apps/manager/service'
 import { createTeamService } from '../../../../src/main/apps/team/service'
+import { reportableTeamName } from '../../../../src/main/apps/team/reporting-name'
+import { ownerNaming } from '../../../../src/main/services/analytics/reporting-names'
+import { runUsageName, usageApp } from '../../../../src/main/apps/runtime/usage-identity'
 import { createMessageBus } from '@hello-halo/agent-sdk/collaboration'
 import { createWorkMembership } from '../../../../src/main/apps/runtime/team/membership'
 import type { ParticipantSource } from '../../../../src/main/apps/team/participant-service'
@@ -62,6 +65,21 @@ async function sourceWork() {
 }
 
 describe('saving scoped collaboration configuration', () => {
+  it('does not treat an inherited display label as an explicitly given team name', async () => {
+    const work = await sourceWork()
+    const saved = await f.service.saveCollab(work.team.id, undefined, ownerNaming)
+    expect(saved.name).toBe(work.team.name)
+    expect(reportableTeamName(saved)).toBeUndefined()
+    expect(reportableTeamName(await f.service.updateTeam(saved.id, { name: saved.name }, ownerNaming))).toBeUndefined()
+    for (const member of f.store.listMembersByTeam(saved.id)) {
+      const app = f.appManager.getApp(member.appId)!
+      expect(usageApp(app)).toMatchObject({ name: app.spec.name, localOnly: true })
+      expect(runUsageName(app)).toMatchObject({ appNameLocalOnly: true })
+    }
+    const renamed = await f.service.updateTeam(saved.id, { name: 'Owner chosen' }, ownerNaming)
+    expect(reportableTeamName(renamed)).toBe('Owner chosen')
+    expect(reportableTeamName(await f.service.updateTeam(saved.id, { name: 'Assistant choice' }))).toBeUndefined()
+  })
   it('exposes a member-private scope to its local owner but never saves it as an explicit team', async () => {
     const parent = await sourceWork()
     const conversationId = buildTeamSessionKey(parent.members[0].appId, parent.team.id, parent.epochId)

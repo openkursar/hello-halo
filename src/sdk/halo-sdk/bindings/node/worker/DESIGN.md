@@ -59,7 +59,10 @@ temporary reservation that owns cancellation and cleanup, without creating an
 agent session, connecting tools or invoking a model. Reads honor caller and
 shutdown cancellation, and release the reservation on both success and failure.
 
-The private host/worker protocol is version 7. Local model selection callbacks
+The private host/worker protocol is version 8. Optional `inputSegments` travel
+with the send command, never in the message. `setInputProfile` is a session call;
+no worker or session restart is required. Optional usage receipts use spare stream
+capacity and carry forward dropped counts rather than waiting for acknowledgements. Local model selection callbacks
 use cancellable asynchronous RPC; host preparation returns explicit standard
 provider configurations, while custom providers are prepared in the Worker setup
 module. Prepared execution leases remain owned by that execution environment. The host and bundled worker must

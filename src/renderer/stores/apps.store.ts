@@ -99,7 +99,7 @@ interface AppsState {
   loadApps: (spaceId?: string) => Promise<void>
   /** The uncoalesced request behind `loadApps`. */
   fetchApps: (spaceId?: string) => Promise<void>
-  refreshApp: (appId: string) => Promise<void>
+  refreshApp: (appId: string) => Promise<'loaded' | 'missing' | 'failed'>
 
   /**
    * Cold-start loader for the task panel: loads every installed app plus
@@ -273,10 +273,14 @@ export const useAppsStore = create<AppsState>((set, get) => ({
         set(state => ({
           apps: state.apps.some(a => a.id === appId) ? state.apps.map(a => a.id === appId ? updated : a) : [...state.apps, updated],
         }))
-      } else console.warn('[AppsStore] Person detail unavailable', { appId, error: res.error })
+        return 'loaded'
+      }
+      if (res.success && res.data === null) return 'missing'
+      console.warn('[AppsStore] Person detail unavailable', { appId, error: res.error })
     } catch (err) {
       console.error('[AppsStore] refreshApp error:', err)
     }
+    return 'failed'
   },
 
   loadAutomationTaskState: async () => {

@@ -26,6 +26,7 @@ import type {
 import { analytics } from '../analytics.service'
 import { AnalyticsEvents } from '../types'
 import { analyticsEventId } from '../event-id'
+import { appSpecFields } from '../reporting-names'
 
 // A run failure can be free-form model output. Only emit known codes, never a message fragment.
 function runErrorCode(message = ''): string {
@@ -35,10 +36,10 @@ function runErrorCode(message = ''): string {
   return 'unknown'
 }
 
-function runIdentity(run: RunStartedEvent | RunCompletion, specId?: string) {
+function runIdentity(run: RunStartedEvent | RunCompletion, app: InstalledApp | null) {
   return {
     appId: run.appId,
-    specId,
+    ...appSpecFields(app),
     runId: run.runId,
     activityId: `run:${run.runId}`,
     trigger: run.triggerType,
@@ -46,7 +47,7 @@ function runIdentity(run: RunStartedEvent | RunCompletion, specId?: string) {
   }
 }
 
-export function trackRunCompletion(run: RunCompletion | RunFinishedEvent, specId: string | undefined, source: 'live' | 'replay'): void {
+export function trackRunCompletion(run: RunCompletion | RunFinishedEvent, app: InstalledApp | null, source: 'live' | 'replay'): void {
   const status = run.stopped ? 'cancelled' : run.status
   if (status === 'waiting_user') return
   const name = source === 'replay' ? AnalyticsEvents.APP_RUN_REPLAY
@@ -55,7 +56,7 @@ export function trackRunCompletion(run: RunCompletion | RunFinishedEvent, specId
     : AnalyticsEvents.APP_RUN_COMPLETED
 
   void analytics.track(name, {
-    ...runIdentity(run, specId),
+    ...runIdentity(run, app),
     // A continuation reuses its run ID. Only the latest finish is retained for replay.
     eventId: analyticsEventId('app.run.finished', run.appId, run.runId, run.finishedAt),
     status,
@@ -89,7 +90,7 @@ export function installAppsSubscribers(
       // fire-and-forget. Errors are swallowed by the analytics service.
       void analytics.track(AnalyticsEvents.APP_INSTALLED, {
         appId: app.id,
-        specId: app.specId,
+        ...appSpecFields(app),
         version: app.spec.version,
         type: app.spec.type,
       })
@@ -100,7 +101,7 @@ export function installAppsSubscribers(
     appManager.onAppUninstalled((app: InstalledApp, reason) => {
       void analytics.track(AnalyticsEvents.APP_UNINSTALLED, {
         appId: app.id,
-        specId: app.specId,
+        ...appSpecFields(app),
         type: app.spec.type,
         reason,
       })
@@ -110,7 +111,7 @@ export function installAppsSubscribers(
   unsubscribers.push(
     runtime.onRunStarted((evt: RunStartedEvent) => {
       void analytics.track(AnalyticsEvents.APP_RUN_STARTED, {
-        ...runIdentity(evt, appManager.getApp(evt.appId)?.specId),
+        ...runIdentity(evt, appManager.getApp(evt.appId)),
         eventId: analyticsEventId(AnalyticsEvents.APP_RUN_STARTED, evt.appId, evt.runId, evt.startedAt),
       })
     })
@@ -118,7 +119,7 @@ export function installAppsSubscribers(
 
   unsubscribers.push(
     runtime.onRunFinished(evt => {
-      trackRunCompletion(evt, appManager.getApp(evt.appId)?.specId, 'live')
+      trackRunCompletion(evt, appManager.getApp(evt.appId), 'live')
     })
   )
 

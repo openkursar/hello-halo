@@ -128,6 +128,32 @@ describe('disposed chat writers', () => {
 describe('how a turn ended, as its record keeps it', () => {
   afterEach(() => disposeAppChatSink(IM_KEY))
 
+  it('links only the claimed opening input to the first saved reply, never the next round or autonomous work', async () => {
+    const id = 'app-chat:app-1'
+    const sink = makeSink(id)
+    writeEvent.mockClear().mockReturnValue(true)
+    const linkReply = vi.fn()
+    try {
+      const cancelled = sink.beginRound({ personalInputId: 'cancelled' })
+      cancelled.cancel()
+      const first = sink.beginRound({ personalInputId: 'mine' })
+      const second = sink.beginRound({})
+      for (const text of ['answer', 'API answer', 'autonomous']) {
+        sink.onTurnStart({ linkReply, deliveryKey: {} })
+        sink.onRawMessage({ type: 'system', subtype: 'init' })
+        feedText(sink, text)
+        sink.onRawMessage({ type: 'result', result: text })
+        sink.onTurnComplete(makeResult({ finalContent: text }))
+      }
+      await Promise.all([first.done, second.done])
+      const events = writeEvent.mock.calls.map(([event]) => event).filter(event => event._replyId)
+      expect(events.map(event => event._personalInputId)).toEqual(['mine', undefined, null, undefined, null, undefined])
+      expect(linkReply.mock.calls).toEqual(events.filter(event => event.type === 'assistant').map(event => [event._replyId]))
+    } finally {
+      disposeAppChatSink(id)
+    }
+  })
+
   it('keeps unsigned incoming words distinct from local words in live records', () => {
     const sink = makeSink()
     const remote = sink.writeUserMessage('check', undefined, { kind: 'human_message', correlationId: 'incoming', remote: true })
@@ -182,7 +208,7 @@ describe('how a turn ended, as its record keeps it', () => {
   it('persists the engine context with the member result, without a second write or a ledger', () => {
     const key = 'app-chat:app-1:team:team-1:epoch-1'
     const sink = bindAppChatEngine(makeSink(key), { spacePath: '/tmp/space', appId: 'app-1', runId: 'member-run', engineId: 'halo', expected: {} })
-    const context = { inputTokens: 53, outputTokens: 8, cacheReadTokens: 4, cacheCreationTokens: 1, contextWindow: 2400, totalCostUsd: 0.2 }
+    const context = { inputTokens: 53, outputTokens: 8, cacheReadTokens: 4, cacheCreationTokens: 1, contextWindow: 2400, totalCostUsd: 0.2, costScope: 'turn' as const }
     const result = { type: 'result', result: 'Done', usage: { input_tokens: 190 }, modelUsage: {} }
     writeEvent.mockClear()
     sink.onTurnStart?.()

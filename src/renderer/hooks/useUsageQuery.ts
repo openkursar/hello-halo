@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ApiResponse } from '../../api/_shared'
-import type { UsagePage } from '../../../shared/types/usage'
-import type { UsageBookmark } from '../../stores/usage.store'
-import { observeVisibleUsage, usageGeneration } from '../../lib/usage-changes'
+import type { ApiResponse } from '../api/_shared'
+import type { UsagePage } from '../../shared/types/usage'
+import type { UsageBookmark } from '../stores/usage.store'
+import { observeVisibleUsage, usageChatRevision, usageGeneration } from '../lib/usage-changes'
 
 function recordFailure(operation: string, code?: string) {
   // Usage responses can contain private local data. Log the operation, never the request or response.
@@ -10,13 +10,13 @@ function recordFailure(operation: string, code?: string) {
 }
 
 type QueryOptions<C> = { enabled?: boolean; revision?: number; context?: C }
-type QueryState<T, C> = { key: string; data?: T; dataKey?: string; dataRevision?: number; context?: C; loading: boolean; failed: boolean }
+type QueryState<T, C> = { key: string; chatRevision: number; data?: T; dataKey?: string; dataRevision?: number; context?: C; loading: boolean; failed: boolean }
 
 export function useUsageQuery<T, C = undefined>(operation: string, key: string, read: () => Promise<ApiResponse<T>>, { enabled = true, revision = 0, context }: QueryOptions<C> = {}) {
   const request = useRef({ read, context, revision })
   const refresh = useRef<() => void>()
   const reload = useCallback(() => { refresh.current?.() }, [])
-  const [state, setState] = useState<QueryState<T, C>>({ key, loading: enabled, failed: false })
+  const [state, setState] = useState<QueryState<T, C>>({ key, chatRevision: 0, loading: enabled, failed: false })
   useLayoutEffect(() => { request.current = { read, context, revision } })
   useLayoutEffect(() => {
     if (!enabled) return
@@ -35,10 +35,11 @@ export function useUsageQuery<T, C = undefined>(operation: string, key: string, 
       dirty = false
       setState(previous => ({ ...previous, key, loading: true, failed: false }))
       try {
+        const chatRevision = usageChatRevision()
         const result = await read()
         if (!current) return
         if (result.success && result.data !== undefined) {
-          setState({ key, context, dataKey: key, dataRevision: revision, data: result.data, loading: false, failed: false })
+          setState({ key, context, chatRevision, dataKey: key, dataRevision: revision, data: result.data, loading: false, failed: false })
         } else {
           recordFailure(operation, result.code)
           setState(previous => ({ ...previous, loading: false, failed: true }))
@@ -64,11 +65,11 @@ export function useUsageQuery<T, C = undefined>(operation: string, key: string, 
   return { ...state, stale, failed: state.key === key && state.failed, loading: enabled && (state.key !== key || state.loading && stale), reload }
 }
 
-type PageSnapshot<P, C> = { key: string; revision: number; page: P; pages: number; loading: boolean; failed: boolean; context?: C }
+type PageSnapshot<P, C> = { key: string; chatRevision: number; page: P; pages: number; loading: boolean; failed: boolean; context?: C }
 
 export function useUsagePage<P extends UsagePage<unknown>, C = undefined>(operation: string, key: string, read: (cursor?: string) => Promise<ApiResponse<P>>, { enabled = true, revision = 0, context, bookmark }: QueryOptions<C> & { bookmark?: UsageBookmark<P> } = {}) {
   const [snapshot, setSnapshot] = useState<PageSnapshot<P, C> | undefined>(() => bookmark?.current?.key === key
-    ? { ...bookmark.current, context, revision: -1, loading: false, failed: false } : undefined)
+    ? { ...bookmark.current, context, loading: false, failed: false } : undefined)
   const expanded = snapshot?.key === key ? snapshot : undefined
   const first = useUsageQuery(operation, key, () => read(), { enabled: enabled && !expanded, revision, context })
   const retained = expanded ?? (first.stale ? snapshot : undefined)
@@ -76,10 +77,8 @@ export function useUsagePage<P extends UsagePage<unknown>, C = undefined>(operat
   const stale = !expanded && first.stale
   const requestId = useRef(0)
   const pending = useRef(false)
-  const latestRevision = useRef(revision)
-  useLayoutEffect(() => { latestRevision.current = revision }, [revision])
   useLayoutEffect(() => {
-    if (bookmark) bookmark.current = expanded && { key, page: expanded.page, pages: expanded.pages }
+    if (bookmark) bookmark.current = expanded && { key, chatRevision: expanded.chatRevision, page: expanded.page, pages: expanded.pages }
   }, [bookmark, key, expanded])
   useLayoutEffect(() => {
     if (snapshot && !expanded && !first.stale) setSnapshot(undefined)
@@ -91,26 +90,33 @@ export function useUsagePage<P extends UsagePage<unknown>, C = undefined>(operat
     if (!enabled || (!expanded && (first.stale || first.loading || first.failed)) || !page?.nextCursor || pending.current) return
     const id = ++requestId.current
     pending.current = true
-    const previous = expanded ?? { key, revision: first.dataRevision ?? revision, page, pages: 1, context, loading: false, failed: false }
+    const previous = expanded ?? { key, chatRevision: first.chatRevision, page, pages: 1, context, loading: false, failed: false }
     setSnapshot({ ...previous, loading: true, failed: false })
     try {
-      // Offset cursors no longer refer to the same rows after a write. Keep an expanded list
-      // still until the reader asks for more, then rebuild only the requested prefix.
-      const rebuild = previous.revision !== revision
-      let cursor: string | undefined = rebuild ? undefined : page.nextCursor
-      const rows = rebuild ? [] : [...page.rows]
-      const target = previous.pages + 1
-      for (let n = rebuild ? 1 : target; n <= target; n++) {
+      // Only the reader can tell whether a concurrent write changed the rows already shown.
+      let cursor = page.nextCursor
+      const rows = [...page.rows]
+      let restarted = false
+      let pages = previous.pages
+      const started = usageChatRevision()
+      while (pages <= previous.pages) {
         const result = await read(cursor)
         if (id !== requestId.current) return
-        if (!result.success || !result.data || latestRevision.current !== revision) {
-          recordFailure(operation, result.code ?? (latestRevision.current !== revision ? 'Records changed during pagination' : undefined))
+        if (!result.success || !result.data) {
+          recordFailure(operation, result.code)
           setSnapshot({ ...previous, loading: false, failed: true })
           return
         }
+        if (result.data.restarted) {
+          if (restarted) throw new Error('Usage snapshot expired during pagination')
+          restarted = true
+          rows.length = 0
+          pages = 0
+        }
         rows.push(...result.data.rows)
-        if (n === target || !result.data.nextCursor) {
-          setSnapshot({ key, revision, context, page: { ...result.data, rows }, pages: n, loading: false, failed: false })
+        pages++
+        if (pages > previous.pages || !result.data.nextCursor) {
+          setSnapshot({ key, context, chatRevision: restarted ? started : previous.chatRevision, page: { ...result.data, rows }, pages, loading: false, failed: false })
           return
         }
         cursor = result.data.nextCursor
@@ -124,7 +130,7 @@ export function useUsagePage<P extends UsagePage<unknown>, C = undefined>(operat
       if (id === requestId.current) pending.current = false
     }
   }
-  return { ...first, page, context: retained?.context ?? first.context, stale, failed: !expanded && first.failed, morePage, moreLoading: !!expanded?.loading && pending.current, moreFailed: expanded?.failed ?? false }
+  return { ...first, page, chatRevision: retained?.chatRevision ?? first.chatRevision, context: retained?.context ?? first.context, stale, failed: !expanded && first.failed, morePage, moreLoading: !!expanded?.loading && pending.current, moreFailed: expanded?.failed ?? false }
 }
 
 export function useUsageRevision() {

@@ -79,8 +79,9 @@ export function assertMigratedData(before: MigrationData, after: MigrationData, 
   expect(JSON.parse(currentContent as string).source).toMatchObject({ kind: 'automation', appId: records.appIds[0], runId: records.runId, sessionKey: records.sessionKey })
   expect(after.activityForeignKeys.some(key => key.from === 'run_id')).toBe(false)
   // Activity belongs to an execution actor; the actor in turn belongs to the installed App.
-  expect(after.activityForeignKeys.some(key => key.from === 'app_id' && key.table === 'runtime_execution_actors')).toBe(true)
-  expect(after.runtimeActorForeignKeys.some(key => key.from === 'installed_app_id' && key.table === 'installed_apps' && key.on_delete === 'CASCADE')).toBe(true)
+  expect(after.activityForeignKeys).toEqual([expect.objectContaining({ from: 'app_id', table: 'runtime_execution_actors', to: 'id', on_delete: 'CASCADE' })])
+  expect(after.runtimeActorForeignKeys).toEqual([expect.objectContaining({ from: 'installed_app_id', table: 'installed_apps', to: 'id', on_delete: 'CASCADE' })])
+  expect(after.installedActors).toEqual(before.apps.map(({ id }) => ({ id, installed_app_id: id })))
   expect(after.foreignKeyViolations).toEqual([])
   expect(after.integrity).toBe('ok')
 }

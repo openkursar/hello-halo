@@ -20,6 +20,7 @@
  */
 
 import type { AnthropicContentBlock, AnthropicMessageResponse, AnthropicRequest } from '../types'
+import type { UsageDispatch } from '../server/usage-dispatch'
 import { estimateTokensByChars } from './token-counter'
 
 /** Lifts estimateTokensByChars' worst measured under-count (~0.74x) above 1.0x. */
@@ -32,6 +33,11 @@ const PER_MESSAGE_OVERHEAD = 4
 export function estimateUsageTokens(text: string): number {
   if (!text) return 0
   return Math.ceil(estimateTokensByChars(text) * BIAS_HIGH_FACTOR)
+}
+
+/** Stream weights advance in 0.05-token units. Remove floating-point drift before rounding a completed answer. */
+export function estimateUsageFromWeight(weight: number): number {
+  return Math.ceil(Math.ceil(Math.round(weight * 20) / 20) * BIAS_HIGH_FACTOR)
 }
 
 /**
@@ -124,11 +130,13 @@ function estimateBlockChars(block: AnthropicContentBlock): number {
  * on the next tick). Both call sites pass the request after all interceptor
  * and model-override mutations are done.
  */
-export function deferInputTokensEstimate(request: AnthropicRequest): () => Promise<number> {
+export function deferInputTokensEstimate(request: AnthropicRequest, dispatch?: UsageDispatch): () => Promise<number> {
   const promise = new Promise<number>((resolve) => {
     setImmediate(() => {
       try {
-        resolve(estimateRequestInputTokens(request))
+        const estimate = estimateRequestInputTokens(request)
+        resolve(estimate)
+        dispatch?.rememberInputEstimate(estimate)
       } catch (err) {
         console.warn('[UsageEstimator] input estimate failed:', err)
         resolve(0)

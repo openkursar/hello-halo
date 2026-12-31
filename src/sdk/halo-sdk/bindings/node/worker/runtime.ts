@@ -7,7 +7,7 @@ import { getRootLogger, getLogger, type LogLevel } from '../utils/logger.js';
 import { killProcessTree as killTree, type ProcessTreeContext } from '../utils/processes.js';
 import type { Options } from '../types/config.js';
 import type { ProviderConfig } from '../contracts/llm/provider.js';
-import type { SDKMessage } from '../contracts/core/query-types.js';
+import { controlledQuery, type RuntimeQuery } from '../core/input-profile.js';
 import { RpcPeer, aborted } from './rpc.js';
 import { HostCallbacks } from './callbacks.js';
 import type { WorkerSetup } from './options.js';
@@ -185,10 +185,11 @@ export class WorkerRuntime {
   }
 
   /** One-shot queries execute the SDK's original query implementation inside a worker. */
-  async *query(params: { prompt: string; options?: WorkerSessionOptions }, placement: WorkerPlacement = {}): AsyncGenerator<SDKMessage, void, undefined> {
-    const session = await this.create(params.options ?? {}, placement, params.prompt);
-    try { yield* session.stream(); }
-    finally { await session[Symbol.asyncDispose](); }
+  query(params: { prompt: string; options?: WorkerSessionOptions }, placement: WorkerPlacement = {}): RuntimeQuery {
+    return controlledQuery(() => this.create(params.options ?? {}, placement, params.prompt), async function* (session, ready) {
+      try { await ready; yield* session.stream(); }
+      finally { await session[Symbol.asyncDispose](); }
+    });
   }
 
   private async create(options: WorkerSessionOptions, placement: WorkerPlacement, prompt?: string): Promise<WorkerSession> {

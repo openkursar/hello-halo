@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { acquireRuntimeTranscript } from '../utils/runtime-ownership.js';
 import { transcriptLocks } from '../utils/locks.js';
 import type { Options } from '../types/config.js';
-import type { SDKMessage } from '../contracts/core/query-types.js';
+import { controlledQuery, type RuntimeQuery } from '../core/input-profile.js';
 import type { ReadSessionToolContextModeOptions, SessionToolContextMode } from '../contracts/core/session-tool-context.js';
 import { getLogger } from '../utils/logger.js';
 import { NativeSdkSession, prepareSessionContinuation } from './session.js';
@@ -145,11 +145,13 @@ export class NativeRuntime {
     }
   }
 
-  async *query(params: { prompt: string; options?: NativeSessionOptions }, placement: NativePlacement = {}): AsyncGenerator<SDKMessage, void, undefined> {
-    const options = inheritOptionCapabilities({ ...params.options, nativeQuery: true }, params.options ?? {});
-    const session = await this.createSession(options, placement);
-    try { await session.send(params.prompt); yield* session.stream(); }
-    finally { session.close(); await this.drain(session, this.closeTimeout); }
+  query(params: { prompt: string; options?: NativeSessionOptions }, placement: NativePlacement = {}): RuntimeQuery {
+    const dispose = (session: NativeSdkSession) => this.drain(session, this.closeTimeout);
+    return controlledQuery(() => this.createSession(inheritOptionCapabilities({ ...params.options, nativeQuery: true }, params.options ?? {}), placement),
+      async function* (session, ready) {
+        try { await ready; await session.send(params.prompt); yield* session.stream(); }
+        finally { session.close(); await dispose(session); }
+      });
   }
 
   async readSessionToolContextMode(sessionId: string, options: ReadSessionToolContextModeOptions,

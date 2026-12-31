@@ -4,14 +4,14 @@ mod jsonl;
 mod latest;
 pub use latest::latest_session;
 use crate::{
-    core::tool_context::history::{merge, read_snapshot, valid_record},
+    core::{input_profile::Origin, tool_context::history::{merge, read_snapshot, valid_record}},
     error::{Error, Result},
     harness::{ResolvedHarness, TextId},
     js::{data::stringify, trim_js},
 };
 use serde_json::{json, Value};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
 };
 use tokio::{
@@ -22,6 +22,22 @@ use tokio::{
 const MAX_HISTORY_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_HISTORY_MESSAGES: usize = 4096;
 const MAX_LINE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_ORIGIN_BYTES: usize = 1024 * 1024;
+
+fn origin_bytes(entry: &Value) -> usize {
+    let Some(value) = entry.get("inputOrigin") else { return 0; };
+    if value["v"] != 1 || value.as_object().is_none_or(|fields| fields.len() != 2) { return 0; }
+    let ranges = value["ranges"].as_array().is_some_and(|rows| rows.len() <= 64 && rows.iter().all(|row| {
+        row.as_object().is_some_and(|item| item.len() == 4) && row["block"].is_u64()
+            && row["start"].is_u64() && row["end"].is_u64() && row["category"].as_str().is_some_and(|s| s.len() <= 16)
+    }));
+    let results = value["results"].as_array().is_some_and(|rows| rows.len() <= 1024 && rows.iter().all(|row| {
+        row.as_array().is_some_and(|pair| pair.len() == 2) && row[0].is_u64() && row[1].as_str().is_some_and(|s| s.len() <= 16)
+    }));
+    if ranges || results || value["text"] == "skill_body" {
+        stringify(value).len() + b",\"inputOrigin\":".len()
+    } else { 0 }
+}
 
 pub fn transcript_path(session_id: &str, options: &Value) -> PathBuf {
     let cwd = options["cwd"].as_str().unwrap_or("");
@@ -101,6 +117,12 @@ impl Journal {
         response: Option<&str>,
         strict: bool,
     ) -> Result<()> {
+        self.append_observed(kind, message, uuid, response, strict, None).await
+    }
+    pub(crate) async fn append_observed(
+        &self, kind: &str, message: Value, uuid: &str, response: Option<&str>, strict: bool,
+        origin: Option<Value>,
+    ) -> Result<()> {
         #[cfg(test)]
         {
             let gate = self.append_gate.lock().unwrap().take();
@@ -122,10 +144,13 @@ impl Journal {
         self.inner
             .lock()
             .await
-            .append(kind, message, uuid, response, strict)
+            .append(kind, message, uuid, response, strict, origin)
             .await
     }
     pub async fn checkpoint(&self, messages: &[Value], summary: &str) -> Result<()> {
+        self.checkpoint_observed(messages, summary, None).await
+    }
+    pub(crate) async fn checkpoint_observed(&self, messages: &[Value], summary: &str, origins: Option<Value>) -> Result<()> {
         #[cfg(test)]
         {
             let gate = self.checkpoint_gate.lock().unwrap().take();
@@ -134,7 +159,7 @@ impl Journal {
                 released.await.expect("checkpoint test gate must be released");
             }
         }
-        self.inner.lock().await.checkpoint(messages, summary).await
+        self.inner.lock().await.checkpoint(messages, summary, origins).await
     }
     #[cfg(test)]
     pub(crate) fn pause_next_append(&self) -> (std::sync::Arc<std::sync::atomic::AtomicBool>, std::sync::Arc<tokio::sync::Notify>) {
@@ -261,8 +286,10 @@ impl JournalState {
         uuid: &str,
         response: Option<&str>,
         strict: bool,
+        origin: Option<Value>,
     ) -> Result<()> {
         let mut entry = json!({"type":kind});
+        if let Some(origin) = origin { entry["inputOrigin"] = origin; }
         if let Some(response) = response {
             entry["responseUuid"] = json!(response);
         }
@@ -277,7 +304,7 @@ impl JournalState {
         if strict { result } else { Ok(()) }
     }
 
-    pub async fn checkpoint(&mut self, messages: &[Value], summary: &str) -> Result<()> {
+    pub async fn checkpoint(&mut self, messages: &[Value], summary: &str, origins: Option<Value>) -> Result<()> {
         if messages.is_empty()
             || messages.len() > MAX_HISTORY_MESSAGES
             || !messages.iter().all(valid_message)
@@ -293,11 +320,19 @@ impl JournalState {
         }
         let mut entry = json!({"type":"compact_checkpoint","checkpointVersion":if snapshot.is_some() { 2 } else { 1 },"uuid":uuid::Uuid::new_v4().to_string(),"summary":summary,"messages":messages,"parentUuid":self.parent});
         self.metadata(&mut entry);
-        if stringify(&entry).len() > 16 * 1024 * 1024 {
+        let size = stringify(&entry).len();
+        if size > 16 * 1024 * 1024 {
             return Err(Error::new(
                 "CHECKPOINT_SIZE",
                 "Compact checkpoint exceeds the 16 MiB restoration limit",
             ));
+        }
+        if let Some(origins) = origins {
+            if size + stringify(&origins).len() + 128 <= 16 * 1024 * 1024 {
+                entry["inputOrigins"] = origins;
+            } else {
+                tracing::warn!(session_id=%self.session_id, "Omitted input origins to preserve checkpoint size limit");
+            }
         }
         self.write(&entry).await
     }
@@ -342,7 +377,11 @@ impl JournalState {
                 .as_object_mut()
                 .unwrap()
                 .extend(entry.as_object().unwrap().clone());
-            let text = format!("{}\n", stringify(&stored));
+            let mut text = format!("{}\n", stringify(&stored));
+            if text.len() as u64 > MAX_LINE_BYTES && stored.as_object_mut().unwrap().shift_remove("inputOrigin").is_some() {
+                tracing::warn!(session_id=%self.session_id, "Omitted input origin to preserve journal line limit");
+                text = format!("{}\n", stringify(&stored));
+            }
             fs::create_dir_all(self.path.parent().unwrap()).await?;
             let mut file = OpenOptions::new().create(true).append(true).open(&self.path).await?;
             file.write_all(text.as_bytes()).await?;
@@ -387,6 +426,8 @@ struct Record {
     reply: Option<String>,
     attached: bool,
     checkpoint: bool,
+    origin: Option<Box<Origin>>,
+    origin_bytes: usize,
 }
 
 pub struct ReadReport {
@@ -408,6 +449,13 @@ pub async fn read_report_with_harness(
     path: &Path,
     anchor: Option<&str>,
     harness: &ResolvedHarness,
+) -> Result<ReadReport> {
+    read_observed(path, anchor, harness, None).await
+}
+
+pub(crate) async fn read_observed(
+    path: &Path, anchor: Option<&str>, harness: &ResolvedHarness,
+    mut origins: Option<&mut BTreeMap<usize, Origin>>,
 ) -> Result<ReadReport> {
     let mut file = File::open(path).await.map_err(|error| {
         resume_error(if error.kind() == std::io::ErrorKind::NotFound {
@@ -449,6 +497,8 @@ pub async fn read_report_with_harness(
         reader.read_until(b'\n', &mut discarded).await?;
     }
     let mut records = VecDeque::<Record>::new();
+    let mut input_origins = origins.as_ref().map(|_| crate::core::input_profile::OriginReader::default());
+    let mut metadata_bytes = 0;
     let (mut bytes, mut damaged, mut anchor_found) = (0usize, 0usize, anchor.is_none());
     let mut tool_context_damaged = false;
     let mut empty_history = false;
@@ -538,11 +588,24 @@ pub async fn read_report_with_harness(
                 tool_context = entry["checkpointVersion"].as_f64() == Some(2.0);
                 tool_context_damaged = false;
                 records.clear();
+                if let Some(reader) = &mut input_origins { reader.reset(); }
+                metadata_bytes = 0;
                 bytes = 0;
                 omitted = 0;
                 damaged = 0;
                 sidechain.get_or_insert(entry["isSidechain"] == true);
-                for message in entry["messages"].as_array().unwrap() {
+                let messages = entry["messages"].as_array().unwrap();
+                let mut rows = input_origins.as_mut().and_then(|reader| {
+                    let value = entry.get("inputOrigins")?;
+                    let rows = checkpoint_rows(value, messages.len());
+                    reader.invalid += usize::from(rows.is_none());
+                    rows
+                });
+                for (index, message) in messages.iter().enumerate() {
+                    let origin = input_origins.as_mut().and_then(|reader| {
+                        let row = rows.as_mut().and_then(|rows| rows.remove(&index)).unwrap_or(&Value::Null);
+                        reader.read(message, row, true)
+                    });
                     let size = stringify(message).len() * 2;
                     bytes += size;
                     records.push_back(Record {
@@ -551,6 +614,8 @@ pub async fn read_report_with_harness(
                         reply: None,
                         attached: false,
                         checkpoint: true,
+                        origin,
+                        origin_bytes: 0,
                     });
                 }
             }
@@ -560,6 +625,8 @@ pub async fn read_report_with_harness(
                 tool_context_damaged = true;
             } else {
                 records.clear();
+                if let Some(reader) = &mut input_origins { reader.reset(); }
+                metadata_bytes = 0;
                 bytes = 0;
                 omitted = 0;
                 damaged = 0;
@@ -590,11 +657,17 @@ pub async fn read_report_with_harness(
                 }
             }
             sidechain.get_or_insert(entry["isSidechain"] == true);
-            let size = count * 2;
+            // Optional metadata must not evict conversation content, even on an unobserved resume.
+            let excluded = origin_bytes(&entry).min(MAX_ORIGIN_BYTES - metadata_bytes).min(count);
+            metadata_bytes += excluded;
+            let size = (count - excluded) * 2;
             while !records.is_empty()
                 && (bytes + size > MAX_HISTORY_BYTES || records.len() >= MAX_HISTORY_MESSAGES)
             {
-                bytes -= records.pop_front().unwrap().bytes;
+                let removed = records.pop_front().unwrap();
+                if let (Some(reader), Some(origin)) = (&mut input_origins, removed.origin) { reader.release(&origin); }
+                metadata_bytes -= removed.origin_bytes;
+                bytes -= removed.bytes;
                 omitted += 1;
             }
             let mut message =
@@ -628,12 +701,15 @@ pub async fn read_report_with_harness(
                         !blocks.is_empty()
                             && blocks.iter().all(|block| block["type"] == "tool_result")
                     }));
+            let origin = input_origins.as_mut().and_then(|reader| reader.read(&message, &entry["inputOrigin"], false));
             records.push_back(Record {
                 message,
+                origin,
                 bytes: size,
                 reply,
                 attached,
                 checkpoint: false,
+                origin_bytes: excluded,
             });
             bytes += size;
         } else if ["user", "assistant"].contains(&entry["type"].as_str().unwrap_or(""))
@@ -648,9 +724,11 @@ pub async fn read_report_with_harness(
             break;
         }
     }
-    let mut messages = match group_records(records.clone()) {
+    if let Some(reader) = input_origins { reader.report(); }
+    let mut messages = match group_records(records.clone(), origins.as_deref_mut(), usize::from(omitted > 0)) {
         Ok(messages) => messages,
         Err(error) => {
+            if let Some(origins) = origins { origins.clear(); }
             tracing::warn!(code=%error.code,"Tool context history records could not be grouped");
             damaged += 1;
             tool_context_damaged = true;
@@ -707,11 +785,25 @@ fn blocks(content: &Value) -> Vec<Value> {
     }
 }
 
-fn group_records(records: VecDeque<Record>) -> Result<Vec<Value>> {
+fn checkpoint_rows(value: &Value, length: usize) -> Option<BTreeMap<usize, &Value>> {
+    let rows = value.as_array()?;
+    if rows.len() > length { return None; }
+    let mut result = BTreeMap::new();
+    for row in rows {
+        let index = usize::try_from(row[0].as_u64()?).ok()?;
+        if index >= length || row.as_array()?.len() != 2 || result.insert(index, &row[1]).is_some() { return None; }
+    }
+    Some(result)
+}
+
+fn group_records(records: VecDeque<Record>, mut origins: Option<&mut BTreeMap<usize, Origin>>, offset: usize) -> Result<Vec<Value>> {
     let mut messages: Vec<Value> = Vec::new();
     let mut open: Option<(String, usize, Option<usize>)> = None;
     for record in records {
         if record.checkpoint {
+            if let (Some(origins), Some(origin)) = (origins.as_deref_mut(), record.origin) {
+                origins.insert(messages.len() + offset, *origin);
+            }
             messages.push(record.message);
             open = None;
             continue;
@@ -752,6 +844,12 @@ fn group_records(records: VecDeque<Record>) -> Result<Vec<Value>> {
                         messages.push(json!({"role":"user","content":[]}));
                         index
                     });
+                    if let (Some(origins), Some(origin)) = (origins.as_deref_mut(), record.origin) {
+                        let base = messages[result]["content"].as_array().unwrap().len();
+                        let grouped = origins.entry(result + offset).or_default();
+                        grouped.historical = true;
+                        grouped.results.extend(origin.results.into_iter().map(|(index, source)| (base + index, source)));
+                    }
                     messages[result]["content"]
                         .as_array_mut()
                         .unwrap()
@@ -765,13 +863,21 @@ fn group_records(records: VecDeque<Record>) -> Result<Vec<Value>> {
                     continue;
                 }
             }
+            if let (Some(origins), Some(origin)) = (origins.as_deref_mut(), record.origin) {
+                origins.insert(messages.len() + offset, *origin);
+            }
             messages.push(record.message);
             open = None;
         }
     }
-    for message in &mut messages {
+    for (index, message) in messages.iter_mut().enumerate() {
         if message["role"] == "user" {
             if let Some(content) = message["content"].as_array_mut() {
+                if let Some(origins) = origins.as_deref_mut() {
+                    if !content.is_sorted_by_key(|block| block["type"] != "tool_result") {
+                        origins.remove(&(index + offset));
+                    }
+                }
                 content.sort_by_key(|block| block["type"] != "tool_result");
             }
         }

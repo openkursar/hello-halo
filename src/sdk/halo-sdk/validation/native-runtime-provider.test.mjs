@@ -19,13 +19,27 @@ async function endpoint() {
     const body = JSON.parse(raw.toString());
     payloads.push({ body, bytes: raw.length });
     requests.push({ path: request.url, key: request.headers.authorization ?? request.headers['x-api-key'], model: body.model });
+    if (request.url.startsWith('/busy-once/') && payloads.length === 1) {
+      const usage = request.url.endsWith('/messages')
+        ? { input_tokens: 32, output_tokens: 5, total_tokens: 37 }
+        : { prompt_tokens: 32, completion_tokens: 5, total_tokens: 37 };
+      response.writeHead(503, { 'content-type': 'application/json', 'retry-after': '1' });
+      response.end(JSON.stringify({ error: { message: 'busy' }, usage }));
+      return;
+    }
     if (request.url.startsWith('/reject-once/') && payloads.length === 1) {
       response.writeHead(413);
       response.end('Request body too large');
       return;
     }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
-    const emit = value => response.write(`data: ${JSON.stringify(value)}\n\n`);
+    const emit = value => {
+      if (request.url.startsWith('/unmetered/')) {
+        delete value.usage;
+        if (value.message) delete value.message.usage;
+      }
+      response.write(`data: ${JSON.stringify(value)}\n\n`);
+    };
     if (request.url.endsWith('/messages')) {
       for (const event of [
         { type: 'message_start', message: { id: 'fixture', model: body.model, usage: { input_tokens: 1, output_tokens: 0 } } },
@@ -116,6 +130,44 @@ test('native runtime sessions and queries honor explicit provider configuration 
   });
 });
 
+for (const type of ['anthropic', 'openai-compat']) {
+  test(`${type} estimates only the receipt for direct calls without usage`, { timeout: 10_000 }, async () => {
+    await fixture(async ({ runtime, options, selected }) => {
+      const providerConfig = { type, apiKey: 'fixture', baseUrl: `${selected.url}/unmetered` };
+      const events = [];
+      for await (const event of runtime.query({ prompt: 'Reply.', options: { ...options, providerConfig, usageEvents: true } })) events.push(event);
+      assert.equal(selected.requests.length, 1);
+      const attempts = events.filter(event => event.subtype === 'request_attempt');
+      assert.equal(attempts.length, 1);
+      assert.deepEqual(attempts[0].usage_raw, {});
+      assert.ok(attempts[0].usage_estimate.input > 0);
+      assert.equal(attempts[0].usage_estimate.output, 5);
+      const result = events.find(event => event.type === 'result');
+      assert.equal(result.result, 'Fixture reply.');
+      assert.equal(result.usage.input_tokens, 0);
+      assert.equal(result.usage.output_tokens, 0);
+      assert.equal(JSON.stringify(selected.payloads).includes('usage_estimate'), false);
+    });
+  });
+
+  test(`${type} retains rejection counters on the failed send, not the successful retry`, { timeout: 10_000 }, async () => {
+    await fixture(async ({ runtime, options, selected }) => {
+      const providerConfig = { type, apiKey: 'fixture', baseUrl: `${selected.url}/busy-once` };
+      const events = [];
+      for await (const event of runtime.query({ prompt: 'Reply.', options: { ...options, providerConfig, usageEvents: true } })) events.push(event);
+      assert.equal(selected.requests.length, 2);
+      assert.equal(events.find(event => event.type === 'result')?.result, 'Fixture reply.');
+      const attempts = events.filter(event => event.subtype === 'request_attempt');
+      assert.deepEqual(attempts.map(event => [event.attempt, event.http_status, event.outcome, event.retry_reason, event.usage_raw]), [
+        [1, 503, 'failed', null, { input: 32, output: 5, total: 37 }],
+        [2, 200, 'succeeded', 'server_error', { input: 1, output: 1 }],
+      ]);
+      assert.equal(attempts[1].request_id, attempts[0].request_id);
+      assert.equal(attempts[0].usage_inclusive_input, type === 'openai-compat');
+    });
+  });
+}
+
 test('native and worker sessions enforce the optional Anthropic byte limit on the wire', { timeout: 20_000 }, async () => {
   const { createWorkerRuntime } = await import(pathToFileURL(join(compiled, 'worker/index.js')).href);
   await fixture(async ({ runtime, options, selected }) => {
@@ -145,7 +197,7 @@ test('native and worker sessions enforce the optional Anthropic byte limit on th
 test('an upstream 413 can recover, but a local limit never silently drops the only image', { timeout: 10_000 }, async () => {
   await fixture(async ({ runtime, options, selected }) => {
     const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(8192) } };
-    const connection = { ...options, apiKey: 'fixture', anthropicBaseUrl: `${selected.url}/reject-once`, usageEvents: true };
+    const connection = { ...options, apiKey: 'fixture', anthropicBaseUrl: `${selected.url}/reject-once`, usageEvents: true, inputProfile: true };
     const retry = await runtime.createSession({ ...connection, anthropicMaxRequestBytes: 32768 });
     try {
       await retry.send({ role: 'user', content: [image, image] });
@@ -159,6 +211,10 @@ test('an upstream 413 can recover, but a local limit never silently drops the on
         [1, 413, 'failed', null], [2, 200, 'succeeded', 'image_input'],
       ]);
       assert.equal(attempts[1].request_id, attempts[0].request_id);
+      assert.equal(attempts[1].source_run, attempts[0].source_run);
+      assert.deepEqual(attempts.map(attempt => attempt.source_seq), [1, 1]);
+      const protocol = attempts.map(attempt => Object.fromEntries(attempt.input_profile.categories).protocol);
+      assert.ok(protocol[1] > protocol[0]);
       assert.deepEqual(attempts[1].usage_raw, { input: 1, output: 1 });
     } finally { await retry.close(); }
     assert.equal(selected.payloads.length, 2);

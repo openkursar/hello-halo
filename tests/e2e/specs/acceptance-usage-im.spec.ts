@@ -36,7 +36,7 @@ async function inspectOwnerHistory(page: Page, app: GuestApp, expected?: { conve
     await usage.press('Enter')
     const details = replyUsageDetails(page)
     await expectUsageTotal(details, turn.tokens)
-    await expect(details.getByText(`${turn.calls} model calls`, { exact: true })).toBeVisible()
+    await expect(details.getByText(turn.calls === 1 ? '1 model call' : `${turn.calls} model calls`, { exact: true })).toBeVisible()
     await usage.press('Escape')
     await expect(details).toHaveCount(0)
   }

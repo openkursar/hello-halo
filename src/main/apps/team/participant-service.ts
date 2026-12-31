@@ -10,6 +10,7 @@ import type { ParticipantExecution } from './participants'
 import { appChatAppId, isSpaceConversationId, nativeChatAppId, parseRunSenderKey, parseTeamSessionKey } from '../../../shared/apps/im-keys'
 import { getWorkMember, listWorkMembers } from './work-members'
 import { assertParticipantNameAvailable, participantName } from './participant-names'
+import { captureDelegationUsage, type DelegationUsage } from '../../services/agent/sdk-frame-observer'
 
 function sourceOwnerAppId(source: string): string | null {
   return appChatAppId(source) ?? parseRunSenderKey(source)?.appId ?? null
@@ -61,6 +62,8 @@ export interface ParticipantService {
   /** Whether the work this member last ran under was stopped and nothing new has started since. */
   isWorkStopped(target: { teamId: string; epochId: string; appId: string }): boolean
   requestAllowed(requestId: string): boolean
+  /** Local-only evidence for this exact assignment, never a permission grant. */
+  delegationUsage(sessionKey: string, requestId: string): DelegationUsage | undefined
   sourceRequestId(conversationId: string): string
   captureSource(conversationId: string, signal?: AbortSignal): () => void
   requestId(caller: CollaborationCaller): string
@@ -98,6 +101,27 @@ export function createParticipantService(deps: {
   const inputs = new Map<string, string>()
   const stopped = new Set<string>()
   const creation = new Map<string, Promise<unknown>>()
+  // A delayed wake may follow the parent's turn end. Never persist a usage link with the participant.
+  const assignments = new Map<string, { sessionKey: string; receipt: () => DelegationUsage | undefined }>()
+  let evictedAssignments = 0
+  let lastEvictionReport = -Infinity
+  function bindUsage(sessionKey: string, id: string, receipt: ReturnType<typeof captureDelegationUsage>) {
+    if (!receipt) return
+    if (id.length > 2048 || sessionKey.length > 1024) {
+      console.warn('[TeamParticipants] Delegation usage omitted: oversized assignment identity')
+      return
+    }
+    if (assignments.size >= 2048 && !assignments.has(id)) {
+      assignments.delete(assignments.keys().next().value!)
+      evictedAssignments++
+      if (Date.now() - lastEvictionReport >= 300_000) {
+        console.warn('[TeamParticipants] Oldest delegation usage receipts evicted at capacity', { count: evictedAssignments })
+        lastEvictionReport = Date.now()
+        evictedAssignments = 0
+      }
+    }
+    assignments.set(id, { sessionKey, receipt })
+  }
   const allocations = new Map<Promise<unknown>, { caller: CollaborationCaller; controller: AbortController }>()
   const maintenance = new Set<{ actors: Set<string>; sources: Set<string> }>()
   const isMaintaining = (appId: string, conversationId?: string) => [...maintenance].some(scope =>
@@ -251,6 +275,7 @@ export function createParticipantService(deps: {
       fail('execution_unconfigured', 'The host has not supplied the source execution model and engine.', caller)
     }
     signal?.addEventListener('abort', abort, { once: true })
+    const usage = captureDelegationUsage(conversationId ?? key(caller))
     const chainKey = scopeKey(caller)
     const task = (creation.get(chainKey) ?? Promise.resolve()).then(async () => {
       check()
@@ -297,11 +322,13 @@ export function createParticipantService(deps: {
         store.requests.track(buildTeamSessionKey(id, caller.teamId, caller.epochId), memberRequest, { appId: caller.callerAppId, origin: caller.origin })
         await deps.onCreated?.(member)
         check()
+        bindUsage(buildTeamSessionKey(id, caller.teamId, caller.epochId), memberRequest, usage)
         const delivery = await runtime().bus.send({ teamId: caller.teamId, epochId: caller.epochId, fromAppId: caller.callerAppId,
           to: member.appId, message: input.prompt, requestId: memberRequest, ...(caller.origin ? { origin: caller.origin } : {}) })
         if ('delivery' in delivery && delivery.delivery === 'undelivered') throw new Error('The initial assignment was not delivered.')
         return member
       } catch (error) {
+        assignments.delete(memberRequest)
         if (!inserted) {
           const cleanupFailures: unknown[] = []
           if (error instanceof CollaborationRefusal && error.code === 'name_taken') {
@@ -603,6 +630,10 @@ export function createParticipantService(deps: {
     capture, spawn, stop, markStopped, beginRequest, admitWake, beginWake, requestId, sourceRequestId, captureSource, stopSource,
     isWorkStopped: target => workStopped({ teamId: target.teamId, epochId: target.epochId, callerAppId: target.appId }),
     requestAllowed: id => !store.requests.cancelled(id),
+    delegationUsage(sessionKey, id) {
+      const entry = assignments.get(id)
+      if (entry?.sessionKey === sessionKey) return entry.receipt()
+    },
     sourceGeneration: conversationId => sourceGenerations.get(conversationId) ?? 0,
     generation: caller => `${generations.get(key(caller)) ?? 0}:${sourceGenerations.get(sourceOf(caller)) ?? 0}`,
     prepareControlledStop: (target, controller) => prepareAssignmentStop(target, controller.requestId, controller),
@@ -666,6 +697,9 @@ export function createParticipantService(deps: {
         store.requests.track(targetKey, id, { appId: caller.callerAppId, origin: caller.origin })
         stopped.delete(targetKey)
       } else store.requests.associate(targetKey, id)
+      if (execution && controlled && id !== previous) {
+        bindUsage(targetKey, id, captureDelegationUsage(parseSpaceCoordinatorAppId(caller.callerAppId) ?? key(caller)))
+      }
       return id
     },
   }

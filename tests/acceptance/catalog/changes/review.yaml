@@ -11,6 +11,7 @@ basis: documented
 references:
   - src/main/services/code-review/DESIGN.md
   - src/main/services/code-review/start-review.ts
+  - src/main/services/usage/DESIGN.md
   - tests/e2e/specs/acceptance-code-review.spec.ts
 promises:
   snapshot:
@@ -19,6 +20,9 @@ promises:
   conversation:
     en: Review progress and findings live in a resumable conversation that can be opened or stopped.
     zh: 审阅进度和结论保存在可打开、停止及继续的对话。
+  usage:
+    en: The report shows the recorded review time and usage across model calls, excluding later conversation. The reviewer's own usage and the total including collaborators are distinct.
+    zh: 报告展示有记录的审阅时间和多次模型调用的用量，不计入后续聊天。主审自身用量与含协作者的总量分开显示。
 scenarios:
   - id: changes.review.quick
     title:
@@ -27,6 +31,7 @@ scenarios:
     verifies:
       - snapshot
       - conversation
+      - usage
     platforms: &a1
       - darwin
       - win32
@@ -40,11 +45,15 @@ scenarios:
       - en: A fixture repository has a known change.
         zh: 测试仓库有已知修改。
     steps:
-      - en: Choose quick review, keep browsing, then open its conversation.
-        zh: 选择快速审阅，继续浏览后打开审阅对话。
+      - en: Choose quick review, keep browsing, then open its conversation. Send a follow-up and revisit the report after restart.
+        zh: 选择快速审阅，继续浏览后打开审阅对话。发送追问，重启后回看报告。
     expected:
       - en: The review names the captured change and the conversation retains its result.
         zh: 审阅针对捕获的修改，对话保留结果。
+      - en: Two calls of 120 tokens each appear as 240 tokens. The follow-up changes neither the total nor the recorded end time of the review.
+        zh: 两次各 120 个 Token 的调用显示为 240 个 Token。追问不改变审阅用量和结束时间。
+      - en: Recent activity keeps the review separate from its follow-up. Deleting their conversation while viewing review details removes its title and link and marks both activities as deleted without losing their usage.
+        zh: 最近活动将审阅和追问分开展示。查看审阅详情时删除该对话，原标题与跳转入口消失，两条活动均标明对话已删除，用量仍保留。
     requirements:
       - halo-sdk
   - id: changes.review.team
@@ -54,6 +63,7 @@ scenarios:
     verifies:
       - snapshot
       - conversation
+      - usage
     platforms: *a1
     profiles:
       - regression
@@ -71,6 +81,8 @@ scenarios:
     expected:
       - en: The selected snapshot reaches every reviewer. A complete report is shown while collaboration stays open; partial reports are incomplete. A requested stop survives restart and cancelled results never wake the source.
         zh: 每位评审者收到所选快照。完整报告显示时协作仍可保留；部分报告显示不完整。停止请求在重启后保留，取消的结果不会唤醒源对话。
+      - en: Before and after restart, the complete report shows the total including all three reviewers first, followed by the lead reviewer's own usage, counting each call once.
+        zh: 重启前后，完整报告都先显示含三位协作者的总量，再列出主审用量，每次调用只计一次。
     variants:
       outcome:
         - complete

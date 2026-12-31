@@ -45,13 +45,20 @@ pub fn build_body_with_harness(
     stream: bool,
     harness: &crate::harness::ResolvedHarness,
 ) -> Result<Value> {
+    build_observed(request, config, stream, harness, None)
+}
+
+pub(super) fn build_observed(
+    request: &Value, config: &Value, stream: bool, harness: &crate::harness::ResolvedHarness,
+    usage: Option<&super::usage::RequestUsage>,
+) -> Result<Value> {
     let input = request["messages"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or(&[]);
     let model = resolve_model(request, config)?;
     let quirks = &config["quirks"];
-    let messages = messages(input, &request["systemPrompt"], quirks, harness)?;
+    let messages = messages(input, &request["systemPrompt"], quirks, harness, usage)?;
     let o_series = is_o_series(&model);
     let mut body = json!({"model":model,"messages":messages,"stream":stream});
     if let Some(maximum) = request.get("maxTokens").filter(|value| !value.is_null()) {
@@ -116,6 +123,7 @@ fn messages(
     system: &Value,
     quirks: &Value,
     harness: &crate::harness::ResolvedHarness,
+    usage: Option<&super::usage::RequestUsage>,
 ) -> Result<Vec<Value>> {
     let mut result = Vec::new();
     if truthy(system) {
@@ -190,7 +198,9 @@ fn messages(
                     .cloned()
                     .collect();
                 if !attached.is_empty() {
-                    images.push(json!({"type":"text","text":harness.render(crate::harness::TextId::ProvidersHistoryToolImages,&[("id",block["tool_use_id"].as_str().unwrap_or(""))])}));
+                    let notice = harness.render(crate::harness::TextId::ProvidersHistoryToolImages, &[("id", block["tool_use_id"].as_str().unwrap_or(""))]);
+                    if let Some(usage) = usage { usage.observe(|draft| draft.extra("protocol", &notice)); }
+                    images.push(json!({"type":"text","text":notice}));
                     images.extend(attached);
                 }
             }
@@ -206,7 +216,9 @@ fn messages(
         let mut index = 0;
         while index + 1 < result.len() {
             if result[index]["role"] == "tool" && result[index + 1]["role"] == "user" {
-                result.insert(index + 1, json!({"role":"assistant","content":harness.text(crate::harness::TextId::ProvidersHistorySequenceCompletion)}));
+                let completion = harness.text(crate::harness::TextId::ProvidersHistorySequenceCompletion);
+                if let Some(usage) = usage { usage.observe(|draft| draft.extra("protocol", completion)); }
+                result.insert(index + 1, json!({"role":"assistant","content":completion}));
                 index += 2;
             } else {
                 index += 1;

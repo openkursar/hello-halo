@@ -14,6 +14,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { TelemetryProvider } from '../../../../src/main/services/analytics/providers/telemetry'
+import { appSpecFields, catalogNaming, markAppName } from '../../../../src/main/services/analytics/reporting-names'
 import type { UserContext } from '../../../../src/main/services/analytics/types'
 
 // Mock proxyFetch globally — TelemetryProvider uses it via BaseProvider.
@@ -195,7 +196,9 @@ describe('TelemetryProvider', () => {
       })
       await provider.init('user-001')
       await provider.track(
-        { name: 'installed_apps.snapshot', properties: { apps: appSummaries, count: 2 } },
+        { name: 'installed_apps.snapshot', properties: { apps: appSummaries.map(row => ({
+          ...row, ...appSpecFields(markAppName({ id: row.appId, specId: row.specId, spec: { name: row.specId } }, catalogNaming)),
+        })), count: 2 } },
         makeContext()
       )
       await provider.destroy()

@@ -495,6 +495,22 @@ describe('AppManager', () => {
       expect(onDigitalHumansDeleted).toHaveBeenCalledWith([appId])
     })
 
+    it.each(['delete', 'prune'])('keeps a person if the name barrier fails during %s', async mode => {
+      const id = await service.install(TEST_SPACE_ID, createTestSpec())
+      await service.uninstall(id)
+      dbManager.getAppDatabase().prepare('UPDATE installed_apps SET uninstalled_at = 1').run()
+      let reject!: (reason: Error) => void
+      onDigitalHumansDeleted.mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail }))
+      const removal = mode === 'delete' ? service.deleteApp(id) : service.pruneUninstalledApps()
+      expect(service.getApp(id)?.status).toBe('uninstalled')
+      expect(() => service.reinstall(id)).toThrow('permanently deleted')
+      reject(new Error('Not durable'))
+      await expect(removal).rejects.toThrow('Not durable')
+      expect(service.getApp(id)?.status).toBe('uninstalled')
+      service.reinstall(id)
+      expect(service.getApp(id)?.status).toBe('active')
+    })
+
     it('reports only permanently pruned people in one batch', async () => {
       const first = await service.install(TEST_SPACE_ID, createTestSpec())
       const second = await service.install(TEST_SPACE_ID_2, createTestSpec())
@@ -502,7 +518,7 @@ describe('AppManager', () => {
         mcp_server: { transport: 'stdio', command: 'node', args: [] } }))
       for (const id of [first, second, tool]) await service.uninstall(id)
       dbManager.getAppDatabase().prepare('UPDATE installed_apps SET uninstalled_at = 1').run()
-      expect(service.pruneUninstalledApps()).toBe(3)
+      expect(await service.pruneUninstalledApps()).toBe(3)
       expect(onDigitalHumansDeleted).toHaveBeenCalledTimes(1)
       expect(new Set(onDigitalHumansDeleted.mock.calls[0][0])).toEqual(new Set([first, second]))
     })

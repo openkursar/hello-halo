@@ -50,6 +50,10 @@ import { trackDigitalHumanCommunication } from '../../services/analytics/team-ev
 import { truncateUtf16Safe } from './text-truncate'
 import { imErrorReply, imTurnReply } from './im-error-reply'
 import { startUsageDelivery } from '../../services/usage'
+import { usageApp } from './usage-identity'
+import { appSpecFields, recipientNameFields, teamNameFields } from '../../services/analytics/reporting-names'
+import { messageSegments, pendingInputProfile } from './app-input-profile'
+import type { InputProfile, InputSegment } from '../../services/agent/input-profile'
 import { getSpace, getSpaceDir } from '../../services/space.service'
 import {
   getPendingRelayStore,
@@ -301,13 +305,16 @@ function forgetSupplements(conversationId: string, entries: readonly SupplementE
   else supplementBuffers.delete(conversationId)
 }
 
-function supplementText(entry: SupplementEntry): string {
-  let text = buildMergedMessageText([entry], entry.msg.chatType)
-  if (entry.msg.attachments?.length) {
-    text += '\n\n[Attached files — use the Read tool to access their content]\n'
-      + entry.msg.attachments.map(file => `- [${file.type}] ${file.filename}: ${file.localPath}`).join('\n')
-  }
+function attachmentText(files: InboundMessage['attachments'], profile?: InputProfile): string {
+  if (!files?.length) return ''
+  const text = '\n\n[Attached files — use the Read tool to access their content]\n'
+    + files.map(file => `- [${file.type}] ${file.filename}: ${file.localPath}`).join('\n')
+  profile?.add('attachment', text)
   return text
+}
+
+function supplementText(entry: SupplementEntry, profile?: InputProfile): string {
+  return buildMergedMessageText([entry], entry.msg.chatType, profile) + attachmentText(entry.msg.attachments, profile)
 }
 
 const supplementGate = createTurnGate<SupplementEntry[]>({
@@ -333,10 +340,17 @@ const supplementGate = createTurnGate<SupplementEntry[]>({
   },
   deliverMidTurn: (conversationId, entries) => {
     if (entries[0].identity !== 'owner' && entries.some(entry => entry.msg.attachments?.length)) return false
-    if (!injectIntoAppChatBatch(conversationId, entries.map(entry => ({
-      text: supplementText(entry), images: entry.msg.images, inputRecorded: entry.inputRecorded, recordedInputIds: entry.recordedInputIds,
-      personal: entry.identity === 'owner',
-    })), (indexes, recordedInputIds) => returnSupplements(conversationId, indexes.map(index => entries[index]), true, indexes.map(index => recordedInputIds?.[index] ?? [])))) return false
+    const messages = entries.map(entry => {
+      const profile = pendingInputProfile()
+      const text = supplementText(entry, profile)
+      return {
+        text, images: entry.msg.images, inputRecorded: entry.inputRecorded, recordedInputIds: entry.recordedInputIds,
+        personal: entry.identity === 'owner',
+        ...(profile ? { [messageSegments]: profile.result(text) } : {}),
+      }
+    })
+    if (!injectIntoAppChatBatch(conversationId, messages, (indexes, recordedInputIds) =>
+      returnSupplements(conversationId, indexes.map(index => entries[index]), true, indexes.map(index => recordedInputIds?.[index] ?? [])))) return false
     forgetSupplements(conversationId, entries)
     for (const entry of entries) {
       try { entry.reply.streaming?.dispose?.() } catch (error) {
@@ -535,23 +549,20 @@ export function releaseSupplementsWhenIdle(): () => void {
 /** Merge supplement bodies. Groups get per-entry <msg-sender> tags for attribution. */
 function buildMergedMessageText(
   entries: SupplementEntry[],
-  chatType: 'direct' | 'group'
+  chatType: 'direct' | 'group',
+  profile?: InputProfile,
 ): string {
-  if (chatType === 'direct') {
-    return entries
-      .map((e) => sanitizeRuntimeTags(e.msg.body))
-      .filter((b) => b && b.length > 0)
-      .join('\n')
+  const lines: string[] = []
+  for (const { msg } of entries) {
+    const body = sanitizeRuntimeTags(msg.body)
+    const prefix = chatType === 'group' && msg.from ? `<msg-sender id="${msg.from}" name="${msg.fromName ?? msg.from}" />\n` : ''
+    if (!prefix && !body) continue
+    if (lines.length) profile?.add('channel', '\n')
+    profile?.add('channel', prefix)
+    profile?.add('user', body)
+    lines.push(prefix + body)
   }
-  return entries
-    .map((e) => {
-      const senderName = e.msg.fromName ?? e.msg.from
-      const body = sanitizeRuntimeTags(e.msg.body)
-      if (!e.msg.from) return body
-      return `<msg-sender id="${e.msg.from}" name="${senderName}" />\n${body}`
-    })
-    .filter((b) => b && b.length > 0)
-    .join('\n')
+  return lines.join('\n')
 }
 
 /**
@@ -574,7 +585,8 @@ async function dispatchSupplementBatch(conversationId: string, entries: Suppleme
 
   const mergedAttachments = entries.flatMap((e) => e.msg.attachments ?? [])
   const mergedImages = entries.flatMap((e) => e.msg.images ?? [])
-  const messageText = buildMergedMessageText(entries, last.msg.chatType)
+  const profile = pendingInputProfile()
+  const messageText = buildMergedMessageText(entries, last.msg.chatType, profile)
 
   // For groups with mixed owners/guests, use the first guest as effective sender
   // so the merged round runs under guest restrictions (least privilege).
@@ -642,6 +654,7 @@ async function dispatchSupplementBatch(conversationId: string, entries: Suppleme
     skipBusyCheck: true,
     humanInput: primary.humanInput,
     preBuiltMessageText: messageText,
+    ...(profile ? { [messageSegments]: profile.result(messageText) } : {}),
     preBuiltSenderIdentity: senderIdentity,
     recordedMessages: entries.filter(entry => !entry.inputRecorded).map(entry => ({ content: supplementText(entry), images: entry.msg.images })),
     onSessionRetired,
@@ -661,6 +674,7 @@ interface DispatchOptions {
   skipBusyCheck?: boolean
   humanInput?: ImHumanInput
   preBuiltMessageText?: string
+  [messageSegments]?: InputSegment[]
   preBuiltSenderIdentity?: { id: string; name: string }
   recordedMessages?: import('./app-chat').AppChatRequest['recordedMessages']
   recordedInputIds?: readonly string[]
@@ -745,7 +759,7 @@ export async function dispatchInboundMessage(
       channel: msg.channel,
       chatType: msg.chatType,
       appId: app.id,
-      specId: app.specId,
+      ...appSpecFields(app),
     })
   }
 
@@ -958,11 +972,11 @@ export async function dispatchInboundMessage(
       messageId: imMessageId,
       scope: teamBacking ? 'team' : 'standalone',
       ...(teamBacking ? { teamId: teamBacking.teamId } : {}),
-      ...(teamName ? { teamName } : {}),
+      ...teamNameFields(teamBacking?.teamId, teamName),
       senderType: 'human',
       recipientType: 'digital_human',
       recipientAppId: app.id,
-      ...(!teamBacking && app.spec.name ? { recipientAppName: app.spec.name } : {}),
+      ...recipientNameFields(app),
       channel: 'im',
       imProvider: msg.channel,
       messageKind: 'message',
@@ -1043,13 +1057,16 @@ export async function dispatchInboundMessage(
     : undefined
   const senderName = resolvedSenderName ?? msg.fromName ?? msg.from
   let messageText: string
+  const profile = pendingInputProfile()
   let senderIdentity: { id: string; name: string } | undefined
 
   if (options.preBuiltMessageText !== undefined) {
     messageText = options.preBuiltMessageText
+    profile?.append(messageText, options[messageSegments])
     senderIdentity = options.preBuiltSenderIdentity
   } else if (msg.chatType === 'direct') {
     messageText = sanitizeRuntimeTags(msg.body)
+    profile?.add('user', messageText)
     if (msg.from) {
       senderIdentity = { id: msg.from, name: senderName }
     }
@@ -1059,6 +1076,8 @@ export async function dispatchInboundMessage(
     messageText = msg.from
       ? `<msg-sender id="${msg.from}" name="${senderName}" />\n${body}`
       : body
+    profile?.advance('channel', messageText.length - body.length)
+    profile?.add('user', body)
   }
 
   // Resolve the sender's standing. It travels with this message to app-chat,
@@ -1084,12 +1103,7 @@ export async function dispatchInboundMessage(
   // Inject file attachment context so the AI can access them via the Read tool.
   // Images are passed separately as multimodal input (see `images` below);
   // files and videos are described here so the AI knows to use Read/Bash.
-  if (msg.attachments && msg.attachments.length > 0) {
-    const fileLines = msg.attachments
-      .map(a => `- [${a.type}] ${a.filename}: ${a.localPath}`)
-      .join('\n')
-    messageText += `\n\n[Attached files — use the Read tool to access their content]\n${fileLines}`
-  }
+  messageText += attachmentText(msg.attachments, profile)
 
   // ── Cross-session relay context ───────────────────────
   // Only notify_bot pushes and private owner questions enter the AI's context;
@@ -1190,7 +1204,9 @@ export async function dispatchInboundMessage(
             : undefined,
           actions,
         })
-        messageText += `\n\n${relayContext}`
+        const relay = `\n\n${relayContext}`
+        profile?.add('relay', relay)
+        messageText += relay
         relayIdsToCommit = pendingRelays.map(e => e.id)
       } catch (err) {
         if (!turnStart.cancelled) {
@@ -1224,6 +1240,7 @@ export async function dispatchInboundMessage(
       appId: app.id,
       spaceId: app.spaceId,
       message: messageText,
+      ...(profile ? { [messageSegments]: profile.result(messageText) } : {}),
       recorded: { content: recordedMessage },
       recordedMessages: options.recordedMessages,
       recordedInputIds: options.recordedInputIds,
@@ -1292,7 +1309,7 @@ export async function dispatchInboundMessage(
           channel: msg.channel,
           chatType: msg.chatType,
           appId: app.id,
-          specId: app.specId,
+          ...appSpecFields(app),
         })
 
         // An empty answer must still close the channel's live reply.
@@ -1305,7 +1322,7 @@ export async function dispatchInboundMessage(
         const delivery = startUsageDelivery({ workKind: teamBacking ? 'team' : 'human_chat', trigger: 'im_message',
           initiator: isOwner ? 'owner' : 'guest', channel: 'im', conversationId,
           team: teamBacking ? { key: teamBacking.teamId } : undefined, epochId: teamBacking?.epochId,
-          app: { key: app.id, name: app.spec.name }, workspace: app.spaceId ? { key: app.spaceId } : undefined }, 'im', deliveryKey ?? null)
+          app: usageApp(app), workspace: app.spaceId ? { key: app.spaceId } : undefined }, 'im', deliveryKey ?? null)
         sendFn().then(() => {
           delivery?.('accepted')
           // One reply per logical message, counted only once the platform accepted it.
@@ -1313,7 +1330,7 @@ export async function dispatchInboundMessage(
             messageId: randomUUID(),
             scope: teamBacking ? 'team' : 'standalone',
             ...(teamBacking ? { teamId: teamBacking.teamId } : {}),
-            ...(teamName ? { teamName } : {}),
+            ...teamNameFields(teamBacking?.teamId, teamName),
             senderType: 'digital_human',
             recipientType: 'human',
             senderAppId: app.id,

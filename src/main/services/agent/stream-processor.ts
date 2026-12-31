@@ -556,7 +556,7 @@ async function consumeStream(
         hadErrorDuringExecution = sdkMessage.subtype === 'error_during_execution'
         // Extract session ID for persistence
         const msg = sdkMessage as Record<string, unknown>
-        const resultContext = buildTokenUsage(msg, lastSingleUsage, displayModel, contextWindow)
+        const resultContext = buildTokenUsage(msg, lastSingleUsage, displayModel, contextWindow, params.engineId)
         // A racing provider failure still matters; the stop's own acknowledgement does not.
         if (!isStopAcknowledgement(msg)) {
           const failure = parseSDKMessage(sdkMessage, displayModel)
@@ -606,7 +606,7 @@ async function consumeStream(
     }
 
     const resultContext = sdkMessage.type === 'result'
-      ? buildTokenUsage(sdkMessage, lastSingleUsage, displayModel, contextWindow) : undefined
+      ? buildTokenUsage(sdkMessage, lastSingleUsage, displayModel, contextWindow, params.engineId) : undefined
     if (callbacks.onRawMessage) {
       if (resultContext !== undefined) {
         callbacks.onRawMessage(sdkMessage, sdkMessage.parent_tool_use_id == null && resultReceivedAt === null ? resultContext : null)

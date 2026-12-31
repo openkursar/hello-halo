@@ -155,7 +155,7 @@ test('a real manager v2 profile retains people and skills, keeps existing activi
     expect(migrated.foreignKeyViolations).toEqual([])
     expect(migrated.integrity).toBe('ok')
     for (const row of migrated.extensions) {
-      expect(row).toMatchObject({ upgrade_strategy: 'auto', ignored_versions: '[]', data_path: null, author_spec_json: null })
+      expect(row).toMatchObject({ upgrade_strategy: 'auto', ignored_versions: '[]', data_path: null, author_spec_json: null, name_source: null })
     }
     for (const id of ids) {
       const before = prepared!.old.apps.find(row => row.id === id)!
@@ -190,7 +190,8 @@ test('a real manager v2 profile retains people and skills, keeps existing activi
     expect(skillBlocks).toHaveLength(1)
     expect(skillBlocks[0][1]).toBe(skillName)
     const [directoryHint, ...instruction] = skillBlocks[0][2].split('\n')
-    expect(directoryHint).toContain(`Base directory for this skill: ${JSON.stringify(realpathSync(matches[0].path))}`)
+    const base = JSON.stringify(realpathSync(matches[0].path))
+    expect(directoryHint).toBe(`Base directory for this skill: ${base}. Resolve the skill's relative file references (scripts, references, assets) from this directory.`)
     expect(instruction.join('\n')).toBe(skillInstruction)
     const skillMessages = await readAcceptanceConversation(page, workspace.id, skillConversation.id)
     expect(skillMessages.messages.filter(message => message.role === 'user').map(message => message.content)).toEqual([skillCommand])

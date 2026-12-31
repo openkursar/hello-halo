@@ -13,6 +13,7 @@
  */
 
 import type { Response as ExpressResponse } from 'express'
+import type { UsageDispatch } from './usage-dispatch'
 import { parseProxyRequired } from '../../../shared/constants/proxy-required'
 import { formatGatewayError, parseGatewayError, sanitizeGatewayText } from '../../../shared/gateway-error-text'
 
@@ -69,8 +70,10 @@ export const PRIVATE_INPUT_FAILURE = 'The model request failed. Details were wit
 
 // The gateway can quote any part of an image, even in its error type. Only
 // fixed messages can cross this boundary, including those that trigger recovery.
-export function getImageRequestError(status: number, errorText: string, exceptionName?: string): UpstreamError {
+export function getImageRequestError(status: number, errorText: string, exceptionName?: string, dispatch?: UsageDispatch): UpstreamError {
   const raw = parseGatewayError(errorText)
+  // Even the reported model can contain echoed input. Keep numeric counters only.
+  dispatch?.observeEnvelope(raw.json, 'usage_only')
   const fields = [raw.type, raw.code, raw.envelopeType, raw.envelopeCode, exceptionName]
   const quotaExhausted = isQuotaExhausted(status, ...fields, raw.reason)
   if (quotaExhausted) {
@@ -106,10 +109,11 @@ export function getImageRequestError(status: number, errorText: string, exceptio
   return { type, message, quotaExhausted }
 }
 
-export function getUpstreamError(status: number, errorText: string, apiKey = '', options?: { passthrough: boolean }): UpstreamError {
+export function getUpstreamError(status: number, errorText: string, apiKey = '', options?: { passthrough?: boolean; dispatch?: UsageDispatch }): UpstreamError {
   const raw = parseGatewayError(errorText)
+  options?.dispatch?.observeEnvelope(raw.json)
   const quotaExhausted = isQuotaExhausted(status, raw.type, raw.code, raw.envelopeType, raw.envelopeCode, raw.reason)
-  const error = formatGatewayError(raw, secretOf(apiKey), options)
+  const error = formatGatewayError(raw, secretOf(apiKey), { passthrough: !!options?.passthrough })
   // Conversion otherwise loses a structured context refusal behind a generic HTTP 413.
   const contextCode = status === 413 && [raw.code, raw.envelopeCode, raw.envelopeType].find(value =>
     value === 'context_length_exceeded' || value === 'context_window_exceeded' || value === 'prompt_too_long')

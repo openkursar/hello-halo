@@ -5,7 +5,7 @@ import type { Tool } from '../types/tool.js';
 import { getLogger } from '../utils/logger.js';
 import { AbortError, isAbortError } from '../utils/errors.js';
 import { NativeCallbacks } from './callbacks.js';
-import { admitUsageReceipt, callbackError, loadBinding, nativeError, routeNativeLog, stringifyNativeValue, type NativeLoopHandle } from './binding.js';
+import { ReceiptWindow, callbackError, loadBinding, nativeError, routeNativeLog, stringifyNativeValue, type NativeLoopHandle } from './binding.js';
 import { tokenBudgetHandle, wrapTokenBudget } from './values.js';
 import { toolDiscoveryHandle } from './tool-discovery.js';
 
@@ -46,6 +46,7 @@ export async function* queryLoop(config: QueryConfig, provider: LlmProvider, too
     contextState.model = config.model; contextState.provider = provider;
   }
   const queue: EventFrame[] = [];
+  const receipts = new ReceiptWindow();
   const cancelled = () => callbackError(new AbortError());
   let bytes = 0, closing = false, ended = false, failure: unknown, cleanupFailure: unknown, cleanupFailed = false;
   let wake: (() => void) | undefined, capacity: (() => void) | undefined;
@@ -74,7 +75,7 @@ export async function* queryLoop(config: QueryConfig, provider: LlmProvider, too
         else if (envelope.kind === 'usage') {
           if (closing) continue;
           const size = raw.length * 2;
-          if (!admitUsageReceipt(queue.length, bytes + size, receipt.sessionId, envelope.event.subtype)) continue;
+          if (!receipts.admit(queue.length, bytes + size, receipt.sessionId, envelope.event)) continue;
           queue.push({ event: envelope.event, progress: 'none', bytes: size }); bytes += size;
           wake?.(); wake = undefined;
         } else if (envelope.kind === 'event') {

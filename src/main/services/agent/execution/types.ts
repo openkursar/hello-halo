@@ -19,6 +19,9 @@ import type { ImPermissionContext, ImSessionContext } from '../../../../shared/t
 import type { TranscriptProvenance } from '../../../../shared/types/transcript'
 import type { IDisposable } from '../../../platform/event'
 import type { ToolsetExecutionOptions } from '../toolsets/types'
+import type { InputSegment } from '../input-profile'
+import type { SessionLiveInputOptions } from '../types'
+import type { EngineId } from '../../../../shared/types/engine'
 import type { DelegatedModelContext } from '../delegated-model'
 
 // ── What an entry describes ─────────────────────────────────────────────────
@@ -111,9 +114,10 @@ export interface ExecutionInputPort {
 
 /** The engine session as an execution reads it. */
 export interface ExecutionSessionPort {
-  send(message: string): unknown
+  readonly engineId?: EngineId
+  send(message: string, options?: { inputSegments?: InputSegment[] }): unknown
   stream(): AsyncIterable<unknown>
-  sendIntoLiveTurn?(message: string, options?: { onWithdrawn?: () => void }): boolean
+  sendIntoLiveTurn?(message: string, options?: SessionLiveInputOptions): boolean
   hasPendingInput?(): boolean
   withdrawUnreadInput?(): Promise<number>
 }
@@ -133,7 +137,7 @@ export interface ExecutionEngineControl {
 
 export interface ExecutionBinding {
   /** How the entry's own submissions reach the engine when it is not the session's plain `send` (a lease). */
-  send?: (message: string) => unknown
+  send?: (message: string, options?: { inputSegments?: InputSegment[] }) => unknown
   /** Where input accepted from delegated work is recorded for the entry's transcript. */
   record?: (record: AuthorizedInput['record']) => void
   /** How a stop reaches the engine; without it a stop ends only what the execution owns. */
@@ -168,7 +172,7 @@ export interface AgentExecution {
    * message through `reader`. Conversation entries never call this; their
    * consumer already reads the engine.
    */
-  submit(message: string, reader: ExecutionReader): Promise<void>
+  submit(message: string, reader: ExecutionReader, ranges?: InputSegment[]): Promise<void>
   /** Counts the inputs accepted since the execution began, so a decision can tell whether it predates one. */
   readonly inputRevision: number
   /** Nothing owned is unfinished and the session holds no unread input. */

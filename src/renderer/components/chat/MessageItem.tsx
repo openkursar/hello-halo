@@ -362,9 +362,9 @@ export const MessageItem = memo(function MessageItem({ message, usageConversatio
   const ending = !isUser && !timeoutMs && !hideEnding && message.metadata?.ending
     ? <ReplyEndingNote ending={message.metadata.ending} hasAnswer={hasAnswer} />
     : null
-  const replyActions = message.role === 'assistant' && message.source !== 'push'
-    && !isWorking && !isStreaming && !message.id.startsWith('pending-')
-    && (hasAnswer || (!message.teamReplyPending && (message.error || message.tokenUsage || usageConversationId))) && (
+  const showUsage = message.source !== 'push' && !message.teamReplyPending
+  const replyActions = message.role === 'assistant' && !isWorking && !isStreaming && !message.id.startsWith('pending-')
+    && (hasAnswer || (showUsage && (message.error || message.tokenUsage || usageConversationId))) && (
       <div className={`flex items-center mt-1 ${actionsOnHover ? 'opacity-0 pointer-events-none transition-opacity group-hover/reply:opacity-100 group-hover/reply:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto' : ''}`}>
         {hasAnswer && (
           <button
@@ -383,7 +383,7 @@ export const MessageItem = memo(function MessageItem({ message, usageConversatio
             )}
           </button>
         )}
-        {!message.teamReplyPending && <TokenUsageIndicator tokenUsage={message.tokenUsage} previousCost={previousCost} conversationId={usageConversationId} messageId={message.metadata?.usageReplyId ?? message.id} />}
+        {showUsage && <TokenUsageIndicator tokenUsage={message.tokenUsage} previousCost={previousCost} conversationId={usageConversationId} messageId={message.metadata?.usageReplyId ?? message.id} />}
       </div>
     )
 

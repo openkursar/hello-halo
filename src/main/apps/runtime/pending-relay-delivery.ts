@@ -2,6 +2,7 @@ import type { ImSessionRecord } from '../../../shared/types/im-channel'
 import { createTurnGate } from '../../platform/turn-gate'
 import { hasLiveTurn, sendIntoLiveTurn, onAgentEvent } from '../../services/agent'
 import { getSpace } from '../../services/space.service'
+import { pendingInputProfile } from './app-input-profile'
 import { getAppManager } from '../manager'
 import { getAppChatTurnIdentity, isAppChatConversationGenerating, onAppChatConversationChange } from './app-chat-live-turn'
 import { getActiveImChannelManager } from './im-channels'
@@ -35,9 +36,14 @@ const liveGate = createTurnGate<RelayDelivery>({
   getActiveIdentity: getAppChatTurnIdentity,
   getJobIdentity: job => job.identity,
   // Unread when a person stopped the turn: back to the spool for the next turn.
-  deliverMidTurn: (key, job) => sendIntoLiveTurn(key, job.text, undefined, {
-    onWithdrawn: () => getPendingRelayStore()?.restore(key, job.events),
-  }),
+  deliverMidTurn: (key, job) => {
+    const profile = pendingInputProfile()
+    profile?.add('relay', job.text)
+    return sendIntoLiveTurn(key, job.text, undefined, {
+      inputSegments: profile?.result(job.text),
+      onWithdrawn: () => getPendingRelayStore()?.restore(key, job.events),
+    })
+  },
   dispatch: async () => { throw new Error('Relay context is delivered only into existing work') },
 })
 

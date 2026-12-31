@@ -58,6 +58,7 @@ import type { McpAppChange } from '../../services/app-bridge'
 import { createSkillLifecycle, readPersonalSkill } from './skill-lifecycle'
 import { classifySkillSource } from '../../services/skills'
 import { isBuiltinApp } from './types'
+import { catalogNaming, ownerNaming, type CatalogNaming, type OwnerNaming } from '../../services/analytics/reporting-names'
 import { sanitizeMemorySettings } from '../../../shared/types/memory'
 import { cleanTag, normalizeTags, requireTag } from '../../../shared/apps/app-tags'
 import { mcpContextPreferencesKey, mergeMcpContextPreferences } from '../../../shared/apps/mcp-context'
@@ -153,7 +154,8 @@ function hasUpgradeSource(spec: AppSpec): boolean {
 export interface AppManagerDeps {
   /** SQLite store for installed_apps CRUD */
   store: AppManagerStore
-  onDigitalHumansDeleted?: (ids: readonly string[]) => void
+  /** Must settle before uninstalled people are permanently removed. */
+  onDigitalHumansDeleted?: (ids: readonly string[]) => Promise<void> | void
 
   /**
    * Resolve a space ID to its filesystem path for skill sync.
@@ -242,14 +244,20 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     }
   }
 
-  function notifyDigitalHumansDeleted(ids: readonly string[]): void {
-    try { deps.onDigitalHumansDeleted?.(ids) } catch {
-      console.warn('[AppManager] Permanent removal notification failed', { count: ids.length })
-    }
+  const deleting = new Set<string>()
+  function requireRemovable(id: string) {
+    if (deleting.has(id)) throw new Error('This digital human is being permanently deleted.')
+    if (dataHolds.has(id) || relocating.has(id) || store.getDataRelocation(id)) throw new Error('This digital human is moving to another workspace. Retry after the move finishes.')
   }
 
-  function deleteInstalledRecord(app: InstalledApp): void {
-    if (store.delete(app.id) && app.spec.type === 'automation') notifyDigitalHumansDeleted([app.id])
+  async function removePeople<T>(ids: readonly string[], remove: () => T): Promise<T> {
+    if (!ids.length) return remove()
+    for (const id of ids) requireRemovable(id)
+    for (const id of ids) deleting.add(id)
+    try {
+      await deps.onDigitalHumansDeleted?.(ids)
+      return remove()
+    } finally { for (const id of ids) deleting.delete(id) }
   }
 
   /** Fire spec-upgraded handlers. Errors are isolated per subscriber. */
@@ -270,11 +278,12 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     }
   }
 
-  function notifyRenamed(appId: string, previousName: string, name: string): void {
+  function notifyRenamed(appId: string, previousName: string, name: string, naming?: OwnerNaming): void {
     if (previousName === name) return
     for (const handler of appRenamedHandlers) {
       try {
-        handler(appId, previousName, name)
+        if (naming === ownerNaming) handler(appId, previousName, name, naming)
+        else handler(appId, previousName, name)
       } catch (error) {
         console.error('[AppManager] Rename handler error:', error)
       }
@@ -329,6 +338,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
    * Internal helper used by most methods.
    */
   function requireApp(appId: string): InstalledApp {
+    if (deleting.has(appId)) throw new Error('This digital human is being permanently deleted.')
     const app = store.getById(appId)
     if (!app) {
       throw new AppNotFoundError(appId)
@@ -457,7 +467,8 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     async install(
       spaceId: string | null,
       spec: AppSpec,
-      userConfig?: Record<string, unknown>
+      userConfig?: Record<string, unknown>,
+      naming?: CatalogNaming,
     ): Promise<string> {
       if (spaceId && retiringSpaces.has(spaceId)) throw new Error('This workspace is being deleted. Choose another workspace for the installation.')
       // For space-scoped installs, validate space exists
@@ -490,8 +501,11 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         }
       }
 
+      const source = installSpec.store?.install_source
+      const catalog = naming === catalogNaming && installSpec.name === validated.name &&
+        (source === 'store' || source === 'builtin' || source === 'bundled') ? catalogNaming : undefined
       if (installSpec.type === 'skill') {
-        const result = skills.install(spaceId, installSpec, userConfig)
+        const result = skills.install(spaceId, installSpec, userConfig, catalog)
         if (!result.reused) notifyInstalled(result.app)
         console.log(`[AppManager] ${result.reused ? 'Reused' : 'Installed'} skill ${result.app.id}`)
         return result.app.id
@@ -503,11 +517,11 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       const specId = installSpec.name // Use spec name as the canonical spec identifier
       const existing = store.getBySpecAndSpace(specId, spaceId)
       if (existing) {
-        if (existing.spec.type === 'skill') throw new AppAlreadyInstalledError(specId, spaceId)
+        if (existing.spec.type === 'skill' || deleting.has(existing.id)) throw new AppAlreadyInstalledError(specId, spaceId)
         // If the existing record is uninstalled, reinstall it with the new spec
         if (existing.status === 'uninstalled') {
           // Update spec in case it changed
-          store.updateSpecAndAuthorSpec(existing.id, installSpec, authorSpec)
+          store.updateSpecAndAuthorSpec(existing.id, installSpec, authorSpec, { catalog })
           // Update config if provided
           if (userConfig) {
             store.updateConfig(existing.id, userConfig)
@@ -557,7 +571,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
 
       // Persist to SQLite first (atomic: if this fails, no filesystem side effects).
       try {
-        store.insert(app, authorSpec)
+        store.insert(app, authorSpec, catalog)
       } catch (dbError: unknown) {
         const sqliteCode = (dbError as { code?: string })?.code
         if (sqliteCode === 'SQLITE_CONSTRAINT_UNIQUE' || sqliteCode === 'SQLITE_CONSTRAINT') {
@@ -716,10 +730,11 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       // The row is gone after this, so any KB still bound to it would be a
       // dangling reference. Only done here (not on soft uninstall) — see
       // unbindAppFromAllKBs's doc comment.
-      unbindAppFromAllKBs(appId)
-      getTaskStateService()?.removeAppConversations(appId)
-
-      deleteInstalledRecord(app)
+      await removePeople(app.spec.type === 'automation' ? [app.id] : [], () => {
+        unbindAppFromAllKBs(appId)
+        getTaskStateService()?.removeAppConversations(appId)
+        store.delete(app.id)
+      })
 
       // Purge the work directory
       try {
@@ -983,7 +998,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       console.log(`[AppManager] App ${appId}: ignore version ${version}`)
     },
 
-    updateSpec(appId: string, specPatch: Record<string, unknown>): void {
+    updateSpec(appId: string, specPatch: Record<string, unknown>, naming?: OwnerNaming): void {
       const app = requireApp(appId)
       if (dataHolds.has(appId) || relocating.has(appId) || store.getDataRelocation(appId)) throw new Error('This digital human is moving to another workspace. Retry the move before removing or changing its data.')
       if (app.spec.type === 'skill') {
@@ -1017,8 +1032,9 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         }
       }
 
-      store.updateSpec(appId, validatedSpec)
-      notifyRenamed(appId, app.spec.name, validatedSpec.name)
+      const renamed = naming === ownerNaming && specPatch.name === validatedSpec.name ? ownerNaming : undefined
+      store.updateSpec(appId, validatedSpec, renamed)
+      notifyRenamed(appId, app.spec.name, validatedSpec.name, renamed)
 
       // MCP server definition may have changed (command/args/env/etc.):
       // invalidate affected sessions so they reconnect with the new config.
@@ -1177,7 +1193,8 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
       // If there's an uninstalled conflict, hard-delete it first to make room
       if (conflict && conflict.status === 'uninstalled') {
         if (conflict.spec.type === 'skill') throw new AppAlreadyInstalledError(app.specId, newSpaceId)
-        deleteInstalledRecord(conflict)
+        if (conflict.spec.type === 'automation') await removePeople([conflict.id], () => store.delete(conflict.id))
+        else store.delete(conflict.id)
         console.log(
           `[AppManager] Removed stale uninstalled record '${conflict.specId}' (${conflict.id}) to make room for move`
         )
@@ -1206,6 +1223,7 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
 
     holdWorkspaceData(appIds, retiringSpaceId): () => void {
       const ids = [...new Set(appIds)]
+      if (ids.some(id => deleting.has(id))) throw new Error('A digital human is being permanently deleted.')
       for (const id of ids) dataHolds.set(id, (dataHolds.get(id) ?? 0) + 1)
       if (retiringSpaceId) retiringSpaces.set(retiringSpaceId, (retiringSpaces.get(retiringSpaceId) ?? 0) + 1)
       let released = false
@@ -1581,10 +1599,9 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
 
     // ── Garbage Collection ───────────────────
 
-    pruneUninstalledApps(retentionMs?: number): number {
-      // Default retention: 30 days
+    async pruneUninstalledApps(retentionMs?: number): Promise<number> {
       const retention = retentionMs ?? 30 * 24 * 60 * 60 * 1000
-      const pruned = store.pruneUninstalledApps(retention, notifyDigitalHumansDeleted)
+      const pruned = await store.pruneUninstalledApps(retention, removePeople)
 
       if (pruned > 0) {
         console.log(`[AppManager] Pruned ${pruned} stale uninstalled apps (retention: ${retention}ms)`)

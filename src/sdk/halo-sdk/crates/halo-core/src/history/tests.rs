@@ -141,6 +141,97 @@ async fn halo_records_restore_message_for_message_and_exclude_sidechains() {
 }
 
 #[tokio::test]
+async fn input_origins_follow_grouped_results_anchors_and_compact_checkpoints_without_refs() {
+    use crate::core::input_profile::{checkpoint, Observer, Origin, Segments};
+    let directory = Directory::new();
+    let config = options(&directory.0);
+    let journal = super::Journal::new("observed", &config).await.unwrap();
+    let path = super::transcript_path("observed", &config);
+    let user = json!({"role":"user","content":"a😀b"});
+    let input = Origin::input(Segments::parse(&json!([
+        {"start":0,"end":1,"category":"automation","ref":1},
+        {"start":1,"end":3,"category":"environment","ref":2},
+        {"start":3,"end":4,"category":"collaboration","ref":3}
+    ])), None);
+    journal.append_observed("user", user.clone(), "first", None, true, input.journal()).await.unwrap();
+    for (id, kind) in [("a", "mcp_result"), ("b", "skill_body")] {
+        let call = json!({"role":"assistant","content":[{"type":"tool_use","id":id,"name":"Run","input":{}}]});
+        journal.append("assistant", call, id, Some("reply"), true).await.unwrap();
+        let result = json!({"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":"output"}]});
+        let mut origin = Origin::default();
+        origin.results.insert(0, (kind, -1));
+        journal.append_observed("user", result, &format!("result-{id}"), None, true, origin.journal()).await.unwrap();
+    }
+    let harness = crate::harness::baseline();
+    let mut origins = std::collections::BTreeMap::new();
+    let report = super::read_observed(&path, None, &harness, Some(&mut origins)).await.unwrap();
+    assert_eq!(report.messages, super::read_report(&path, None).await.unwrap().messages);
+    assert_eq!(report.messages.len(), 3);
+    assert_eq!(origins[&2].results[&0], ("mcp_result", 0));
+    assert_eq!(origins[&2].results[&1], ("skill_body", 0));
+    let mut retained = report.messages;
+    retained.insert(0, json!({"role":"user","isMeta":true,"content":"summary"}));
+    let mut next: std::collections::BTreeMap<_, _> = origins.into_iter().map(|(n,o)| (n + 1, o)).collect();
+    next.insert(0, Origin::text("summary"));
+    journal.checkpoint_observed(&retained, "summary", checkpoint(&next, retained.len())).await.unwrap();
+    let source = std::fs::read_to_string(&path).unwrap();
+    assert!(!source.contains("\"ref\"") && !source.contains("-1]"));
+    for line in source.lines().take(5) {
+        let mut record: Value = serde_json::from_str(line).unwrap();
+        let overhead = super::origin_bytes(&record);
+        record.as_object_mut().unwrap().shift_remove("inputOrigin");
+        assert_eq!(line.len() - overhead, crate::js::data::stringify(&record).len());
+    }
+    let page = page::read(&path, "observed", &json!({}), &CancellationToken::new()).await.unwrap();
+    assert!(!json!(page).to_string().contains("inputOrigin"));
+    for anchor in [Some("first"), None] {
+        let mut origins = std::collections::BTreeMap::new();
+        let report = super::read_observed(&path, anchor, &harness, Some(&mut origins)).await.unwrap();
+        assert_eq!(report.messages, if anchor.is_some() { vec![user.clone()] } else { retained.clone() });
+        let observer = Observer::new(&json!({"inputProfile":true}));
+        observer.with(|state| {
+            state.install(origins);
+            state.prefix.system(&json!({}), &json!(""), None, None);
+            let mut draft = state.begin(false, false, false);
+            for (index, message) in report.messages.iter().enumerate() {
+                state.message(&mut draft, index, message, Some(index), &[]);
+            }
+            state.finish(&mut draft);
+            let profile = state.submit(&mut draft, &Value::Null, "custom", false);
+            assert_eq!(profile["coverage"], "complete");
+            assert_eq!(profile["sources"], json!([]));
+            let categories = profile["categories"].as_array().unwrap();
+            for kind in ["automation", "collaboration", "environment", "protocol"] {
+                assert!(categories.iter().any(|row| row[0] == kind), "{profile}");
+            }
+            for kind in ["summary", "mcp_result", "skill_body"] {
+                assert_eq!(categories.iter().any(|row| row[0] == kind), anchor.is_none());
+            }
+        });
+    }
+}
+
+#[tokio::test]
+async fn invalid_input_origins_do_not_change_history_or_break_strict_resume() {
+    let directory = Directory::new();
+    let user = json!({"role":"user","content":"original"});
+    let mut entry = checkpoint(std::slice::from_ref(&user), "summary");
+    entry["inputOrigins"] = json!([[0,{"v":1,"text":"summary"}],[0,{"v":1,"text":"skill_body"}]]);
+    let records = [entry,
+        json!({"type":"user","message":user,"inputOrigin":{"v":1,"ranges":[{"start":0,"end":40,"category":"memory"}]}}),
+        json!({"type":"user","message":user,"inputOrigin":{"v":1,"ranges":[{"start":0,"end":2,"category":"memory","ref":3}]}}),
+        json!({"type":"user","message":user,"inputOrigin":{"v":1,"results":[[0,"skill_body"]]}}),
+    ];
+    let path = write_records(&directory.0, "invalid-origins", &records);
+    let mut origins = std::collections::BTreeMap::new();
+    let report = super::read_observed(&path, None, &crate::harness::baseline(), Some(&mut origins)).await.unwrap();
+    assert!(origins.is_empty());
+    assert_eq!(report.damaged, 0);
+    assert_eq!(report.messages, vec![user; 4]);
+    assert_eq!(load_resume(&directory.0, "invalid-origins", true).await.unwrap(), report.messages);
+}
+
+#[tokio::test]
 async fn checkpoints_preserve_replacement_boundaries_original_pages_and_parent_chain() {
     let directory = Directory::new();
     let config = options(&directory.0);

@@ -15,14 +15,27 @@ export function usageComponentRows(components?: UsageComponents, legacy?: TokenU
     components ? reportedValue(components[key]) : fallback
   const input = value('input', legacy?.inputTokens)
   const cacheRead = value('cacheRead', legacy?.cacheReadTokens)
-  // A mixed turn can contain both unsplit inputs and calls normalized to exclude cache reads.
-  const displayedInput = components?.inputInclusive && input != null ? input + (cacheRead ?? 0) : input
+  // Only the calls with a known split had their reads subtracted from input.
+  const inclusive = components?.inputInclusive
+  const unsplit = inclusive && cacheRead == null
+  const displayedInput = inclusive && input != null ? input + (cacheRead ?? 0) : input
+  const separate = components && !inclusive && !components.unsplittable
+  const inputLabel = unsplit ? t('Input (incl. cache)') : separate ? t('Uncached input') : t('Input')
+  const cacheLabel = inclusive ? t('Of which cache read (partially known)')
+    : components?.cacheReadPartial ? t('Cache read (partially known)') : t('Cache read')
   return [
-    { label: components?.inputInclusive ? t('Input (incl. cache)') : t('Input'), value: displayedInput },
-    { label: t('Output'), value: value('output', legacy?.outputTokens), reasoning: components && reportedValue(components.reasoning) },
-    ...(components?.inputInclusive ? [] : [{ label: t('Cache read'), value: cacheRead }]),
+    { label: inputLabel, value: displayedInput },
+    ...(unsplit ? [] : [{ label: cacheLabel, value: cacheRead }]),
     { label: t('Cache write'), value: value('cacheCreation', legacy?.cacheCreationTokens) },
+    { label: t('Output'), value: value('output', legacy?.outputTokens), reasoning: components && reportedValue(components.reasoning) },
   ]
+}
+
+export function formatModelCalls(attempts: number, retries: number): string {
+  const n = formatInteger(attempts)
+  if (retries === 1) return t('{{n}} model calls (1 retry)', { n })
+  if (retries > 1) return t('{{n}} model calls ({{k}} retries)', { n, k: formatInteger(retries) })
+  return attempts === 1 ? t('1 model call') : t('{{n}} model calls', { n })
 }
 
 export function formatTokens(value: number | null | undefined): string {
@@ -37,6 +50,17 @@ export function formatTokens(value: number | null | undefined): string {
 
 export function formatInteger(value: number): string {
   return value.toLocaleString(getCurrentLanguage(), { maximumFractionDigits: 0 })
+}
+
+export function tokenShareFormatter(total: number) {
+  const percent = new Intl.NumberFormat(getCurrentLanguage(), { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 })
+  return (value: number) => {
+    if (!total) return UNKNOWN_USAGE
+    const share = value / total
+    if (share > 0 && share < 0.001) return `<${percent.format(0.001)}`
+    if (share < 1 && share > 0.999) return `>${percent.format(0.999)}`
+    return percent.format(share)
+  }
 }
 
 export function formatWorkTime(ms: number | null | undefined): string {
@@ -57,11 +81,10 @@ export function formatUsageDate(at: number, withYear = false, timeZone?: string)
   return new Intl.DateTimeFormat(getCurrentLanguage(), { month: 'short', day: 'numeric', year, timeZone }).format(at)
 }
 
-export function formatUsageTime(at: number): string {
+export function formatUsageTime(at: number, precise = false): string {
   const date = new Date(at)
   const now = new Date()
-  if (date.getFullYear() !== now.getFullYear()) return formatUsageDate(at)
-  const time = new Intl.DateTimeFormat(getCurrentLanguage(), { hour: '2-digit', minute: '2-digit' }).format(date)
+  const time = new Intl.DateTimeFormat(getCurrentLanguage(), { hour: '2-digit', minute: '2-digit', second: precise ? '2-digit' : undefined }).format(date)
   if (date.toDateString() === now.toDateString()) return t('Today {{time}}', { time })
   return t('{{date}}, {{time}}', { date: formatUsageDate(at), time })
 }
@@ -86,8 +109,7 @@ export function formatUsageRatio(value: number, total: number, format = formatIn
 }
 
 export function formatTokenChange(current: UsageTotal, previous: number | null, period: UsagePeriod, offset: number): string {
-  if (previous == null) return t('No previous data')
-  if (current.coverage === 'none') return ''
+  if (previous == null || current.coverage === 'none') return ''
   if (previous === 0 && current.total > 0) return t('Previous period was 0')
   const change = previous === 0 ? 0 : (current.total - previous) / previous
   if (Math.round(change * 100) === 0) return t('Same as last period')

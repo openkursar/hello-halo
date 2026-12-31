@@ -2,6 +2,7 @@ use super::{
     collaboration_stream::{CollaborationStream, Continuation},
     command_runtime::{self, ActorState, InputOutcome},
     hooks,
+    input_profile::{Observer, Origin},
     loop_owner::{LoopExecution, LoopOwner},
     loop_runtime::{id, select_model, thinking, LoopContext},
     token_budget::TokenBudget,
@@ -9,7 +10,7 @@ use super::{
 use crate::{
     bridge::EventSink,
     error::Result,
-    history::{read_report_with_harness, resume_error, transcript_path, Journal},
+    history::{read_observed, resume_error, transcript_path, Journal},
     llm::provider::Provider,
     session::NativeSession,
     tools::ToolRuntime,
@@ -113,10 +114,12 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
     let mut resumed_empty_history = false;
     if messages.is_empty() {
         if let Some(resume) = options["resume"].as_str() {
-            match read_report_with_harness(
+            let mut origins = session.profile.active().map(|_| std::collections::BTreeMap::new());
+            match read_observed(
                 &transcript_path(resume, &options),
                 options["resumeSessionAt"].as_str(),
                 &resolved_harness,
+                origins.as_mut(),
             )
             .await
             {
@@ -134,8 +137,14 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
                         return Err(resume_error("unreadable"));
                     }
                     resumed_empty_history = report.empty_history;
-                    let (repaired, changes) =
-                        super::messages::repair_with_harness(&report.messages, &resolved_harness);
+                    let (repaired, changes) = if let (Some(mut origins), Some(owner)) = (origins, session.profile.active()) {
+                        let mut state = owner.lock().unwrap();
+                        super::messages::repair_observed(&report.messages, &resolved_harness, |old, index| {
+                            if let Some(origin) = origins.remove(&old) { state.insert(index, origin); }
+                        })
+                    } else {
+                        super::messages::repair_with_harness(&report.messages, &resolved_harness)
+                    };
                     if options["strictResume"] == true
                         && (changes.late_results > 0 || changes.duplicate_calls > 0)
                     {
@@ -164,7 +173,7 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
             crate::history::read_report(&path, None).await?;
         }
     }
-    let mut journal = Journal::new(&session.session_id, &options).await?;
+    let journal = Journal::new(&session.session_id, &options).await?;
     *session.transcript.lock().unwrap() = Some(journal.clone());
     // A recorded empty history holds no legacy records, so it adopts discovery like a new session.
     let legacy = options["resume"].is_string()
@@ -191,9 +200,10 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
             || (imported_history && journal.has_complete_history().await))
     {
         journal
-            .checkpoint(
+            .checkpoint_observed(
                 &messages,
                 "History retained at the selected session boundary.",
+                session.profile.checkpoint(messages.len()),
             )
             .await?;
     }
@@ -236,6 +246,8 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
     let mut budget = TokenBudget::new(window, output);
     let mut execution = Arc::new(LoopExecution {
         session_id: session.session_id.clone(),
+        profile: session.profile.clone(),
+        usage_stream: Default::default(),
         harness: session.harness.clone(),
         cost: session.current_cost(),
         tool_context: session.tool_context.clone(),
@@ -315,7 +327,8 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
                 if options["nativeQuery"] != true { session.controls.apply(&mut options); }
                 select_model(&execution, &options, &tools, &mut context, &mut super::loop_budget::LoopBudget::Borrowed(&mut budget));
                 if !admit_iteration(&session, &mut combined, collaboration.as_ref(), &cancellation, json!({"type":"system","subtype":"session_state_changed","state":"running","session_id":session.session_id,"uuid":id()})).await? { break; }
-                let payloads = drain_payloads(&session, &options).await?;
+                let (payloads, mut segments) = drain_payloads(&session, &options).await?;
+                let mut skill = None;
                 if options["nativeQuery"] != true { session.controls.apply(&mut options); select_model(&execution, &options, &tools, &mut context, &mut super::loop_budget::LoopBudget::Borrowed(&mut budget)); }
                 if payloads.is_empty() {
                     if finish_iteration(&session, &mut combined, collaboration.as_ref(), &cancellation, true).await? { continue; }
@@ -325,7 +338,7 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
                 session.api_time_ms.store(0,std::sync::atomic::Ordering::Relaxed);
                 let input = {
                     let mut state = ActorState {options:&options,tools:&tools,journal:&journal,budget:&mut budget,messages:&mut messages,discovery:&discovery,context:&mut context,manual:Some((&execution,&provider)),compacted:None};
-                    command_runtime::intercept(&session, payloads, &mut state, &cancellation).await?
+                    command_runtime::intercept(&session, payloads, &mut state, &cancellation, &mut segments, &mut skill).await?
                 };
                 let no_result = match input {
                     InputOutcome::Local {markdown,is_error} => {
@@ -341,7 +354,8 @@ pub async fn run(session: Arc<NativeSession>) -> Result<()> {
                     }
                     InputOutcome::Continue(payloads) => {
                         if options["nativeQuery"] != true { session.controls.apply(&mut options); select_model(&execution, &options, &tools, &mut context, &mut super::loop_budget::LoopBudget::Borrowed(&mut budget)); }
-                        append_inputs(payloads, &mut messages, &mut journal, &discovery).await?;
+                        let origin = session.profile.enabled().then(|| Origin::input(segments, skill));
+                        append_inputs(payloads, &mut messages, &journal, &discovery, &session.profile, 0, origin).await?;
                         let mut definitions = tools.definitions();
                         if discovery.as_ref().is_some_and(|state|state.lock().unwrap().enabled()) { definitions.push(super::tool_context::state::definitions_with_harness(&context.harness).0); }
                         let commands = session.controls.supported_commands(&context.harness);
@@ -506,8 +520,9 @@ async fn finish_iteration(
     Ok(false)
 }
 
-async fn drain_payloads(session: &NativeSession, options: &Value) -> Result<Vec<Value>> {
+async fn drain_payloads(session: &NativeSession, options: &Value) -> Result<(Vec<Value>, super::input_profile::Segments)> {
     let mut pending = Vec::new();
+    let mut segments = Vec::new();
     loop {
         let batch = session.take_inputs();
         if batch.is_empty() {
@@ -517,6 +532,11 @@ async fn drain_payloads(session: &NativeSession, options: &Value) -> Result<Vec<
             session
                 .envelope(json!({"kind":"inputConsumed","id":input.id}))
                 .await?;
+            if let Some(mut ranges) = input.segments {
+                ranges.validate(&input.payload);
+                segments.resize_with(pending.len(), Default::default);
+                segments.push(ranges);
+            }
             let hook_options = session.controls.options(options);
             let payload = if options["nativeQuery"] == true {
                 input.payload
@@ -533,13 +553,20 @@ async fn drain_payloads(session: &NativeSession, options: &Value) -> Result<Vec<
             pending.push(payload);
         }
     }
-    Ok(pending)
+    let ranges = if segments.is_empty() { Default::default() } else {
+        segments.resize_with(pending.len(), Default::default);
+        super::input_profile::Segments::merge(&pending, segments)
+    };
+    Ok((pending, ranges))
 }
 async fn append_inputs(
     payloads: Vec<Value>,
     messages: &mut Vec<Value>,
     journal: &Journal,
     discovery: &Option<Arc<Mutex<super::tool_context::State>>>,
+    profile: &Observer,
+    offset: usize,
+    origin: Option<Origin>,
 ) -> Result<()> {
     let mut pending: Vec<_> = payloads
         .into_iter()
@@ -586,6 +613,7 @@ async fn append_inputs(
             journal
                 .append("user", notice.clone(), &id(), None, true)
                 .await?;
+            profile.with(|state| state.insert(offset + messages.len(), Origin::text("mcp_directory")));
             messages.push(notice);
         } else {
             message["toolContext"] = notice["toolContext"].clone();
@@ -596,14 +624,16 @@ async fn append_inputs(
         }
     }
     journal
-        .append(
+        .append_observed(
             "user",
             message.clone(),
             &id(),
             None,
             message.get("toolContext").is_some(),
+            origin.as_ref().filter(|_| profile.enabled()).and_then(Origin::journal),
         )
         .await?;
+    if let Some(origin) = origin { profile.with(|state| state.insert(offset + messages.len(), origin)); }
     messages.push(message);
     Ok(())
 }
@@ -634,10 +664,12 @@ impl LoopOwner for SessionLoopOwner {
             .map(|budget| budget.spent()))
     }
     fn replay_pending_input(&self) -> bool { self.session.options["nativeQuery"] == true }
-    async fn pending_input(&self, options: &Value) -> Result<Option<Value>> {
-        let payloads = drain_payloads(&self.session, options).await?;
+    async fn pending_input_at(&self, options: &Value, index: usize) -> Result<Option<Value>> {
+        let (payloads, segments) = drain_payloads(&self.session, options).await?;
         let mut messages = Vec::new();
-        append_inputs(payloads, &mut messages, &self.journal, &None).await?;
+        let profile = &self.session.profile;
+        let origin = profile.enabled().then(|| Origin::input(segments, None));
+        append_inputs(payloads, &mut messages, &self.journal, &None, profile, index, origin).await?;
         Ok(messages.pop())
     }
     async fn context_message(&self, message: &Value) -> Result<()> {
@@ -678,18 +710,19 @@ impl LoopOwner for SessionLoopOwner {
     async fn discarded_response(&self, frame: &Value) -> Result<()> {
         self.assistant_message(frame).await
     }
-    async fn tool_result_message(&self, frame: &Value) -> Result<()> {
+    async fn tool_result_at(&self, frame: &Value, index: usize) -> Result<()> {
         self.journal
-            .append(
+            .append_observed(
                 "user",
                 frame["message"].clone(),
                 frame["uuid"].as_str().unwrap_or(""),
                 None,
                 true,
+                self.session.profile.recorded(index),
             )
             .await
     }
-    async fn compact(&self, messages: &[Value], summary: &str) -> Result<()> {
-        self.journal.checkpoint(messages, summary).await
+    async fn compact_observed(&self, messages: &[Value], summary: &str, origins: Option<Value>) -> Result<()> {
+        self.journal.checkpoint_observed(messages, summary, origins).await
     }
 }

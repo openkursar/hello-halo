@@ -106,6 +106,8 @@ it('recursively disposes private office scopes before purge, retaining descendan
   expect(onTeamDeleted).not.toHaveBeenCalled()
   for (const id of ['team', 'private', 'nested']) expect(store.getTeamById(id)).not.toBeNull()
   close.mockImplementation(async () => {})
+  await expect(disposeJoinedOfficeWork(store, runtime, 'team', async () => { throw new Error('Not durable') })).rejects.toThrow(/retained/)
+  for (const id of ['team', 'private', 'nested']) expect(store.getTeamById(id)).not.toBeNull()
   await disposeJoinedOfficeWork(store, runtime, 'team', onTeamDeleted)
   expect(onTeamDeleted.mock.calls).toEqual([['nested'], ['private'], ['team']])
   for (const id of ['team', 'private', 'nested']) expect(store.getTeamById(id)).toBeNull()

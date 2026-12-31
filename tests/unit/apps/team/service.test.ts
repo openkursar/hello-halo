@@ -321,6 +321,37 @@ describe('TeamService', () => {
     })
   })
 
+  it('rolls back unpublished membership and allows the same name after a failed create with read-only usage', async () => {
+    const onTeamDeleted = vi.fn(async () => { throw new Error('USAGE_LEDGER_NOT_WRITABLE') })
+    const f = buildService({ onTeamDeleted })
+    try {
+      const members = [{ appId: 'existing-1' }, { appId: 'missing' }]
+      await expect(f.service.createTeam(manualInput({ members }))).rejects.toThrow('App not found')
+      expect(f.store.listStandingTeams()).toEqual([])
+      expect(f.store.listMembersByAppId('existing-1')).toEqual([])
+      expect(onTeamDeleted).not.toHaveBeenCalled()
+      const published = await f.service.createTeam(manualInput())
+      await expect(f.service.dissolveTeam(published.id)).rejects.toThrow('USAGE_LEDGER_NOT_WRITABLE')
+      expect(onTeamDeleted).toHaveBeenCalledWith(published.id)
+      expect(f.store.listStandingTeams().map(team => team.id)).toEqual([published.id])
+    } finally { f.dbManager.closeAll() }
+  })
+
+  it('requires durable name removal when a failed create already has execution history', async () => {
+    const onTeamDeleted = vi.fn(async () => { throw new Error('USAGE_LEDGER_NOT_WRITABLE') })
+    const f = buildService({ onTeamDeleted })
+    try {
+      f.appManager.install.mockImplementationOnce(async () => {
+        const [team] = f.store.listStandingTeams()
+        f.store.insertEpoch({ id: 'early', teamId: team.id, lifecycle: 'run', startedAt: 1, endedAt: null, endReason: null, summary: null })
+        throw new Error('Provisioning failed')
+      })
+      await expect(f.service.createTeam(manualInput())).rejects.toThrow('Provisioning failed')
+      expect(onTeamDeleted).toHaveBeenCalledWith(f.store.getEpochById('early')?.teamId)
+      expect(f.store.listStandingTeams()).toHaveLength(1)
+    } finally { f.dbManager.closeAll() }
+  })
+
   describe('dissolveTeam — orphan cleanup', () => {
     it('fences every idle collaboration scope before awaiting close without changing history', async () => {
       const team = { id: 'ephemeral-team', name: 'Temporary', owningSpaceId: SPACE_A, goal: '', leadAppId: spaceCoordinatorAppId('source-chat'),
@@ -375,6 +406,17 @@ describe('TeamService', () => {
         expect(f.runtime.closeEpochResources).toHaveBeenCalledTimes(4)
         expect(events).toEqual(['dissolved'])
         expect(f.store.getTeamById(team.id)).toBeNull()
+      } finally { f.dbManager.closeAll() }
+    })
+
+    it('retains the team without publishing dissolution if name removal was not acknowledged', async () => {
+      const onOfficeDissolved = vi.fn()
+      const f = buildService({ onOfficeDissolved, onTeamDeleted: async () => { throw new Error('Not durable') } })
+      try {
+        const team = await f.service.createTeam(manualInput({ members: [] }))
+        await expect(f.service.dissolveTeam(team.id)).rejects.toThrow('Not durable')
+        expect(f.store.getTeamById(team.id)).not.toBeNull()
+        expect(onOfficeDissolved).not.toHaveBeenCalled()
       } finally { f.dbManager.closeAll() }
     })
 

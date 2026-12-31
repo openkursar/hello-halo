@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { boundedSegments } from '../core/input-profile.js';
 import type { SDKSession, InputOptions, LiveInputOptions, SessionCloseOptions, SessionRuntimeStats } from '../contracts/core/session.js';
 import type { SDKMessage } from '../contracts/core/query-types.js';
 import type { Options, PermissionMode } from '../types/config.js';
 import type { Goal, GoalInput } from '../types/goal.js';
 import type { WorkerSessionQuery } from '../worker/session.js';
 import { getLogger } from '../utils/logger.js';
-import { admitUsageReceipt, loadBinding, nativeError, callbackError, routeNativeLog, type NativeHandle } from './binding.js';
+import { ReceiptWindow, loadBinding, nativeError, callbackError, routeNativeLog, type NativeHandle } from './binding.js';
 import { registerProcessOwner } from './process-owner.js';
 import { NativeCallbacks } from './callbacks.js';
 import { inheritOptionCapabilities } from './options.js';
@@ -119,6 +120,7 @@ export class NativeSdkSession implements SDKSession {
   }
 
   private async pump(): Promise<void> {
+    const receipts = new ReceiptWindow();
     try {
       while (!this.ended) {
         const raw = await this.handle.next();
@@ -140,7 +142,7 @@ export class NativeSdkSession implements SDKSession {
         } else if (envelope.kind === 'event' || envelope.kind === 'streamEnd' || envelope.kind === 'backgroundTask' || envelope.kind === 'usage') {
           if (this.retired) continue;
           if ((envelope.kind === 'usage' || envelope.kind === 'backgroundTask') &&
-              !admitUsageReceipt(this.queue.length, this.queueBytes + raw.length * 2, this.session, envelope.event.subtype)) continue;
+              !receipts.admit(this.queue.length, this.queueBytes + raw.length * 2, this.session, envelope.event)) continue;
           while (!this.retired && (this.queue.length >= 256 || this.queueBytes >= 4 * 1024 * 1024)) {
             await new Promise<void>(resolve => { this.capacity = resolve; });
           }
@@ -203,7 +205,8 @@ export class NativeSdkSession implements SDKSession {
     const id = randomUUID();
     this.inputs.set(id, options);
     try {
-      const accepted = this.handle.send(JSON.stringify(message), id, live);
+      const segments = boundedSegments(options?.inputSegments);
+      const accepted = this.handle.send(JSON.stringify(message), id, live, segments && JSON.stringify(segments));
       if (!accepted) this.inputs.delete(id);
       return accepted;
     } catch (error) { this.inputs.delete(id); throw nativeError(error); }
@@ -294,6 +297,7 @@ export class NativeSdkSession implements SDKSession {
   async interrupt(): Promise<void> { this.callbacks.abort(); this.handle.interrupt(); }
   abortCleanup(): void { this.handle.abortCleanup(); }
   async setModel(model: string | undefined): Promise<void> { await this.command('setModel', [model]); }
+  async setInputProfile(enabled: boolean): Promise<void> { await this.command('setInputProfile', [enabled]); }
   async setMaxThinkingTokens(value: number | null): Promise<void> { await this.command('setMaxThinkingTokens', [value]); }
   async setPermissionMode(mode: PermissionMode): Promise<void> { await this.command('setPermissionMode', [mode]); }
   getGoal(): Goal | null { try { return JSON.parse(this.handle.getGoal()); } catch (error) { throw nativeError(error); } }

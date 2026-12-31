@@ -7,7 +7,7 @@ import {
 } from '../../../src/main/services/space.service'
 import {
   addMessage, createConversation, deleteConversation, flushAllPendingIndexWrites, getConversation,
-  cachedConversationTitle, listConversations, onConversationRenamed, toggleStarConversation, updateConversation, type Conversation, type ConversationMeta,
+  cachedConversationTitle, getConversationLabels, getConversationTitles, listConversations, onConversationRenamed, toggleStarConversation, updateConversation, type Conversation, type ConversationMeta,
 } from '../../../src/main/services/conversation.service'
 
 vi.mock('../../../src/main/services/app-bridge', () => ({
@@ -111,6 +111,7 @@ describe('conversation lists during pending index writes', () => {
     updateConversation(space.id, first.id, { title: 'Current user name' })
     for (const spy of [fs.readFileSync, fs.readdirSync, fs.writeFileSync, fs.renameSync]) vi.mocked(spy).mockClear()
     const listed = listConversations(space.id)
+    expect(await getConversationTitles(space.id, [first.id, first.id])).toEqual(new Map([[first.id, 'Current user name']]))
     expect(vi.mocked(fs.readFileSync).mock.calls.map(([file]) => file)).toEqual([join(dir, 'index.json')])
     expect(fs.readdirSync).not.toHaveBeenCalled()
     expect(fs.writeFileSync).not.toHaveBeenCalled()
@@ -122,6 +123,73 @@ describe('conversation lists during pending index writes', () => {
     expect(fs.readFileSync(join(dir, `${control.id}.json`), 'utf8')).toBe(controlBytes)
     await vi.advanceTimersByTimeAsync(500)
     expect(index(dir)).toEqual(listed)
+  })
+
+  it('uses only visible titles in a bounded cold index, never stale entries or message previews', async () => {
+    const space = await createSpace({ name: 'Activity titles', icon: 'folder' })
+    const dir = directory(space)
+    fs.mkdirSync(dir, { recursive: true })
+    const entries = ['current', 'hidden', 'wrong', 'deleted', 'untitled'].map(id => ({ id, spaceId: id === 'wrong' ? 'another' : space.id,
+      title: id === 'untitled' ? '' : `Title: ${id}`, ephemeral: id === 'hidden', preview: 'Private preview' }))
+    for (const { id } of entries.filter(item => item.id !== 'deleted')) fs.writeFileSync(join(dir, `${id}.json`), 'not a transcript')
+    const path = join(dir, 'index.json')
+    fs.writeFileSync(path, JSON.stringify({ version: 1, conversations: [...entries, { preview: 'x'.repeat(200_000) }] }, null, 2))
+    const ids = entries.map(item => item.id)
+    expect(await getConversationTitles(space.id, ids)).toEqual(new Map([['current', 'Title: current']]))
+    fs.unlinkSync(path)
+    expect(await getConversationTitles(space.id, ids)).toEqual(new Map())
+    expect(fs.existsSync(path)).toBe(false)
+  })
+
+  it('matches visible turn openers by reply, without borrowing injections, falling back to the index preview or reviving a deleted chat', async () => {
+    const space = await createSpace({ name: 'Turn previews', icon: 'folder' })
+    const dir = directory(space)
+    fs.mkdirSync(dir, { recursive: true })
+    const meta = { id: 'recent', spaceId: space.id, title: 'Review', preview: 'Wrong turn' }
+    const messages = [
+      { role: 'user', content: 'Old request' }, { role: 'assistant', id: 'old', content: 'x'.repeat(180_000) },
+      { role: 'user', content: 'Unknown preceding input' }, { role: 'assistant', id: 'edge', content: 'Answer' },
+      { role: 'user', content: 'Open the file' }, { role: 'assistant', id: 'a', content: 'Opened' },
+      { role: 'user', source: 'injection', content: 'Mid-turn message' }, { role: 'assistant', id: 'b', content: 'Automatic reply' },
+      { role: 'user', content: 'Compare the edits', metadata: { fromClient: true } }, { role: 'assistant', id: 'c', content: 'Done' },
+      { role: 'user', content: 'Automated input', metadata: { fromClient: false } }, { role: 'assistant', id: 'd', content: 'Done' },
+    ]
+    fs.writeFileSync(join(dir, 'index.json'), JSON.stringify({ version: 1, conversations: [meta] }))
+    const file = join(dir, 'recent.json')
+    fs.writeFileSync(file, JSON.stringify({ ...meta, messages }, null, 2))
+    const read = () => getConversationLabels(space.id, ['a', 'b', 'c', 'old', 'edge', 'missing'].map(replyId => ({ conversationId: meta.id, replyId })))
+    expect((await read()).previews).toEqual(new Map([['a', 'Open the file'], ['c', 'Compare the edits']]))
+    const remote = await getConversationLabels(space.id, ['a', 'c', 'd'].map(replyId => ({ conversationId: meta.id, replyId, requirePersonalSource: true })))
+    expect([...remote.previews]).toEqual([['c', 'Compare the edits']])
+    fs.unlinkSync(file)
+    const removed = await read()
+    expect(removed.previews.size).toBe(0)
+    expect(removed.deleted.has(meta.id)).toBe(true)
+    fs.renameSync(dir, `${dir}-offline`)
+    expect((await read()).deleted.size).toBe(0)
+  })
+
+  it('does not attribute the first reply to a second concurrent send or suppress the next ordinary turn', async () => {
+    const space = await createSpace({ name: 'Concurrent inputs', icon: 'folder' })
+    const dir = directory(space)
+    fs.mkdirSync(dir, { recursive: true })
+    const meta = { id: 'concurrent', spaceId: space.id, title: 'Review' }
+    const messages = [
+      { role: 'user', content: 'First' }, { role: 'user', content: 'Second' },
+      { role: 'assistant', id: 'a', content: 'First reply', timestamp: new Date(1014).toISOString() },
+      { role: 'user', content: 'Later send', timestamp: new Date(1035).toISOString() },
+      { role: 'assistant', id: 'b', content: 'Deferred second reply', timestamp: new Date(1046).toISOString() },
+      { role: 'user', source: 'injection', content: 'Supplement' },
+      { role: 'user', content: 'Next', timestamp: new Date(1060).toISOString() }, { role: 'assistant', id: 'c', content: 'Next reply' },
+    ]
+    fs.writeFileSync(join(dir, 'index.json'), JSON.stringify({ version: 1, conversations: [meta] }))
+    fs.writeFileSync(join(dir, 'concurrent.json'), JSON.stringify({ ...meta, messages }))
+    const result = await getConversationLabels(space.id, [
+      { conversationId: meta.id, replyId: 'a', acceptedAt: 1000 },
+      { conversationId: meta.id, replyId: 'b', acceptedAt: 1002 },
+      { conversationId: meta.id, replyId: 'c', acceptedAt: 1050 },
+    ])
+    expect([...result.previews]).toEqual([['c', 'Next']])
   })
 
   it('keeps immediate pin changes ahead of older pending metadata and accepts a later rename', async () => {

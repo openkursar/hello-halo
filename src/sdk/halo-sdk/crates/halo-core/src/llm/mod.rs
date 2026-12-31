@@ -14,6 +14,19 @@ pub mod stream_parser;
 mod sse;
 pub(crate) mod usage;
 
+fn http_error_message(body: &serde_json::Value, receipt: Option<&mut usage::Attempt>) -> Option<String> {
+    // Error bodies can echo a request. Only top-level counters belong to this attempt.
+    if let Some(receipt) = receipt {
+        receipt.input_usage(&body["usage"]);
+    }
+    [&body["error"]["message"], &body["error"]["error"]["message"], &body["message"], &body["detail"]]
+        .into_iter()
+        .find(|value| !value.is_null())
+        .and_then(serde_json::Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
 pub(crate) fn context_rejection_message(message: &str) -> bool {
     let message = message.to_lowercase();
     [

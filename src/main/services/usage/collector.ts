@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { SdkFrameObserver, SdkUsageSession } from '../agent'
-import type { UsageDispatchFact } from '../../openai-compat-router'
+import type { UsageDispatchFact, UsageDispatchStart } from '../../openai-compat-router'
 import { readWireUsage } from '../../openai-compat-router/usage'
 import { runResultFailed, type RunUsageObservation, type RunUsageResult } from '../../../shared/apps/run-usage'
 import { buildRunSenderKey } from '../../../shared/apps/im-keys'
 import type { ActivityOutcome, UsageEndedBy } from '../../../shared/types/usage'
 import { materializeFact, type UsageContext, type UsageFact, type UsageFactInput, type UsageFactKind } from './facts'
 import { normalizeUsage, type UsageComponentKey } from './metrics'
+import { InputSources } from './input-profile'
 
 const MAX_PENDING = 10_000
 const unattributed: UsageContext = { workKind: null, trigger: 'system', channel: 'internal', initiator: 'system' }
@@ -22,7 +23,7 @@ interface Session extends SdkUsageSession {
   initialized?: boolean
   cleared?: 'pending' | 'before_init' | 'turn' | 'execution'
   attachedAt?: number
-  pendingDispatches?: Readonly<UsageDispatchFact>[]
+  pendingDispatches?: Array<() => void>
   runExecution?: { activityId: string; executionId: string; context: UsageContext; stopReason?: UsageAttach['runStopReason'] }
   tools: Map<string, ToolStart>
   retry?: { attempt: number; delay: number; at: number }
@@ -42,6 +43,9 @@ function text(value: unknown): string | undefined {
 function count(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
+function callKey(id: string, requestId?: string, attempt?: number) {
+  return requestId ? `${requestId}#${attempt ?? ''}:${id}` : `:${id}`
+}
 function object(value: unknown): Record<string, any> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : undefined
 }
@@ -59,10 +63,20 @@ export interface UsageAttach {
   provenance?: 'new' | 'resumed' | 'recovered'
 }
 
-export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = Date.now, workspaceName?: (id: string) => string | undefined,
+export function createUsageCollector(enqueue: (fact: UsageFact, liveDispatch?: string) => void, now = Date.now, workspaceName?: (id: string) => string | undefined,
   sourceName?: (id: string) => string | undefined, appVersion?: string) {
   const environment = { appVersion, platform: process.platform, arch: process.arch }
   const sessions = new Map<string, Session>()
+  let dictionaries: Map<string, InputSources> | undefined
+  function inputSources(session: Session) {
+    const recent = dictionaries ??= new Map<string, InputSources>()
+    const sources = recent.get(session.key) ?? new InputSources()
+    recent.delete(session.key)
+    recent.set(session.key, sources)
+    // A cold session can still attribute categories after losing its name bindings.
+    if (recent.size > 128) recent.delete(recent.keys().next().value!)
+    return sources
+  }
   const liveTurns = new Map<string, Activity>()
   const latestEndedTurns = new Map<string, Activity>()
   let generation = 0
@@ -72,11 +86,11 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
   let toolCount = 0
   let lastGapAt = -Infinity
 
-  function add<K extends UsageFactKind>(input: UsageFactInput<K>) {
+  function add<K extends UsageFactKind>(input: UsageFactInput<K>, liveDispatch?: string) {
     const ctx = input.context
     const conversationId = ctx?.conversationId
     const context = conversationId?.startsWith('app-chat:') && ctx ? { ...ctx, conversationId: usageConversationKey(conversationId) } : ctx
-    enqueue(materializeFact({ ...input, context }, now()) as UsageFact)
+    enqueue(materializeFact({ ...input, context }, now()) as UsageFact, liveDispatch)
   }
   function gap(reason: string, active?: Activity) {
     const at = now()
@@ -101,7 +115,7 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
     const trigger = event.trigger ?? 'system'
     const context = labelWorkspace({ workKind: event.workKind ?? 'automation', trigger,
       initiator: trigger === 'manual' || trigger === 'continue_followup' || trigger === 'escalation_followup' ? 'owner' : 'system',
-      channel: trigger === 'http' || trigger === 'webhook' ? 'http' : 'internal', app: { key: event.appId, name: event.appName },
+      channel: trigger === 'http' || trigger === 'webhook' ? 'http' : 'internal', app: { key: event.appId, name: event.appName, localOnly: event.appNameLocalOnly },
       workspace: event.workspaceId ? { key: event.workspaceId } : undefined,
       team: event.teamId ? { key: event.teamId, name: event.teamName } : undefined, epochId: event.epochId, teamTaskId: event.teamTaskId,
       conversationId: event.conversationId ?? (runId ? buildRunSenderKey(event.appId, runId) : undefined),
@@ -190,7 +204,7 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
     if (!context.workKind) gap('missing_context', active)
     const dispatches = session.pendingDispatches
     session.pendingDispatches = undefined
-    if (dispatches) for (const fact of dispatches) dispatch(fact)
+    if (dispatches) for (const settle of dispatches) settle()
     return active
   }
 
@@ -222,13 +236,31 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
     }
   }
 
+  function rememberToolOutcome(session: Session, id: string, requestId?: string, attempt?: number) {
+    const outcomes = session.toolOutcomes ??= new Set()
+    const key = requestId ? callKey(id, requestId, attempt) : id
+    if (outcomes.has(key)) return false
+    // Long Claude turns still need to recognize replay of the most recent tool frames.
+    if (session.engine === 'anthropic' && outcomes.size >= 1_000) outcomes.delete(outcomes.values().next().value!)
+    if (outcomes.size < 1_000) {
+      outcomes.add(key)
+      if (requestId) outcomes.add(id)
+    }
+    return true
+  }
+
   function recordTool(session: Session, active: Activity, toolCallId: string, name: string, outcome: 'succeeded' | 'failed' | 'cancelled' | 'rejected' | 'unknown',
     requestedAt: number, startedAt: number | null, endedAt: number, details?: Record<string, any>) {
     const qualified = /^mcp__(.+?)__/.exec(name)?.[1]
     const server = text(details?.mcp_server) ?? (qualified && session.mcpOwnership?.has(qualified) ? qualified : undefined)
+    const requestId = text(details?.request_id)
+    const attempt = count(details?.attempt)
     add({ activityId: active.activityId, segmentId: active.segmentId, context: active.context, toolCallId,
-      requestId: text(details?.request_id), kind: 'tool_call', eventId: `tc:${active.activityId}:${toolCallId}`, occurredAt: requestedAt,
-      payload: { tool: { key: name }, toolKind: server ? 'mcp' : 'builtin', mcpServer: server ? { key: server } : undefined,
+      requestId, attempt, kind: 'tool_call',
+      eventId: `tc:${active.segmentId}:${callKey(toolCallId, requestId, attempt)}`, occurredAt: endedAt,
+      payload: { resultTokens: count(details?.result_tokens),
+        sourceRef: details?.source_ref == null ? undefined : inputSources(session).bind(details.source_ref, server ? 'mcp' : 'builtin', server ?? '', name),
+        tool: { key: name }, toolKind: server ? 'mcp' : 'builtin', mcpServer: server ? { key: server } : undefined,
         ownership: server ? session.mcpOwnership?.get(server) ?? 'unknown' : 'halo_builtin', outcome, requestedAt, startedAt, endedAt,
         waitMs: count(details?.wait_ms), rejectStage: text(details?.reject_stage), decisionSource: text(details?.decision_source),
         errorClass: text(details?.error_class), backgroundTaskId: text(details?.background_task_id), parentToolCallId: text(details?.parent_tool_use_id),
@@ -274,7 +306,7 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
       payload: { authority: 'engine_stream', engine: session.engine, model: { key: request.model },
         startedAt: null, firstTokenAt: null, endedAt, outcome: request.outcome,
         usage: normalizeUsage({ input: raw.input_tokens, output: raw.output_tokens, cacheRead: raw.cache_read_input_tokens,
-          cacheCreation: raw.cache_creation_input_tokens, reasoning: raw.reasoning_tokens }) } })
+          cacheCreation: raw.cache_creation_input_tokens, reasoning: raw.reasoning_tokens }, undefined, undefined, false, 'anthropic') } })
   }
 
   function background(session: Session, id: string, evidence: { active?: Activity; toolCallId?: string; terminal?: Record<string, any> }) {
@@ -324,6 +356,12 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
       if (init && session.cleared !== 'turn') { session.cleared = 'turn'; return }
       finishClearedTurn(session)
       if (!init) return
+    }
+    const dropped = count(message.usage_dropped)
+    if (dropped) {
+      const at = now()
+      add({ ...session.active, kind: 'recording_gap', eventId: `gap:${randomUUID()}`,
+        payload: { reason: 'sdk_overflow', from: at, to: at, knownLost: dropped } })
     }
     if (type === 'system' && (message.subtype === 'background_task' || message.subtype === 'task_notification' || message.subtype === 'task_started')) {
       const sdk = message.subtype === 'background_task' && message.v === 1
@@ -403,6 +441,9 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
       if (!requestId || !attempt) { gap('invalid_model_attempt', session.active); return }
       const active = begin(session)
       const raw = object(message.usage_raw)
+      const profile = object(message.input_profile)
+      const inputProfile = profile && inputSources(session).profile(profile)
+      if (profile && !inputProfile) gap('unsupported_input_profile', active)
       const endedAt = count(message.ended_at) ?? now()
       const providerId = text(message.provider_request_id)
       const legacyPlaceholder = providerId === 'unknown' || /^req_\d+$/.test(providerId ?? '')
@@ -410,9 +451,11 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
       const model = text(message.model) ?? 'unknown'
       const responseModel = text(message.response_model)
       const outcome = message.outcome === 'succeeded' || message.outcome === 'failed' || message.outcome === 'cancelled' ? message.outcome : 'unknown'
+      const estimate = !session.routed && outcome === 'succeeded' ? object(message.usage_estimate) : undefined
       add({ activityId: active.activityId, segmentId: active.segmentId, context: active.context, kind: 'model_attempt',
         eventId: `ma:${requestId}#${attempt}`, requestId, attempt, occurredAt: endedAt,
-        payload: { authority: 'sdk', model: { key: model }, responseModel: responseModel ? { key: responseModel } : undefined,
+        sourceRun: text(message.source_run), sourceSeq: count(message.source_seq),
+        payload: { authority: 'sdk', route: session.routed ? 'routed' : 'direct', inputProfile, model: { key: model }, responseModel: responseModel ? { key: responseModel } : undefined,
           provider: text(message.provider), engine: session.engine, purpose: text(message.purpose), retryReason: text(message.retry_reason),
           retryLayer: message.retry_layer === 'transport' || message.retry_layer === 'loop' ? message.retry_layer : undefined,
           rawRetryAttempt: count(message.raw_retry_attempt) ?? session.retry?.attempt, reasoningEffort: text(message.reasoning_effort),
@@ -420,7 +463,8 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
           endedAt, outcome, httpStatus: count(message.http_status), errorKind: text(message.error_kind), stopReason: text(message.stop_reason),
           providerRequestId: legacyPlaceholder ? undefined : providerId, providerIdPlaceholder: placeholder, retriesExhausted: message.retries_exhausted === true,
           usage: normalizeUsage({ input: raw?.input, output: raw?.output, cacheRead: raw?.cache_read, cacheCreation: raw?.cache_creation,
-            reasoning: raw?.reasoning }, undefined, undefined, message.usage_inclusive_input === true) } })
+            reasoning: raw?.reasoning, total: raw?.total }, estimate && { input: estimate.input, output: estimate.output },
+            undefined, message.usage_inclusive_input === true, text(message.protocol), outcome) } })
       if (session.retry?.delay && attempt > 1) add({ activityId: active.activityId, segmentId: active.segmentId, context: active.context,
         requestId, attempt, kind: 'interval', eventId: `interval:${requestId}:${attempt}:retry`, occurredAt: session.retry.at,
         payload: { intervalKind: 'retry_backoff', blocking: false, startedAt: session.retry.at,
@@ -428,19 +472,19 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
       session.retry = undefined
       return
     }
-    if (type === 'system' && ['tool_outcome', 'skill_load', 'file_change'].includes(message.subtype) && message.v === 1) {
+    if (type === 'system' && ['tool_outcome', 'skill_load', 'file_change', 'file_change_identity'].includes(message.subtype) && message.v === 1) {
       const active = begin(session)
       const toolCallId = text(message.tool_use_id)
+      const requestId = text(message.request_id)
+      const attempt = count(message.attempt)
       if (message.subtype === 'tool_outcome') {
         const name = text(message.tool_name)
-        if (!toolCallId || !name) return
-        const outcomes = session.toolOutcomes ??= new Set()
-        if (outcomes.has(toolCallId)) return
-        if (outcomes.size < 1_000) outcomes.add(toolCallId)
+        if (!toolCallId || !name || !rememberToolOutcome(session, toolCallId, requestId, attempt)) return
+        const claudeStart = session.engine === 'anthropic' ? session.tools.get(toolCallId)?.at ?? count(message.ended_at) : undefined
         if (session.tools.delete(toolCallId)) toolCount--
         recordTool(session, active, toolCallId, name,
           ['succeeded', 'failed', 'cancelled', 'rejected'].includes(message.outcome) ? message.outcome : 'unknown',
-          count(message.requested_at) ?? now(), count(message.started_at) ?? null, count(message.ended_at) ?? now(), message)
+          count(message.requested_at) ?? claudeStart ?? now(), count(message.started_at) ?? null, count(message.ended_at) ?? now(), message)
         const backgroundTaskId = text(message.background_task_id)
         if (name === 'Bash' && backgroundTaskId) background(session, backgroundTaskId, { active, toolCallId })
       } else if (message.subtype === 'skill_load') {
@@ -448,16 +492,27 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
         if (!name || !['loaded', 'failed', 'denied', 'not_found'].includes(message.outcome)) return
         const scope = ['global', 'space', 'builtin', 'plugin'].includes(message.scope) ? message.scope : 'unknown'
         add({ activityId: active.activityId, segmentId: active.segmentId, context: active.context, toolCallId, kind: 'skill_load',
-          eventId: toolCallId ? `sk:${active.activityId}:${toolCallId}` : `sk:${active.segmentId}:cmd:${++active.commands}`,
-          payload: { skill: { key: `${scope}:${name}`, name }, scope, outcome: message.outcome,
+          requestId, attempt,
+          eventId: toolCallId ? `sk:${active.segmentId}:${callKey(toolCallId, requestId, attempt)}` : `sk:${active.segmentId}:cmd:${++active.commands}`,
+          payload: { sourceRef: message.source_ref == null ? undefined : inputSources(session).bind(message.source_ref, 'skill', scope, name),
+            resultTokens: message.outcome === 'loaded' ? count(message.result_tokens) : undefined,
+            skill: { key: `${scope}:${name}`, name }, scope, outcome: message.outcome,
             entryMode: ['user_command', 'agent_tool'].includes(message.entry_mode) ? message.entry_mode : 'engine_auto' } })
       } else if (toolCallId && typeof message.path === 'string' && message.path.length <= 8_192 && ['write', 'edit', 'patch'].includes(message.method)) {
-        const added = count(message.added)
-        const removed = count(message.removed)
-        if (added === undefined || removed === undefined) return
+        const unknown = message.subtype === 'file_change_identity' ||
+          (message.method === 'write' && message.added === null && message.removed === null)
+        const added = unknown ? null : count(message.added)
+        const removed = unknown ? null : count(message.removed)
+        if (!message.path || added === undefined || removed === undefined) {
+          gap('file_change_unavailable', active)
+          return
+        }
         const fileKey = createHash('sha256').update(active.context.workspace?.key ?? '').update('\0').update(message.path).digest('hex').slice(0, 16)
+        const operation = count(message.operation_index) ?? 0
+        const key = requestId ? callKey(toolCallId, requestId, attempt) : toolCallId
+        const eventId = `fc:${active.segmentId}:${key}:${operation}`
         add({ activityId: active.activityId, segmentId: active.segmentId, context: active.context, toolCallId, kind: 'file_change',
-          eventId: `fc:${active.activityId}:${toolCallId}:${count(message.operation_index) ?? 0}`, payload: { fileKey, added, removed, method: message.method } })
+          requestId, attempt, eventId, payload: { fileKey, added, removed, method: message.method } })
       }
       return
     }
@@ -477,6 +532,7 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
           const id = text(block.tool_use_id)
           const tool = id ? session.tools.get(id) : undefined
           if (!id || !tool) continue
+          if (session.engine === 'anthropic') rememberToolOutcome(session, id)
           session.tools.delete(id)
           toolCount--
           recordTool(session, session.active, id, tool.name, block.is_error ? 'failed' : 'succeeded', tool.at, null, now())
@@ -508,6 +564,16 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
   }
 
   const observer: SdkFrameObserver = {
+    generation: () => generation,
+    captureDelegation(conversationId) {
+      const active = liveTurns.get(conversationId)
+      if (!active) return
+      const { team, epochId, teamTaskId, rootActivityId, rootActivityIsRun, runId } = active.context
+      const parentActivityIsRun = !!runId && (active.activityId === runId || active.activityId === `run:${runId}`)
+      return { parentActivityId: active.activityId, parentExecutionId: active.executionId, parentActivityIsRun,
+        rootActivityId: rootActivityId ?? active.activityId, rootActivityIsRun: rootActivityId ? rootActivityIsRun : parentActivityIsRun,
+        team, epochId, teamTaskId }
+    },
     opened(info) {
       if (sessions.size >= MAX_PENDING) { gap('collector_overflow'); return }
       sessions.set(info.key, { ...info, attachedAt: info.kind === 'query' ? now() : undefined, tools: new Map() })
@@ -566,7 +632,8 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
       const pending = session.pendingDispatches
       if (session.cleared) finishClearedTurn(session)
       sessions.delete(key)
-      if (pending) for (const fact of pending) dispatch(fact)
+      dictionaries?.delete(key)
+      if (pending) for (const settle of pending) settle()
       if (session.background?.size) gap('background_settlement_unavailable')
     },
     mcpStatus(name, status, connectMs) {
@@ -600,17 +667,39 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
     },
   }
 
-  function dispatch(fact: Readonly<UsageDispatchFact>) {
+  function captureDispatch(start: UsageDispatchStart) {
+    const session = start.sessionKey ? sessions.get(start.sessionKey) : undefined
+    if (session?.cleared) return
+    const capturedGeneration = generation
+    const eligible = start.requestIdSource === 'router_minted' || (session?.engine === 'halo' && session.routed)
+    let settled = false
+    return (fact: Readonly<UsageDispatchFact>) => {
+      if (settled || capturedGeneration !== generation) return
+      settled = true
+      if (start.sessionKey !== fact.sessionKey || start.requestIdSource !== fact.requestIdSource || start.requestId !== fact.requestId ||
+          start.sourceRun !== fact.sourceRun || start.sourceSeq !== fact.sourceSeq || start.attempt !== fact.attempt ||
+          start.dispatch !== fact.dispatch || start.startedAt !== fact.startedAt) {
+        gap('router_dispatch_mismatch')
+        return
+      }
+      recordDispatch(fact, eligible)
+    }
+  }
+
+  function dispatch(fact: Readonly<UsageDispatchFact>) { recordDispatch(fact, false) }
+
+  function recordDispatch(fact: Readonly<UsageDispatchFact>, live: boolean) {
     const session = fact.sessionKey ? sessions.get(fact.sessionKey) : undefined
     if (session?.cleared || fact.startedAt < clearedAt || (fact.sessionKey && fact.startedAt < (clearedThrough.get(fact.sessionKey) ?? -Infinity))) return
     const previous = session?.previous
     const current = session?.active
-    const active = current && fact.startedAt >= current.startedAt ? current
+    // SDK dispatches have a request key. Let the ledger join it even if a different turn already owns the session.
+    const active = fact.requestIdSource === 'sdk_header' ? undefined : current && fact.startedAt >= current.startedAt ? current
       : previous && previous.endedAt !== undefined && fact.startedAt >= previous.startedAt && fact.startedAt <= previous.endedAt ? previous
         : undefined
     if (!active && session?.attachedAt !== undefined && fact.startedAt >= session.attachedAt && fact.requestIdSource !== 'sdk_header') {
       const pending = session.pendingDispatches ??= []
-      if (pending.length < 16) { pending.push(fact); return }
+      if (pending.length < 16) { pending.push(() => recordDispatch(fact, live)); return }
     }
     if (fact.sessionKey && !active && fact.requestIdSource !== 'sdk_header') gap('router_session_unlinked')
     const raw = readWireUsage(fact.usageRaw, fact.usageWire === 'openai')
@@ -619,19 +708,21 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
     if (fact.usageZeroFilled.output) unavailable.push('output')
     if (fact.usageZeroFilled.cacheRead) unavailable.push('cacheRead')
     if (fact.usageZeroFilled.cacheCreation) unavailable.push('cacheCreation')
-    const model = fact.actualModel ?? fact.requestedModel
+    const model = fact.dispatchedModel ?? fact.actualModel ?? fact.requestedModel
     if (fact.dispatchReason === 'failover' && fact.actualModel && fact.requestedModel && fact.requestedModel !== fact.actualModel) {
       add({ activityId: active?.activityId, segmentId: active?.segmentId, context: active?.context, kind: 'model_fallback',
         eventId: `fallback:${fact.requestId}:${fact.attempt}:${fact.dispatch}`, requestId: fact.requestId, attempt: fact.attempt,
         dispatch: fact.dispatch, occurredAt: fact.startedAt, payload: { fromModel: fact.requestedModel, toModel: fact.actualModel, reason: 'failover' } })
     }
+    const eventId = `md:${fact.requestId}#${fact.attempt}#${fact.dispatch}`
     add({ activityId: active?.activityId, segmentId: active?.segmentId, context: active?.context, kind: 'model_dispatch',
-      eventId: `md:${fact.requestId}#${fact.attempt}#${fact.dispatch}`, requestId: fact.requestId, attempt: fact.attempt, dispatch: fact.dispatch, occurredAt: fact.endedAt,
-      payload: { authority: 'router', model: { key: model }, source: fact.sourceId ? { key: fact.sourceId, name: text(sourceName?.(fact.sourceId)) } : undefined,
+      eventId, requestId: fact.requestId, attempt: fact.attempt, dispatch: fact.dispatch, occurredAt: fact.endedAt,
+      sourceRun: fact.sourceRun, sourceSeq: fact.sourceSeq,
+      payload: { authority: 'router', route: 'routed', model: { key: model }, responseModel: fact.responseModel ? { key: fact.responseModel } : undefined, source: fact.sourceId ? { key: fact.sourceId, name: text(sourceName?.(fact.sourceId)) } : undefined,
         groupId: fact.groupId ?? undefined, provider: fact.providerType, engine: session?.engine, requestIdSource: fact.requestIdSource,
-        dispatchReason: fact.dispatchReason, startedAt: fact.startedAt, firstTokenAt: null, endedAt: fact.endedAt,
+        dispatchReason: fact.dispatchReason, startedAt: fact.startedAt, firstByteAt: fact.firstByteAt, firstTokenAt: fact.firstTokenAt ?? null, endedAt: fact.endedAt,
         outcome: fact.outcome, httpStatus: fact.httpStatus ?? undefined, errorKind: fact.errorClass ?? undefined, estimatorMethod: fact.estimator?.method,
-        usage: normalizeUsage(raw, fact.usageEstimateValues, unavailable, raw.inclusive) } })
+        usage: normalizeUsage(raw, fact.usageEstimateValues, unavailable, raw.inclusive, fact.usageWire, fact.outcome) } }, live ? eventId : undefined)
   }
 
   function input(context: UsageContext, disposition: 'merged' | 'queued' | 'dropped' | 'new_activity') {
@@ -669,6 +760,7 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
   function reset() {
     generation++
     clearedAt = now()
+    dictionaries = undefined
     clearedThrough.clear()
     for (const session of sessions.values()) {
       // Only the head has reached the engine. Keep later chat sends in lease order.
@@ -703,10 +795,13 @@ export function createUsageCollector(enqueue: (fact: UsageFact) => void, now = D
   }
 
   function shutdown() {
+    generation++
     for (const session of sessions.values()) end(session, 'unknown', 'shutdown')
     sessions.clear()
+    dictionaries = undefined
     clearedThrough.clear()
     latestEndedTurns.clear()
   }
-  return { observer, dispatch, observeRun, delivery, input, add, reset, shutdown, get activeCount() { return activeCount } }
+  return { observer, captureDispatch, dispatch, observeRun, delivery, input,
+    add: <K extends UsageFactKind>(input: UsageFactInput<K>) => add(input), reset, shutdown, get activeCount() { return activeCount } }
 }
