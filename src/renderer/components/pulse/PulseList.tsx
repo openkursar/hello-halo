@@ -22,14 +22,18 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
-import { Pin, SquareCheckBig, ChevronRight, Users } from 'lucide-react'
+import { Pin, SquareCheckBig, ChevronRight } from 'lucide-react'
+import { TeamAvatar } from '../apps/TeamAvatar'
+import { api } from '../../api'
+import type { TeamIgnoreFailureInput } from '../../../shared/apps/team-types'
 import { ChatNavIcon } from '../icons/NavIcons'
 import { useChatStore, selectActiveConversationId } from '../../stores/chat.store'
-import { useTaskItems } from '../../stores/task.store'
+import { useTaskItems, useTaskPins } from '../../stores/task.store'
 import { useTeamStore } from '../../stores/team.store'
 import { useAppStore } from '../../stores/app.store'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { openWorkNotification } from '../../utils/people-navigation'
+import { openTeamTask } from '../../utils/team-conversation-navigation'
 import { navigateToAppChat, navigateToConversation } from '../../utils/conversation-navigation'
 import { AutomationAvatar } from '../apps/AutomationAvatar'
 import { markEntry, trackHome, trackNavigate } from '../../services/home-telemetry'
@@ -95,9 +99,14 @@ function trackTaskNavigate(to: 'space' | 'apps') {
   markEntry('home_task')
 }
 
-/** Open a team's workbench, which lives on the Apps page under the Teams tab. */
-function navigateToTeam(teamId: string) {
-  useTeamStore.getState().selectTeam(teamId)
+/**
+ * A team task needing the person: its homepage conversation, at its waiting
+ * decision. The team page stays the way in when that cannot be shown.
+ */
+async function navigateToTeamTask(item: TaskItem) {
+  if (!item.teamId) return
+  if (item.epochId && await openTeamTask({ teamId: item.teamId, epochId: item.epochId, spaceId: item.spaceId, label: item.title })) return
+  useTeamStore.getState().selectTeam(item.teamId)
   useAppsPageStore.getState().setCurrentTab('team')
   useAppStore.getState().navigate('apps')
 }
@@ -132,6 +141,27 @@ interface PulseListProps {
 export function PulseList({ maxHeight, onItemClick, compact = false }: PulseListProps) {
   const { t } = useTranslation()
   const items = useTaskItems()
+  const togglePin = useTaskPins(items)
+  const [ignoring, setIgnoring] = useState(false)
+  const [failedIds, setFailedIds] = useState<Set<string>>(new Set())
+
+  async function ignoreFailure({ teamId, epochId, activityId }: TeamIgnoreFailureInput) {
+    setIgnoring(true)
+    const failed = new Set(failedIds)
+    try {
+      const result = await api.teamIgnoreFailure(teamId, epochId, activityId)
+      if (result.success) failed.delete(activityId)
+      else {
+        console.warn('[Tasks] Ignore rejected', teamId, epochId, activityId)
+        failed.add(activityId)
+      }
+    } catch {
+      console.warn('[Tasks] Ignore request failed', teamId, epochId, activityId)
+      failed.add(activityId)
+    }
+    setFailedIds(failed)
+    setIgnoring(false)
+  }
 
   // "Selected" = the item whose content is currently showing on the right,
   // independent of read/seen state — stays highlighted even once a
@@ -141,7 +171,7 @@ export function PulseList({ maxHeight, onItemClick, compact = false }: PulseList
   // A digital human on screen takes the place of the regular conversation.
   const currentConversationId = useChatStore(selectActiveConversationId)
   const selectedAppId = useAppsPageStore(state => state.selectedAppId)
-  const selectedTeamId = useTeamStore(state => state.currentTeamId)
+  const selectedTeamChat = useChatStore(state => state.spaceStates.get(state.currentSpaceId ?? '')?.selectedTeamChat)
   const appView = useAppStore(state => state.view)
 
   // Drives the elapsed-time text for running items. Only ticks while at
@@ -168,8 +198,8 @@ export function PulseList({ maxHeight, onItemClick, compact = false }: PulseList
       trackTaskNavigate('space')
       navigateToConversation(item.spaceId!, item.conversationId)
     } else if (item.source === 'team' && item.teamId) {
-      trackTaskNavigate('apps')
-      navigateToTeam(item.teamId)
+      trackTaskNavigate('space')
+      void navigateToTeamTask(item)
     } else {
       if (item.appId) trackTaskNavigate('apps')
       navigateToAutomation(item)
@@ -183,8 +213,8 @@ export function PulseList({ maxHeight, onItemClick, compact = false }: PulseList
     e.stopPropagation()
     if (!item.conversationId) return
     trackHome('home.task.item.action', { action: item.starred ? 'unpin' : 'pin', kind: telemetryKind(item) })
-    useChatStore.getState().toggleStarConversation(item.spaceId!, item.conversationId, !item.starred)
-  }, [])
+    void togglePin(item)
+  }, [togglePin])
 
   const handleKeep = useCallback((e: React.MouseEvent, item: TaskItem) => {
     e.stopPropagation()
@@ -241,6 +271,8 @@ export function PulseList({ maxHeight, onItemClick, compact = false }: PulseList
     // A digital-human conversation: conversation lifecycle, digital-human face.
     const isAppChat = isConversation && !!item.appId
     const isTeam = item.source === 'team'
+    const failure = item.dismissibleFailure
+    const retry = failure && failedIds.has(failure.activityId)
     // Grace-period item: user already looked at it, counting down to
     // auto-hide (chat.store `pulseReadAt`, 60s) unless kept. Automation
     // items never carry readAt, so this is always false for them.
@@ -256,7 +288,9 @@ export function PulseList({ maxHeight, onItemClick, compact = false }: PulseList
     // conversation and a digital human could show as selected at once.
     const isSelected = isConversation
       ? appView === 'space' && item.spaceId === currentSpaceId && item.conversationId === currentConversationId
-      : appView === 'apps' && (isTeam ? item.teamId === selectedTeamId : item.appId === selectedAppId)
+      : isTeam
+        ? appView === 'space' && selectedTeamChat?.teamId === item.teamId && selectedTeamChat?.epochId === item.epochId
+        : appView === 'apps' && item.appId === selectedAppId
 
     return (
       <div
@@ -272,25 +306,15 @@ export function PulseList({ maxHeight, onItemClick, compact = false }: PulseList
             : cn('border-border-soft bg-background hover:bg-secondary', isSeen && 'opacity-[.62] hover:opacity-100')
         )}
       >
-        {/* Identity icon — the rail's conversation glyph, Users for a team,
-            the digital human's own generated face for automation. No tile
-            behind it: on the card's own fill a gray tile only muddies it.
-            Never a status dot: status is conveyed by the section and elapsed
-            text. */}
-        {(isConversation && !isAppChat) || isTeam ? (
-          <div className={cn(
-            'w-[30px] h-[30px] flex-shrink-0 flex items-center justify-center',
-            isReady && !isSeen ? 'text-primary' : 'text-subtle-foreground'
-          )}>
-            {isTeam
-              ? <Users className="w-[18px] h-[18px]" strokeWidth={1.6} />
-              : <ChatNavIcon className="w-[18px] h-[18px]" />}
-          </div>
-        ) : (
-          <div className="w-[30px] h-[30px] flex-shrink-0 rounded-sm overflow-hidden">
-            <AutomationAvatar name={item.appName || item.title} size={30} />
-          </div>
-        )}
+        <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center">
+          {isTeam && item.teamId ? (
+            <TeamAvatar mark={{ teamId: item.teamId, members: item.teamMemberCount ?? 0 }} size={16} />
+          ) : isConversation && !isAppChat ? (
+            <ChatNavIcon className={cn('w-[18px] h-[18px]', isReady && !isSeen ? 'text-primary' : 'text-subtle-foreground')} />
+          ) : (
+            <AutomationAvatar name={item.appName || item.title} size={16} />
+          )}
+        </div>
 
         {/* Content — no source badge next to the title: the identity icon
             above already says conversation vs digital human, and the room it
@@ -343,9 +367,16 @@ export function PulseList({ maxHeight, onItemClick, compact = false }: PulseList
           )}
         </div>
 
-        {/* Trailing actions — conversation-only (Pin, or Keep/Remove once
-            counting down); automation items get just the chevron. */}
-        {isConversation && isSeen ? (
+        {failure ? (
+          <button type="button" disabled={ignoring}
+            title={t('Hide this alert for the whole team. The error stays in the record.')}
+            aria-label={t('Ignore team error: {{title}}', { title: item.title })}
+            onClick={event => { event.stopPropagation(); void ignoreFailure(failure) }}
+            className={cn('min-h-9 sm:min-h-6 shrink-0 rounded-sm px-1 text-xs text-muted-foreground hover:bg-surface-hover hover:text-foreground disabled:opacity-50',
+              !retry && 'sm:[@media(hover:hover)]:opacity-0 group-hover/tk:opacity-100 focus-visible:opacity-100')}>
+            {retry ? t('Retry') : t('Ignore')}
+          </button>
+        ) : isConversation && isSeen ? (
           <div className="hidden group-hover/tk:flex items-center gap-[5px] flex-shrink-0">
             <span className="animate-fadehint mr-1 text-[11px] text-subtle-foreground">
               {t('Removing soon')}
@@ -396,13 +427,13 @@ export function PulseList({ maxHeight, onItemClick, compact = false }: PulseList
 
         {/* Hover-only except on the open item, which keeps it (in place of its
             space name) to mark where you are. */}
-        <ChevronRight
+        {!failure && <ChevronRight
           className={cn(
             'w-4 h-4 flex-shrink-0 transition-[transform,color] ease-halo',
             'text-faint-foreground group-hover/tk:block group-hover/tk:translate-x-0.5 group-hover/tk:text-foreground',
             isSelected ? 'block' : 'hidden'
           )}
-        />
+        />}
 
       </div>
     )

@@ -573,7 +573,8 @@ describe('cli-tools store: tool skills', () => {
     const store = newStore()
     const hcli = guidedPackage()
     await store.importPackage(hcli, { source: 'user-import' })
-    await store.importPackage(hcli, { source: 'catalog', bundle: await bundleOf(hcli, 1, { 'SKILL.md': 'x' }) })
+    await expect(store.importPackage(hcli, { source: 'catalog', bundle: await bundleOf(hcli, 1, { 'SKILL.md': 'x' }) }))
+      .rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
     const record = (await store.readState()).tools[ID].versions['1.0.0']
     expect(record.source).toBe('user-import')
     expect(record.skill).toBeUndefined()

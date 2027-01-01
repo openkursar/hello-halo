@@ -17,11 +17,11 @@
  * - Creates a clean, focused reading experience
  */
 
-import { useRef, useMemo, useCallback, useState, forwardRef, useImperativeHandle } from 'react'
+import { useRef, useMemo, useCallback, useState, useEffect, forwardRef, useImperativeHandle } from 'react'
 import type { ReactNode } from 'react'
 import { MessageRow } from './MessageRow'
 import { TranscriptTimeLabel } from './TranscriptTimeLabel'
-import { isTeamMessage, type OpenerReveal, type TeamRunPosition } from './team-collab'
+import { receivedLineKey, type OpenerReveal } from './team-collab'
 import { StreamingSection } from './StreamingSection'
 import { WorkViewMemoryProvider, useTranscriptWorkView } from './work-history/view-memory'
 import { withoutLiveInputs } from '../../utils/live-inputs'
@@ -30,7 +30,8 @@ import { useBrowserToolCalls, type BrowserToolCall } from './useBrowserToolCalls
 import { useTerminalToolCalls, type TerminalToolCall } from './useTerminalToolCalls'
 import { CompactNotice } from './CompactNotice'
 import { InterruptedBubble } from './InterruptedBubble'
-import { useStickToBottom, useHistoryWindow, transcriptRowClass, estimatedRowHeight, revealRowInView, nextTranscriptRows, openerOwner, liveArrivals, showsTimeLabel, previousDrawn, type ScrollMotion, type TranscriptRows } from './transcript'
+import { PromptNavigation } from './PromptNavigation'
+import { useStickToBottom, useHistoryWindow, transcriptRowClass, revealRowInView, nextTranscriptRows, openerOwner, liveArrivals, showsTimeLabel, previousDrawn, type ScrollMotion, type TranscriptRows } from './transcript'
 import type { Message, Thought, CompactInfo, AgentErrorType, PendingQuestion, WorkDirIssue } from '../../types'
 import { WorkingDirUnavailableNotice } from './WorkingDirUnavailableNotice'
 import { TurnErrorBubble } from './TurnErrorBubble'
@@ -66,6 +67,8 @@ export interface MessageListProps {
   /** Stops the running turn; offered on the live retry notice. */
   onStop?: () => void
   isCompact?: boolean  // Compact mode when Canvas is open
+  promptNavigation?: boolean
+  promptSlot?: HTMLElement | null
   /** Side padding for the transcript; defaults to the main chat's. */
   sidePadClassName?: string
   textBlockVersion?: number  // Increments on each new text block (for StreamingBubble reset)
@@ -197,14 +200,17 @@ const EMPTY_QUEUE: never[] = []
 const EMPTY_LIVE_INPUTS: LiveInput[] = []
 const EMPTY_ARRIVALS: Message[] = []
 
-function teamRunPosition(messages: readonly Message[], index: number): TeamRunPosition | undefined {
-  const message = messages[index]
-  if (!isTeamMessage(message)) return undefined
-  const sameTeam = (other: Message | undefined) =>
-    !!other && isTeamMessage(other) && other.metadata?.teamId === message.metadata?.teamId
-  const prev = sameTeam(messages[index - 1])
-  const next = sameTeam(messages[index + 1])
-  return prev ? (next ? 'middle' : 'last') : (next ? 'first' : 'single')
+/** Consecutive messages from one team, or one other conversation, read as one received line, drawn on the run's first row. */
+function continuesReceivedRun(messages: readonly Message[], index: number): boolean {
+  const key = index > 0 ? receivedLineKey(messages[index]) : null
+  return key !== null && receivedLineKey(messages[index - 1]) === key
+}
+
+function receivedRunFrom(messages: readonly Message[], index: number): Message[] | undefined {
+  if (receivedLineKey(messages[index]) === null) return undefined
+  let end = index + 1
+  while (end < messages.length && continuesReceivedRun(messages, end)) end++
+  return messages.slice(index, end)
 }
 
 export const MessageList = forwardRef<MessageListHandle, MessageListProps>(function MessageList({
@@ -223,6 +229,8 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   onContinue,
   onStop,
   isCompact = false,
+  promptNavigation = false,
+  promptSlot,
   sidePadClassName,
   textBlockVersion = 0,
   pendingQuestion = null,
@@ -275,12 +283,23 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   const streamedThoughts = !isGenerating && latestReplyId && workView.carriedOpen(latestReplyId) && thoughts.length > 0 ? thoughts : undefined
 
   const follower = useStickToBottom({ onAtBottomChange: onAtBottomStateChange, live: isGenerating })
-  const history = useHistoryWindow(rowKeys, follower.scroller, { onReachStart: onLoadEarlier })
+  const history = useHistoryWindow(transcript, follower.scroller, { onReachStart: onLoadEarlier })
   const { scroller, detach } = follower
   const { reveal, toEnd } = history
+  const jump = useRef<AbortController | null>(null)
+  useEffect(() => () => jump.current?.abort(), [scroller])
+  const jumpToRow = useCallback((index: number, behavior: ScrollMotion, prompt = false) => {
+    if (!scroller) return
+    jump.current?.abort()
+    const controller = new AbortController()
+    jump.current = controller
+    detach()
+    reveal(index, row => revealRowInView(scroller, row, behavior, controller, prompt))
+  }, [scroller, detach, reveal])
+  const jumpToPrompt = useCallback((index: number) => jumpToRow(index, 'smooth', true), [jumpToRow])
   const scrollToBottom = useCallback((behavior?: ScrollMotion) => {
-    toEnd()
-    follower.scrollToBottom(behavior)
+    jump.current?.abort()
+    toEnd(() => follower.scrollToBottom(behavior))
   }, [toEnd, follower.scrollToBottom])
 
   const displayMessagesRef = useRef(displayMessages)
@@ -304,12 +323,15 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
         if (index >= 0) setOpenerReveal({ messageId })
       }
       if (index < 0) return false
-      detach()
-      reveal(index, el => revealRowInView(scroller, el, behavior))
+      if (receivedLineKey(displayMessagesRef.current[index]) !== null) {
+        while (continuesReceivedRun(displayMessagesRef.current, index)) index--
+        setOpenerReveal({ messageId })
+      }
+      jumpToRow(index, behavior)
       return true
     },
     scrollToBottom,
-  }), [scroller, detach, reveal, scrollToBottom])
+  }), [scroller, jumpToRow, scrollToBottom])
 
   // Extract real-time browser tool calls from streaming thoughts
   const streamingBrowserToolCalls = useBrowserToolCalls(thoughts)
@@ -325,34 +347,34 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   const hasThoughtsLoader = !!thoughtsLoader
 
   const contentWidthClass = isCompact ? 'max-w-full' : 'max-w-chat mx-auto'
+  const navigable = promptNavigation && transcript.prompts.length >= 5
   const sidePadClass = sidePadClassName ?? (isCompact ? 'px-3' : 'px-6')
 
   // Built only when the transcript itself changes: tokens streaming into the
   // footer re-render this component but reuse these elements untouched.
   // Rows outside the live range are placeholders of their measured height
   // (see transcript/DESIGN.md); the sentinels sit at the live range's edges.
-  const { start, liveStart, liveEnd, placeholderHeight, sentinelRef, endSentinelRef } = history
+  const { start, liveStart, liveEnd, beforeHeight, afterHeight, sentinelRef, endSentinelRef } = history
   // The notice after a stop says how the latest reply ended, so that reply's own note steps aside meanwhile.
   const interruptedNoticeShown = !isGenerating && !!error && errorType === 'interrupted'
   const rows = useMemo(() => {
     const out: ReactNode[] = []
     const latestReply = displayMessages.findLastIndex(message => message.role === 'assistant')
-    for (let index = start; index < displayMessages.length; index++) {
+    if (start < liveStart) out.push(<div key="history-before" data-transcript-index={start} aria-hidden="true" className="pointer-events-none" style={{ height: beforeHeight }} />)
+    out.push(<div key="history-start" ref={sentinelRef} aria-hidden="true" />)
+    for (let index = liveStart; index < liveEnd; index++) {
       const message = displayMessages[index]
       const key = rowKeys[index]
-      if (index === liveStart) out.push(<div key="history-start" ref={sentinelRef} aria-hidden="true" />)
-      if (index === liveEnd) out.push(<div key="history-end" ref={endSentinelRef} aria-hidden="true" />)
-      if (index < liveStart || index >= liveEnd) {
-        out.push(
-          <div
-            key={key}
-            data-transcript-index={index}
-            aria-hidden="true"
-            style={{ height: placeholderHeight(key) ?? estimatedRowHeight(message) }}
-          />
-        )
+      if (index > liveStart && continuesReceivedRun(displayMessages, index)) {
+        out.push(<div key={key} data-transcript-index={index} />)
         continue
       }
+      // A reminder coming due opens its turn in the person's place; only the reply it drew is shown.
+      if (message.source === 'reminder') {
+        out.push(<div key={key} data-transcript-index={index} />)
+        continue
+      }
+      const rowOpeners = receivedRunFrom(displayMessages, index) ?? openers.get(message.id)
       out.push(
         <div key={key} data-transcript-index={index} className={transcriptRowClass(message)}>
           {showsTimeLabel(message, previousDrawn(displayMessages, index)) && <TranscriptTimeLabel timestamp={message.timestamp} className={contentWidthClass} />}
@@ -368,20 +390,23 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
             allowViewChanges={allowViewChanges}
             injectionMessages={injections.get(message.id)}
             arrivals={arrivals.get(message.id)}
-            openers={openers.get(message.id)}
-            openerReveal={openerReveal && openers.get(message.id)?.some(m => m.id === openerReveal.messageId) ? openerReveal : undefined}
+            openers={rowOpeners}
+            openerReveal={openerReveal && rowOpeners?.some(m => m.id === openerReveal.messageId) ? openerReveal : undefined}
             actionsOnHover={index !== latestReply}
             className={contentWidthClass}
-            senderName={message.role === 'assistant' ? senderName : undefined}
-            teamRunPosition={teamRunPosition(displayMessages, index)}
+            senderName={message.role === 'assistant' || receivedLineKey(message) !== null ? senderName : undefined}
             endingShownBelow={interruptedNoticeShown && index === latestReply}
+            reminderRun={message.role === 'assistant' && displayMessages[index - 1]?.source === 'reminder' && displayMessages[index - 1].metadata?.inputMode === 'turn'}
           />
         </div>
       )
     }
-    if (liveStart >= displayMessages.length) out.push(<div key="history-start" ref={sentinelRef} aria-hidden="true" />)
+    if (liveEnd < displayMessages.length) {
+      out.push(<div key="history-end" ref={endSentinelRef} aria-hidden="true" />)
+      out.push(<div key="history-after" data-transcript-index={liveEnd} aria-hidden="true" className="pointer-events-none" style={{ height: afterHeight }} />)
+    }
     return out
-  }, [displayMessages, start, liveStart, liveEnd, placeholderHeight, sentinelRef, endSentinelRef, previousCosts, defaultThoughtsExpanded, showOperations, hasThoughtsLoader, handleLoadThoughts, latestReplyId, streamedThoughts, hideBrowserLiveView, hideTerminalOpen, allowViewChanges, rowKeys, injections, arrivals, openers, openerReveal, contentWidthClass, senderName, interruptedNoticeShown])
+  }, [displayMessages, start, liveStart, liveEnd, beforeHeight, afterHeight, sentinelRef, endSentinelRef, previousCosts, defaultThoughtsExpanded, showOperations, hasThoughtsLoader, handleLoadThoughts, latestReplyId, streamedThoughts, hideBrowserLiveView, hideTerminalOpen, allowViewChanges, rowKeys, injections, arrivals, openers, openerReveal, contentWidthClass, senderName, interruptedNoticeShown])
 
   // Keep the footer mounted for an active question independently of isGenerating:
   // a recovered question can be paused on the answer with isGenerating false, and
@@ -389,13 +414,14 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
   const hasActiveQuestion = pendingQuestion?.status === 'active'
 
   return (
+    <>
     <div
       ref={follower.scrollerRef}
       data-testid="transcript-scroller"
       tabIndex={-1}
       className="h-full overflow-y-auto overflow-x-hidden focus:outline-none"
     >
-      <div ref={follower.contentRef} className={`pt-6 pb-6 ${sidePadClass}`}>
+      <div ref={follower.contentRef} className={`pt-6 pb-6 ${sidePadClass} ${navigable ? 'sm:pr-8' : ''}`}>
         <WorkViewMemoryProvider memory={workView}>
         {rows}
 
@@ -460,5 +486,9 @@ export const MessageList = forwardRef<MessageListHandle, MessageListProps>(funct
         </WorkViewMemoryProvider>
       </div>
     </div>
+    {navigable && scroller && (
+      <PromptNavigation key={rowKeys[0]} scroller={scroller} rows={transcript} slot={promptSlot} hasEarlier={!!onLoadEarlier} onJump={jumpToPrompt} />
+    )}
+    </>
   )
 })

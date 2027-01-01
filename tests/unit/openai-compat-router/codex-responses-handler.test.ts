@@ -108,6 +108,24 @@ describe('Codex Responses compatibility', () => {
     } finally { warn.mockRestore(); log.mockRestore() }
   })
 
+  it.each([
+    ['https://api.openai.com/v1/responses', 'responses', undefined, true],
+    ['https://api.openai.com/v1/responses', 'responses', undefined, undefined],
+    ['https://gateway.example/v1/responses', 'responses', { include_usage: true }, undefined],
+    ['https://api.openai.com/v1/chat/completions', 'chat_completions', { include_usage: true }, undefined],
+  ] as const)('preserves usage and storage for %s (%s, usage %j, automatic %s)', async (url, apiType, expected, autoResponses) => {
+    proxyFetch.mockReset().mockResolvedValueOnce(new Response('{}', { status: 400 }))
+    try {
+      await handleResponsesRequest({ model: 'gpt-5', input: 'test', stream: true }, {
+        url, key: 'fixture-key', model: 'gpt-5', apiType, autoResponses,
+      }, { status: vi.fn().mockReturnThis(), json: vi.fn() } as any)
+      const body = JSON.parse(proxyFetch.mock.calls[0][1].body)
+      expect(body.store).toBe(autoResponses ? false : undefined)
+      expect(body.stream).toBe(true)
+      expect(body.stream_options).toEqual(expected)
+    } finally { proxyFetch.mockReset() }
+  })
+
   it('keeps the legacy undefined protocol on its selected Chat Completions endpoint and model', async () => {
     proxyFetch.mockReset().mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'fixture response' } }), { status: 400 }))
     try {

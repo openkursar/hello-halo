@@ -4,7 +4,6 @@ covers: browse and search store listings, read a listing, install and
 not here:
   configuring an installed digital human -> digital-human
   knowledge collections -> knowledge-base
-  installing or removing a skill -> use the skill_manage tool
 
 operations on this page:
   POST   /api/apps/<appId>/upgrade-strategy                          Set how a store-installed digital human handles version upgrades
@@ -69,7 +68,7 @@ POST   /api/skills/copy                                            Create an ind
      curl -sX POST "$HALO_API_URL/api/skills/copy" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"ref":{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"},"spaceId":"$HALO_SPACE_ID","name":"my-copy"}'
+          -d '{"ref":{"id":"<copy.id>","spaceId":"'"$HALO_SPACE_ID"'"},"spaceId":"'"$HALO_SPACE_ID"'","name":"my-copy"}'
      # body: {"ref":{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"},"spaceId":"$HALO_SPACE_ID","name":"my-copy"}
      # out: {success:true,data:<SkillCopy>} or {success:false,error}
      # note: Destination spaceId is required and used exactly as supplied; null means global. name is required and at most 128 characters; service filename/command validation also applies. Optional content replaces the copied SKILL.md (at most 1 MiB UTF-8); supporting files are copied with the package.
@@ -80,7 +79,7 @@ POST   /api/skills/delete                                          Trash one ski
      curl -sX POST "$HALO_API_URL/api/skills/delete" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"ref":{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"},"revision":"<revision from read>"}'
+          -d '{"ref":{"id":"<copy.id>","spaceId":"'"$HALO_SPACE_ID"'"},"revision":"<revision from read>"}'
      # body: {"ref":{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"},"revision":"<revision from read>"}
      # out: {success:true} or {success:false,error}
      # note: Requires the current revision and deletes only this copy. The host computer recycle bin/trash receives the files, not the remote client. There is no API undo; disabling instead preserves all files. A lower-priority copy may become effective.
@@ -99,7 +98,7 @@ POST   /api/skills/export                                          Export one di
      curl -sX POST "$HALO_API_URL/api/skills/export" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"}'
+          -d '{"id":"<copy.id>","spaceId":"'"$HALO_SPACE_ID"'"}'
      # body: {"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"}
      # out: {success:true,data:{filename,base64}} or {success:false,error}
      # note: Send the ref directly. Returns the complete package, including binary resources; does not write to a caller-selected host path. Opening a host folder is desktop-only and is refused over HTTP.
@@ -109,7 +108,7 @@ POST   /api/skills/import                                          Import a comp
      curl -sX POST "$HALO_API_URL/api/skills/import" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"spaceId":"$HALO_SPACE_ID","requestId":"<stable request ID>","spec":{"type":"skill","name":"my-skill","version":"1.0","description":"What it does","skill_content":"<complete SKILL.md>"}}'
+          -d '{"spaceId":"'"$HALO_SPACE_ID"'","requestId":"<stable request ID>","spec":{"type":"skill","name":"my-skill","version":"1.0","description":"What it does","skill_content":"<complete SKILL.md>"}}'
      # body: {"spaceId":"$HALO_SPACE_ID","requestId":"<stable request ID>","spec":{"type":"skill","name":"my-skill","version":"1.0","description":"What it does","skill_content":"<complete SKILL.md>"}}
      # out: {success:true,data:<SkillCopy>} or {success:false,error}
      # note: spaceId is required and used exactly as supplied. null means global; another workspace ID writes there. Only SkillSpec is accepted; importing a digital human uses its dedicated creation tool instead.
@@ -121,19 +120,21 @@ POST   /api/skills/list                                            List skill co
      curl -sX POST "$HALO_API_URL/api/skills/list" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"spaceId":"$HALO_SPACE_ID"}'
+          -d '{"spaceId":"'"$HALO_SPACE_ID"'"}'
      # body: {"spaceId":"$HALO_SPACE_ID"}
      # out: {success:true,data:{groups:[{name,displayName,description,source,copies:[{id,appId?,name,displayName,description,path,scope,spaceId,source,owners,enabled,availability,error?,revision,editable,isLink}],effectiveId?,conflict}],offset,limit,total,truncated,warnings,legacyRemoved,engines}} or {success:false,error}
      # note: spaceId is required: a workspace ID includes that workspace and global copies; null inspects only global scope. The supplied workspace is used exactly as sent, including another workspace.
      # note: Optional q (at most 1024 characters), source (all|mine|digital-human|builtin), offset (non-negative safe integer), limit (1–100; default 50). Follow pagination and report warnings/truncation rather than treating uninspected files as absent.
+     # note: Use q and limit to narrow results. Read instruction text directly from the selected file when permitted; the detail endpoint also returns package data. Filter responses locally to the fields needed.
      # note: Copy IDs are opaque discovered references, not paths. A ref is {id:copy.id,spaceId:<the inspected workspace or null>}; read again before file mutations. Do not invent IDs or use a path as an ID.
+     # note: Before moving, replacing or deleting, explain the selected copy, shared scope and affected files and obtain authorization.
 
 POST   /api/skills/move                                            Move one complete skill package to the selected scope
      # note: reversible — can be undone or corrected afterward.
      curl -sX POST "$HALO_API_URL/api/skills/move" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"ref":{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"},"spaceId":null,"revision":"<revision from read>"}'
+          -d '{"ref":{"id":"<copy.id>","spaceId":"'"$HALO_SPACE_ID"'"},"spaceId":null,"revision":"<revision from read>"}'
      # body: {"ref":{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"},"spaceId":null,"revision":"<revision from read>"}
      # out: {success:true,data:<SkillCopy>} or {success:false,error}
      # note: Preview first. Destination spaceId is used exactly as supplied; null moves globally. Requires the current revision. Preserves supporting resources and the disabled choice; success removes the old location. Use the returned copy ID for subsequent operations.
@@ -142,7 +143,7 @@ POST   /api/skills/move-preview                                    Preview a ski
      curl -sX POST "$HALO_API_URL/api/skills/move-preview" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"ref":{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"},"spaceId":null}'
+          -d '{"ref":{"id":"<copy.id>","spaceId":"'"$HALO_SPACE_ID"'"},"spaceId":null}'
      # body: {"ref":{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"},"spaceId":null}
      # out: {success:true,data:{fromPath,toPath,fromSpaceId,toSpaceId,conflict?}} or {success:false,error}
      # note: ref.spaceId identifies where to find the source; top-level spaceId is the required destination workspace or null for global. A conflict prevents the move; showing a destination path does not authorize writing arbitrary paths.
@@ -151,7 +152,7 @@ POST   /api/skills/read                                            Read one disc
      curl -sX POST "$HALO_API_URL/api/skills/read" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"id":"<copy.id from POST /api/skills/list>","spaceId":"$HALO_SPACE_ID"}'
+          -d '{"id":"<copy.id from POST /api/skills/list>","spaceId":"'"$HALO_SPACE_ID"'"}'
      # body: {"id":"<copy.id from POST /api/skills/list>","spaceId":"$HALO_SPACE_ID"}
      # out: {success:true,data:{copy,content,revision,files:[{path,size,binary}],spec}} or {success:false,error}
      # note: Send the ref directly, not inside a ref field. IDs accept file:<64 lowercase hex digits> or app:<installation UUID> for legacy navigation; the service resolves them again within the inspected workspace and global roots. No arbitrary filePath is accepted.
@@ -161,7 +162,7 @@ POST   /api/skills/restore-legacy                                  Recover an ex
      curl -sX POST "$HALO_API_URL/api/skills/restore-legacy" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"appId":"<UUID from list.legacyRemoved>","spaceId":"$HALO_SPACE_ID"}'
+          -d '{"appId":"<UUID from list.legacyRemoved>","spaceId":"'"$HALO_SPACE_ID"'"}'
      # body: {"appId":"<UUID from list.legacyRemoved>","spaceId":"$HALO_SPACE_ID"}
      # out: {success:true,data:<SkillCopy>} or {success:false,error}
      # note: Use only an appId from legacyRemoved. Destination spaceId is required and used as supplied; null means global. Optional name (1–128 characters) gives the restored personal copy a new command name. A current user-deleted skill is not a legacy recovery candidate.
@@ -171,7 +172,7 @@ POST   /api/skills/save                                            Save one skil
      curl -sX POST "$HALO_API_URL/api/skills/save" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"ref":{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"},"content":"<complete SKILL.md>","revision":"<revision from read>"}'
+          -d '{"ref":{"id":"<copy.id>","spaceId":"'"$HALO_SPACE_ID"'"},"content":"<complete SKILL.md>","revision":"<revision from read>"}'
      # body: {"ref":{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"},"content":"<complete SKILL.md>","revision":"<revision from read>"}
      # out: {success:true,data:{copy,content,revision,files,spec}} or {success:false,error}
      # note: Replaces the instruction file, not supporting resources. Content is capped at 1 MiB UTF-8. Revision is required (1–512 characters); a stale revision fails without overwriting external edits. Reread and reconcile rather than blindly retrying.
@@ -181,7 +182,7 @@ POST   /api/skills/set-enabled                                     Enable or dis
      curl -sX POST "$HALO_API_URL/api/skills/set-enabled" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"ref":{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"},"enabled":false}'
+          -d '{"ref":{"id":"<copy.id>","spaceId":"'"$HALO_SPACE_ID"'"},"enabled":false}'
      # body: {"ref":{"id":"<copy.id>","spaceId":"$HALO_SPACE_ID"},"enabled":false}
      # out: {success:true,data:<SkillCopy>} or {success:false,error}
      # note: enabled must be a boolean. This affects only the named copy; a lower-priority copy can become effective. Inspect list afterwards and distinguish new-session availability from context already loaded by a running conversation.
@@ -211,7 +212,7 @@ POST   /api/store/apps/<slug>/install                              Install an ap
      curl -sX POST "$HALO_API_URL/api/store/apps/<slug>/install" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"spaceId":"$HALO_SPACE_ID"}'
+          -d '{"spaceId":"'"$HALO_SPACE_ID"'"}'
      # body: {"spaceId":"$HALO_SPACE_ID"}
      # out: {success:true,data:{appId}} or {success:false,error,code?}
      # note: Always send spaceId, and send the right one. It is used exactly as sent: nothing fills it in and nothing checks it against the space you are working in. Omit it and the install goes GLOBAL; name another space and it installs there. Both answer success:true, and the response never says which space was written.
@@ -255,7 +256,7 @@ POST   /api/store/import-dhpkg                                     Install a dig
      curl -sX POST "$HALO_API_URL/api/store/import-dhpkg" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"filePath":"/absolute/path/to/app.dhpkg","spaceId":"$HALO_SPACE_ID"}'
+          -d '{"filePath":"/absolute/path/to/app.dhpkg","spaceId":"'"$HALO_SPACE_ID"'"}'
      # body: {"filePath":"/absolute/path/to/app.dhpkg","spaceId":"$HALO_SPACE_ID"}
      # out: {success:true,data:{appId}}
      # note: Installs and activates whatever the package contains — it starts running on its own schedule. Only import a file the user pointed you at. Undo with DELETE /api/apps/<appId>.
@@ -269,7 +270,7 @@ POST   /api/store/install                                          Install an ap
      curl -sX POST "$HALO_API_URL/api/store/install" \
           -H "Authorization: Bearer $HALO_API_TOKEN" \
           -H "Content-Type: application/json" \
-          -d '{"slug":"author/app-id","spaceId":"$HALO_SPACE_ID"}'
+          -d '{"slug":"author/app-id","spaceId":"'"$HALO_SPACE_ID"'"}'
      # body: {"slug":"author/app-id","spaceId":"$HALO_SPACE_ID"}
      # out: {success:true,data:{appId}} or {success:false,error,code?}
      # note: Always send spaceId, and send the right one. It is used exactly as sent: nothing fills it in and nothing checks it against the space you are working in. Omit it and the install goes GLOBAL; name another space and it installs there. Both answer success:true, and the response never says which space was written.

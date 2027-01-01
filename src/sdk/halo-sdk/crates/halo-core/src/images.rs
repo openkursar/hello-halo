@@ -1,3 +1,52 @@
+use crate::js::data;
+use serde_json::{json, Value};
+
+pub(crate) fn inline_blocks(messages: &mut [Value]) -> Vec<(usize, &mut Value)> {
+    let mut images = Vec::new();
+    for (index, message) in messages.iter_mut().enumerate() {
+        for block in message["content"].as_array_mut().into_iter().flatten() {
+            let content = if block["type"] == "tool_result" {
+                let Some(content) = block["content"].as_array_mut() else { continue; };
+                content.as_mut_slice()
+            } else {
+                std::slice::from_mut(block)
+            };
+            for item in content {
+                if item["type"] == "image" && item["source"]["type"] == "base64" && item["source"]["data"].is_string() {
+                    images.push((index, item));
+                }
+            }
+        }
+    }
+    images
+}
+
+pub(crate) fn omit_inline(block: &mut Value, text: &str) -> usize {
+    let Some((saved, notice)) = inline_omission(block, text) else { return 0 };
+    *block = notice;
+    saved
+}
+
+pub(crate) fn inline_omission(block: &mut Value, text: &str) -> Option<(usize, Value)> {
+    let mut notice = json!({"type":"text","text":text});
+    if let Some(cache) = block.get("cache_control") {
+        notice["cache_control"] = cache.clone();
+    }
+    // Valid base64 needs no JSON escaping. Measure the envelope without copying
+    // the payload; retain exact sizing for noncanonical input too.
+    let payload = block["source"]["data"].take();
+    let text = payload.as_str().unwrap();
+    let encoded_len = if text.bytes().any(|b| b < 32 || matches!(b, b'"' | b'\\')) {
+        data::stringify(&payload).len()
+    } else {
+        text.len() + 2
+    };
+    let original = data::stringify(block).len() - "null".len() + encoded_len;
+    block["source"]["data"] = payload;
+    let saved = original.saturating_sub(data::stringify(&notice).len());
+    (saved > 0).then_some((saved, notice))
+}
+
 pub(crate) fn sniff_bytes(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")

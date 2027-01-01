@@ -159,7 +159,8 @@ src/
 │       ├── ai-terminal/              # AI Terminal (pty + xterm headless + MCP tools). See ai-terminal/DESIGN.md
 │       ├── ai-sources/                # Multi-provider auth + providers/
 │       ├── browser-live/              # Live AI browser for remote owners. See browser-live/DESIGN.md
-│       ├── cli-tools/                 # Pure-JS command-line tools on the bundled runtime: `.hcli`
+│       ├── cli-tools/                 # Pure JS on the bundled runtime or platform-specific
+│       │                              #   native partner tools from the catalog: `.hcli`
 │       │                              #   import transaction, immutable content-addressed versions,
 │       │                              #   launchers at a fixed path and a skill per usable tool. Pure
 │       │                              #   Node. host.ts imports bundled tools (resources/cli-preset) in
@@ -565,7 +566,7 @@ export const api = {
 3. Token stored in localStorage
 4. All API requests include `Authorization: Bearer <token>`
 5. On 401: Remote reloads page; Capacitor dispatches `halo:auth-expired` → server list
-6. Download links (remote page, mobile app) carry a two-minute single-file ticket from `POST /api/artifacts/download-ticket`, never the token (`http/auth/download-ticket.ts`)
+6. Download links (remote page, mobile app) carry a two-minute single-file ticket, never the token (`http/auth/download-ticket.ts`). Ordinary files use `POST /api/artifacts/download-ticket`; team outputs use `POST /api/teams/:teamId/artifacts/download-ticket` with the task and published ref, never the listing path.
 
 ### Capacitor Mobile App
 
@@ -915,6 +916,7 @@ Startup repairs only legacy split layouts before digital-human data admission.
 
 Notes:
 - **Legacy custom-path spaces**: Created before centralized storage, `path` points to the project directory with `.halo/` inside it. These continue to work without migration.
+- **Conversation organization**: `conversation:get-categories` and `conversation:save-categories` share one main-process writer over IPC and HTTP. Bootstrap supplies the current principal, source visibility checks and notifications. SQLite holds categories, assignments and personal digital-human/team pins and team hiding; ordinary stars remain in conversation JSON and its index. The writer checks bounded change history against the revision shown when an action began. `conversation:categories-changed` carries committed deltas to active views over IPC and authenticated WebSocket `category-views` subscriptions. Conditional snapshots recover gaps. Identity changes revoke all prior revisions. Folds, display preferences and team end reminders stay local.
 - **Lazy-loaded conversations**: `conversation.service.ts` uses `index.json` for fast listing; full conversation data is loaded only when entering a conversation.
 - **Thoughts separation**: Thoughts data (~97% of file size) stored in separate `.thoughts.json` files, loaded on-demand when user clicks to expand.
 
@@ -1269,7 +1271,7 @@ When touching a module, read its design doc first:
 - `src/main/services/ai-terminal/DESIGN.md` — AI Terminal (pty + xterm headless, MCP tools, xterm.js viewer; the AI's terminals as canvas tabs, closing them, "operating" and "a person typed")
 - `src/main/services/browser-live/DESIGN.md` — Remote AI browser on desktop and Server: owner-only access, on-demand streaming, frame pacing, and stop reasons
 - `src/main/services/git/DESIGN.md` — Git for the changes view: how git is run and located (Windows included), the request gate, compare scopes, snapshots, writes, measured costs
-- `src/main/services/cli-tools/DESIGN.md` — CLI tools: the `halo.cli/1` package contract, the pure-JS rule, the import transaction, launchers and skills per usable tool, delivery bundles, and how bundled tools and sessions are wired
+- `src/main/services/cli-tools/DESIGN.md` — CLI tools: the `halo.cli/1` package contract, pure-JS imports and catalog-only native delivery, the import transaction, launchers and skills per usable tool, delivery bundles, and how bundled tools and sessions are wired
 - `src/main/services/enterprise-identity/DESIGN.md` — Enterprise identity: the provider contract, the QR flow, the in-memory session, per-audience tool credentials on disk and how bound tools receive them, and the provider's browser cookies in the built-in browser
 - `src/main/services/browser-program-host/DESIGN.md` — Browser program host: which sessions' programs may use the session's browser, the loopback endpoint and token, one call at a time without a call id, what the person sees
 - `src/main/services/code-review/DESIGN.md` — Starting an AI review of a repository's changes as a background conversation, its built-in task, and the latest review per repository

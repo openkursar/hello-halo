@@ -99,7 +99,8 @@ vi.mock('../../../../src/main/apps/runtime/app-chat-sink', () => ({
   disposeAppChatSink: vi.fn(),
 }))
 
-const { getDelegatedPolicy, createTeamMcpServer, noteMemberTurnEnded, promptChat } = vi.hoisted(() => ({
+const { getDelegatedPolicy, createTeamMcpServer, noteMemberTurnStarted, noteMemberTurnEnded, promptChat } = vi.hoisted(() => ({
+  noteMemberTurnStarted: vi.fn((): (() => void) | undefined => undefined),
   promptChat: { key: null as string | null },
   getDelegatedPolicy: vi.fn((): unknown => undefined),
   createTeamMcpServer: vi.fn((_context: Record<string, unknown>) => ({ _isMcpServer: true, name: 'halo-team' })),
@@ -124,7 +125,7 @@ vi.mock('../../../../src/main/apps/runtime/team', async (importOriginal) => ({
     getTeamName: () => 'Front office',
     noteEpochTurn: () => true,
     noteMemberStatusChanged: () => {},
-    noteMemberTurnStarted: () => {},
+    noteMemberTurnStarted,
     noteMemberTurnEnded,
     reconcileAwaitingDecision: () => {},
     recordToolAudit: () => {},
@@ -692,6 +693,17 @@ describe('a member reports its own ending with the origin it ran under', () => {
     await sendAppChatMessage(imTurn(chat))
 
     expect(noteMemberTurnEnded.mock.calls.at(-1)![0]).not.toHaveProperty('origin')
+  })
+
+  it.each([false, true])('retires the prior error only on confirmed team execution success: %s', async succeeded => {
+    const chat = teamChat()
+    setImPermissionContext(chat.conversationId, listedOwner)
+    const recover = vi.fn()
+    noteMemberTurnStarted.mockReturnValueOnce(recover)
+    const round = { ...sink.beginRound(), succeeded }
+    sink.beginRound.mockReturnValueOnce(round)
+    await sendAppChatMessage(imTurn(chat))
+    expect(recover).toHaveBeenCalledTimes(succeeded ? 1 : 0)
   })
 
   it('a turn whose request failed after it wrote something ends as a failure, with the reason', async () => {

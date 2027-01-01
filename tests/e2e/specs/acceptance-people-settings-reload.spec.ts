@@ -200,7 +200,7 @@ for (const engine of ['halo', 'anthropic'] as const) {
             const prompt = systemText(request)
             expect(prompt).toContain(instructions)
             expect(prompt).not.toContain(instructions === updated ? original : updated)
-            const native = engine === 'halo' ? 'You are an exceptional autonomous agent' : 'You are Claude Code'
+            const native = engine === 'halo' ? 'You are a trusted partner for thinking things through and getting work done.' : 'You are Claude Code'
             expect(prompt).toContain(native)
             expect(prompt.match(/^# Halo$/gm)).toHaveLength(1)
             expect(prompt.indexOf(native)).toBeLessThan(prompt.indexOf('# Halo\n'))

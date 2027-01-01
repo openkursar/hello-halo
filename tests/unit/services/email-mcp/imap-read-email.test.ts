@@ -8,7 +8,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EmailDetail } from '../../../../src/main/services/email-mcp/imap-client'
 
-const { fetchOne, options, refuse } = vi.hoisted(() => ({
+const { fetchOne, getMailboxLock, options, refuse } = vi.hoisted(() => ({
+  getMailboxLock: vi.fn(async (_folder: string) => ({ release() {} })),
   fetchOne: vi.fn(), options: [] as Array<{ tls: { rejectUnauthorized: boolean } }>, refuse: { next: false },
 }))
 vi.mock('imapflow', () => ({
@@ -20,12 +21,17 @@ vi.mock('imapflow', () => ({
       refuse.next = false
       throw Object.assign(new Error('Command failed'), { authenticationFailed: true, responseText: 'Login error or password error' })
     }
-    async getMailboxLock() { return { release() {} } }
+    getMailboxLock = getMailboxLock
+    async list() { return [{ path: 'Sent' }] }
+    async status() { return { messages: 1, unseen: 1 } }
+    async search() { return [7] }
+    async *fetch() { yield { uid: 7, envelope } }
     fetchOne = fetchOne
   },
 }))
 
 import { ImapClient } from '../../../../src/main/services/email-mcp/imap-client'
+import { Mailboxes } from '../../../../src/main/services/email-mcp/mailboxes'
 
 const CRLF = '\r\n'
 const lines = (...rows: string[]) => rows.join(CRLF) + CRLF
@@ -121,11 +127,16 @@ const requested = () => fetchOne.mock.calls.map(call => call[1] as Record<string
 const requestedParts = () => requested().flatMap(query => (query.bodyParts as string[] | undefined) ?? [])
 const downloadedWhole = () => requested().some(query => query.source)
 
-function client() {
-  return new ImapClient('u@example.com', async () => ({
+const account = {
+  address: 'u@example.com', origin: 'settings', revision: 'r1', hasCalendar: false,
+  connection: async () => ({
     address: 'u@example.com', username: 'u', password: 'p',
     imap: { host: 'imap.example.com', port: 993 }, smtp: { host: 'smtp.example.com', port: 465, secure: true },
-  }))
+  }),
+}
+
+function client() {
+  return new ImapClient(account.address, account.connection)
 }
 
 /** The message read whole: what email_read returned before reading parts. */
@@ -142,6 +153,19 @@ beforeEach(() => {
 })
 
 describe('ImapClient.readEmail', () => {
+  it('reads the exact folder that was searched even after the folder list is lost on restart', async () => {
+    const first = client()
+    await first.listFolders()
+    const { emails } = await first.searchEmails('Sent', { subject: 'Weekly report' }, 1)
+    expect(getMailboxLock).toHaveBeenLastCalledWith('Sent')
+    const mail = new Mailboxes({ list: async () => [account], setupHint: 'Add a mailbox.' })
+    const { mailbox, ref } = await mail.locate(emails[0].id)
+    serve(structure, source, parts)
+    const detail = await mailbox.imap.readEmail(ref, 'text', 0)
+    expect(getMailboxLock).toHaveBeenLastCalledWith('Sent')
+    expect(detail.id).toBe(emails[0].id)
+  })
+
   it('reads the body without downloading the attachment, returning what the whole message gives', async () => {
     const whole = await readWhole('full')
     serve(structure, source, parts)

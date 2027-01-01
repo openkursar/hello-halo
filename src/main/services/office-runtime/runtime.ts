@@ -22,7 +22,6 @@
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { delimiter, join } from 'path'
-import { execFile } from 'child_process'
 import { app } from 'electron'
 import { updateEnvPath } from '../child-env'
 // Reaches past the services/agent barrel, which is a known violation, because
@@ -147,13 +146,6 @@ export function ensureOfficeRuntimeShim(): string | null {
       if (rewritten) chmodSync(shimPath, 0o755)
     }
 
-    // Companion script for the startup self-check: a file avoids `-e` quoting
-    // differences between sh and cmd.
-    writeIfChanged(
-      join(binDir, 'self-check.cjs'),
-      "require('exceljs');require('docx');console.log('office-runtime-ok');\n"
-    )
-
     cachedShimDir = binDir
     return binDir
   } catch (err) {
@@ -177,8 +169,8 @@ export function ensureOfficeRuntimeShim(): string | null {
  *
  * NODE_PATH is deliberately not exported: the shim injects it for its own
  * process (see renderShimSh/renderShimCmd), and skills only reach the bundled
- * libraries through the shim. Exporting it here would instead put ~100 bundled
- * top-level packages on the module-resolution fallback path of every command the
+ * libraries through the shim. Exporting it here would instead put the bundled
+ * packages on the module-resolution fallback path of every command the
  * agent runs, so a user project with an undeclared dependency would resolve it
  * from our bundle and pass locally while failing in CI.
  */
@@ -190,43 +182,4 @@ export function applyOfficeRuntimeEnv(env: Record<string, string | number | unde
 
   const fontsDir = getOfficeFontsDir()
   if (fontsDir) env.HALO_OFFICE_FONTS_DIR = fontsDir
-}
-
-/**
- * Startup self-check (Tier-3 idle task): run the shim end to end and require a
- * bundled library through it. Logs the outcome; never throws — a failing
- * runtime degrades office skills, nothing else.
- */
-export async function verifyOfficeRuntime(): Promise<void> {
-  const shimDir = ensureOfficeRuntimeShim()
-  if (!shimDir) return
-
-  const isWin = process.platform === 'win32'
-  const shim = join(shimDir, isWin ? 'halo-node.cmd' : 'halo-node')
-  const checkScript = join(shimDir, 'self-check.cjs')
-  // cmd shims need a shell; with shell:true Node does not escape, so quote
-  // both paths explicitly (userData paths routinely contain spaces).
-  const [file, args] = isWin
-    ? [`"${shim}"`, [`"${checkScript}"`]]
-    : [shim, [checkScript]]
-  await new Promise<void>((resolvePromise) => {
-    execFile(
-      file,
-      args,
-      { timeout: 20000, shell: isWin, windowsHide: true },
-      (err, stdout, stderr) => {
-        if (err || !String(stdout).includes('office-runtime-ok')) {
-          console.error(
-            '[OfficeRuntime] Self-check failed; office skills will degrade.',
-            'error:', err?.message ?? 'unexpected output',
-            'stdout:', String(stdout).slice(0, 500),
-            'stderr:', String(stderr).slice(0, 500)
-          )
-        } else {
-          console.log(`[OfficeRuntime] Self-check OK (shim: ${shim})`)
-        }
-        resolvePromise()
-      }
-    )
-  })
 }

@@ -83,6 +83,7 @@ test('a bundled tool reads like a skill, opens to its commands and guide, and tu
   await expect(detail.getByRole('heading', { name: 'Versions', exact: true })).toHaveCount(0)
   await expect(detail.getByRole('button', { name: 'Set as current', exact: true })).toHaveCount(0)
   await expect(detail.getByRole('button', { name: 'Delete', exact: true })).toHaveCount(0)
+  await expect(detail.getByRole('button', { name: /Update/ })).toHaveCount(0)
   await screenshots(window, 'cli-tools-detail', detail, info)
 
   await detail.getByRole('button', { name: 'Disable', exact: true }).click()

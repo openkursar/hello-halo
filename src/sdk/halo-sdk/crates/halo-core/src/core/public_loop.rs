@@ -600,15 +600,13 @@ impl LoopOwner for CallbackOwner {
         *self.discovery.lock().unwrap() = Some(state);
         self.observe("onToolContextChange", json!([])).await
     }
-    fn transcript_path(&self, options: &Value, session: &str) -> String {
+    fn transcript_path(&self, _options: &Value, _session: &str) -> String {
+        // Only the host knows where (or whether) this callback-owned loop is archived.
         self.options["transcriptPath"]
             .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                crate::history::transcript_path(session, options)
-                    .to_string_lossy()
-                    .into_owned()
-            })
+            .filter(|path| !path.trim().is_empty())
+            .unwrap_or_default()
+            .to_owned()
     }
 }
 

@@ -37,12 +37,15 @@ promises:
   room:
     en: A temporary collaboration has one source task and keeps its members reachable.
     zh: 临时协作只有一个源任务，其成员始终可访问。
+  member-work:
+    en: In the source conversation I can watch any member's work in place of the chat, under the member's given name, but cannot message it there; one action returns to the chat. Work the lead handed out by message reads as one subtask per member, in the order it was handed out, named by what the member reported once done.
+    zh: 在源对话中可以在聊天位置查看任一成员的工作，成员以其起的名字显示，但不能在此给它发消息；一个操作即可返回主聊天。负责人通过消息分派的工作按分派顺序，每个成员显示为一项子任务，完成后以成员回报说明的内容命名。
   keep:
     en: Keeping a collaboration saves its members as a separate team under a lead of its own and leaves the temporary collaboration and its task as they were.
     zh: 保留协作会把其成员保存为拥有独立负责人的另一支团队，临时协作及其任务保持原样。
   history:
-    en: Keeping copies no task history. The original task and each member's own conversation stay readable and continue in the collaboration, and the saved team starts with no tasks.
-    zh: 保留不复制任务历史。原任务及各成员各自的对话仍可在原协作中阅读并继续，保存的团队没有任何任务。
+    en: After keeping the team and restarting, I can still read each temporary member’s work separately in the original conversation. I cannot message temporary members directly. The saved team starts without the original tasks or messages.
+    zh: 保留团队并重启后，我仍能在原对话中分别查看每位临时成员的工作，但不能直接给他们发消息。正式团队不会继承原任务或消息。
   host-context:
     en: Each supported engine retains its native guidance and receives the same Halo capabilities and configuration guidance in the source conversation and its digital-human collaborators, without duplicate host instructions.
     zh: 各受支持引擎保留原生指导，源对话及数字人协作者均收到相同的 Halo 能力与配置指导，不重复注入宿主指令。
@@ -58,9 +61,12 @@ promises:
   reporting-boundary:
     en: Space-conversation collaborators, including nested collaborators, return results and blockers to their requester without digital-human reporting tools or their instructions. Digital-human work retains its existing reporting and activity presentation.
     zh: 空间对话的协作者及递归协作者把成果与阻塞回给请求方，不携带数字人汇报工具及其说明；数字人工作保留原有汇报和活动展示。
+  member-selection:
+    en: In the main chat I can use the temporary team bar to read one member’s work, switch directly to another member and return to the same chat.
+    zh: 我能从主聊天的临时团队成员条查看一位成员的工作，直接切换到另一位，再回到原来的主聊天。
   member-messages:
-    en: In the source conversation, a team member's message reads as one quiet line, like a message from another conversation — who sent it, what about and, wider than a phone, when it arrived — and opens to the full message and the way into the team view. Consecutive messages stay separate lines with no frame around them.
-    zh: 在源对话中，团队成员发来的消息与其他对话发来的消息一样只占安静的一行——谁发的、关于什么，宽于手机屏时还有何时收到——展开后显示完整内容及进入团队视图的入口；连续多条各占一行，外面不加框。
+    en: In a reply's work process I can expand consecutive arrivals and read each team report as one line with its sender, summary and, above phone width, arrival time. I can read the full report and open its team.
+    zh: 在回复的工作过程中，我能展开连续收到的消息，逐行查看每条团队回报的发送者、摘要及宽屏下的到达时间，还能展开全文并进入对应团队。
 scenarios:
   - id: teams.collaboration.space-report-boundary
     title:
@@ -330,11 +336,37 @@ scenarios:
       - en: Use the isolated fixture described by the referenced executable test.
         zh: 使用引用测试中定义的隔离测试资料。
     steps:
-      - en: Open a seeded temporary collaboration and resize to a narrow screen.
-        zh: 打开预置临时协作并切到窄屏。
+      - en: Open the seeded collaboration's source conversation, open the team view from a member's report in it, then resize to a narrow screen.
+        zh: 打开预置临时协作的源对话，从其中成员的回报打开团队视图，再切到窄屏。
     expected:
+      - en: The source conversation shows the team's members above its composer, marked as a temporary team.
+        zh: 源对话在输入框上方展示团队成员，并标明是临时团队。
       - en: The one room and members are accessible, without controls that create unrelated tasks in the temporary collaboration.
         zh: 唯一任务及成员可访问，不出现会在临时协作里创建无关任务的控件。
+  - id: teams.collaboration.member-work
+    title:
+      en: Watch a temporary member's work from the source conversation
+      zh: 在源对话中查看临时成员的工作
+    verifies: [member-work]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: ui
+    mode: none
+    automation: planned
+    preconditions:
+      - en: A source conversation whose temporary team's lead handed work to three named members by message, one after another, and each member reported back.
+        zh: 一个源对话，其临时团队负责人先后用消息把工作分派给三个有名字的成员，且每个成员都已回报。
+    steps:
+      - en: Click a member's avatar above the composer, then use the locked composer's action to return; open the team progress canvas.
+        zh: 点击输入框上方某成员的头像，再用锁定输入框中的操作返回；打开团队进度画布。
+    expected:
+      - en: The member's work replaces the chat with that member selected on the rail and no main-chat item added; the composer says temporary members cannot be messaged, and Back to main chat restores the conversation.
+        zh: 成员的工作替换聊天区域，该成员在头像栏中被选中且没有新增主对话项；输入框说明临时成员不能发消息，“返回主聊天”恢复原对话。
+      - en: The canvas lists one done subtask per member in the order the work was handed out, each named by the opening line of that member's report, and members appear by their given names without an id suffix.
+        zh: 画布按分派顺序为每个成员列出一项已完成子任务，各以该成员回报的首行命名，成员以起的名字显示，不带 id 后缀。
+    notes:
+      en: Delegated-subtask titles and order, display names and the selected member on a temporary rail are unit-tested; no acceptance binding yet.
+      zh: 分派子任务的标题与顺序、显示名以及临时头像栏中的选中成员有单元测试；尚无验收绑定。
   - id: teams.collaboration.keep-existing
     title:
       en: Keep the collaboration as a separate saved team
@@ -374,9 +406,10 @@ scenarios:
       zh: 保存不会把临时身份变成已安装数字人，只复制配置，从不复制任务周期、消息、检查、发现及当前工作。脚本回复验证消息路由与持久化，不评估真实模型回答的质量。
   - id: teams.collaboration.keep-history
     title:
-      en: Keep the original task and member context after keeping the team
-      zh: 保留团队后原任务及成员上下文不变
+      en: Read each temporary member’s original work after keeping the team and restarting
+      zh: 保留团队并重启后，逐个只读查看临时成员的原工作记录
     verifies:
+      - member-selection
       - history
       - directory
     platforms:
@@ -393,25 +426,25 @@ scenarios:
     preconditions:
       - en: Use a fresh isolated profile and a local scripted model endpoint with the real application engine.
         zh: 使用全新隔离资料及本地脚本模型端点，应用仍运行真实引擎。
-      - en: Give the references only in one-to-one conversations; neither member sends them to a teammate or publishes them to the team's shared records or files.
-        zh: 参考信息仅出现在一对一聊天中；两位成员都不将其发送给队友，也不发布到团队共享记录或文件中。
     steps:
-      - en: Create two temporary collaborators in space chat and give each a different reference through the task room.
-        zh: 在空间聊天创建两位临时协作者，通过任务室向每位成员提供不同参考信息。
-      - en: Keep the team, restart the application and reopen the collaboration from its source conversation, then every member conversation in its task.
-        zh: 保留团队，重启应用，从源对话重新打开协作，再打开其任务中每位成员的对话。
-      - en: Continue each member conversation without repeating the reference, then reopen the source space conversation.
-        zh: 不重复参考信息，继续与每位成员聊天，然后重新打开源空间对话。
+      - en: Start a collaboration in space chat. Have the main chat give two temporary members different assignments and wait for both replies.
+        zh: 在空间聊天中发起协作，让主聊天分别给两位临时成员派发不同的工作，等待两人回复。
+      - en: Choose the first member on the temporary team bar, switch directly to the second, then return to the main chat.
+        zh: 在临时团队成员条选择第一位成员，直接切换到第二位，再返回主聊天。
+      - en: Keep the team, restart the application and reopen the source conversation. Select each member in turn, expand the assignment and read the reply, then return to the main chat.
+        zh: 保留团队并重启应用，重新打开源对话。依次选择每位成员，展开派工消息并阅读回复，然后返回主聊天。
     expected:
-      - en: The same recorded messages remain readable in their originating task.
-        zh: 同样的消息记录仍可在其原任务中阅读。
-      - en: Each continuation receives that member's earlier context. References that were not shared with the team do not enter from another member's one-to-one history; new messages append to the same original transcript.
-        zh: 每次续聊都接收到该成员之前的上下文。未向团队共享的参考信息不会从其他成员的一对一历史中混入；新消息追加到原记录中。
-      - en: The source space messages, original task identity and team association survive keeping and restart, and the saved team has no tasks.
-        zh: 源空间消息、原任务身份及团队关联在保留和重启后仍然存在，已保存的团队没有任何任务。
+      - en: Both members are available on the bar. Only the chosen member is selected and their reply replaces the other’s. Returning restores the original chat with no member selected.
+        zh: 成员条可选择两位成员。每次只选中当前成员，显示其回复而不混入另一人的回复。返回后显示原主聊天，不再选中任何成员。
+      - en: Each member’s original assignment and reply remain readable and unchanged. Neither member’s record includes the other’s assignment or reply.
+        zh: 每位成员的原始派工消息和回复仍可阅读且保持不变，记录中没有混入另一位成员的派工消息或回复。
+      - en: The member view explains that temporary members cannot be messaged directly and offers no editable message box.
+        zh: 成员视图说明不能直接给临时成员发消息，且不提供可编辑的消息输入框。
+      - en: The source messages, original task and team association remain unchanged. The separate saved team starts with no tasks or prior conversations.
+        zh: 源对话消息、原任务和团队关联保持不变。单独保存的正式团队没有原任务或历史对话。
     notes:
-      en: This checks restoration of one-to-one history without automatic mixing. Explicit team messages and shared blackboard or file content remain legitimate collaboration context. Scripted responses prove routing, persistence and context delivery; they do not assess the quality of a live model's answer.
-      zh: 本例验证一对一历史恢复且不自动混入其他成员记录。显式团队消息、共享黑板及文件内容仍可作为合法协作上下文。脚本回复验证消息路由、持久化及上下文传递，不评估真实模型的回答质量。
+      en: Scripted replies verify history and read-only access, not model recall or the quality of a live model’s answer.
+      zh: 脚本回复用于验证历史记录和只读访问，不验证模型记忆或真实模型的回答质量。
   - id: teams.collaboration.member-messages
     title:
       en: Read team members' messages as quiet lines
@@ -425,16 +458,16 @@ scenarios:
     variants:
       viewport: ['1280', '390']
     preconditions:
-      - en: A seeded profile holds a real collaboration bound to a space conversation. After its last reply, one message from another conversation and three from the team (two from its member, one progress notice) are stored in the shape the runtime writes them.
-        zh: 预置配置中有一个绑定到空间对话的真实协作；其最后一条回复之后，按运行时写入的格式存有一条来自另一对话的消息和三条团队消息（两条来自成员、一条进度通知）。
+      - en: A space conversation with a temporary team has a saved reply that received one message from another conversation, two reports from a member and an internal turn-end notice while working.
+        zh: 绑定临时团队的空间对话中，一条已保存的回复在工作时收到一条跨对话消息、两条成员回报和一条内部回合结束通知。
     steps:
-      - en: Open the conversation and read the lines in the dark and light themes; hover one, open it, then choose its team.
-        zh: 打开对话，在深色和浅色主题下查看这些行；悬停其中一行并展开，再点击其团队。
+      - en: Reload the conversation, open the reply's work process and expand the grouped messages. Read them in both themes, hover and expand a report, then choose its team.
+        zh: 重新加载对话，打开回复的工作过程并展开消息组。在深浅两种主题下阅读，悬停并展开一条回报，再点击团队名。
     expected:
-      - en: Each team message is one line with the team icon, sender, summary and, at 1280 px, the clock time it arrived (at 390 px the time gives its room to the summary), as tall as the line from another conversation and aligned with it, with no frame and no relative time; the three sit directly under one another and nothing scrolls sideways.
-        zh: 每条团队消息只占一行，含团队图标、发送者、摘要，1280 px 下还有收到的时刻（390 px 下时间让位给摘要），与来自另一对话的那一行等高且对齐，没有边框，也没有相对时间；三行紧挨排列，页面不横向滚动。
-      - en: Hovering shows View without moving anything on the line. Opened, the line shows the full message, "From team" with the team's name and "sent by a team member, not by you"; choosing the team's name opens its task room.
-        zh: 悬停时出现“查看”，行内其他内容不移动。展开后显示完整消息、“来自团队”及团队名称，以及“由团队成员发送，而非您本人”；点击团队名称打开其任务房间。
+      - en: The group counts three messages, excluding the internal notice. Each report has an unframed line with the team icon, sender and summary, aligned with the other conversation's line. The clock shows the arrival time at 1280 px and hides at 390 px. Nothing scrolls sideways.
+        zh: 消息组计数为三，不含内部通知。每条回报单独占一行，不加外框，含团队图标、发送者和摘要，与跨对话消息对齐。到达时刻在 1280 px 下显示，在 390 px 下隐藏。页面不横向滚动。
+      - en: Hovering reveals View without shifting the text. Opening the report shows the full message, team name and member attribution. Choosing the team opens this collaboration's progress.
+        zh: 悬停显示“查看”，文字不移动。展开可读全文、团队名及成员发送说明。点击团队名打开这次协作的进展。
     notes:
-      en: The messages are written through the application's own conversation API rather than delivered by a running member, so this checks how the real application presents them, not delivery; delivery into the source chat is covered by teams.collaboration.digital-human-chat and unit tests. The arrival-time format for earlier days and the brief self-opening of a fresh arrival are pinned by unit tests. Dark and light captures, folded and open, are attached for both widths.
-      zh: 消息经应用自身的对话接口写入，而非由运行中的成员投递，因此本例检验真实应用如何呈现，不检验投递；投递到源聊天由 teams.collaboration.digital-human-chat 及单元测试覆盖。较早日期的时间格式以及新到消息短暂自动展开由单元测试固定。两种宽度均附深浅色、收起与展开截图。
+      en: Messages are stored through the application API. This checks presentation after reload, not delivery, fresh arrivals or messages that start a new reply.
+      zh: 消息通过应用接口写入。这里只验证重载后的展示，不验证实际投递、刚到达时的表现或触发新回复的消息。

@@ -124,6 +124,34 @@ describe('report routing (§5.3)', () => {
     expect(res.content[0].text).toMatch(/report saved/i)
   })
 
+  it('team notification names the team and task in the title and the member in the body', async () => {
+    getActiveTeamRuntime.mockReturnValue({
+      captureReport: capture,
+      blackboard: { postActivity },
+      buildPromptContext: vi.fn(() => ({ escalationRouting: 'user' })),
+      describeTaskSource: vi.fn(() => ({ teamName: 'Crew', label: 'Launch plan', memberName: 'Researcher' })),
+    })
+    const { store, entries } = makeStore()
+    const handler = getReportHandler({ appId: 'app-researcher', appName: 'Crew · Researcher', runId: 'chat', sessionKey: 'app-chat:app-researcher:team:team-1', teamContext: TRIGGER }, store)
+    await handler({ type: 'milestone', message: 'Draft is ready' })
+    expect(notifyAppEvent).toHaveBeenCalledWith('Crew · Launch plan', 'Researcher: Draft is ready', expect.objectContaining({ teamId: 'team-1', epochId: 'epoch-1' }))
+    expect(entries[0].content.source).toMatchObject({ teamName: 'Crew', label: 'Launch plan' })
+    expect(entries[0].content.source).not.toHaveProperty('memberName')
+  })
+
+  it('keeps a muted member’s question in the activity list without a desktop notification', async () => {
+    const { store, entries } = makeStore()
+    const quiet = { appId: 'app-researcher', appName: 'Researcher', runId: 'chat', sessionKey: 'app-chat:app-researcher:team:team-1', teamContext: TRIGGER, notificationLevel: 'none' as const }
+    await getReportHandler(quiet, store)({ type: 'milestone', message: 'Halfway' })
+    expect(notifyAppEvent).not.toHaveBeenCalled()
+    await getReportHandler(quiet, store)({ type: 'escalation', message: 'Skip or wait?' })
+    expect(entries.some(entry => entry.type === 'escalation')).toBe(true)
+    expect(notifyAppEvent).not.toHaveBeenCalled()
+    const { teamContext: _team, ...solo } = quiet
+    await getReportHandler({ ...solo, sessionKey: 'app-chat:app-researcher' }, store)({ type: 'escalation', message: 'Skip or wait?' })
+    expect(notifyAppEvent).not.toHaveBeenCalled()
+  })
+
   it('team escalation → tagged entry written AND captured as report_escalation', async () => {
     const { store, entries } = makeStore()
     const ctx: ReportToolContext = {
@@ -303,22 +331,20 @@ describe('report routing (§5.3)', () => {
   it('refuses a final run report while collaborators remain but still permits progress and escalation', async () => {
     const { store, entries } = makeStore()
     let ready = false
-    const onReported = vi.fn()
     const handler = getReportHandler({
       appId: 'app-solo', appName: 'Solo', runId: 'run', sessionKey: 'run-session',
-      canComplete: () => ready, onReported,
+      canComplete: () => ready,
     }, store)
     expect((await handler({ type: 'run_complete', message: 'too early' })).isError).toBe(true)
     expect((await handler({ type: 'run_skipped', message: 'too early' })).isError).toBe(true)
     expect(entries).toHaveLength(0)
-    expect(onReported).not.toHaveBeenCalled()
     await handler({ type: 'milestone', message: 'Checking evidence' })
     await handler({ type: 'escalation', message: 'Approve the next step?' })
     expect(entries.map(entry => entry.type)).toEqual(['milestone', 'escalation'])
     ready = true
     expect((await handler({ type: 'run_complete', message: 'reviewed' })).isError).not.toBe(true)
     expect(entries.at(-1)?.content.summary).toBe('reviewed')
-    expect(onReported).toHaveBeenCalledTimes(3)
+    expect(entries).toHaveLength(3)
   })
 
   it('only announces and ends the turn for a saved question, even across a retry and a later failure', async () => {
@@ -350,14 +376,14 @@ describe('report routing (§5.3)', () => {
     expect(onEscalation).toHaveBeenCalledWith(entries[0].id)
   })
 
-  it('a failed report write never satisfies the run completion signal', async () => {
+  it('returns the write failure instead of claiming the report was saved', async () => {
     const { store } = makeStore()
-    const onReported = vi.fn()
     const handler = getReportHandler({
-      appId: 'app-solo', appName: 'Solo', runId: 'run', sessionKey: 'run-session', onReported,
+      appId: 'app-solo', appName: 'Solo', runId: 'run', sessionKey: 'run-session',
     }, store, () => { throw new Error('write failed') })
-    expect((await handler({ type: 'run_complete', message: 'result' })).isError).toBe(true)
-    expect(onReported).not.toHaveBeenCalled()
+    const result = await handler({ type: 'run_complete', message: 'result' })
+    expect(result.isError).toBe(true)
+    expect(result.content[0].text).toContain('write failed')
   })
 
   it('non-team turn → unchanged: a normal activity entry is written', async () => {

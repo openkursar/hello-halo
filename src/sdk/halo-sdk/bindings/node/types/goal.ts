@@ -36,9 +36,10 @@ export interface GoalInput {
 /** Which end-of-turn checks the loop runs when the model stops on its own. */
 export interface TurnEndChecks {
   /**
-   * When the model ends its turn while the goal is still active or todo items
-   * are unfinished, remind it once per unchanged state and let it decide
-   * whether to continue. Default: true.
+   * Check new or changed unfinished work when the model stops. Later tool use
+   * (other than Goal or TodoWrite) retries unanswered checks and rechecks active
+   * goals, but does not reopen an acknowledged, unchanged checklist on its own.
+   * Plain follow-ups do not repeat checks. Default: true.
    */
   openWork?: boolean;
   /**

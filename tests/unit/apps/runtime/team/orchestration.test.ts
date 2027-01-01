@@ -34,6 +34,7 @@ import { MIGRATION_NAMESPACE, migrations } from '../../../../../src/main/apps/te
 import { createMessageBus } from '../../../../../src/main/apps/runtime/team/message-bus'
 import type { MessageBus, TurnCompletion } from '../../../../../src/main/apps/runtime/team/message-bus'
 import { createOrchestration } from '../../../../../src/main/apps/runtime/team/orchestration'
+import { makeLocationAwareSessionDeps } from '../../../../../src/main/apps/runtime/federation/session-deps'
 import type { OrchestrationSessionDeps } from '../../../../../src/main/apps/runtime/team/orchestration'
 import { createTurnReport, type NoteTurnEndedInput } from '../../../../../src/main/apps/runtime/team/turn-report'
 import { buildTeamEntry } from '../../../../../src/main/apps/runtime/team/team-prompt'
@@ -903,6 +904,27 @@ describe('TeamOrchestration', () => {
       expect(store.getTeamById(TEAM_ID)?.currentEpochId).toBe(epoch.id)
     })
 
+    it('stamps recency for a turn, but not for an ambient wake such as a periodic check', async () => {
+      seedTeam(store)
+      const { deps } = makeSession()
+      const orch = build(deps)
+      const epoch = orch.ensureConversationEpoch(TEAM_ID, 'wecom:chat-recency')
+      const stampOf = () => store.getEpochById(epoch.id)!.lastActivityAt ?? 0
+      const before = stampOf()
+
+      vi.useFakeTimers()
+      try {
+        vi.setSystemTime(before + 3_600_000)
+        expect(orch.noteEpochTurn(TEAM_ID, epoch.id, false, { ambient: true })).toBe(true)
+        expect(stampOf()).toBe(before)
+
+        orch.noteEpochTurn(TEAM_ID, epoch.id, false)
+        expect(stampOf()).toBe(before + 3_600_000)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('wakes a sealed CONVERSATION epoch without taking currentEpochId', async () => {
       seedTeam(store)
       const { deps } = makeSession()
@@ -1514,7 +1536,6 @@ describe('TeamOrchestration', () => {
     })
 
     it.each<TurnCompletion>([{ kind: 'error', message: 'owner failed' }, { kind: 'timeout' }, { kind: 'escalation', content: 'decision' }])('preserves a direct owner $kind across the location adapter and bus', async outcome => {
-      const { makeLocationAwareSessionDeps } = await import('../../../../../src/main/apps/runtime/federation/session-deps')
       seedTeam(store, { collabMode: 'free' })
       const epoch = makeEpoch(store)
       const local = makeSession().deps

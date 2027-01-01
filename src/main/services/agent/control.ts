@@ -8,7 +8,7 @@
  * - Get session state for recovery
  */
 
-import { activeSessions, v2Sessions, closeV2Session, getConsumerHandle, getRunningConsumerIds } from './session-manager'
+import { activeSessions, v2Sessions, closeV2Session, getConsumerHandle, getRunningConsumerIds, isSpaceTurnStarting } from './session-manager'
 import { getActivePendingQuestion, type RecoverablePendingQuestion } from './permission-handler'
 import { withdrawUnreadLiveInput } from './live-turn'
 import type { SessionState, StopReason, Thought } from './types'
@@ -44,7 +44,11 @@ const userStopSettled = new Emitter<string>()
  * so a delivery gate can hold what it still buffers for that conversation.
  */
 export const onUserStop: Event<string> = userStop.event
-export function emitUserStop(conversationId: string): void { userStop.fire(conversationId) }
+export function emitUserStop(conversationId: string): void {
+  const info = v2Sessions.get(conversationId)
+  if (info?.inputTurnId) info.inputTurnId = null
+  userStop.fire(conversationId)
+}
 
 /**
  * A person's stop of this conversation has done its part: unread input is
@@ -220,6 +224,8 @@ export function getActiveSessions(): string[] {
 export function getSessionState(conversationId: string, options: { since?: string } = {}): {
   isActive: boolean
   thoughts: Thought[]
+  awaitingTurnStart?: true
+  inputTurnId?: string
   spaceId?: string
   pendingQuestion?: RecoverablePendingQuestion
   /** The retry the engine is waiting on, with the wait left as of now. */
@@ -243,8 +249,10 @@ export function getSessionState(conversationId: string, options: { since?: strin
   if (consumer && consumer.isRunning) {
     const sessionState = consumer.getActiveSessionState()
     if (sessionState) {
+      const inputTurnId = v2Sessions.get(conversationId)?.inputTurnId
       return {
         isActive: true,
+        ...(inputTurnId ? { inputTurnId } : {}),
         ...readThoughts(sessionState),
         spaceId: sessionState.spaceId,
         pendingQuestion,
@@ -256,9 +264,8 @@ export function getSessionState(conversationId: string, options: { since?: strin
   // Fallback: legacy activeSessions (app-chat.ts, execute.ts)
   const session = activeSessions.get(conversationId)
   if (!session) {
-    return pendingQuestion
-      ? { isActive: true, thoughts: [], pendingQuestion }
-      : { isActive: false, thoughts: [] }
+    if (pendingQuestion) return { isActive: true, thoughts: [], pendingQuestion }
+    return { isActive: false, thoughts: [], ...(isSpaceTurnStarting(conversationId) ? { awaitingTurnStart: true } : {}) }
   }
   return {
     isActive: true,

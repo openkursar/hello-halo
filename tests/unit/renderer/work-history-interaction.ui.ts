@@ -25,7 +25,7 @@ const STUBS: Record<string, string> = {
   i18n: `export const useTranslation = () => ({ t: (key, values = {}) => key.replace(/\\{\\{(\\w+)\\}\\}/g, (_, name) => values[name] ?? '') }); export const getCurrentLanguage = () => 'en'; export default { t: key => key };`,
   'chat.store': `export const holdOpenThoughts = () => () => {};`,
   'team-collab': `export const readTeamProvenance = () => null;`,
-  ArrivalCard: `export const ArrivalCard = () => null;`,
+  ArrivalCard: `export const ArrivalCard = () => null; export const TrailingArrivals = () => null;`,
   references: `export const useFileLinkOptions = () => ({ baseDir: '/repo' });`,
   'tool-result': `import { createElement } from 'react'; export const ToolResultViewer = ({ output }) => createElement('output', null, output);`,
   NestedToolTimeline: `export const NestedToolTimeline = () => null;`,

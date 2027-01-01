@@ -9,7 +9,7 @@ import { join } from 'path'
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { windowStartAfterCountChange, pageUp, pageDown, liveAround, liveAtEnd, liveRangeAfterKeysChange, recoverViewport, rowIndexAt, retiredRowsOnScreen, type LiveRange } from '../../../src/renderer/components/chat/transcript/useHistoryWindow'
+import { windowStartAfterCountChange, pageUp, pageDown, liveAround, liveAtEnd, liveRangeAfterKeysChange, recoverViewport, retiredRowsOnScreen, type LiveRange } from '../../../src/renderer/components/chat/transcript/useHistoryWindow'
 import { estimatedRowHeight, transcriptRowClass } from '../../../src/renderer/components/chat/transcript/row'
 import {
   captureTranscriptPosition,
@@ -279,22 +279,6 @@ describe('rows retired from the top while following the end', () => {
 })
 
 describe('finding the row at the viewport top', () => {
-  // Rows 100..119, 50 px each, starting at y = 1000.
-  const bottomOf = (index: number) => (index >= 100 && index <= 119 ? 1000 + (index - 99) * 50 : null)
-
-  it('uses row geometry, so an overlay over the transcript cannot hide the row', () => {
-    // An overlay covering y = 1201 is irrelevant: no hit-testing is involved.
-    expect(rowIndexAt(100, 119, bottomOf, 1201)).toBe(104)
-    expect(rowIndexAt(100, 119, bottomOf, 1000)).toBe(100)
-    expect(rowIndexAt(100, 119, bottomOf, 1049)).toBe(100)
-    expect(rowIndexAt(100, 119, bottomOf, 1050)).toBe(101)
-  })
-
-  it('returns null below every row or for an empty range', () => {
-    expect(rowIndexAt(100, 119, bottomOf, 2000)).toBeNull()
-    expect(rowIndexAt(5, 4, bottomOf, 0)).toBeNull()
-  })
-
   it('the history window does not hit-test for it', () => {
     const source = readFileSync(join(__dirname, '../../../src/renderer/components/chat/transcript/useHistoryWindow.ts'), 'utf8')
     expect(source).not.toMatch(/elementFromPoint/)

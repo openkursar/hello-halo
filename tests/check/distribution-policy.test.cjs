@@ -30,6 +30,15 @@ test('production path policy rejects developer sentinels but preserves runtime a
   for (const file of ['resources/git-bash/PortableGit.7z.exe', 'node_modules/@img/sharp-libvips-darwin-arm64/lib/libvips.dylib', 'node_modules/cloudflared/bin/cloudflared', 'node_modules/@hello-halo/agent-sdk/dist/native/build-info.json', 'out/renderer/assets/pdf.worker.mjs']) assert.equal(forbiddenPath(file), null, file)
 })
 
+test('native build inputs stay out of the application without dropping loader dependencies or licenses', () => {
+  for (const file of ['better-sqlite3/deps/sqlite3/sqlite3.c', 'better-sqlite3/src/objects/table.cpp', 'node-pty/deps/winpty/src/agent/Agent.cc', 'node-pty/src/win/conpty.cc']) {
+    assert.equal(forbiddenPath(`node_modules/${file}`), 'native build input', file)
+  }
+  for (const file of ['better-sqlite3/lib/binding.js', 'better-sqlite3/prebuilds/win32-x64.node', 'node-pty/deps/winpty/LICENSE', 'node-pty/prebuilds/win32-x64/winpty-agent.exe', 'node-pty/third_party/conpty/1/win10-x64/conpty.dll', 'another-addon/src/loader.ts']) {
+    assert.equal(forbiddenPath(`node_modules/${file}`), null, file)
+  }
+})
+
 test('electron-builder copies only declared CLI preset resources', async () => {
   const { getFileMatchers, copyFiles } = require('app-builder-lib/out/fileMatcher')
   const preset = require('../../package.json').build.extraResources.find(item => item.to === 'cli-preset')

@@ -21,6 +21,7 @@ import {
   listRevisionOptions,
   openRepository,
   readFileContents,
+  removeRepository,
   stagePaths,
   syncBranch,
   unstagePaths,
@@ -68,6 +69,10 @@ export function discoverGitRepository(spaceId: unknown, filePath: unknown): Prom
 
 export function openGitRepository(spaceId: unknown, repoRoot: unknown): Promise<GitRpcResponse<GitRepository>> {
   return respond('open repository', () => openRepository(spaceId as string, repoRoot as string))
+}
+
+export function removeGitRepository(spaceId: unknown, repoRoot: unknown): Promise<GitRpcResponse<void>> {
+  return respond('remove repository from list', () => removeRepository(spaceId as string, repoRoot as string))
 }
 
 export function getGitStatus(spaceId: unknown, repoRoot: unknown, remember?: unknown): Promise<GitRpcResponse<GitWorkingTreeStatus>> {

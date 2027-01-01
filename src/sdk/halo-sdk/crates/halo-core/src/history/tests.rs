@@ -549,6 +549,35 @@ async fn multi_image_record_fits_the_restoration_and_page_budgets() {
 }
 
 #[tokio::test]
+async fn newer_media_is_not_recovered_as_legacy_history() {
+    let directory = Directory::new();
+    let root = &directory.0;
+    let legacy = json!({"type":"user","uuid":"old","message":{"role":"user","content":"hello","mediaVersion":1}});
+    write_records(root, "legacy", &[legacy.clone()]);
+    assert_eq!(load_resume(root, "legacy", true).await.unwrap().len(), 1);
+    for record in [
+        json!({"mediaVersion":1,"type":"user","message":{"role":"user","content":"new"}}).to_string(),
+        json!({"type":"assistant_metadata","mediaVersion":null}).to_string(),
+        json!({"type":"compact_checkpoint","mediaVersion":2}).to_string(),
+        r#"{"mediaVersion":1,"type":"user"#.to_owned(),
+    ] {
+        let text = format!("{legacy}\n{record}");
+        let path = write_transcript(root, "media", &text);
+        for strict in [false, true] {
+            let error = load_resume(root, "media", strict).await.unwrap_err();
+            assert_eq!(error.code, super::UNSUPPORTED_MEDIA_VERSION);
+            assert!(error.message.contains("Upgrade"));
+        }
+        for operation in ["forkSession", "getSessionMessages"] {
+            let error = admin::execute(operation, &options(root), &json!({"sessionId":"media"}),
+                &CancellationToken::new()).await.unwrap_err();
+            assert_eq!(error.code, super::UNSUPPORTED_MEDIA_VERSION);
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+    }
+}
+
+#[tokio::test]
 async fn strict_resume_refuses_missing_history() {
     let directory = Directory::new();
     let error = load_resume(&directory.0, "missing", true)
@@ -1181,6 +1210,27 @@ async fn page_and_fork_limits_fail_without_publishing_an_incomplete_copy() {
         std::fs::read_dir(file.parent().unwrap()).unwrap().count(),
         before
     );
+}
+
+#[tokio::test]
+async fn checkpoint_limit_includes_the_last_byte_and_round_trips_at_the_boundary() {
+    let directory = Directory::new();
+    let config = options(&directory.0);
+    let path = super::transcript_path("exact", &config);
+    let journal = super::Journal::new("exact", &config).await.unwrap();
+    let messages = [json!({"role":"user","content":"精确计数\n\""})];
+    journal.checkpoint(&messages, "").await.unwrap();
+    let overhead = std::fs::metadata(&path).unwrap().len() as usize;
+    let mut summary = "x".repeat(super::MAX_CHECKPOINT_BYTES - overhead + 1);
+    let error = journal.checkpoint(&messages, &summary).await.unwrap_err();
+    assert_eq!(super::Journal::checkpoint_excess(&error), Some(1));
+    assert!(journal.has_complete_history().await);
+    assert_eq!(std::fs::metadata(&path).unwrap().len() as usize, overhead);
+    summary.pop();
+    journal.checkpoint(&messages, &summary).await.unwrap();
+    let report = super::read_report(&path, None).await.unwrap();
+    assert_eq!(report.damaged, 0);
+    assert_eq!(report.messages, messages);
 }
 
 #[tokio::test]

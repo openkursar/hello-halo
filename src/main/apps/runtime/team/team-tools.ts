@@ -341,10 +341,17 @@ function buildUpdateTaskOperation(resolve: ResolveTeamMcpContext): NonNullable<C
     const ctx = resolve()
     if (!ctx) return textResult(NO_TEAM_CONTEXT, true)
 
+    let taskId: string
+    try {
+      taskId = ctx.blackboard.resolveTaskId(ctx.teamId, ctx.epochId, input.taskId.trim())
+    } catch (err) {
+      console.warn(`${LOG_TAG} task update refused: team=${ctx.teamId} epoch=${ctx.epochId} caller=${ctx.callerAppId}`, err)
+      return textResult(`The task was NOT updated. ${err instanceof Error ? err.message : String(err)}`, true)
+    }
     let resultRef: string | undefined
     let receipt = ''
     if (input.resultRef) {
-      const accepted = acceptRef(ctx, input.resultRef, { kind: 'task', taskId: input.taskId })
+      const accepted = acceptRef(ctx, input.resultRef, { kind: 'task', taskId })
       if (!accepted.ok) {
         // Refused whole rather than applied without the ref: a task shown done
         // with its deliverable silently dropped is the same false success this
@@ -358,7 +365,7 @@ function buildUpdateTaskOperation(resolve: ResolveTeamMcpContext): NonNullable<C
       ctx.blackboard.updateTask({
         teamId: ctx.teamId,
         epochId: ctx.epochId,
-        taskId: input.taskId,
+        taskId,
         status: input.status as TaskStatus,
         resultRef,
         note: input.note,
@@ -369,10 +376,10 @@ function buildUpdateTaskOperation(resolve: ResolveTeamMcpContext): NonNullable<C
       record(ctx, {
         kind: 'task_update',
         subject: toActivitySubject(input.note ?? ''),
-        refId: input.taskId,
+        refId: taskId,
         status: input.status as TaskStatus,
       })
-      return textResult(`Task ${input.taskId} updated to "${input.status}".${receipt}`)
+      return textResult(`Task ${taskId} updated to "${input.status}".${receipt}`)
     } catch (err) {
       return busErrorResult(err)
     }

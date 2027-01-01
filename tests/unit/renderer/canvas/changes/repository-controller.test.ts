@@ -4,7 +4,7 @@ import type { GitRepository, GitRepositoryEntry, GitRepositoryList } from '../..
 const api = vi.hoisted(() => ({
   gitListRepositories: vi.fn(), gitDiscoverRepository: vi.fn(), gitOpenRepository: vi.fn(),
   gitGetStatus: vi.fn(), gitGetChanges: vi.fn(), codeReviewGetLatest: vi.fn(),
-  gitStage: vi.fn(), gitCommit: vi.fn(), gitSync: vi.fn(),
+  gitStage: vi.fn(), gitCommit: vi.fn(), gitSync: vi.fn(), gitRemoveRepository: vi.fn(),
 }))
 vi.mock('../../../../../src/renderer/api', () => ({ api }))
 import { createGitChangesController, gitRevealReadiness, type GitChangesController } from '../../../../../src/renderer/components/canvas/viewers/changes/state/git-changes-store'
@@ -38,6 +38,7 @@ beforeEach(() => {
   api.gitGetStatus.mockImplementation(async (_space, root) => ok({ repo: repo(root), staged: [], unstaged: [], conflicted: [], operation: null, truncated: false }))
   api.gitGetChanges.mockImplementation(async (_space, root, scope) => ok({ repoRoot: root, scope, beforeRevision: 'abc', files: [], truncated: false }))
   api.codeReviewGetLatest.mockResolvedValue(ok(null))
+  api.gitRemoveRepository.mockResolvedValue(ok(undefined))
   api.gitOpenRepository.mockImplementation(async (_space, root) => {
     listed = { ...listed, repositories: [...listed.repositories.filter((item) => item.root !== root), entry(root)] }
     return ok(repo(root))
@@ -62,6 +63,116 @@ describe('manual repositories in a mounted changes view', () => {
     expect(memory.repoRoot).toBe(second.root)
     expect(controller.store.getState()).toMatchObject({ repoRoot: second.root, repositories: [first, second] })
     expect(controller.store.getState().repositories.every((item) => !('branch' in item))).toBe(true)
+  })
+
+  it('removes only explicit non-default roots, without reloading unrelated work or accepting stale probes', async () => {
+    const manual = { ...second, removable: true }
+    const outer = { ...entry('/space'), relativePath: '', removable: true }
+    listed = { ...listed, repositories: [first, manual, outer] }
+    const { controller, memory } = create()
+    const shallow = deferred<ReturnType<typeof ok<GitRepositoryList>>>()
+    api.gitListRepositories.mockResolvedValueOnce(ok(listed)).mockReturnValueOnce(shallow.promise)
+    await controller.load()
+    memory.commitMessage = 'draft'
+    memory.forced = ['generated.ts']
+    const before = controller.store.getState()
+    const discovery = deferred<ReturnType<typeof ok<unknown>>>()
+    api.gitDiscoverRepository.mockReturnValueOnce(discovery.promise).mockResolvedValueOnce(ok({ repository: third, remembered: true }))
+    gitDiscovery.noteFile('space', `${second.root}/file.ts`)
+    expect(await controller.removeRepository(first.root)).toMatchObject({ code: 'GIT_INVALID_ARGUMENT' })
+    expect(await controller.removeRepository(outer.root)).toMatchObject({ code: 'GIT_INVALID_ARGUMENT' })
+    expect(await controller.removeRepository(second.root)).toBeNull()
+    expect(api.gitRemoveRepository.mock.calls).toEqual([['space', second.root]])
+    shallow.resolve(ok(listed))
+    discovery.resolve(ok({ repository: second, remembered: true }))
+    gitDiscovery.noteFile('space', `${third.root}/file.ts`)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const after = controller.store.getState()
+    expect(after.repositories).toEqual([first, outer, third])
+    expect(after.list).toBe(before.list)
+    expect(after.status).toBe(before.status)
+    expect(memory).toMatchObject({ repoRoot: first.root, commitMessage: 'draft', forced: ['generated.ts'] })
+    expect(api.gitGetStatus).toHaveBeenCalledTimes(1)
+    api.gitDiscoverRepository.mockResolvedValueOnce(ok({ repository: second, remembered: true }))
+    gitDiscovery.noteFile('space', `${second.root}/file.ts`)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(controller.store.getState().repositories).toEqual([first, outer, third, second])
+  })
+
+  it.each(['manual', 'gone', 'file-event'])('falls back to the space root after %s removal and clears stale repository state', async (kind) => {
+    const outer = { ...entry('/space'), relativePath: '' }
+    listed = { ...listed, repositories: [first, { ...second, removable: kind === 'manual' }, outer] }
+    const { controller, memory } = create()
+    await controller.load()
+    await controller.selectRepository(second.root)
+    memory.scope = { kind: 'commit', revision: 'abc' }
+    memory.forced = ['old.ts']
+    if (kind === 'manual') {
+      await controller.removeRepository(second.root)
+    } else {
+      api.gitGetStatus.mockResolvedValueOnce({ success: false, code: 'GIT_REPOSITORY_GONE' })
+      if (kind === 'file-event') {
+        vi.useFakeTimers()
+        try {
+          controller.noteFileChanges(null)
+          await vi.advanceTimersByTimeAsync(1000)
+        } finally {
+          vi.useRealTimers()
+        }
+      } else await controller.refresh()
+      expect(api.gitRemoveRepository).not.toHaveBeenCalled()
+    }
+    expect(controller.store.getState()).toMatchObject({ phase: 'ready', repoRoot: outer.root, repositories: [first, outer], status: { repo: { root: outer.root } }, unavailableRoots: new Set() })
+    expect(memory).toMatchObject({ scope: { kind: 'uncommitted' }, forced: [], repoRoot: outer.root })
+  })
+
+  it.each(['manual', 'gone', 'busy-again', 'other-error'])('recovers a conflicting shallow scan after removal: %s', async (kind) => {
+    const { controller } = create()
+    const manual = { ...second, removable: true }
+    const child = { ...first, remembered: false }
+    const busy = { success: false, code: 'GIT_BUSY' }
+    const scan = deferred<typeof busy>()
+    api.gitListRepositories.mockResolvedValueOnce(ok({ ...listed, repositories: [kind === 'gone' ? second : manual] }))
+      .mockReturnValueOnce(scan.promise)
+      .mockResolvedValueOnce(kind === 'busy-again' ? busy : ok({ ...listed, repositories: [second, child] }))
+    let done: Promise<unknown>
+    if (kind === 'gone') {
+      api.gitGetStatus.mockResolvedValueOnce({ success: false, code: 'GIT_REPOSITORY_GONE' })
+      done = controller.load()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      scan.resolve(busy)
+    } else {
+      await controller.load()
+      scan.resolve(kind === 'other-error' ? { success: false, code: 'GIT_FAILED' } : busy)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      done = controller.removeRepository(second.root)
+    }
+    await done
+    expect(api.gitListRepositories.mock.calls.map(([, options]) => options.shallow)).toEqual(
+      kind === 'other-error' ? [false, true] : [false, true, true],
+    )
+    if (kind === 'busy-again' || kind === 'other-error') {
+      expect(controller.store.getState()).toMatchObject({ phase: 'error', repositories: [] })
+    } else {
+      expect(controller.store.getState()).toMatchObject({ phase: 'ready', repoRoot: child.root, repositories: [child], loadError: null })
+    }
+  })
+
+  it('preserves the current repository on removal failure and supports retry to the empty state', async () => {
+    listed = { ...listed, repositories: [{ ...second, removable: true }] }
+    const { controller, memory } = create()
+    await controller.load()
+    const failed = deferred<{ success: false; code: string }>()
+    api.gitRemoveRepository.mockReturnValueOnce(failed.promise)
+    const removal = controller.removeRepository(second.root)
+    expect(await controller.removeRepository(second.root)).toEqual({ code: 'GIT_BUSY' })
+    expect(await controller.stage(['a.ts'])).toEqual({ code: 'GIT_BUSY' })
+    failed.resolve({ success: false, code: 'GIT_FAILED' })
+    expect(await removal).toMatchObject({ code: 'GIT_FAILED' })
+    expect(controller.store.getState()).toMatchObject({ repoRoot: second.root, repositories: listed.repositories, repositoryBusy: false })
+    await controller.removeRepository(second.root)
+    expect(controller.store.getState()).toMatchObject({ phase: 'no-repo', repoRoot: null, repositories: [], status: null, list: null })
+    expect(memory.repoRoot).toBeUndefined()
   })
 
   it('remembers only a selected shallow path and skips record requests on ordinary reloads', async () => {

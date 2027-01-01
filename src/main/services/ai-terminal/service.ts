@@ -27,8 +27,8 @@ export function terminalInput(sessionId: string, data: string): boolean {
   const ctx = peekGlobalTerminalContext()
   const session = ctx?.get(sessionId)
   if (!ctx || !session) return false
-  session.input(data)
-  ctx.noteUserInput(sessionId, data)
+  const person = ctx.noteUserInput(sessionId, data)
+  session.input(data, person)
   return true
 }
 

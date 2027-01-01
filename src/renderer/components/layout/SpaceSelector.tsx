@@ -206,7 +206,7 @@ export function SpaceSelector() {
         </button>
 
         {isOpen && (
-        <div className="absolute left-0 top-full mt-1 w-[288px] bg-card border border-border rounded-xl shadow-pop z-50 max-h-[50vh] flex flex-col overflow-hidden">
+        <div className="absolute left-0 top-full mt-1 w-[288px] bg-card border border-border rounded-xl shadow-pop z-50 max-h-[min(80dvh,586px)] flex flex-col overflow-hidden">
           {/* Search — border-b separates it from the scrollable list below,
               matching the prototype's `.sp-search{border-bottom:1px solid
               var(--border)}`. flex-shrink-0 keeps it out of the scroll area
@@ -227,9 +227,7 @@ export function SpaceSelector() {
             </div>
           )}
 
-          {/* Scrollable list region — only this area scrolls; search box
-              above and tip/New Space below stay fixed regardless of list length. */}
-          <div className="flex-1 min-h-0 overflow-y-auto py-1">
+          <div className="flex-1 min-h-0 overflow-y-auto py-1 [&::-webkit-scrollbar-thumb]:!bg-muted-foreground/30 [&::-webkit-scrollbar-thumb:hover]:!bg-muted-foreground/50">
             {isLoading && allSpaces.length === 0 && (
               <div className="px-3 py-2 text-xs text-muted-foreground">{t('Loading...')}</div>
             )}

@@ -129,8 +129,11 @@ export { Semaphore } from './concurrency'
 // Re-export app chat functions
 export {
   sendAppChatMessage,
+  readRemoteChatInputReceipt,
+  remoteChatInputStatus,
   stopAppChat,
   stopAppChatConversation,
+  withdrawWaitingAppChatMessage,
   isAppChatGenerating,
   isAppChatConversationGenerating,
   loadAppChatMessages,
@@ -154,8 +157,29 @@ export {
   renameChatSession,
 } from './app-chat'
 export type { AppChatRequest, NativeSessionResult } from './app-chat'
-export { injectIntoAppChatWhenLive, getAppChatTurnIdentity } from './app-chat-live-turn'
+import { injectIntoAppChatWhenLive as injectWhenLive } from './app-chat-live-turn'
+export { getAppChatTurnIdentity, appChatTurnServesOther, appChatAdditionResult } from './app-chat-live-turn'
+export const injectIntoAppChatWhenLive: typeof injectWhenLive = (id, text, provenance, references, images, channel) =>
+  injectWhenLive(id, text, provenance, references, images, channel,
+    (teamId, epochId) => getActiveTeamRuntime()?.noteLiveHumanInput(teamId, epochId))
+export type { AppChatAdditionResult } from './app-chat-live-turn'
 export { createDigitalHumanConversationSource } from './conversation-source'
+// Activity metadata for the current space's native digital-human chats only.
+export { getOrganizationAppChats } from './organization-chat-index'
+// Resolve only requested rows; callers must recheck pending candidates in each organizing space.
+export { watchOrganizationSources } from './organization-sources'
+import { inspectSources, pendingTasks, taskWindows } from './organization-sources'
+import type { CategoryRef } from '../../../shared/types/conversation-categories'
+export function inspectOrganizationSources(spaceId: string, refs: CategoryRef[]) {
+  return inspectSources(spaceId, refs, activityStoreRef)
+}
+/** Visible task counts and the union of requested category, source and hidden windows. */
+export function listOrganizationTaskWindows(spaceId: string, ownerId: string, limits: Record<string, number>, since?: number) {
+  return taskWindows(spaceId, ownerId, limits, activityStoreRef, since)
+}
+export function pendingOrganizationTasks() {
+  return pendingTasks(activityStoreRef)
+}
 export { createRunConversationSource } from './run-conversation-source'
 export { deliverRunCollaborationSource } from './team/run-work'
 export { beginWorkspaceRecovery, setWorkspaceInitialization } from './workspace-admission'
@@ -199,7 +223,7 @@ export { ImSessionRegistry } from './im-session-registry'
 export { getDigitalHumanMemoryStatus, consolidateDigitalHumanMemoryNow } from './memory-control'
 
 // Reminders a digital human set in its conversations, as its page lists them (called by IPC/HTTP)
-export { listAppReminders, cancelAppReminder } from './reminders/view'
+export { countAppReminders, listAppReminders, cancelAppReminder } from './reminders/view'
 
 // Clearing all of a digital human's conversations at once, as /clear does each (called by IPC/HTTP)
 export { countClearableChats, clearAllChats } from './chat-reset'

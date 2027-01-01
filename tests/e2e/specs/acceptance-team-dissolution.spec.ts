@@ -47,8 +47,7 @@ test('dissolving a filtered team keeps moved people in their workspace across re
   const stayed = members.find(member => member.memberName === 'Team reviewer')!
   await openTeamCard(window, name)
   await window.getByRole('button', { name: 'Team settings', exact: true }).click()
-  const settings = window.getByRole('dialog', { name: 'Team settings' })
-  await settings.getByRole('button', { name: 'Advanced', exact: true }).click()
+  const settings = window.getByRole('main').filter({ has: window.getByRole('heading', { name: 'Team settings', level: 1, exact: true }) })
   await settings.getByRole('button', { name: 'Dissolve team', exact: true }).click()
   const multiple = window.getByRole('alertdialog', { name: `Dissolve ${name} and delete 2 digital humans?` })
   await expect(multiple).toContainText(moved.memberName)
@@ -56,7 +55,8 @@ test('dissolving a filtered team keeps moved people in their workspace across re
   await expect(multiple).toContainText('were created by AI')
   await captureConfirmation(window, multiple, 'dissolve-two', testInfo)
   await multiple.getByRole('button', { name: 'Cancel' }).click()
-  await window.keyboard.press('Escape')
+  await settings.getByRole('button', { name, exact: true }).click()
+  await expect(settings).toBeHidden()
 
   const files: string[] = []
   for (const appId of [moved.appId, neighbor.id]) {
@@ -91,7 +91,6 @@ test('dissolving a filtered team keeps moved people in their workspace across re
   await expect(removal).toContainText(`${moved.memberName} stays yours`)
   await captureConfirmation(window, removal, 'remove-member', testInfo)
   await removal.getByRole('button', { name: 'Cancel' }).click()
-  await settings.getByRole('button', { name: 'Advanced', exact: true }).click()
   await settings.getByRole('button', { name: 'Dissolve team', exact: true }).click()
   const confirm = window.getByRole('alertdialog', { name: `Dissolve ${name} and delete 1 digital human?` })
   await expect(confirm).toContainText('Team reviewer was created by AI')

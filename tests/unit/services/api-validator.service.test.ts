@@ -23,26 +23,31 @@ vi.mock('../../../src/main/services/proxy-fetch', () => ({
 vi.mock('../../../src/main/services/agent/resolved-sdk', () => ({
   createSession: createSessionMock,
 }))
-vi.mock('../../../src/main/services/agent/sdk-config', () => ({
-  buildSdkEnv: ({ anthropicApiKey, anthropicBaseUrl }: { anthropicApiKey: string; anthropicBaseUrl: string }) => ({
-    ANTHROPIC_API_KEY: anthropicApiKey,
-    ANTHROPIC_BASE_URL: anthropicBaseUrl,
-  })
-}))
-vi.mock('../../../src/main/services/agent/helpers', () => ({
-  getHeadlessElectronPath: vi.fn(() => '/test/electron')
-}))
 vi.mock('../../../src/main/openai-compat-router', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../src/main/openai-compat-router')>()
   return { ...actual, ensureOpenAICompatRouter: ensureRouterMock }
 })
 
 import { validateApiConnection, normalizeApiUrl } from '../../../src/main/services/api-validator.service'
+import { getSdkApiCredentials } from '../../../src/main/services/agent/sdk-config'
 import { decodeBackendConfig } from '../../../src/main/openai-compat-router'
 
 const reply = { type: 'assistant', message: { content: [{ type: 'text', text: 'OK' }] } }
 
 describe('validateApiConnection captured credentials', () => {
+  it('probes Responses for GPT-5 without changing the account endpoint for other models', async () => {
+    ensureRouterMock.mockResolvedValue({ baseUrl: 'http://127.0.0.1:51234' })
+    createSessionMock.mockResolvedValue({ send: vi.fn(), close: vi.fn(), stream: async function* () { yield reply; yield { type: 'result', subtype: 'success', is_error: false, result: 'OK' } } })
+    const result = await validateApiConnection({ provider: 'openai', apiKey: 'test-key', apiUrl: 'https://api.openai.com/v1', model: 'gpt-5' })
+    expect(result).toMatchObject({ valid: true, normalizedUrl: 'https://api.openai.com/v1/chat/completions' })
+    const options = createSessionMock.mock.calls.at(-1)![0]
+    for (const snapshot of [options, { env: options.env }]) {
+      expect(getSdkApiCredentials(snapshot)).toMatchObject({ baseUrl: 'https://api.openai.com/v1/responses', autoResponses: true })
+    }
+    await validateApiConnection({ provider: 'openai', apiKey: 'test-key', apiUrl: 'https://api.openai.com/v1/responses', model: 'gpt-5' })
+    expect(getSdkApiCredentials({ env: createSessionMock.mock.calls.at(-1)![0].env }).autoResponses).toBeUndefined()
+  })
+
   it('validates an explicit OpenAI model unchanged even if Anthropic retired that identifier', async () => {
     ensureRouterMock.mockResolvedValue({ baseUrl: 'http://127.0.0.1:51234' })
     createSessionMock.mockResolvedValue({ send: vi.fn(), close: vi.fn(), stream: async function* () { yield reply; yield { type: 'result', subtype: 'success', is_error: false, result: 'OK' } } })
@@ -64,7 +69,7 @@ describe('validateApiConnection captured credentials', () => {
     const options = createSessionMock.mock.calls.at(-1)![0]
     expect(options.engineId).toBe('halo')
     expect(options.model).toBe(params.model)
-    expect(options.apiCredentials).toEqual({
+    expect(getSdkApiCredentials(options)).toEqual({
       provider, apiKey: params.apiKey, baseUrl: expectedUrl, model: params.model,
     })
     expect(close).toHaveBeenCalledTimes(1)

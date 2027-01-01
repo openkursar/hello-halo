@@ -19,6 +19,8 @@ export interface CliToolContext {
   canonicalRoot?: string
   /** Store directories this process has given launchers; a command may still run from them. */
   readonly launched: Set<string>
+  /** Only paths retired automatically by this store instance, consumed on reuse. */
+  retiredCopies?: Set<string>
   path(...parts: string[]): string
   readState(): Promise<CliToolState>
   writeState(state: CliToolState, syncLaunchers?: boolean): Promise<void>

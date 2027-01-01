@@ -22,6 +22,7 @@
  */
 
 import { randomUUID } from 'crypto'
+import { isFailureIgnoredRecord } from '../../../../../shared/apps/team-failures'
 import type { NodeId } from '../types'
 import type { ReplicationOp } from '../protocol-m2'
 import type { TeamStore } from '../../../team'
@@ -52,7 +53,7 @@ interface PendingShadowWrite {
   resend: () => void
   /** Undo the optimistic local apply (delete an insert, restore an update's
    *  pre-image) so a definitively-rejected write does not diverge the board. */
-  rollback: () => void
+  rollback: (() => void) | null
   /** Surface the discard to the user (deps.onWriteDiscarded) — a rolled-back
    *  write must never be silent: the writer saw the row land optimistically. */
   notifyDiscarded?: () => void
@@ -100,9 +101,9 @@ function rollbackUnconfirmedShadowWrite(fid: string): void {
   const pending = pendingShadowWrites.get(fid)
   if (!pending) return
   console.warn(
-    `${LOG_TAG} shadow write unconfirmed within ${SHADOW_WRITE_TTL_MS}ms fid=${fid}; rolling back optimistic row`
+    `${LOG_TAG} shadow write unconfirmed within ${SHADOW_WRITE_TTL_MS}ms fid=${fid}; discarding write`
   )
-  pending.rollback()
+  pending.rollback?.()
   pending.notifyDiscarded?.()
   pendingShadowWrites.delete(fid)
 }
@@ -125,11 +126,11 @@ export function handleShadowWriteReject(fid: string, retryable: boolean): void {
     console.warn(`${LOG_TAG} shadow write rejected (retryable); resending fid=${fid} attempt=${pending.attempts + 1}`)
     pending.resend()
   } else {
-    if (retryable) {
+    if (retryable && pending.rollback) {
       console.warn(`${LOG_TAG} shadow write reject: resend cap reached fid=${fid}; leaving for reconcile`)
     } else {
-      console.warn(`${LOG_TAG} shadow write rejected (non-retryable) fid=${fid}; rolling back optimistic row`)
-      pending.rollback()
+      console.warn(`${LOG_TAG} shadow write discarded fid=${fid} reason=${retryable ? 'resend-cap' : 'rejected'}`)
+      pending.rollback?.()
       pending.notifyDiscarded?.()
     }
     clearPendingShadowWrite(fid)
@@ -201,7 +202,7 @@ export function createLocationAwareBlackboard(deps: LocationAwareBlackboardDeps)
     teamId: string,
     host: NodeId,
     write: OutboundBlackboardWrite,
-    rollback: () => void,
+    rollback: (() => void) | null,
     attempt = 1
   ): void {
     sendBlackboardWrite(host, write)
@@ -217,7 +218,13 @@ export function createLocationAwareBlackboard(deps: LocationAwareBlackboardDeps)
       resend: () => {
         const nextHost = hostOf(teamId)
         if (nextHost) emitShadowWrite(teamId, nextHost, write, rollback, attempt + 1)
-        else clearPendingShadowWrite(write.fid)
+        else {
+          clearPendingShadowWrite(write.fid)
+          if (!rollback) {
+            console.warn(`${LOG_TAG} unconfirmed write discarded after authority change team=${teamId} fid=${write.fid}`)
+            deps.onWriteDiscarded?.(teamId)
+          }
+        }
       },
     })
   }
@@ -370,7 +377,10 @@ export function createLocationAwareBlackboard(deps: LocationAwareBlackboardDeps)
       status: input.status ?? null,
       createdAt: Date.now(),
     }
-    store.insertActivity(activity) // optimistic local apply
+    // An unconfirmed dismissal must never hide a failure, even across a restart.
+    const waitForReplica = isFailureIgnoredRecord(activity)
+    if (waitForReplica) assertWritable(input.teamId)
+    else store.insertActivity(activity)
     emitShadowWrite(
       input.teamId,
       host,
@@ -380,7 +390,7 @@ export function createLocationAwareBlackboard(deps: LocationAwareBlackboardDeps)
         payload: activity as unknown as Record<string, unknown>,
         fid: randomUUID(),
       },
-      () => store.deleteActivity(activity.id)
+      waitForReplica ? null : () => store.deleteActivity(activity.id)
     )
     return { activityId: activity.id }
   }
@@ -405,5 +415,5 @@ export function createLocationAwareBlackboard(deps: LocationAwareBlackboardDeps)
     return base.findPublishedRefConflict(input)
   }
 
-  return { postTask, updateTask, postFinding, postActivity, readBoard, findPublishedRefConflict }
+  return { postTask, resolveTaskId: base.resolveTaskId, updateTask, postFinding, postActivity, readBoard, findPublishedRefConflict }
 }

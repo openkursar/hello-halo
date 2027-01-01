@@ -12,7 +12,20 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { EventEmitter } from 'events'
+import { imagesForVision } from '../../../../../src/main/apps/runtime/im-channels/inbound-image'
+import * as downloads from '../../../../../src/main/apps/runtime/im-channels/wecom-media-download'
+import * as files from '../../../../../src/main/apps/runtime/im-channels/media-temp-files'
 
+vi.mock('electron', () => ({
+  app: { isPackaged: true, getAppPath: () => globalThis.__HALO_TEST_DIR__ },
+  powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
+  nativeImage: { createFromBuffer: () => ({
+    isEmpty: () => false, toBitmap: () => Buffer.from([0, 0, 0, 255]), toJPEG: () => Buffer.from('ffd8ffd9', 'hex'),
+  }) },
+}))
+vi.mock('node:timers/promises', async importOriginal => ({
+  ...await importOriginal<typeof import('node:timers/promises')>(), setImmediate: async () => {},
+}))
 vi.mock('../../../../../src/main/services/proxy-fetch', () => ({
   resolveProxyAgent: async () => undefined,
   resolveProxyDialAgent: async () => undefined,
@@ -85,15 +98,49 @@ async function deliver(client: FakeWSClient, msgType: string, body: Record<strin
   await vi.advanceTimersByTimeAsync(0)
 }
 
-describe('WeCom inbound voice messages', () => {
+describe('WeCom inbound messages', () => {
   beforeEach(() => {
     createdClients.length = 0
     vi.useFakeTimers()
   })
 
   afterEach(() => {
+    vi.restoreAllMocks()
     vi.clearAllTimers()
     vi.useRealTimers()
+  })
+
+  it('keeps the originals and the model copies of mixed and quoted images in the same order', async () => {
+    const { client, received } = await onlineInstance()
+    const png = Buffer.alloc(1024 * 1024)
+    png.write('89504e470d0a1a0a0000000d494844520000040000000300', 'hex')
+    const gif = Buffer.from('GIF89a')
+    vi.spyOn(downloads, 'downloadWecomMedia')
+      .mockResolvedValueOnce({ buffer: png, filename: 'screen.png' })
+      .mockResolvedValueOnce({ buffer: gif, filename: 'animation.gif' })
+    const stage = vi.spyOn(files, 'stageMediaFile').mockImplementation(async (_, filename) => ({
+      filename, localPath: `/staged/${filename}`,
+    }))
+    const copy = { mediaType: 'image/jpeg' as const, data: '/9j/2Q==', size: 4 }
+    await deliver(client, 'mixed', {
+      mixed: { msg_item: [
+        { msgtype: 'text', text: { content: 'compare' } },
+        { msgtype: 'image', image: { url: 'https://example.test/img', aeskey: 'test' } },
+      ] },
+      quote: { msgtype: 'image', image: { url: 'https://example.test/quote', aeskey: 'test' } },
+    })
+    expect(stage.mock.calls[0][2]).toBe(png)
+    expect(stage.mock.calls[1][2]).toBe(gif)
+    expect(received[0].attachments).toMatchObject([
+      { localPath: '/staged/screen.png', mimeType: 'image/png' },
+      { localPath: '/staged/animation.gif', mimeType: 'image/gif' },
+    ])
+    expect(received[0].images?.[0].data === png.toString('base64')).toBe(true)
+    expect(received[0].images?.[0].mediaType).toBe('image/png')
+    expect(imagesForVision(received[0].images)).toMatchObject([
+      { name: 'screen.png', ...copy },
+      { name: 'animation.gif', mediaType: 'image/gif', data: gif.toString('base64') },
+    ])
   })
 
   it('hands on the platform transcript, marked as one', async () => {

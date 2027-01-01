@@ -31,14 +31,15 @@ import { createRequire } from 'module'
 import { platform, release } from 'os'
 import { Terminal } from '@xterm/headless'
 import { EventEmitter } from 'events'
-import type { CreateSessionSpec } from '../../shared/protocol/pty-host.protocol'
+import type { CreateSessionSpec, PtyHostResponsePayloads } from '../../shared/protocol/pty-host.protocol'
+import { OutputWaits } from './output-waits'
 import type {
   TerminalInfo,
   TerminalReadMode,
   TerminalReadResult,
   TerminalRunState,
   TerminalSearchResult,
-  TerminalWaitOutcome,
+  TerminalWaitInterruption,
   TerminalWriteResult
 } from '../../shared/types/terminal'
 import {
@@ -50,6 +51,7 @@ import {
   capOutput,
   safeRegExp,
   endsAtPrompt,
+  endsAtContinuation,
   joinWrappedLines,
   toPtyWrites
 } from './text-utils'
@@ -84,8 +86,6 @@ const REPLAY_BUFFER_BYTES = 256_000
 /** terminal_search safety bounds (model-authored regex) */
 const SEARCH_BUDGET_MS = 1000
 const SEARCH_LINE_CAP = 2000
-/** terminal_wait_for poll interval */
-const WAIT_FOR_POLL_MS = 250
 
 // ConPTY / slow-tty hardening constants.
 /** Max chars per pty write; larger pastes can be corrupted by a slow tty. */
@@ -146,6 +146,13 @@ export class TerminalSession extends EventEmitter {
 
   /** Bounded raw output ring for UI replay when a viewer attaches late */
   private replayBuffer = ''
+  private readonly outputWaits = new OutputWaits(
+    () => this.renderAll(), () => this.readScreen().content, after => this.readNew(after).content
+  )
+  private readonly writeWaits = new Map<string, (reason: TerminalWaitInterruption) => void>()
+  // The shell may finish between a running write result and the next wait.
+  private commandState: 'idle' | 'issued' | 'ended' = 'idle'
+  private previousPrompt?: string
   /** Resolver for an in-flight write-and-wait */
   private waitResolve: ((r: TerminalWriteResult) => void) | null = null
   private idleTimer: NodeJS.Timeout | null = null
@@ -296,11 +303,16 @@ export class TerminalSession extends EventEmitter {
     // checking sawCommandEnd synchronously here raced the async parser and
     // could settle a wait with the chunk's tail missing from renderAll().
     this.term.write(chunk, () => {
-      if (this.disposed || !this.waitResolve) return
+      if (this.disposed || this.info.state === 'exited') return
       if (this.sawCommandEnd) {
+        const observed = this.outputWaits.end('command-complete', this.lastExitCode)
+        if (this.waitResolve || observed) this.commandState = 'idle'
+        else if (this.commandState === 'issued') this.commandState = 'ended'
         this.settleWait('command-complete')
+        this.sawCommandEnd = false
       } else {
-        this.armIdleTimer()
+        this.outputWaits.changed()
+        if (this.waitResolve) this.armIdleTimer()
       }
     })
     this.info.lastActivityAt = Date.now()
@@ -319,25 +331,25 @@ export class TerminalSession extends EventEmitter {
   private onExit(exitCode: number): void {
     this.info.state = 'exited'
     this.info.exitCode = exitCode
-    // settleWait renders the (still-live) buffer, so only run it when the term
-    // has not been disposed by dispose(). On a user kill, waitResolve is already
-    // settled and nulled, so this is a no-op there anyway.
-    if (this.waitResolve && !this.disposed) this.settleWait('exited')
+    // The PTY can exit while xterm still has its final bytes queued.
+    if (!this.disposed && (this.waitResolve || this.outputWaits.active)) {
+      this.term.write('', () => {
+        if (this.disposed) return
+        this.outputWaits.end('exited', exitCode)
+        this.settleWait('exited')
+      })
+    }
     this.emit('exit', exitCode)
     try { this.exitListener?.dispose() } catch { /* already gone */ }
     this.exitListener = null
   }
 
   private handleOsc133(data: string): void {
-    // data is the payload after "133;" — e.g. "A", "B", "C", "D;0".
-    // Only 133;D (command finished + exit code) is consumed. A/B/C mark
-    // prompt/command boundaries, but a fresh prompt (B) after completion must
-    // NOT be read as "command awaiting input" — that conflated a finished
-    // command with an interactive wait. Completion is detected by D or the
-    // idle heuristic; interactive input waits by the input-prompt heuristic.
+    // C begins another command; A/B (prompt boundaries) are not exit signals.
     const [kind, arg] = data.split(';')
+    if (kind === 'C' && this.commandState === 'ended') this.commandState = 'idle'
     if (kind === 'D') {
-      this.lastExitCode = arg !== undefined && arg !== '' ? Number(arg) : null
+      this.lastExitCode = arg && /^\d+$/.test(arg) && Number.isSafeInteger(Number(arg)) ? Number(arg) : null
       this.sawCommandEnd = true
     }
   }
@@ -410,15 +422,15 @@ export class TerminalSession extends EventEmitter {
    * interpreted output produced during the wait. Resolves on: OSC133 command
    * end, output idle (heuristic), timeout, or process exit.
    */
-  async write(input: string, timeoutMs = DEFAULT_WRITE_TIMEOUT_MS, submit = true): Promise<TerminalWriteResult> {
-    // Never let the first AI command race one-time session priming.
+  async write(id: string, input: string, timeoutMs = DEFAULT_WRITE_TIMEOUT_MS, submit = true): Promise<TerminalWriteResult> {
+    // Cancellation during shell priming must not dispatch a stale command later.
+    let interrupted: TerminalWaitInterruption | undefined
+    this.writeWaits.set(id, reason => { interrupted = reason })
     await this.ready
-
-    // disposed covers the dispose()-to-onExit window where state is still
-    // 'running' but the xterm buffer is gone — renderAll/proc.write would throw.
-    if (this.disposed || this.info.state === 'exited') {
+    this.writeWaits.delete(id)
+    if (interrupted || this.disposed || this.info.state === 'exited') {
       return {
-        output: '', reason: 'exited', running: false,
+        output: '', reason: interrupted ?? 'exited', sent: false, running: false,
         exitCode: this.info.exitCode, awaitingInput: false, awaitingContinuation: false, truncated: false
       }
     }
@@ -430,13 +442,20 @@ export class TerminalSession extends EventEmitter {
 
     // Snapshot the interpreted buffer so we can diff "new" output after the wait.
     const before = this.renderAll()
-
+    const prompt = before.slice(before.lastIndexOf('\n') + 1)
+    this.previousPrompt = submit && prompt.length <= this.info.cols && endsAtPrompt(prompt) && !endsAtContinuation(prompt)
+      ? prompt : undefined
     this.sawCommandEnd = false
+    this.commandState = 'issued'
     this.deliverInput(input, submit)
     this.info.lastActivityAt = Date.now()
 
     return new Promise<TerminalWriteResult>((resolve) => {
-      this.waitResolve = (r) => resolve(r)
+      this.writeWaits.set(id, reason => this.settleWait(reason))
+      this.waitResolve = result => {
+        this.writeWaits.delete(id)
+        resolve(result)
+      }
       this.waitBefore = before
       this.armIdleTimer()
       this.waitTimer = setTimeout(() => this.settleWait('timeout'), timeoutMs)
@@ -492,23 +511,31 @@ export class TerminalSession extends EventEmitter {
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null }
     if (this.waitTimer) { clearTimeout(this.waitTimer); this.waitTimer = null }
 
+    const resolve = this.waitResolve
+    this.waitResolve = null
+    if (reason === 'live-input' || reason === 'user-input' || reason === 'cancelled') {
+      this.waitBefore = ''
+      resolve({ output: '', reason, sent: true, running: false, exitCode: null,
+        awaitingInput: false, awaitingContinuation: false, truncated: false })
+      return
+    }
+
     const after = this.renderAll()
     const delta = diffTail(this.waitBefore, after)
     const { text, truncated } = capOutput(delta)
-
-    const resolve = this.waitResolve
-    this.waitResolve = null
+    this.waitBefore = ''
 
     // Advance the mode:'new' watermark to current screen state.
     this.newReadConsumed = after
 
     const { running, awaitingInput, awaitingContinuation, exitCode } = classifyCompletion({
-      after,
+      after: delta ? after : '',
       sawCommandEnd: this.sawCommandEnd,
       lastExitCode: this.lastExitCode,
       settledByHeuristic: reason === 'timeout' || reason === 'idle' || reason === 'superseded'
     })
 
+    if (!running) this.commandState = 'idle'
     resolve({ output: text, reason, running, exitCode, awaitingInput, awaitingContinuation, truncated })
   }
 
@@ -568,32 +595,27 @@ export class TerminalSession extends EventEmitter {
     return { content: text, totalMatches, truncated }
   }
 
-  /**
-   * Block until `needle` appears in output produced AFTER this call began,
-   * the session exits, or the timeout elapses. Anchoring on a baseline snapshot
-   * (rather than scanning the whole buffer) prevents a stale match: text already
-   * present from an earlier run — or the command echo itself — must not satisfy
-   * the wait. It still catches matches that scroll off-screen between ticks,
-   * since the "since baseline" diff covers the full interpreted buffer, not just
-   * the viewport. Runs worker-side as one RPC so the wait never chats over IPC.
-   */
-  waitFor(needle: string, timeoutMs: number): Promise<TerminalWaitOutcome> {
-    return new Promise((resolve) => {
-      const start = Date.now()
-      const baseline = this.snapshotBuffer()
-      const tick = (): void => {
-        if (!this.disposed && diffTail(baseline, this.renderAll()).includes(needle)) return resolve('found')
-        if (this.disposed || this.info.state === 'exited') return resolve('exited')
-        if (Date.now() - start >= timeoutMs) return resolve('timeout')
-        setTimeout(tick, WAIT_FOR_POLL_MS)
-      }
-      tick()
-    })
+  async waitFor(id: string, needle: string, timeoutMs: number): Promise<PtyHostResponsePayloads['wait-for']> {
+    if (this.disposed || this.info.state === 'exited') {
+      return { outcome: 'exited', exitCode: this.info.exitCode, content: this.read('scrollback', { lines: 40 }).content }
+    }
+    if (this.commandState === 'ended') {
+      this.commandState = 'idle'
+      return { outcome: 'command-complete', exitCode: this.lastExitCode, content: this.readNew().content }
+    }
+    const prompt = this.commandState === 'issued' ? this.previousPrompt : undefined
+    const result = await this.outputWaits.start(id, needle, timeoutMs, prompt, this.newReadConsumed)
+    if (result.outcome === 'prompt') this.commandState = 'idle'
+    return result
+  }
+
+  cancelWait(id: string, reason: TerminalWaitInterruption): void {
+    this.writeWaits.get(id)?.(reason)
+    this.outputWaits.cancel(id, reason)
   }
 
   /** Incremental output since the last write/read watermark. */
-  private readNew(): TerminalReadResult {
-    const after = this.renderAll()
+  private readNew(after = this.renderAll()): TerminalReadResult {
     const delta = diffTail(this.newReadConsumed, after)
     this.newReadConsumed = after
     const { text, truncated } = capOutput(delta)
@@ -637,8 +659,13 @@ export class TerminalSession extends EventEmitter {
   // ============================================
 
   /** Raw input passthrough (user keyboard from renderer/WS). No waiting. */
-  input(data: string): void {
+  input(data: string, person: boolean): void {
     if (this.disposed || this.info.state === 'exited') return
+    if (person) {
+      this.commandState = 'idle'
+      this.outputWaits.userInput()
+      for (const cancel of this.writeWaits.values()) cancel('user-input')
+    }
     this.queuePtyWrite(data)
     this.info.lastActivityAt = Date.now()
   }
@@ -646,11 +673,6 @@ export class TerminalSession extends EventEmitter {
   /** Raw output buffer for UI replay when a viewer attaches (xterm.write). */
   getReplayData(): string {
     return this.replayBuffer
-  }
-
-  /** Snapshot the interpreted buffer (waitFor baseline). Empty when disposed. */
-  private snapshotBuffer(): string {
-    return this.disposed ? '' : this.renderAll()
   }
 
   resize(cols: number, rows: number): void {
@@ -700,6 +722,7 @@ export class TerminalSession extends EventEmitter {
         exitCode: this.info.exitCode, awaitingInput: false, awaitingContinuation: false, truncated: false
       })
     }
+    this.outputWaits.end('exited', this.info.exitCode)
     this.disposed = true
     // Unblock any write still awaiting priming; it will then see state 'exited'.
     this.readyResolve?.()
