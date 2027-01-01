@@ -69,7 +69,7 @@ interface MessageItemProps {
   alignStart?: boolean
   /** The chat shows how this reply ended right below it, so its own note steps aside. */
   hideEnding?: boolean
-  /** The owner's messages read while this reply ran ("Appended"), shown above the copy/token row. */
+  /** The owner's messages sent during this reply, shown above the copy/token row. */
   additions?: Message[]
 }
 

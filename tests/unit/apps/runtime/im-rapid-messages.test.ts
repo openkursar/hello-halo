@@ -515,10 +515,14 @@ describe('a second IM message arriving while the first is still starting', () =>
 
     void dispatchInboundMessage(message('[file] report.docx'), first, 'app-1', 'inst-1')
     await settle()
-    void dispatchInboundMessage(message('summarize the file'), second, 'app-1', 'inst-1')
-    await settle()
-
-    await vi.waitFor(() => expect(channel.pushed.some((text) => text.includes('已收到补充'))).toBe(true))
+    await dispatchInboundMessage(message('summarize the file'), second, 'app-1', 'inst-1')
+    await dispatchInboundMessage(message('south only'), replyTo(), 'app-1', 'inst-1')
+    await dispatchInboundMessage({ ...message(''), attachments: [{ type: 'file', filename: 'sales.csv', localPath: '/tmp/sales.csv' }] }, replyTo(), 'app-1', 'inst-1')
+    expect(channel.pushed).toEqual([
+      'Received: summarize the file\nWaiting: 1',
+      'Received: south only\nWaiting: 2',
+      'Message received.\nWaiting: 3',
+    ])
     expect(engine.state.answered).toHaveLength(0)
 
     engine.state.releaseColdStart()
@@ -703,12 +707,12 @@ describe('a message stopped or failing on its way to the engine', () => {
 
     void dispatchInboundMessage(message('[file] report.docx'), first, 'app-1', 'inst-1')
     await settle()
-    void dispatchInboundMessage(message('summarize the file'), second, 'app-1', 'inst-1')
-    await settle()
+    await dispatchInboundMessage(message('summarize the file'), second, 'app-1', 'inst-1')
     engine.state.releaseCredentials()
 
     await vi.waitFor(() => expect(second.sent.some(isAnswer)).toBe(true))
     expect(first.sent.some((text) => text.includes('No usable credentials'))).toBe(true)
+    expect(channel.pushed).toEqual(['Received: summarize the file\nWaiting: 1', 'Next up: 1 additional message.'])
   })
 })
 
@@ -737,7 +741,7 @@ describe('a relay action whose listener is still starting', () => {
     expect(isAppChatConversationGenerating(DIRECT_CHAT)).toBe(true)
     void dispatchInboundMessage(directMessage('按刚才说的继续'), second, 'app-1', 'inst-1')
     await settle()
-    await vi.waitFor(() => expect(channel.pushed.some(text => text.includes('已收到补充'))).toBe(true))
+    await vi.waitFor(() => expect(channel.pushed).toContain('Received: 按刚才说的继续\nWaiting: 1'))
     expect(engine.state.answered).toEqual([])
     relays.release()
     await vi.waitFor(() => expect(first.sent.some(isAnswer)).toBe(true))

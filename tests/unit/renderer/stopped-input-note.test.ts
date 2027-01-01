@@ -108,8 +108,7 @@ describe('pending supplement images', () => {
     expect(html).not.toContain('<img')
     expect(html).not.toContain('References')
     if (summary) expect(html).toContain(summary)
-    // The same card and rows as the Appended note it turns into.
-    expect(html).toContain('Queued')
+    expect(html).toContain('Sending…')
     expect(html).toContain('↳')
     expect(html).toContain('flex min-w-0 flex-wrap items-center')
   })
@@ -180,14 +179,15 @@ describe('a person’s input voided by Stop', () => {
   })
 })
 
-describe('the Appended note on a finished reply', () => {
+describe('additional messages on a finished reply', () => {
   const reply: Message = { id: 'r1', role: 'assistant', content: 'done', timestamp: '2026-10-13T10:01:00.000Z' }
   const additions: Message[] = [{ ...sent, id: 'add', source: 'injection', content: 'shorter title' }]
 
   it('sits above the copy action, inside the reply', () => {
     const html = renderToStaticMarkup(createElement(MessageItem, { message: reply, isInContainer: true, additions }))
     expect(html).toContain('shorter title')
-    expect(html.indexOf('Appended')).toBeLessThan(html.indexOf('Copy message'))
+    expect(html).toContain('Additional messages')
+    expect(html.indexOf('Additional messages')).toBeLessThan(html.indexOf('Copy message'))
   })
 
   it('is kept under a reply that ended in an error', () => {
@@ -196,6 +196,6 @@ describe('the Appended note on a finished reply', () => {
   })
 
   it('shows nothing extra when there were no additions', () => {
-    expect(renderToStaticMarkup(createElement(MessageItem, { message: reply, isInContainer: true }))).not.toContain('Appended')
+    expect(renderToStaticMarkup(createElement(MessageItem, { message: reply, isInContainer: true }))).not.toContain('Additional messages')
   })
 })

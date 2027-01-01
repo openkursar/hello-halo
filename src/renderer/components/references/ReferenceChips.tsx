@@ -50,7 +50,7 @@ const HOVER_CLOSE_MS = 150
 
 const CHIP = 'group relative inline-flex max-w-[240px] items-center rounded-lg border border-border/70 bg-background/60 text-[12.5px] leading-none text-foreground animate-fade-in'
 const CHIP_BODY = 'inline-flex min-w-0 items-center gap-1.5 h-7 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50'
-// Compact: sized to sit on a line of text in the "Appended" and "Queued" notes, not to be a target of its own.
+// Compact chips sit inline with the sender's additions rather than on a separate row.
 // A faint tint of the card's own gray and the text's own color, so it reads as part of the line, not a white tag on top of it.
 const CHIP_COMPACT = 'group relative inline-flex max-w-[220px] items-center rounded bg-foreground/[0.05] text-xs leading-none text-muted-foreground'
 const CHIP_BODY_COMPACT = 'inline-flex min-w-0 items-center gap-1 h-5 px-1.5 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50'
