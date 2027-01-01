@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updatedAt": "2026-12-01",
+  "updatedAt": "2026-12-29",
   "vision": {
     "allowlist": [
       "vision", "-vl", "pixtral", "paligemma", "cogvlm",
@@ -280,6 +280,14 @@
       "vision": false,
       "thinking": true
     },
+    "qwen4-max": {
+      "displayName": "Qwen4 Max",
+      "provider": "qwen",
+      "contextWindow": 200000,
+      "maxOutputTokens": 64000,
+      "vision": true,
+      "thinking": true
+    },
     "qwen3-max": {
       "displayName": "Qwen3 Max",
       "provider": "qwen",
@@ -398,6 +406,14 @@
       "contextWindow": 200000,
       "maxOutputTokens": 131072,
       "vision": false,
+      "thinking": true
+    },
+    "glm-5.4": {
+      "displayName": "GLM-5.4",
+      "provider": "zhipu",
+      "contextWindow": 200000,
+      "maxOutputTokens": 131072,
+      "vision": true,
       "thinking": true
     },
     "glm-5.3-flash": {
