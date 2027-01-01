@@ -123,8 +123,7 @@ describe('modern family budgets', () => {
     })
   })
 
-  it('preserves explicit user budgets and capability choices', () => {
-    const id = 'deepseek-v4.1-flash'
+  it.each(['deepseek-v4.1-flash', 'glm-5.4', 'qwen4-max'])('preserves explicit budgets and disabled capabilities for %s', (id) => {
     const override = { contextWindow: 208_000, maxOutputTokens: 8192, vision: false, thinking: false }
     expect(modelCapabilitiesService.resolve(id, { [id]: override })).toMatchObject(override)
   })
@@ -140,6 +139,8 @@ describe('channel-suffixed model ids', () => {
     ['glm-4.7-aliyun', 200_000, 131_072, false, true],
     ['glm-5.3-flash-acme', 200_000, 131_072, true, true],
     ['glm-5.3-flash-zp', 200_000, 131_072, true, true],
+    ['gateway/GLM-5.4-acme', 200_000, 131_072, true, true],
+    ['gateway/Qwen4-Max-acme', 200_000, 64_000, true, true],
     ['kimi-k2.5-aliyun', 200_000, 65_536, true, true],
   ])('resolves %s to its known model', (id, contextWindow, maxOutputTokens, vision, thinking) => {
     expect(modelCapabilitiesService.resolve(id)).toMatchObject({
