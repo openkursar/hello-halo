@@ -54,11 +54,25 @@ promises:
     en: I can ask one digital human to respond as it works in our direct client chats, starting with the next turn. This is off by default, does not send notifications and does not apply to IM, team tasks or automation.
     zh: 我可以让一位数字人从下一轮起在客户端与我的单聊中边做边回应。默认关闭，不发送通知，也不用于即时通讯、团队任务或自动运行。
 scenarios:
+  - id: people.settings.progress-failure
+    title:
+      en: A failed progress preference does not follow me to another person
+      zh: 切换数字人后不会看到上一位的开关保存错误
+    verifies: [progress-replies]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: ui
+    mode: none
+    automation: automated
+    steps:
+      - With a simulated write failure, enable replies while working and switch people in the settings sidebar.
+    expected:
+      - The first switch stays off with a visible error. The next person's switch is usable without the previous error.
   - id: people.settings.progress-replies
     title:
       en: Turn conversational updates on and off in an existing direct chat
       zh: 在已有单聊中开启和关闭边做边回应
-    verifies: [progress-replies]
+    verifies: [progress-replies, save]
     platforms: [darwin, win32, linux]
     profiles: [fast, regression]
     evidence: app-e2e
@@ -66,9 +80,11 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     steps:
-      - Start a direct chat, enable replies while working in the person's settings, restart the app and continue the same conversation. Turn the preference off and continue again.
+      - Start a direct chat, enable replies while working in the person's settings, restart the app and continue the same conversation.
+      - Draft a description and instructions, turn the preference off, then save the draft and continue again.
     expected:
       - Only the enabled turn adds guidance to the new model input. The original messages and replies stay in the transcript without the guidance.
+      - Switching the preference neither saves nor discards edits. Saving explicitly applies both fields.
     notes: The scripted endpoint observes the request, not a live model's choice of words or timing.
   - id: people.settings.move-collaborator
     title:

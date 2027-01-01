@@ -405,6 +405,33 @@ interface SettingsTabProps {
   restartedAt: number | null
 }
 
+function ProgressRepliesSetting({ app }: { app: InstalledApp }) {
+  const { t } = useTranslation()
+  const updateAppOverrides = useAppsStore(state => state.updateAppOverrides)
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'failed'>('idle')
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0 space-y-1">
+        <span className="text-sm text-foreground">{t('Reply while working')}</span>
+        <p className="text-xs text-muted-foreground">
+          {t('In direct chats in Halo and on the web, ask this digital human to speak up before longer tasks and respond to changes as it works. Applies from the next turn.')}
+        </p>
+        {saveState === 'failed' && <p role="alert" className="text-xs text-destructive">{t('Failed to save. Please try again.')}</p>}
+      </div>
+      <Switch
+        ariaLabel={t('Reply while working')}
+        checked={app.userOverrides.chatProgressReplies === true}
+        disabled={saveState === 'saving'}
+        onCheckedChange={async checked => {
+          setSaveState('saving')
+          const saved = await updateAppOverrides(app.id, { chatProgressReplies: checked })
+          setSaveState(saved ? 'idle' : 'failed')
+        }}
+      />
+    </div>
+  )
+}
+
 function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireRestart, onRestartAgent, restarting, restartedAt }: SettingsTabProps) {
   const { updateAppConfig, updateAppSpec, updateAppOverrides, uninstallApp } = useAppsStore()
   const [showUninstallConfirm, setShowUninstallConfirm] = useState(false)
@@ -416,7 +443,6 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
   // Type-narrowed helpers for automation-specific fields
   const isAutomation = app.spec.type === 'automation'
 
-  const [progressSave, setProgressSave] = useState<'idle' | 'saving' | 'failed'>('idle')
   const [savingMemory, setSavingMemory] = useState(false)
   const [memoryError, setMemoryError] = useState<string | null>(null)
 
@@ -469,9 +495,7 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
     setSpecSystemPrompt(specSystemPromptValue)
     setSpecSaveSuccess(false)
     setSpecError(null)
-    setFormValues({ ...app.userConfig })
-    setConfigSaveSuccess(false)
-  }, [app.id, app.spec.name, app.spec.display_name, app.spec.description, specSystemPromptValue, app.userConfig])
+  }, [app.id, app.spec.name, app.spec.display_name, app.spec.description, specSystemPromptValue])
 
   const handleFieldChange = useCallback((key: string, value: unknown) => {
     setFormValues(prev => ({ ...prev, [key]: value }))
@@ -491,8 +515,13 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
     specDescription !== app.spec.description ||
     specSystemPrompt !== specSystemPromptValue
 
-  // Config form change detection
-  const configHasChanges = hasConfig && JSON.stringify(formValues) !== JSON.stringify(app.userConfig)
+  // Saving an unrelated preference returns a fresh config object even when its values haven't changed.
+  const savedConfig = hasConfig ? JSON.stringify(app.userConfig) : undefined
+  const configHasChanges = hasConfig && JSON.stringify(formValues) !== savedConfig
+  useEffect(() => {
+    setFormValues({ ...app.userConfig })
+    setConfigSaveSuccess(false)
+  }, [app.id, savedConfig])
 
   async function handleSpecSave() {
     setSpecError(null)
@@ -1008,27 +1037,7 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
           : (app.userOverrides.notificationLevel ?? 'important') === 'none' ? t('None')
           : t('Important')}
       >
-        {isAutomation && (
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 space-y-1">
-              <span className="text-sm text-foreground">{t('Reply while working')}</span>
-              <p className="text-xs text-muted-foreground">
-                {t('In direct chats in Halo and on the web, ask this digital human to speak up before longer tasks and respond to changes as it works. Applies from the next turn.')}
-              </p>
-              {progressSave === 'failed' && <p role="alert" className="text-xs text-destructive">{t('Failed to save. Please try again.')}</p>}
-            </div>
-            <Switch
-              ariaLabel={t('Reply while working')}
-              checked={app.userOverrides.chatProgressReplies === true}
-              disabled={progressSave === 'saving'}
-              onCheckedChange={async checked => {
-                setProgressSave('saving')
-                const saved = await updateAppOverrides(appId, { chatProgressReplies: checked })
-                setProgressSave(saved ? 'idle' : 'failed')
-              }}
-            />
-          </div>
-        )}
+        {isAutomation && <ProgressRepliesSetting key={appId} app={app} />}
 
         {/* System notification level */}
         <div className="space-y-2">

@@ -197,8 +197,25 @@ test('progress replies follow the next direct chat turn without editing history'
     await openManagedPersonSettings(page, name)
     const toggle = page.getByRole('switch', { name: 'Reply while working', exact: true })
     await expect(toggle).toBeChecked({ checked: !enabled })
+    const identity = page.locator('#settings-group-identity')
+    const description = identity.locator('input[type="text"]').nth(1)
+    const instructions = identity.locator('textarea')
+    const draft = { description: 'Compare monthly sales.', system_prompt: 'Analyze synthetic sales by month.' }
+    if (!enabled) {
+      await description.fill(draft.description)
+      await instructions.fill(draft.system_prompt)
+    }
     await toggle.click()
     await expect(toggle).toBeChecked({ checked: enabled })
+    if (!enabled) {
+      await expect(description).toHaveValue(draft.description)
+      await expect(instructions).toHaveValue(draft.system_prompt)
+      expect((await readManagedPerson(page, appId)).spec).toMatchObject({
+        description: 'Observes synthetic instructions without external actions.', system_prompt: 'Analyze synthetic sales.',
+      })
+      await identity.getByRole('button', { name: 'Save', exact: true }).click()
+      await expect.poll(async () => (await readManagedPerson(page, appId)).spec).toMatchObject(draft)
+    }
     if (enabled) {
       for (const width of [1200, 390]) {
         await page.setViewportSize({ width, height: 844 })
