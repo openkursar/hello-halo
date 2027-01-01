@@ -103,9 +103,8 @@ export function registerAgentRoutes(app: Express): void {
   // Engine availability — mirrors `agent:get-engine-availability` in ipc/agent.ts.
   app.get('/api/agent/engine-availability', async (_req: Request, res: Response) => {
     try {
-      const { waitForSdkInitialization } = await import('../../services/agent')
+      const { waitForSdkInitialization, getEngineAvailabilityReport } = await import('../../services/agent')
       await waitForSdkInitialization()
-      const { getEngineAvailabilityReport } = await import('../../services/agent/resolved-sdk')
       res.json({
         success: true,
         data: await getEngineAvailabilityReport(),

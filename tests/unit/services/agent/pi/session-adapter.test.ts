@@ -129,6 +129,21 @@ function settle(): Promise<void> {
 }
 
 describe('PiSession — turn interval', () => {
+  it('marks only the unread queue tail unconfirmed after a crash', async () => {
+    const { session, client } = await createSession()
+    client.emit({ type: 'agent_start' })
+    client.disposition = 'queued'
+    const read = vi.fn()
+    const pending = vi.fn()
+    session.sendIntoLiveTurn('same', { onDeliveryFailed: read })
+    session.sendIntoLiveTurn('same', { onDeliveryFailed: pending })
+    await settle()
+    client.emit({ type: 'queue_update', steering: ['same'], followUp: [] })
+    client.crash()
+    expect(read).not.toHaveBeenCalled()
+    expect(pending.mock.calls).toEqual([['unconfirmed']])
+  })
+
   it('opens the turn on agent_start and closes it on agent_settled with one result', async () => {
     const { session, client } = await createSession()
     const collected = collectTurn(session)

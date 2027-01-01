@@ -23,14 +23,22 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
     const root = mkdtempSync(path.join(tmpdir(), 'pi-live-'))
     writeFileSync(path.join(root, 'sample.txt'), 'PONG')
     const requests: { model: string; authorized: boolean }[] = []
+    const offered: string[][] = []
+    const received: string[] = []
     const server = createServer(async (request, response) => {
       let body = ''
       for await (const chunk of request) body += chunk
-      const { model } = JSON.parse(body)
+      const { model, tools, messages } = JSON.parse(body)
+      offered.push(tools.map((tool: any) => tool.function.name))
+      received.push(JSON.stringify(messages))
       requests.push({ model, authorized: request.headers.authorization === 'Bearer local-fixture' })
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const call = { index: 0, id: 'call_1', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'sample.txt' }) } }
-      for (const choice of requests.length === 1 ? [
+      if (requests.length === 2) {
+        call.id = 'call_2'
+        call.function = { name: 'mcp__fixture__lookup', arguments: '{}' }
+      }
+      for (const choice of requests.length <= 2 ? [
         { delta: { role: 'assistant', tool_calls: [call] }, finish_reason: null },
         { delta: {}, finish_reason: 'tool_calls' },
       ] : [
@@ -49,8 +57,15 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       vi.stubEnv('PI_CODING_AGENT_DIR', path.join(root, 'agent'))
       vi.stubEnv('PI_SKIP_VERSION_CHECK', '1')
       vi.stubEnv('ANTHROPIC_API_KEY', 'ambient-fixture')
-      session = await createPiSdkModule().createSession({
+      const runtime = createPiSdkModule()
+      const lookup = vi.fn(async () => 'HOST_RESULT')
+      session = await runtime.createSession({
         cwd: root,
+        mcpServers: { fixture: runtime.createSdkMcpServer({ name: 'fixture', tools: [
+          runtime.tool('lookup', 'Read a fixture', {}, lookup),
+          runtime.tool('withheld', 'Not granted', {}, lookup),
+        ] }) },
+        disabledMcpTools: { fixture: ['withheld'] },
         apiCredentials: {
           baseUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`,
           apiKey: 'local-fixture', model: 'custom-halo-model', apiType: 'chat_completions',
@@ -59,12 +74,17 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       session.send('Read sample.txt and return its contents.')
       const frames = []
       for await (const frame of session.stream()) frames.push(frame)
-      expect(requests).toEqual(Array(2).fill({ model: 'custom-halo-model', authorized: true }))
+      expect(requests).toEqual(Array(3).fill({ model: 'custom-halo-model', authorized: true }))
+      expect(offered[0]).toContain('mcp__fixture__lookup')
+      expect(offered[0]).not.toContain('mcp__fixture__withheld')
+      expect(lookup).toHaveBeenCalledTimes(1)
+      expect(received[2]).toContain('HOST_RESULT')
       const blocks = frames.flatMap(frame => frame.message?.content ?? [])
       const calls = blocks.filter(block => block.type === 'tool_use')
-      expect(calls).toMatchObject([{ name: 'Read', input: { path: 'sample.txt' } }])
+      expect(calls).toMatchObject([{ name: 'Read', input: { path: 'sample.txt' } }, { name: 'mcp__fixture__lookup' }])
       expect(blocks.filter(block => block.type === 'tool_result')).toMatchObject([
         { tool_use_id: calls[0].id, content: expect.stringContaining('PONG'), is_error: false },
+        { tool_use_id: calls[1].id, content: 'HOST_RESULT', is_error: false },
       ])
       expect(frames[0]).toMatchObject({ type: 'system', subtype: 'init' })
       expect(frames.filter(frame => frame.event?.type === 'content_block_delta')
@@ -95,7 +115,12 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       let body = ''
       for await (const chunk of request) body += chunk
       requests.push(JSON.stringify(JSON.parse(body).messages))
-      const n = requests.length
+      if (requests.length === 2) {
+        response.writeHead(500, { 'Content-Type': 'application/json' })
+        response.end(JSON.stringify({ error: { message: 'Temporary server error' } }))
+        return
+      }
+      const n = requests.length > 2 ? requests.length - 1 : requests.length
       const script = (n === 1 ? 'touch running; while [ ! -f release ]; do sleep 0.05; done; ' : '') +
         'if [ -n "$HALO_PI_ROUTER_KEY" ]; then echo leaked; else echo clean; fi; echo step >> steps'
       const call = { index: 0, id: `step_${n}`, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command: script }) } }
@@ -135,7 +160,11 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       const toolResult = JSON.parse(requests[1]).find((message: { role: string }) => message.role === 'tool')
       expect(toolResult.content.trim()).toBe('clean')
       expect(readFileSync(path.join(root, 'steps'), 'utf8').trim().split('\n')).toHaveLength(10)
-      expect(frames.at(-1)).toMatchObject({ type: 'result', is_error: true, result: expect.stringContaining('limit') })
+      expect(frames.at(-1)).toMatchObject({ type: 'result', is_error: true, subtype: 'error_max_turns', num_turns: 10 })
+      session.send('Continue')
+      for await (const frame of session.stream()) frames.push(frame)
+      expect(frames.at(-1)).toMatchObject({ type: 'result', is_error: false })
+      expect(readFileSync(path.join(root, 'steps'), 'utf8').trim().split('\n')).toHaveLength(11)
       expect(readFileSync(path.join(profile, 'settings.json'), 'utf8')).toBe(settings)
     } finally {
       await session?.close()

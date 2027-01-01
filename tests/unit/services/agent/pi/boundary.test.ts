@@ -83,6 +83,7 @@ describe('pi adapter boundary', () => {
       'resolve.ts',
       'routing.ts',
       'session-adapter.ts',
+      'tools.ts',
       'transport',
       'types.ts',
     ])

@@ -91,6 +91,7 @@ async function createSession(options: Record<string, any>): Promise<PiSession> {
     })
   } catch (err) {
     // A synchronous factory failure leaves the directory with the caller.
+    await resolved.launch.hostTools?.close()
     rmSync(resolved.sessionDir, { recursive: true, force: true })
     throw err
   }

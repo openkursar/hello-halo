@@ -58,6 +58,7 @@ interface LiveInput {
   options?: SessionLiveInputOptions
   withdrawn?: boolean
   notQueued?: boolean
+  acknowledged?: boolean
 }
 
 export class PiSession {
@@ -84,6 +85,7 @@ export class PiSession {
 
   /** True between the first `agent_start` of our run and its `agent_settled`. */
   private turnOpen = false
+  private reachedLimit?: number
   private dispatching = 0
   private readonly livePending = new Set<LiveInput>()
   private liveFailure?: string
@@ -118,12 +120,13 @@ export class PiSession {
     model: string,
     provider: string,
     resumeId: string | null = null,
+    private readonly hostTools?: PiLaunchSpec['hostTools'],
   ) {
     this.sessionId = sessionId
     this.sessionDir = sessionDir
     this.provider = provider
     this.resumeId = resumeId
-    this.normalizer = new PiEventNormalizer({ sessionId, model, mcpServerNames: [] })
+    this.normalizer = new PiEventNormalizer({ sessionId, model, servers: hostTools?.servers, tools: hostTools?.descriptors.map(tool => tool.name) })
 
     const isReady = (): boolean => !this.closed && this.client !== null && this.client.isAlive()
     this.query = {
@@ -153,6 +156,7 @@ export class PiSession {
       env: (sdkOptions.env as Record<string, string>) || {},
       cwd: sdkOptions.cwd || process.cwd(),
       bootstrap: sdkOptions.bootstrap,
+      hostTools: sdkOptions.hostTools,
     }
     const provider = typeof sdkOptions.provider === 'string' && sdkOptions.provider ? sdkOptions.provider : 'anthropic'
     const model = typeof sdkOptions.model === 'string' ? sdkOptions.model : ''
@@ -167,6 +171,7 @@ export class PiSession {
       model,
       provider,
       (typeof sdkOptions.resume === 'string' && sdkOptions.resume) || null,
+      launch.hostTools,
     )
     session.client = client
     if (signal) {
@@ -201,6 +206,11 @@ export class PiSession {
       this.unsubscribe = client.onEvent((event) => this.onEvent(event))
       this.unsubscribeExit = client.onExit(error => {
         if (this.closed) return
+        if (this.queuedInputCount) {
+          for (const input of [...this.livePending].slice(-this.queuedInputCount)) {
+            if (input.acknowledged) this.reportLiveFailure(input, error)
+          }
+        }
         if (this.turnOpen || this.dispatching) {
           const frames = this.turnOpen ? [] : this.normalizer.beginTurn()
           this.turnOpen = false
@@ -261,6 +271,10 @@ export class PiSession {
   // --------------------------------------------------------------------------
   // V2SDKSession surface
   // --------------------------------------------------------------------------
+
+  get ocrAvailable(): boolean {
+    return this.hostTools?.descriptors.some(tool => tool.name === 'mcp__ocr__ocr_image') ?? false
+  }
 
   get pid(): number | null {
     return this.client?.pid ?? null
@@ -356,7 +370,7 @@ export class PiSession {
     this.notifyExit()
     this.wakeFrameWaiters()
     this.closing = (async () => {
-      try { await client?.close() } catch { /* best-effort */ }
+      await Promise.all([client?.close(), this.hostTools?.close()])
     })()
     return this.closing
   }
@@ -372,6 +386,7 @@ export class PiSession {
     if (!client || this.closed) return
     if (!this.turnOpen && !this.dispatching) return
     try {
+      this.hostTools?.interrupt()
       await client.abort()
     } catch (error) {
       // The process is gone or refusing commands — nothing gentler remains.
@@ -404,6 +419,7 @@ export class PiSession {
     if (live) this.livePending.add(live)
     response
       .then(({ disposition }) => {
+        if (live && disposition === 'queued') live.acknowledged = true
         if (live && disposition === 'handled') {
           live.notQueued = true
           this.livePending.delete(live)
@@ -463,8 +479,8 @@ export class PiSession {
   private onEvent(event: PiSessionEvent): void {
     if (this.closed) return
 
-    if (event.type === 'extension_ui_request' && event.method === 'notify' && event.message === 'halo:turn-limit') {
-      this.liveFailure = 'Tool turn limit reached. Send a new message to continue.'
+    if (event.type === 'extension_ui_request' && event.method === 'notify' && typeof event.message === 'string' && event.message.startsWith('halo:turn-limit:')) {
+      this.reachedLimit = Number(event.message.slice('halo:turn-limit:'.length))
       console.warn(`[Pi][session] Tool turn limit reached: session=${this.sessionId}`)
       return
     }
@@ -472,6 +488,7 @@ export class PiSession {
     if (event.type === 'agent_start') {
       if (this.turnOpen) return
       this.turnOpen = true
+      this.hostTools?.startTurn()
       this.pushFrames(this.normalizer.beginTurn())
       return
     }
@@ -485,7 +502,8 @@ export class PiSession {
       // run going), so the pending-input counters reset here.
       this.livePending.clear()
       this.queuedInputCount = 0
-      this.pushFrames(this.normalizer.endTurn(this.liveFailure))
+      this.pushFrames(this.normalizer.endTurn(this.liveFailure, this.reachedLimit))
+      this.reachedLimit = undefined
       this.liveFailure = undefined
       return
     }

@@ -39,14 +39,15 @@ interface BlockState {
 export interface PiNormalizerParams {
   sessionId: string
   model: string
-  /** Advertised on `system.init`; pi discloses tools only when it uses them. */
-  mcpServerNames: string[]
+  servers?: { name: string; status: 'connected' | 'failed' }[]
+  tools?: string[]
 }
 
 export class PiEventNormalizer {
   private sessionId: string
   private model: string
-  private readonly mcpServerNames: string[]
+  private readonly servers: PiNormalizerParams['servers']
+  private readonly tools: string[]
 
   private messageOpen = false
   private messageId: string | null = null
@@ -61,7 +62,8 @@ export class PiEventNormalizer {
   constructor(params: PiNormalizerParams) {
     this.sessionId = params.sessionId
     this.model = params.model
-    this.mcpServerNames = params.mcpServerNames
+    this.servers = params.servers
+    this.tools = params.tools ?? []
   }
 
   setSessionId(sessionId: string): void {
@@ -82,17 +84,18 @@ export class PiEventNormalizer {
   }
 
   /** The `result` frame closes the turn; `reason` forces an error outcome. */
-  endTurn(reason?: string): CcFrame[] {
+  endTurn(reason?: string, reachedLimit?: number): CcFrame[] {
     const frames: CcFrame[] = []
     if (this.messageOpen) frames.push(...this.closeMessage())
     const outcome = resultOutcome(reason ?? this.failureMessage, this.stopReason)
     const usage = this.turnUsage ?? emptyUsage()
     frames.push({
       type: 'result',
-      subtype: outcome.subtype,
+      subtype: reachedLimit ? 'error_max_turns' : outcome.subtype,
+      ...(reachedLimit ? { num_turns: reachedLimit, errors: [`Reached maximum number of turns (${reachedLimit})`] } : {}),
       session_id: this.sessionId,
       result: outcome.isError ? (reason ?? this.failureMessage ?? 'pi run failed') : this.finalText,
-      is_error: outcome.isError,
+      is_error: Boolean(reachedLimit) || outcome.isError,
       usage,
       cumulative_usage: usage,
       stop_reason: outcome.stopReason,
@@ -412,8 +415,8 @@ export class PiEventNormalizer {
       subtype: 'init',
       session_id: this.sessionId,
       model: this.model,
-      tools: [],
-      mcp_servers: this.mcpServerNames.map(name => ({ name, status: 'pending' })),
+      tools: this.tools,
+      mcp_servers: this.servers ?? [],
       slash_commands: [],
       skills: [],
       agents: [],

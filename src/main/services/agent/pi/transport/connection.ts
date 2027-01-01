@@ -250,6 +250,15 @@ class PiRpcConnection implements PiRpcClient {
 
     if (record.type === 'extension_ui_request' && record.method === 'input' && typeof record.id === 'string') {
       const bootstrap = this.launch.bootstrap
+      const tools = this.launch.hostTools
+      if (tools && bootstrap && this.stage === 'ready' && record.title === `tools:${bootstrap.challenge}` && typeof record.placeholder === 'string') {
+        void tools.call(record.placeholder).then(value => {
+          if (this.stage === 'ready' && this.isAlive()) {
+            this.child?.stdin?.write(JSON.stringify({ type: 'extension_ui_response', id: record.id, value }) + '\n')
+          }
+        })
+        return
+      }
       const trusted = bootstrap && this.stage === 'starting' && !this.bootstrapped && record.title === bootstrap.challenge
       if (trusted) this.bootstrapped = true
       else console.warn('[Pi][transport] Rejected unexpected extension input request')

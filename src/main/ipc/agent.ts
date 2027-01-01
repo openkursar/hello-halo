@@ -23,13 +23,13 @@ import {
   onAgentEvent,
   onAgentBroadcast,
   withInputImageFiles,
+  getEngineCapabilities, getEngineAvailabilityReport, getActiveEngine, resolveDefaultEngine,
+  connectLocalEngine, scanLocalEngine, PiConnectionPersistError,
   waitForSdkInitialization
 } from '../services/agent'
 import type { GoalInput } from '../../shared/types/goal'
 import type { AgentInjectRequest, AgentSendRequest } from '../../shared/types/agent-send'
 import * as agentController from '../controllers/agent.controller'
-import { getEngineCapabilities, getEngineAvailabilityReport, getActiveEngine, resolveDefaultEngine } from '../services/agent/resolved-sdk'
-import { connectLocalEngine, scanLocalEngine, PiConnectionPersistError } from '../services/agent/engine-availability'
 import { defaultCapabilitiesFor } from '../services/agent/capabilities'
 import { resolveCodexPendingQuestion } from '../services/agent/codex'
 import { getMainWindow } from '../foundation/window.service'

@@ -21,6 +21,7 @@ export interface PiLaunchSpec {
   env: Record<string, string>
   cwd: string
   bootstrap?: { challenge: string; apiKey: string }
+  hostTools?: import('./tools').PiTools
 }
 
 /** Only an explicit negative RPC response proves the command was refused. */

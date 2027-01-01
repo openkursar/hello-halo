@@ -16,7 +16,7 @@ import type { PiSessionEvent } from '../../../../../src/main/services/agent/pi/t
 const SESSION = 'pi-sess-a'
 
 function createNormalizer(): PiEventNormalizer {
-  return new PiEventNormalizer({ sessionId: SESSION, model: 'claude-sonnet-4-20250514', mcpServerNames: [] })
+  return new PiEventNormalizer({ sessionId: SESSION, model: 'claude-sonnet-4-20250514', servers: [] })
 }
 
 function textRun(text: string): PiSessionEvent[] {

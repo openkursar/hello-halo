@@ -49,7 +49,9 @@ vi.mock('../../../../src/main/services/agent/engine-availability', () => ({
   scanLocalEngine: vi.fn(),
 }))
 
-vi.mock('../../../../src/main/services/agent', () => ({
+vi.mock('../../../../src/main/services/agent', async () => ({
+  ...await import('../../../../src/main/services/agent/engine-availability'),
+  ...await import('../../../../src/main/services/agent/resolved-sdk'),
   waitForSdkInitialization: async () => {},
   onAgentEvent: () => ({ dispose() {} }),
   onAgentBroadcast: () => ({ dispose() {} }),

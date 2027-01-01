@@ -1594,7 +1594,7 @@ async function getOrCreateV2SessionInner(
       model: sdkOptions.apiCredentials?.model ?? sdkOptions.model ?? '',
       supportsVision: sdkOptions.apiCredentials?.supportsVision,
       visionOverride: sdkOptions.apiCredentials?.visionOverride,
-      ocrAvailable: engineId !== 'pi' && Boolean(sdkOptions.mcpServers?.ocr),
+      ocrAvailable: session.ocrAvailable ?? Boolean(sdkOptions.mcpServers?.ocr),
     },
     credentialsGeneration: creationCredentialsGeneration,
     credentialsFingerprint: currentFingerprint,

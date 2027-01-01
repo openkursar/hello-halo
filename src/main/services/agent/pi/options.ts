@@ -14,6 +14,7 @@ import { hostSystemPromptText } from '../system-prompt'
 import { selectedPiExecutable } from './resolve'
 import { PI_PROVIDER, resolvePiModel, routerExtension } from './routing'
 import type { PiLaunchSpec } from './types'
+import { PiTools } from './tools'
 
 export interface PiResolvedOptions {
   launch: PiLaunchSpec
@@ -80,12 +81,14 @@ export async function resolvePiOptions(
   delete env.HALO_PI_ROUTER_KEY
   const challenge = randomUUID()
 
-  const appendText = hostSystemPromptText(sdkOptions.systemPrompt)
+  const hostTools = new PiTools()
   const sessionDir = mkdtempSync(path.join(tmpdir(), 'halo-pi-'))
   try {
+    await hostTools.prepare(sdkOptions)
+    const appendText = [hostSystemPromptText(sdkOptions.systemPrompt), ...hostTools.instructions].filter(Boolean).join('\n\n')
     const extension = path.join(sessionDir, 'provider.mjs')
     const limits = clampModelRuntimeLimits(credentials.capabilities)
-    writeFileSync(extension, routerExtension(model, router.baseUrl, limits, challenge, sdkOptions.maxTurns))
+    writeFileSync(extension, routerExtension(model, router.baseUrl, limits, challenge, hostTools.descriptors, sdkOptions.maxTurns))
     // Pi's set_steering_mode persists the preference. Isolate settings but keep
     // the native session directory Pi derives from the original profile and cwd.
     const profile = env.PI_CODING_AGENT_DIR || path.join(homedir(), '.pi', 'agent')
@@ -106,12 +109,13 @@ export async function resolvePiOptions(
     }
     if (typeof sdkOptions.resume === 'string' && sdkOptions.resume) args.push('--session-id', sdkOptions.resume)
     return {
-      launch: { command: executable, args, env, cwd: workDir, bootstrap: { challenge, apiKey } },
+      launch: { command: executable, args, env, cwd: workDir, bootstrap: { challenge, apiKey }, hostTools },
       model,
       provider: PI_PROVIDER,
       sessionDir,
     }
   } catch (error) {
+    await hostTools.close()
     rmSync(sessionDir, { recursive: true, force: true })
     throw error
   }

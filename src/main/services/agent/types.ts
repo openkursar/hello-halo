@@ -264,6 +264,8 @@ export interface SessionLiveInputOptions {
 export type V2SDKSession = {
   /** Native identifier used to resume after a configuration rebuild. Available after init. */
   readonly sessionId?: string
+  /** When reported, reflects the actual mounted tool rather than requested servers. */
+  readonly ocrAvailable?: boolean
   send: (message: any) => void | Promise<void>
   /** Synchronous acceptance; owns input through the next step or an immediate continuation. */
   sendIntoLiveTurn?: (message: any, options?: SessionLiveInputOptions) => boolean

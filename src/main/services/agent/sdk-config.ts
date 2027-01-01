@@ -482,6 +482,8 @@ export function computeCredentialsFingerprint(sdkOptions: Record<string, any>): 
     // Organization sign-in variables are fixed at spawn too: signing in or out
     // rebuilds an idle session so its programs see the current access point.
     ...(sdkOptions.orgSessionEnv ? [`org:${String(sdkOptions.orgSessionEnv)}`] : []),
+    // Pi captures the tool budget in its launch extension.
+    ...(sdkOptions.engineId === 'pi' ? [`turns:${sdkOptions.maxTurns}`] : []),
     // A running dsh process cannot acquire or relinquish API access in place.
     ...(sdkOptions.engineId === 'dsh' ? [JSON.stringify(selfApiEnvironment(env))] : []),
   ].join('|')
@@ -1180,7 +1182,7 @@ export function applyMcpToolChoices(options: Record<string, any>, engineId: Engi
   }
   const disabled = Object.fromEntries(servers)
   options.disabledMcpTools = disabled
-  if (engineId === 'halo') {
+  if (engineId === 'halo' || engineId === 'pi') {
     const aliases = Object.entries(choices.legacy).flatMap(([server, tools]) => {
       const normalized = tools.filter(tool => tool === normalizeMcpName(tool))
       return normalized.length ? [[server, normalized] as const] : []

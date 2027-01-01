@@ -21,11 +21,7 @@
  */
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
-import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js'
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
-import { proxyFetch } from '../proxy-fetch'
+import { buildTransport, type SdkServerConfig } from './mcp/client-transport'
 import { getAppManager } from '../app-bridge'
 import { appToSdkServerConfig } from './helpers'
 import { purgeStaleMcpOAuth } from './mcp-auth-state'
@@ -35,17 +31,6 @@ import type { McpAppChange } from '../app-bridge'
 // ============================================
 // Types
 // ============================================
-
-/** SDK-shaped server config as produced by appToSdkServerConfig() */
-interface SdkServerConfig {
-  type?: 'http' | 'sse'
-  url?: string
-  command?: string
-  args?: string[]
-  cwd?: string
-  env?: Record<string, string>
-  headers?: Record<string, string>
-}
 
 export interface McpProbeResult {
   status: 'connected' | 'failed' | 'needs-auth'
@@ -64,28 +49,6 @@ const AUTO_PROBE_COOLDOWN_MS = 60_000
 // ============================================
 // Core probe
 // ============================================
-
-function buildTransport(config: SdkServerConfig): Transport {
-  if (config.type === 'http' || config.type === 'sse') {
-    if (!config.url) throw new Error('MCP server config has no URL')
-    const url = new URL(config.url)
-    const requestInit = config.headers ? { headers: config.headers } : undefined
-    // The app's route, as a session's MCP connection would take it.
-    const options = { requestInit, fetch: proxyFetch }
-    return config.type === 'http'
-      ? new StreamableHTTPClientTransport(url, options)
-      : new SSEClientTransport(url, options)
-  }
-  if (!config.command) throw new Error('MCP server config has no command')
-  return new StdioClientTransport({
-    command: config.command,
-    args: config.args,
-    cwd: config.cwd,
-    // Mirror SDK spawn behavior: safe inherited env + server-specific vars
-    env: { ...getDefaultEnvironment(), ...(config.env ?? {}) },
-    stderr: 'ignore'
-  })
-}
 
 /**
  * Classify a probe failure into status + human-readable detail.

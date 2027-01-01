@@ -37,7 +37,7 @@ function fakeChild() {
   child.kill = vi.fn()
   child.exitCode = null
   child.signalCode = null
-  child.pid = 4242
+  child.pid = 0
   return child
 }
 
@@ -142,6 +142,7 @@ describe('pi transport failure contract', () => {
   it('signals and escalates on the process group even when the parent exited first', async () => {
     vi.useFakeTimers()
     const child = fakeChild()
+    child.pid = 4242
     spawnMock.mockReturnValue(child)
     const client = createPiRpcClient({ launch: LAUNCH })
 

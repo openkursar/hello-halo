@@ -12,7 +12,8 @@ export const PI_PROVIDER = 'halo-loopback'
 
 // Pi resolves endpoints from its model registry, even for the Anthropic API.
 // Register the selected Halo model without changing the user's models.json.
-export function routerExtension(model: string, baseUrl: string, limits: { contextWindow?: number; maxOutputTokens?: number }, challenge: string, maxTurns?: number) {
+export function routerExtension(model: string, baseUrl: string, limits: { contextWindow?: number; maxOutputTokens?: number },
+  challenge: string, tools: readonly import('../mcp/types').SdkMcpToolDescriptor[], maxTurns?: number) {
   const definition = {
     name: 'Halo',
     baseUrl,
@@ -30,16 +31,29 @@ export function routerExtension(model: string, baseUrl: string, limits: { contex
   return `export default function (pi) {
     const limit = ${JSON.stringify(maxTurns ?? null)}
     let rounds = 0
-    pi.on('agent_start', () => { rounds = 0 })
+    pi.on('agent_settled', () => { rounds = 0 })
     pi.on('turn_end', (event, ctx) => {
       if (limit && event.toolResults.length && ++rounds >= limit) {
-        ctx.ui.notify('halo:turn-limit')
+        ctx.ui.notify('halo:turn-limit:' + limit)
         ctx.abort()
       }
     })
     pi.on('tool_call', () => {
       if (limit && rounds >= limit) return { block: true, reason: 'Tool turn limit reached', terminate: true }
     })
+    for (const tool of ${JSON.stringify(tools)}) {
+      pi.registerTool({
+        name: tool.name, label: tool.name, description: tool.description || tool.name,
+        parameters: tool.inputSchema ?? { type: 'object', properties: {} },
+        async execute(id, input, signal, update, ctx) {
+          const reply = await ctx.ui.input(${JSON.stringify(`tools:${challenge}`)}, JSON.stringify({ name: tool.name, input, id }), { signal })
+          if (!reply) throw new Error('Halo tool cancelled')
+          const result = JSON.parse(reply)
+          if (result.isError) throw new Error(result.content.map(block => block.text).join('\\n'))
+          return result
+        }
+      })
+    }
     const provider = ${JSON.stringify(definition)}
     let credential
     pi.on('session_start', (_, ctx) => {

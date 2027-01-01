@@ -286,6 +286,7 @@ async function consumeLoop(v2Session: V2SDKSession, state: ConsumerState): Promi
             emitAgentEvent('agent:turn-start', spaceId, conversationId, {
               type: 'turn-start',
               ...(inputTurnId ? { inputTurnId } : {}),
+              ...(v2Session.ocrAvailable !== undefined ? { ocrAvailable: v2Session.ocrAvailable } : {}),
             })
           },
         },
