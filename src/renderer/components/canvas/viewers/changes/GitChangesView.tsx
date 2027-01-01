@@ -21,6 +21,7 @@ import { useViewerResources } from '../../viewer-resources'
 import {
   focusCommentCard,
   notifyRevealOutcome,
+  openCommentCardAtComposer,
   referenceExtension,
   relocateLines,
   revealFileAt,
@@ -570,8 +571,10 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
     const path = reveal.path
     const origin = reveal.diffRepo
     const fallback = () => {
-      if (origin?.branch) reportFailure(t('These changes are no longer available.'))
-      else if (path) void revealFileAt(path, fileTarget(reveal))
+      if (origin?.afterRevision) {
+        reportFailure(t('These changes are no longer available.'))
+        if (reveal.commentId) openCommentCardAtComposer(reveal.commentId)
+      } else if (path) void revealFileAt(path, fileTarget(reveal))
     }
     const owner = origin?.branch ? origin.root : path && deepestRootOf(repositories.map((r) => r.root), path)
     if (owner && owner !== repoRoot) {
@@ -681,16 +684,18 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
     onRemoveRepository: controller.removeRepository,
   }
   const snapshotMissing = listError?.code === 'GIT_SNAPSHOT_MISSING'
+  const listState = listError
+    ? <LoadErrorState message={gitErrorMessage(listError, t, 'revision' in memory.scope ? memory.scope.revision : undefined)} onRetry={() => void (branchOnly ? controller.refresh() : controller.load())} />
+    : !list ? <LoadingState /> : null
   let page: ReactNode
   if (phase === 'loading') page = <LoadingState />
   else if (phase === 'no-git' && git && !git.available) page = <NoGitState git={git} onRetry={() => void controller.load({ relist: true })} />
   else if (phase === 'no-repo') page = <NoRepositoryState><RepositoryPicker {...repositoryPicker} touch /></NoRepositoryState>
   else if (phase === 'error') page = <LoadErrorState message={gitErrorMessage(loadError ?? {}, t)} onRetry={() => void controller.load({ relist: true })} />
-  else if (listError && (branchOnly || (memory.scope.kind === 'revision' && memory.scope.mergeBase))) {
-    page = <LoadErrorState message={gitErrorMessage(listError, t, 'revision' in memory.scope ? memory.scope.revision : undefined)} onRetry={() => void controller.refresh()} />
-  } else if (memory.page === 'overview' && !detail) {
+  else if (memory.page === 'overview' && !detail) {
     page = (
       <OverviewPage
+        listState={listState}
         width={pageWidth}
         shown={shown}
         hiddenGenerated={hiddenGenerated}
@@ -715,11 +720,8 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
         )}
       />
     )
-  } else if (listError) {
-    page = <LoadErrorState message={gitErrorMessage(listError, t, 'revision' in memory.scope ? memory.scope.revision : undefined)} onRetry={() => void controller.load()} />
-  } else if (!list && refreshing) {
-    // A repository switch or a commit picked in the graph dropped the old list; the next one is on its way.
-    page = <LoadingState />
+  } else if (listState) {
+    page = listState
   } else if (stackFiles.length === 0) {
     page = shown.length === 0 && files.length > 0
       ? <NoMatchState onClear={() => { setFilter(''); if (prefs.hideGenerated) setHideGenerated(false) }} />

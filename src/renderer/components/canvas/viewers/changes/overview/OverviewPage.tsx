@@ -28,10 +28,11 @@ interface OverviewPageProps {
   /** Folder whose detail page was just left: brought into view and pointed at. */
   returnedFrom: string | null
   onOpenDirectory: (dir: string, order: string[]) => void
+  listState: ReactNode
   review: ReactNode
 }
 
-export function OverviewPage({ width, shown, hiddenGenerated, initialScroll, onScroll, returnedFrom, onOpenDirectory, review }: OverviewPageProps) {
+export function OverviewPage({ width, shown, hiddenGenerated, initialScroll, onScroll, returnedFrom, onOpenDirectory, listState, review }: OverviewPageProps) {
   const { t, i18n } = useTranslation()
   const scrollRef = useRef<HTMLDivElement>(null)
   const distribution = useMemo(() => computeDistribution(shown), [shown])
@@ -81,7 +82,7 @@ export function OverviewPage({ width, shown, hiddenGenerated, initialScroll, onS
       className="h-full overflow-y-auto overscroll-contain"
     >
       <div className="mx-auto flex max-w-[1180px] flex-col gap-3 p-3 pb-20 sm:p-4">
-        <div className={`grid gap-2 ${width === 0 || width >= OVERVIEW_KPI_ROW_WIDTH ? 'grid-cols-4' : 'grid-cols-2'}`}>
+        {listState ?? <div className={`grid gap-2 ${width === 0 || width >= OVERVIEW_KPI_ROW_WIDTH ? 'grid-cols-4' : 'grid-cols-2'}`}>
           {kpis.map((kpi) => (
             <div key={kpi.label} className="rounded-lg border border-border bg-card px-3 py-2.5">
               <div className="text-[19px] font-semibold leading-tight text-foreground">{kpi.value}</div>
@@ -91,10 +92,10 @@ export function OverviewPage({ width, shown, hiddenGenerated, initialScroll, onS
               </div>
             </div>
           ))}
-        </div>
+        </div>}
 
         <div className={`grid gap-3 ${width >= OVERVIEW_TWO_COLUMNS_WIDTH ? 'grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]' : 'grid-cols-1'}`}>
-          <section className="min-w-0 rounded-lg border border-border bg-card p-3" aria-labelledby="changes-by-folder">
+          <section hidden={!!listState} className="min-w-0 rounded-lg border border-border bg-card p-3" aria-labelledby="changes-by-folder">
             <h3 id="changes-by-folder" className="mb-2 flex flex-wrap items-baseline gap-x-2 text-[13px] font-semibold text-foreground">
               <span className="inline-flex items-center gap-1.5"><FolderTree size={14} className="text-faint-foreground" aria-hidden />{t('Changes by folder')}</span>
               <span className="text-[12px] font-normal text-subtle-foreground">{t('Grouped by path · bar length = lines changed')}</span>
@@ -139,7 +140,7 @@ export function OverviewPage({ width, shown, hiddenGenerated, initialScroll, onS
               })}
             </div>
           </section>
-          <div className="min-w-0">{review}</div>
+          <div className={`min-w-0 ${listState ? 'col-span-full' : ''}`}>{review}</div>
         </div>
       </div>
     </div>

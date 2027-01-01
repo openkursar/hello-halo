@@ -21,6 +21,7 @@ import {
   openChangesFromMenu,
   openChangesWithShortcut,
   panelGroups,
+  showFileDiff,
 } from '../fixtures/changes-helpers'
 
 const sorted = (items: string[]) => [...items].sort()
@@ -115,13 +116,17 @@ test.describe('changes view', () => {
     await window.getByRole('menuitem', { name: 'topic', exact: true }).click()
     const current = window.getByRole('button', { name: 'Working tree (including uncommitted)', exact: true })
     await expect(current).toHaveAttribute('aria-pressed', 'true')
-    await expect.poll(() => diffCardPaths(window)).toContain('README.md')
+    await showFileDiff(window, 'README.md')
+    await showFileDiff(window, 'src/app.ts')
+    await expect(diffCard(window, 'src/app.ts')).toContainText('hello, world')
     await window.getByRole('button', { name: 'Commits on topic', exact: true }).click()
     await expect.poll(() => diffCardPaths(window)).toEqual(['src/app.ts'])
     await expect(diffCard(window, 'src/app.ts')).toContainText('topicOnly')
     await expect(window.getByRole('button', { name: 'Open in editor' })).toHaveCount(0)
     await current.click()
-    await expect.poll(() => diffCardPaths(window)).toContain('README.md')
+    await showFileDiff(window, 'README.md')
+    await showFileDiff(window, 'src/app.ts')
+    await expect(diffCard(window, 'src/app.ts')).toContainText('hello, world')
     expect(git('symbolic-ref', '--short', 'HEAD').trim()).toBe('main')
     expect(fs.readFileSync(index)).toEqual(originalIndex)
     expect(fs.readFileSync(app)).toEqual(local)

@@ -41,7 +41,7 @@ export function ReviewSection({ spaceId, record, list, repoRoot, scopeLabel, rec
       reviewedScope={record?.scope.kind === 'branch' || list?.scope.kind === 'branch' ? record?.scopeLabel : undefined}
       state={review.card}
       team={review.team}
-      nothingToReview={!list || list.files.length === 0}
+      fileCount={list?.files.length ?? null}
       starting={review.starting}
       startError={review.startError}
       onStart={review.start}
