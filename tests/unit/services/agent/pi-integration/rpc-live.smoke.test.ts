@@ -224,14 +224,22 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
     const [command] = await findPiInstallations()
     config.agent.piRuntime = await checkPiInstallation(command)
     const { createPiSdkModule } = await import('../../../../../src/main/services/agent/pi')
-    const { stopOpenAICompatRouter } = await import('../../../../../src/main/openai-compat-router')
+    const { stopOpenAICompatRouter, setGroupPlanResolver } = await import('../../../../../src/main/openai-compat-router')
     const root = mkdtempSync(path.join(tmpdir(), 'pi-messages-'))
     const observed: string[] = []
+    let failFirst = false
+    let markerSeen = false
     const server = createServer(async (request, response) => {
       let body = ''
       for await (const chunk of request) body += chunk
       const { model, thinking } = JSON.parse(body)
-      observed.push(`${model}:${thinking?.type}`)
+      markerSeen ||= body.includes('piGroupThinking') || JSON.stringify(request.headers).includes('piGroupThinking')
+      observed.push(`${model}:${thinking?.type}${model.startsWith('claude') ? ':' + thinking?.budget_tokens : ''}`)
+      if (failFirst && observed.length === 1) {
+        response.writeHead(503, { 'Content-Type': 'application/json' })
+        response.end(JSON.stringify({ error: { message: 'Model unavailable' } }))
+        return
+      }
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       for (const event of [
         { type: 'message_start', message: { id: 'local', role: 'assistant', type: 'message', model, content: [], usage: { input_tokens: 1, output_tokens: 0 } } },
@@ -247,20 +255,45 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
     try {
       const address = server.address()
       if (!address || typeof address === 'string') throw new Error('Local model did not start')
-      for (const model of ['glm-5.1', 'deepseek-v4-pro']) {
-        for (const pickedReasoningEffort of ['high', 'off']) {
-          const session = await createPiSdkModule().createSession({
-            cwd: root, pickedReasoningEffort,
-            apiCredentials: { baseUrl: `http://127.0.0.1:${address.port}`, apiKey: 'fixture', model, apiType: 'anthropic_passthrough' },
-          })
-          try {
-            session.send('Say ok.')
-            for await (const frame of session.stream()) if (frame.type === 'result') expect(frame.is_error).toBe(false)
-          } finally { await session.close() }
-        }
+      const baseUrl = `http://127.0.0.1:${address.port}`
+      for (const [model, pick, member, expected, fallback] of [
+        ['glm-5.1', 'high', undefined, 'enabled'], ['glm-5.1', 'off', undefined, 'disabled'],
+        ['deepseek-v4-pro', 'high', undefined, 'enabled'], ['deepseek-v4-pro', 'off', undefined, 'disabled'],
+        ['glm-5.1', 'high', 'off', 'enabled'], ['deepseek-v4-pro', 'high', 'off', 'enabled'],
+        ['glm-5.1', 'off', 'high', 'disabled'], ['glm-5.1', undefined, 'off', 'disabled'],
+        ['fixture-unknown', 'high', undefined, 'disabled'], ['fixture-unknown', 'high', 'low', 'disabled'],
+        ['claude-sonnet-4-5', 'high', 'low', 'enabled:10240'], ['claude-sonnet-4-5', 'low', 'high', 'enabled:2048'],
+        ['claude-sonnet-4-5', undefined, 'low', 'enabled:2048'], ['claude-sonnet-4-5', undefined, 'high', 'enabled:10240'],
+        ['glm-5.1', 'high', 'off', 'enabled', 'claude-sonnet-4-5'],
+      ] as const) {
+        failFirst = !!fallback
+        const group = fallback ? 'failover' : 'group'
+        setGroupPlanResolver(id => member && id === group ? {
+          id, name: 'Group', strategy: 'priority',
+          members: (fallback ? [model, fallback] : [model]).map(modelId => ({
+            member: { key: modelId, sourceId: modelId, modelId }, label: { account: modelId, model: modelId },
+          })),
+          async materialize({ modelId }) { return { url: `${baseUrl}/v1/messages`, key: 'fixture', model: modelId, apiType: 'anthropic_passthrough', reasoningEffort: member } },
+        } : null)
+        const session = await createPiSdkModule().createSession({
+          cwd: root, pickedReasoningEffort: pick, reasoningEffort: pick ?? 'high',
+          apiCredentials: {
+            baseUrl, apiKey: 'fixture', capabilities: { maxOutputTokens: 16384 },
+            ...(member ? { sourceId: group, isGroup: true, model: 'halo-auto', apiType: 'chat_completions' }
+              : { model, apiType: 'anthropic_passthrough' }),
+          },
+        })
+        try {
+          session.send('Say ok.')
+          for await (const frame of session.stream()) if (frame.type === 'result') expect(frame.is_error).toBe(false)
+          expect.soft(observed.splice(0), `pick=${pick} member=${member}`).toEqual([
+            `${model}:${expected}`, ...(fallback ? [`${fallback}:enabled:10240`] : []),
+          ])
+          expect(markerSeen).toBe(false)
+        } finally { await session.close() }
       }
-      expect(observed).toEqual(['glm-5.1:enabled', 'glm-5.1:disabled', 'deepseek-v4-pro:enabled', 'deepseek-v4-pro:disabled'])
     } finally {
+      setGroupPlanResolver(null)
       await stopOpenAICompatRouter()
       server.closeAllConnections()
       server.close()
@@ -298,7 +331,7 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
         ['low', 'low', undefined, 'low'], ['off', 'off', undefined, undefined],
         ['vendor-deep', undefined, undefined, 'vendor-deep'],
         ['high', undefined, 'low', 'low'], ['high', undefined, 'off', undefined],
-        ['off', 'off', 'low', undefined],
+        ['off', 'off', 'low', undefined], ['high', 'high', 'off', 'high'],
       ] as const) {
         setGroupPlanResolver(id => member && id === 'group' ? {
           id, name: 'Group', strategy: 'priority',

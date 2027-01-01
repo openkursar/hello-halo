@@ -165,7 +165,11 @@ export async function handleGroupMessagesRequest(
       // Handlers rewrite top-level fields of the request, so each attempt gets its own copy.
       const handled = handleMessagesRequest(
         { ...request },
-        { ...memberConfig, pickedReasoningEffort: sessionConfig.pickedReasoningEffort },
+        {
+          ...memberConfig,
+          pickedReasoningEffort: sessionConfig.pickedReasoningEffort,
+          ...(sessionConfig.piGroupThinking ? { piGroupThinking: true } : {}),
+        },
         attemptHeld.response,
         { ...options, headersTimeoutMs, awaitingContent: () => attemptHeld.isHolding, onRefusal: () => attemptHeld.commit() }
       )

@@ -33,6 +33,7 @@ import {
   type ReasoningEffortProfile,
 } from '../../../shared/constants/reasoning-effort-profiles'
 
+type ReasoningConfig = Pick<BackendConfig, 'reasoningEffort' | 'pickedReasoningEffort' | 'piGroupThinking'>
 type Target = { off: true } | { off: false; effort: string }
 
 const OFF: Target = { off: true }
@@ -69,6 +70,7 @@ function shape(
   thinking: AnthropicThinkingConfig,
   profile: ReasoningEffortProfile,
   target: Target,
+  config: ReasoningConfig,
   maxTokens?: number
 ): { thinking?: AnthropicThinkingConfig; effort?: string } {
   const claude = profile.anthropic
@@ -85,14 +87,19 @@ function shape(
   const effort = isReasoningEffortLevel(level) ? profileEffort(level, profile) : level
 
   if (!claude) {
+    if (config.piGroupThinking && profile.thinkingToggle && thinking.type === 'disabled' &&
+        !target.off && isReasoningEffortLevel(config.pickedReasoningEffort)) {
+      return { thinking: { type: 'enabled' }, effort }
+    }
     // A model that cannot stop thinking rejects `disabled`; left out, it
     // thinks by default.
     return { thinking: forced && thinking.type === 'disabled' ? undefined : thinking, effort }
   }
 
-  if (claude.mode === 'budget' && thinking.type === 'disabled') {
-    // An engine that keeps thinking off at launch (Pi) still sends a pick; on a
-    // budget-only model the level has to become a supported token budget.
+  // Pi's group budget is provisional: only the chosen member knows its configured depth.
+  const memberBudget = config.piGroupThinking && thinking.type === 'enabled' &&
+    !config.pickedReasoningEffort && isReasoningEffortLevel(config.reasoningEffort)
+  if (claude.mode === 'budget' && (thinking.type === 'disabled' || memberBudget)) {
     const budget = isReasoningEffortLevel(effort) ? budgetForLevel(effort, maxTokens) : null
     if (budget !== null) {
       return {
@@ -124,7 +131,7 @@ const loggedDecisions = new Set<string>()
  */
 export function resolveAnthropicReasoning(
   request: AnthropicRequest,
-  config: Pick<BackendConfig, 'reasoningEffort' | 'pickedReasoningEffort'>
+  config: ReasoningConfig
 ): { request: AnthropicRequest; modified: boolean } {
   const original = request.thinking
   if (!original) return { request, modified: false }
@@ -133,7 +140,7 @@ export function resolveAnthropicReasoning(
   const target = resolveTarget(original, profile, config.reasoningEffort, config.pickedReasoningEffort)
   if (!target) return { request, modified: false }
 
-  const { thinking, effort } = shape(original, profile, target, request.max_tokens)
+  const { thinking, effort } = shape(original, profile, target, config, request.max_tokens)
 
   const outputConfig = { ...request.output_config }
   if (effort) outputConfig.effort = effort
@@ -155,7 +162,7 @@ export function resolveAnthropicReasoning(
 
 export function normalizeAnthropicReasoning(
   request: AnthropicRequest,
-  config: Pick<BackendConfig, 'reasoningEffort' | 'pickedReasoningEffort'>
+  config: ReasoningConfig
 ): { request: AnthropicRequest; modified: boolean } {
   const result = resolveAnthropicReasoning(request, config)
   if (!result.modified) return result

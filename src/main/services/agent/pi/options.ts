@@ -75,6 +75,7 @@ export async function resolvePiOptions(
       if (effort) backend.reasoningEffort = effort
     }
   }
+  if (credentials.isGroup) backend.piGroupThinking = true
   const apiKey = encodeBackendConfig(backend)
 
   const env: Record<string, string> = {}

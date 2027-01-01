@@ -116,6 +116,15 @@ describe('normalizeAnthropicReasoning', () => {
     })
   })
 
+  it('only replaces a provisional Pi budget when the member specifies a level', () => {
+    const original = request('claude-sonnet-4-5', { ...legacyBudget, max_tokens: 12_000 })
+    expect(normalizeAnthropicReasoning(original, { piGroupThinking: true, reasoningEffort: 'high' }).request.thinking)
+      .toEqual({ type: 'enabled', budget_tokens: 12_000 - 4_096 })
+    expect(normalizeAnthropicReasoning(original, { piGroupThinking: true }).request.thinking).toEqual(legacyBudget.thinking)
+    expect(normalizeAnthropicReasoning(original, { reasoningEffort: 'high' }).request.thinking).toEqual(legacyBudget.thinking)
+    expect(reshape('glm-5.1', 'high', { thinking: { type: 'disabled' } }).request.thinking).toEqual({ type: 'disabled' })
+  })
+
   describe('non-Claude models on the Anthropic wire', () => {
     it('forwards the pick as effort and leaves thinking as the engine built it', () => {
       const { request: out } = reshape('deepseek-v4-pro', 'max', { thinking: { type: 'adaptive' } })

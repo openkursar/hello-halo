@@ -564,6 +564,8 @@ export interface BackendRequestConfig {
    * what the upstream accepts.
    */
   pickedReasoningEffort?: ReasoningEffortLevel
+  /** Pi's group-level thinking block is provisional until the router selects a member. */
+  piGroupThinking?: true
   /**
    * The CLI subprocess authenticates itself; `key` carries no credential.
    * Routes the SDK env away from `ANTHROPIC_API_KEY` and tells the router to
