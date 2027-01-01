@@ -406,6 +406,11 @@ Bootstrap owns cross-module subscriptions and disposes them before their stores.
   against the usual read roots and binds a fetched copy to its file identity.
   A ticket never grants access to the surrounding temporary directory.
 
+  `team:local-file` is the desktop context menu, not the opener. It checks the
+  exact publisher and ref in the task without fetching a copy. An unpublished
+  reply path needs the speaker's pinned task environment and file access.
+  The controller checks file identity again after the menu and macOS picker.
+
 ## Output is not delivery
 
 **A member's own output reaches no teammate. Ever.** Speaking to a teammate is

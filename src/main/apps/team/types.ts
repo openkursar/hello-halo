@@ -459,6 +459,7 @@ export interface TeamStore {
   insertFinding(finding: BlackboardFinding): void
   /** Remove one finding by id (no-op if absent). Same reconcile/rollback use. */
   deleteFinding(findingId: string): void
+  matchingPublications(teamId: string, epochId: string, appId: string, ref: string, canonical: string, scratch: string | null): string[]
   listFindingsByTeam(teamId: string): BlackboardFinding[]
   listFindingsByEpoch(teamId: string, epochId: string): BlackboardFinding[]
 

@@ -20,6 +20,7 @@ import { activityLevel, activityPage, CONVERSATION_PAGE_SIZE, isTeamBackgroundTu
 import { UndeliveredNote } from './UndeliveredNote'
 import { CheckRunLine } from './CheckRunLine'
 import { ReportCard } from './ReportCard'
+import { useTeamFileMenu } from './useTeamFileMenu'
 
 /**
  * Marks the question a person was just brought to, so the jump is seen even
@@ -65,6 +66,7 @@ export const TaskConversation = memo(function TaskConversation({ messages, activ
   const attached = useMemo(() => new Map(decisions.map(decision => [decision.id, decisionMessageId(decision, messages)])), [decisions, messages])
   const inputs = useMemo(() => inputsByReply(messages), [messages])
   const remote = detail.roster.find(member => member.appId === appId)?.sameMachine === false
+  const files = useTeamFileMenu(detail.team.id, epochId, appId)
   const rows = useMemo(() => taskConversationRows(messages, activities, epochId, appId, decisions.filter(decision => !attached.get(decision.id)), { compact: homepageConversation, sharedDecisions: remote }), [messages, activities, epochId, appId, decisions, attached, homepageConversation, remote])
   const viewMore = homepageConversation ? t('View in team progress') : t('View more in task activity')
   const viewMoreLink = (activityId: string) => (
@@ -242,7 +244,12 @@ export const TaskConversation = memo(function TaskConversation({ messages, activ
       </div>
     </details>
   }
-  return <div ref={root} className="min-w-0 space-y-3">
+  return <div ref={root} className="min-w-0 space-y-3" onContextMenu={event => {
+    if (!appId || remote || !(event.target instanceof Element)) return
+    const id = event.target.closest('[data-message-id]')?.getAttribute('data-message-id')
+    if (id && visibleRows.some(row => row.message?.id === id && row.message.role === 'assistant')) files.reply(event)
+  }}>
+    {files.menu}
     {showEmpty && homepageConversation && !rows.length && !working && appId && <div className="flex min-h-[55vh] flex-col items-center justify-center px-4 text-center">
       <span className="flex"><AutomationAvatar name={name(appId)} size={44} /></span>
       <p className="mt-4 text-sm text-muted-foreground">{readonly ? t('No messages yet') : t('Send a message to start chatting with {{name}}', { name: name(appId) })}</p>

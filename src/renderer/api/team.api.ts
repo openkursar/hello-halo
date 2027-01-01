@@ -14,6 +14,8 @@ import type {
   ProposedMember,
   TeamTriggerInput,
   TeamArtifactOpenResult,
+  TeamFileRequest,
+  TeamFileResult,
   TeamOutputPage,
   TeamOutputFilter,
   TeamRunResult,
@@ -65,6 +67,11 @@ export const teamApi = {
   teamGetDetail: async (teamId: string): Promise<ApiResponse> => {
     if (isElectron()) return window.halo.teamGetDetail(teamId)
     return httpRequest('GET', `/api/teams/${teamId}/detail`)
+  },
+
+  teamLocalFile: async (input: TeamFileRequest): Promise<ApiResponse<TeamFileResult>> => {
+    if (isElectron()) return window.halo.teamLocalFile(input)
+    return { success: false, error: 'not available in remote mode' }
   },
 
   teamListArtifacts: async (teamId: string): Promise<ApiResponse> => {

@@ -42,7 +42,7 @@ export function useTaskActivity(detail: TeamDetail, task: TeamConversation, boar
   }), [task.epochId, task.waitingMemberAppIds, task.memberAppId, activities, tasks, findings, detail.roster, pending, reports.reports])
   const gaps = useMemo(() => reportGaps(reports.unavailable, detail.roster, participants), [reports.unavailable, detail.roster, participants])
   const retry = () => { setReload(value => value + 1); boardState.retry() }
-  return { loaded: !!board, failed: boardState.failed, tasks, findings, activities, pending, artifacts, busy, participants, reports, gaps, retry }
+  return { teamId: detail.team.id, epochId: task.epochId, loaded: !!board, failed: boardState.failed, tasks, findings, activities, pending, artifacts, busy, participants, reports, gaps, retry }
 }
 
 export type TaskActivityData = ReturnType<typeof useTaskActivity>

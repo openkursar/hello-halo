@@ -795,6 +795,7 @@ export interface HaloAPI extends BrowserHostBridge, RpcClient<typeof ccRuntimeRp
    * because a listing's path only resolves for a member running here.
    */
   teamOpenArtifact: (input: { teamId: string; epochId: string; ref: string }) => Promise<IpcResponse<import('../shared/apps/team-types').TeamArtifactOpenResult>>
+  teamLocalFile: (input: import('../shared/apps/team-types').TeamFileRequest) => Promise<IpcResponse<import('../shared/apps/team-types').TeamFileResult>>
   /** Load a member's team-channel chat history for one run (JSONL). */
   teamChatMessages: (input: { appId: string; spaceId: string; teamId: string; epochId: string; sinceSeq?: number }) => Promise<IpcResponse>
   /** Run history (epochs), newest first. */
@@ -1267,6 +1268,7 @@ const api: HaloAPI = {
   teamListArtifacts: (teamId) => ipcRenderer.invoke(TEAM_IPC.listArtifacts, teamId),
   teamListOutputs: (input) => ipcRenderer.invoke(TEAM_IPC.listOutputs, input),
   teamOpenArtifact: (input) => ipcRenderer.invoke(TEAM_IPC.openArtifact, input),
+  teamLocalFile: (input) => ipcRenderer.invoke(TEAM_IPC.localFile, input),
   teamListTriggers: (teamId) => ipcRenderer.invoke(TEAM_IPC.listTriggers, teamId),
   teamSetTrigger: (input) => ipcRenderer.invoke(TEAM_IPC.setTrigger, input),
   teamRemoveTrigger: (input) => ipcRenderer.invoke(TEAM_IPC.removeTrigger, input),

@@ -1,6 +1,8 @@
 /** Digital Team IPC handlers. Thin delegation to TeamService. */
 
-import { ipcMain } from 'electron'
+import { BrowserWindow, ipcMain } from 'electron'
+import { handleTeamFile } from '../controllers/team-file.controller'
+import type { TeamFileRequest } from '../../shared/apps/team-types'
 import { getTeamService } from '../apps/team'
 import { TEAM_IPC } from '../../shared/apps/team-types'
 import { readTeamMemberHistory } from '../apps/runtime/app-chat'
@@ -287,6 +289,10 @@ export function registerTeamIpc(): void {
     TEAM_IPC.openArtifact,
     async (_e, input: { teamId: string; epochId: string; ref: string }) =>
       handle('team:open-artifact', (s) => s.openArtifact(input.teamId, input.epochId, input.ref))
+  )
+
+  ipcMain.handle(TEAM_IPC.localFile, (event, input: TeamFileRequest) =>
+    handle(TEAM_IPC.localFile, service => handleTeamFile(service, BrowserWindow.fromWebContents(event.sender), input))
   )
 
   // ── team:tool-audit — what borrowed turns did on THIS machine ─────────────

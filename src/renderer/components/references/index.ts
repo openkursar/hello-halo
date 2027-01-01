@@ -47,4 +47,4 @@ export {
   type FileLinkOptions,
   type FileLinkTarget,
 } from './file-links'
-export { rehypeFileMentions, rehypeLocalFileLinks, rehypeRestoreFileLinks } from './file-mentions'
+export { detectFileMention, rehypeFileMentions, rehypeLocalFileLinks, rehypeRestoreFileLinks } from './file-mentions'

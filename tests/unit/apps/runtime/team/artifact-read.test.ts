@@ -32,7 +32,9 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'fs'
+import { mkdtempSync, writeFileSync, rmSync, mkdirSync, realpathSync, renameSync, symlinkSync } from 'fs'
+import { createLocalTeamFileResolver } from '../../../../../src/main/apps/runtime/team/local-team-file'
+import type { ExecutionEnvironment } from '../../../../../src/shared/apps/app-types'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
@@ -141,6 +143,136 @@ describe('artifact-read', () => {
       updatedAt: now,
     })
   }
+
+  it('keeps reply-only files in the pinned workspace and never borrows another publisher’s output', async () => {
+    const ref = 'report.md'
+    const pinned = join(workDir, 'pinned')
+    mkdirSync(pinned)
+    writeFileSync(join(pinned, ref), 'own')
+    writeFileSync(join(workDir, ref), 'other')
+    publishFinding(ref, REMOTE_APP)
+    const lookup = createLocalTeamFileResolver({ store, getWorkDirForApp: () => workDir,
+      getEnvironment: () => ({ workDir: pinned, spacePath: pinned, memoryDir: pinned, spaceId: 'space-a' } as ExecutionEnvironment) })
+    const input = { teamId: TEAM_ID, epochId: EPOCH_ID, appId: LOCAL_APP, ref, source: 'reply' as const }
+    expect(await lookup(input)).toMatchObject({ path: realpathSync(join(pinned, ref)) })
+    expect(await lookup({ ...input, source: 'output' })).toBe('unavailable')
+    expect(await lookup({ ...input, appId: REMOTE_APP })).toBe('unavailable')
+    expect(await lookup({ ...input, ref: '../report.md' })).toBe('unavailable')
+    mkdirSync(join(pinned, '.halo'))
+    writeFileSync(join(pinned, '.halo', ref), 'internal')
+    expect(await lookup({ ...input, ref: '.halo/report.md' })).toBe('unavailable')
+  })
+
+  it('matches an absolute scratch path only to this member’s exact publication, even inside a broad workspace', async () => {
+    const shared = teamFolderDir(join(workDir, 'team-work'), TEAM_ID, EPOCH_ID)
+    mkdirSync(join(shared, 'local'), { recursive: true })
+    const ref = join(shared, 'local', 'LICENSE')
+    writeFileSync(ref, 'license')
+    const lookup = createLocalTeamFileResolver({ store, getWorkDirForApp: () => workDir, getTeamFolderDir: () => shared,
+      getEnvironment: () => ({ workDir, spacePath: workDir, memoryDir: workDir, spaceId: 'space-a' } as ExecutionEnvironment) })
+    const input = { teamId: TEAM_ID, epochId: EPOCH_ID, appId: LOCAL_APP, ref, source: 'reply' as const }
+    expect(await lookup(input)).toBe('unavailable')
+    const other = teamFolderDir(join(workDir, 'team-work'), TEAM_ID, 'other')
+    mkdirSync(join(other, 'local'), { recursive: true })
+    writeFileSync(join(other, 'local', 'LICENSE'), 'another task')
+    expect(await lookup({ ...input, ref: join(other, 'local', 'LICENSE') })).toBe('unavailable')
+    publishFinding('team:local/LICENSE', REMOTE_APP)
+    expect(await lookup(input)).toBe('unavailable')
+    deliverAsResultRef('team:local/LICENSE')
+    expect(await lookup(input)).toMatchObject({ path: realpathSync(ref) })
+    expect(await lookup({ ...input, ref: 'team:local/LICENSE', source: 'output' })).toEqual(await lookup(input))
+  })
+
+  it('uses the published scratch folder for both relative spellings and refuses competing deliveries', async () => {
+    const shared = teamFolderDir(join(workDir, 'team-work'), TEAM_ID, EPOCH_ID)
+    const ref = 'reports/week.md'
+    const scratch = join(shared, 'former', ref)
+    const project = join(workDir, ref)
+    mkdirSync(join(shared, 'former', 'reports'), { recursive: true })
+    writeFileSync(scratch, 'delivered')
+    publishFinding('team:former/reports/week.md')
+    const lookup = createLocalTeamFileResolver({ store, getWorkDirForApp: () => workDir, getTeamFolderDir: () => shared,
+      getEnvironment: () => ({ workDir, spacePath: workDir, memoryDir: workDir, spaceId: 'space-a' } as ExecutionEnvironment) })
+    const input = { teamId: TEAM_ID, epochId: EPOCH_ID, appId: LOCAL_APP, ref, source: 'reply' as const }
+    const delivered = { path: realpathSync(scratch) }
+    expect(await lookup(input)).toMatchObject(delivered)
+    expect(await lookup({ ...input, ref: 'former/' + ref })).toMatchObject(delivered)
+    expect(await lookup({ ...input, ref: 'week.md' })).toBe('unavailable')
+    mkdirSync(join(workDir, 'reports'))
+    writeFileSync(project, 'later')
+    expect(await lookup(input)).toMatchObject(delivered)
+    expect(await lookup({ ...input, ref: project })).toMatchObject({ path: realpathSync(project) })
+    deliverAsResultRef(ref)
+    expect(await lookup(input)).toBe('unavailable')
+    expect(await lookup({ ...input, source: 'output' })).toMatchObject({ path: realpathSync(project) })
+    expect(await lookup({ ...input, ref: scratch })).toMatchObject(delivered)
+    renameSync(project, project + '.old')
+    for (const alias of [project, './reports/week.md', 'reports/../reports/week.md']) {
+      expect(await lookup({ ...input, ref: alias, source: 'reply' })).toBe(alias === project ? 'missing' : 'unavailable')
+    }
+    mkdirSync(project)
+    expect(await lookup({ ...input, source: 'output' })).toBe('missing')
+    expect(await lookup({ ...input, ref: 'z'.repeat(300) + '.md' })).toBe('unavailable')
+  })
+
+  it('keeps a linked root but refuses a new link redirecting a published file within the same folder', async () => {
+    const root = join(workDir, 'project')
+    const alias = join(workDir, 'linked-project')
+    const shared = join(workDir, 'shared')
+    mkdirSync(root)
+    symlinkSync(root, alias, 'junction')
+    mkdirSync(join(shared, 'A'), { recursive: true })
+    const lookup = createLocalTeamFileResolver({ store, getWorkDirForApp: () => alias, getTeamFolderDir: () => shared, getEnvironment: () => undefined })
+    for (const [dir, ref] of [[root, 'reports/week.md'], [join(shared, 'A'), 'team:A/reports/week.md']]) {
+      const folder = join(dir, 'reports')
+      mkdirSync(folder)
+      const path = join(folder, 'week.md')
+      writeFileSync(path, 'published')
+      publishFinding(ref)
+      const input = { teamId: TEAM_ID, epochId: EPOCH_ID, appId: LOCAL_APP, ref, source: 'output' as const }
+      expect(await lookup(input)).toMatchObject({ path: realpathSync(path) })
+      if (process.platform === 'win32') {
+        // Directory junctions do not need the Windows symlink privilege.
+        renameSync(folder, folder + '.old')
+        symlinkSync(folder + '.old', folder, 'junction')
+      } else {
+        renameSync(path, path + '.old')
+        writeFileSync(join(folder, 'other.md'), 'unrelated')
+        symlinkSync('other.md', path, 'file')
+      }
+      expect(await lookup(input)).toBe('missing')
+    }
+  })
+
+  it('refuses a published member folder redirected to another member before inspection', async () => {
+    const shared = teamFolderDir(join(workDir, 'team-work'), TEAM_ID, EPOCH_ID)
+    mkdirSync(join(shared, 'B'), { recursive: true })
+    writeFileSync(join(shared, 'B', 'week.md'), 'other member')
+    publishFinding('team:A/week.md')
+    symlinkSync(join(shared, 'B'), join(shared, 'A'), 'junction')
+    const lookup = createLocalTeamFileResolver({ store, getWorkDirForApp: () => workDir, getTeamFolderDir: () => shared, getEnvironment: () => undefined })
+    const input = { teamId: TEAM_ID, epochId: EPOCH_ID, appId: LOCAL_APP, ref: 'week.md', source: 'reply' as const }
+    expect(await lookup(input)).toBe('missing')
+    expect(await lookup({ ...input, ref: 'team:A/week.md', source: 'output' })).toBe('missing')
+  })
+
+  it('recognizes task outputs and detects moves and replacements while a menu is open', async () => {
+    const ref = 'run.command'
+    deliverAsResultRef(ref)
+    const path = join(workDir, ref)
+    writeFileSync(path, 'first')
+    const lookup = createLocalTeamFileResolver({ store, getWorkDirForApp: () => workDir, getEnvironment: () => undefined })
+    const input = { teamId: TEAM_ID, epochId: EPOCH_ID, appId: LOCAL_APP, ref, source: 'output' as const }
+    const before = await lookup(input)
+    expect(before).toMatchObject({ revealOnly: true })
+    renameSync(path, path + '.old')
+    expect(await lookup(input)).toBe('missing')
+    for (const alias of ['./run.command', 'reports/../run.command', path]) {
+      expect(await lookup({ ...input, source: 'reply', ref: alias })).toBe('missing')
+    }
+    writeFileSync(path, 'second')
+    expect(await lookup(input)).not.toEqual(before)
+  })
 
   function makeReader(overrides?: Partial<Parameters<typeof createTeamArtifactReader>[0]>) {
     const readLocalBytes = createLocalArtifactResolver({

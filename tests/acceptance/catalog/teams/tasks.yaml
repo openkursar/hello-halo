@@ -376,6 +376,23 @@ scenarios:
     expected:
       - en: The correct member and draft are retained inside the same task.
         zh: 同一任务中保留正确成员及其草稿。
+  - id: teams.tasks.local-files
+    title: Locate a member’s file without leaving the conversation
+    verifies: [scope, ownership, layout]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: planned
+    preconditions:
+      - Two local members wrote same-named files in different folders and mentioned the paths as inline code. One published a file.
+    steps:
+      - Right-click both replies, a collaboration card quoting a path and the published file in task details and the activity drawer. Reveal the files, then move a file before choosing an action.
+      - On macOS choose another application once, then cancel the picker. Check text copying, single click and remote access.
+    expected:
+      - Each action targets the original member and task. A collaboration card offers no file action. A moved file gives feedback without opening another file.
+      - Only eligible local files offer the picker on macOS. Cancellation opens nothing and the default application is unchanged.
+      - Selected text remains copyable. Single click and remote downloads are unchanged. No desktop actions appear for another machine’s files.
   - id: teams.tasks.readonly
     title:
       en: Inspect a teammate’s work

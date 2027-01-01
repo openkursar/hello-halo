@@ -19,6 +19,7 @@ import { activeBriefHead, BriefCard, CompletedMark, FinishedBrief, finishedSumma
 import { latestActs, newestOutputs, type TaskOutput } from '../workbench/task-record'
 import { formatSpan, taskTime } from '../workbench/time'
 import type { TaskActivityData } from '../workbench/useTaskActivity'
+import { useTeamFileMenu } from '../workbench/useTeamFileMenu'
 import { DecisionCard } from './DecisionCard'
 import { isLive, isTeamWork, taskState, type TaskStateKey } from './status'
 import { endedText, MoreToggle, sourceLabel, taskOrigin, taskSource } from './task-ui'
@@ -306,13 +307,16 @@ function openQuestion(activities: readonly TeamActivity[], appId: string): { tex
 function Outputs({ data, outputs }: { data: TaskActivityData; outputs: readonly TaskOutput[] }) {
   const { t } = useTranslation()
   const [all, setAll] = useState(false)
+  const files = useTeamFileMenu(data.teamId, data.epochId)
   if (!outputs.length && data.artifacts.status === 'ready') return null
   return <section className={SECTION} aria-label={t('Outputs')}>
     <h3 className="mb-2 ml-0.5 flex items-baseline gap-1.5 text-[13px] font-medium text-foreground/85">
       {t('Outputs')}{outputs.length > 0 && <span className="font-normal tabular-nums text-subtle-foreground">{outputs.length}</span>}
     </h3>
     {outputs.length > 0 && <div className="-mx-2">
-      {(all ? outputs : outputs.slice(0, OUTPUT_LIMIT)).map(output => <OutputRow key={output.entry.path} output={output} onOpen={() => void data.artifacts.openEntry(output.entry)} />)}
+      {files.menu}
+      {(all ? outputs : outputs.slice(0, OUTPUT_LIMIT)).map(output => <OutputRow key={output.entry.path} output={output}
+        onContextMenu={event => files.output(event, output.entry)} onOpen={() => void data.artifacts.openEntry(output.entry)} />)}
     </div>}
     {outputs.length > OUTPUT_LIMIT && <MoreToggle up={all} flush onClick={() => setAll(value => !value)}>
       {all ? t('Show less') : t('Show {{count}} more', { count: outputs.length - OUTPUT_LIMIT })}
@@ -333,7 +337,7 @@ function outputTime(at: number, t: (key: string) => string): string {
  * One output as a list row: the file, then who wrote it and when right beside
  * it, a size down so the name leads.
  */
-function OutputRow({ output, onOpen }: { output: TaskOutput; onOpen: () => void }) {
+function OutputRow({ output, onOpen, onContextMenu }: { output: TaskOutput; onOpen: () => void; onContextMenu: (event: MouseEvent) => void }) {
   const { t } = useTranslation()
   const { entry, at } = output
   const by = entry.appId && parseSpaceCoordinatorAppId(entry.appId) ? t('Main chat') : entry.memberName
@@ -341,7 +345,7 @@ function OutputRow({ output, onOpen }: { output: TaskOutput; onOpen: () => void 
   const meta = [by, at !== null ? outputTime(at, t) : null].filter(Boolean).join(' · ')
   const full = at !== null ? new Date(at).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : null
   const dot = entry.name.lastIndexOf('.')
-  return <button onClick={onOpen} title={[entry.name, by, full].filter(Boolean).join(' · ')}
+  return <button onClick={onOpen} onContextMenu={onContextMenu} title={[entry.name, by, full].filter(Boolean).join(' · ')}
     className="flex h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left transition-colors hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
     <FileIcon extension={dot > 0 ? entry.name.slice(dot + 1) : ''} size={16} className="shrink-0" />
     <span className="min-w-0 truncate text-[13px]">{entry.name}</span>

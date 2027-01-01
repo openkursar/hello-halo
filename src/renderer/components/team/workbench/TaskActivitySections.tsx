@@ -5,6 +5,7 @@ import { useTranslation } from '../../../i18n'
 import { AutomationAvatar } from '../../apps/AutomationAvatar'
 import type { TaskActivityKind } from './model'
 import type { TaskActivityData } from './useTaskActivity'
+import { useTeamFileMenu } from './useTeamFileMenu'
 import { TaskActivityTimeline } from './TaskActivityTimeline'
 import { TaskExecutionView } from './TaskExecutionView'
 import { TeamTurnView } from '../../chat/TeamTurnNotice'
@@ -23,8 +24,10 @@ export function TaskDecisionRequests({ pending, onDecision }: { pending: TaskAct
 export function TaskOutputList({ data }: { data: TaskActivityData }) {
   const { t } = useTranslation()
   const { artifacts } = data
+  const files = useTeamFileMenu(data.teamId, data.epochId)
   return <>
-    {artifacts.list.map(file => <button key={file.path} onClick={() => void artifacts.openEntry(file)} className="group/file flex min-h-12 w-full items-center gap-3 rounded-lg border border-border bg-background p-3 text-left transition-colors hover:border-primary/40 hover:bg-secondary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><span className="rounded-lg bg-primary/5 p-2 text-primary"><FileText size={16} /></span><span className="min-w-0 flex-1"><span className="block break-all text-xs font-medium leading-5">{file.name}</span>{file.memberName && <span className="mt-0.5 block text-[11px] text-muted-foreground">{file.appId && parseSpaceCoordinatorAppId(file.appId) ? t('Main chat') : file.memberName}</span>}</span><ArrowRight size={14} className="shrink-0 text-muted-foreground transition-colors group-hover/file:text-primary" /></button>)}
+    {files.menu}
+    {artifacts.list.map(file => <button key={file.path} onContextMenu={event => files.output(event, file)} onClick={() => void artifacts.openEntry(file)} className="group/file flex min-h-12 w-full items-center gap-3 rounded-lg border border-border bg-background p-3 text-left transition-colors hover:border-primary/40 hover:bg-secondary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"><span className="rounded-lg bg-primary/5 p-2 text-primary"><FileText size={16} /></span><span className="min-w-0 flex-1"><span className="block break-all text-xs font-medium leading-5">{file.name}</span>{file.memberName && <span className="mt-0.5 block text-[11px] text-muted-foreground">{file.appId && parseSpaceCoordinatorAppId(file.appId) ? t('Main chat') : file.memberName}</span>}</span><ArrowRight size={14} className="shrink-0 text-muted-foreground transition-colors group-hover/file:text-primary" /></button>)}
     {artifacts.status === 'loading' && <p className="text-xs text-muted-foreground">{t('Loading outputs…')}</p>}
     {artifacts.status === 'failed' && <p role="alert" className="text-xs text-destructive">{t('Could not load outputs.')} <button className="underline" onClick={data.retry}>{t('Retry')}</button></p>}
     {artifacts.status === 'ready' && !artifacts.list.length && <p className="py-1 text-xs text-muted-foreground">{t('No outputs recorded yet')}</p>}

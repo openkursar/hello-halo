@@ -1037,6 +1037,7 @@ export function releaseTeamMailOnTurnStart(): () => void {
 }
 
 export { buildTeamSessionKey }
+export { createLocalTeamFileResolver } from './local-team-file'
 export type { DeliverToSpaceConversation, CoordinatorDeliveryRequest } from './space-coordinator'
 export type { Orchestration, OrchestrationSessionDeps } from './orchestration'
 export type { Blackboard, BlackboardWriteRecord } from './blackboard'

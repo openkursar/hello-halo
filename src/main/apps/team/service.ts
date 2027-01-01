@@ -67,6 +67,7 @@ import type {
   TeamOutputPage,
   TeamOutputFilter,
   TeamArtifactOpenResult,
+  TeamFileReference,
   TeamArtifact,
   TeamConversation,
   TeamMemberFailure,
@@ -120,6 +121,7 @@ export interface TeamServiceDeps {
    * opening reports the capability as unavailable rather than pretending.
    */
   openArtifact?: (params: { teamId: string; epochId: string; ref: string }) => Promise<TeamArtifactOpenResult>
+  resolveLocalFile?: (input: TeamFileReference) => Promise<'unavailable' | 'missing' | { path: string; identity: string; revealOnly: boolean }>
   proposeMembersFromGoal: (goal: string, owningSpaceId: string) => Promise<ProposedMember[]>
   /**
    * Late-bound to avoid a runtime<->service import cycle: the scheduler is
@@ -332,6 +334,7 @@ export interface TeamService {
    * so editing the copy cannot be mistaken for editing their original.
    */
   openArtifact(teamId: string, epochId: string, ref: string): Promise<TeamArtifactOpenResult>
+  resolveLocalFile: NonNullable<TeamServiceDeps['resolveLocalFile']>
   /**
    * What this office's members did on THIS machine while somebody else was
    * driving them, newest first. Local-only, like the policy it records against:
@@ -2534,6 +2537,7 @@ export function createTeamService(deps: TeamServiceDeps): TeamService {
     listArtifacts,
     listOutputs,
     openArtifact,
+    resolveLocalFile: deps.resolveLocalFile ?? (async () => 'unavailable' as const),
     listToolAudit,
     listEpochs,
     ...modelChecks,
