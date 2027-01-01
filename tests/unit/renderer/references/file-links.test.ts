@@ -4,15 +4,22 @@ const env = vi.hoisted(() => ({
   effect: null as null | (() => void | (() => void)),
   resolve: vi.fn(),
   open: vi.fn(),
+  changes: vi.fn(),
+  show: vi.fn(),
+  conversationCache: new Map(),
 }))
 vi.mock('react', async original => ({
   ...await original<typeof import('react')>(),
   useEffect: (effect: () => void | (() => void)) => { env.effect = effect },
 }))
 vi.mock('../../../../src/renderer/api', () => ({ api: { resolveArtifactPaths: env.resolve } }))
-vi.mock('../../../../src/renderer/services/canvas-lifecycle', () => ({ canvasLifecycle: { openFile: env.open } }))
+vi.mock('../../../../src/renderer/services/canvas-lifecycle', () => ({ canvasLifecycle: { openFile: env.open, openChanges: env.changes } }))
+vi.mock('../../../../src/renderer/stores/notification.store', () => ({ useNotificationStore: { getState: () => env } }))
+vi.mock('../../../../src/renderer/stores/chat.store', () => ({ useChatStore: { getState: () => env } }))
 vi.mock('../../../../src/renderer/i18n', () => ({ default: { t: (key: string) => key } }))
 
+import { reviewReportHeadings } from '../../../../src/shared/code-review-report'
+import { openBranchReportFile } from '../../../../src/renderer/components/references/conversation-scope'
 import { fileLinkHandlers, useFileMentionLinks } from '../../../../src/renderer/components/references/file-links'
 
 function element(tagName: string, raw: string) {
@@ -45,6 +52,8 @@ beforeEach(() => {
   vi.useFakeTimers()
   env.resolve.mockReset()
   env.open.mockReset()
+  env.changes.mockReset()
+  env.conversationCache.clear()
 })
 afterEach(() => { vi.useRealTimers() })
 
@@ -112,6 +121,42 @@ describe('file links in completed replies', () => {
     await finishBatch()
     expect(node.dataset.fileLink).toBeUndefined()
     expect(node.attributes.has('role')).toBe(false)
+  })
+
+  it('opens only the branch report at its captured revisions, not hand-offs or later chat', () => {
+    const range = { base: 'a'.repeat(40), tip: 'b'.repeat(40) }
+    const task = { type: 'code-review', language: 'en', repoRoot: '/repo', scope: { kind: 'branch', revision: 'topic', range } }
+    const content = reviewReportHeadings('en').map(heading => `## ${heading}\nSee src/app.ts`).join('\n\n')
+    const report = { id: 'report', role: 'assistant', content }
+    env.conversationCache.set('review', { messages: [
+      { role: 'user', metadata: { task } }, { ...report, id: 'handoff' }, report,
+      { role: 'user', content: 'What about my edits?' }, { ...report, id: 'later' },
+    ] })
+    const handlers = fileLinkHandlers({ spaceId: 's', onOpen: (target, id) => openBranchReportFile('s', 'review', target, id) })
+    const path = '/repo/src/app.ts'
+    let messageId = 'report'
+    const link = { ...element('CODE', 'src/app.ts'), closest: () => ({ dataset: { messageId } }) }
+    link.dataset.fileLink = path
+    const event = { target: { closest: () => link }, preventDefault: vi.fn() }
+    handlers.onClick?.(event as any)
+    link.dataset.fileLines = '42-42'
+    handlers.onKeyDown?.({ ...event, key: 'Enter' } as any)
+    const diffRepo = { root: '/repo', branch: 'topic', beforeRevision: range.base, afterRevision: range.tip }
+    expect(env.changes.mock.calls.map(([, options]) => options.reveal)).toEqual([
+      { path, diffRepo }, { path, diffRepo, range: { startLine: 42, endLine: 42 } },
+    ])
+    range.tip = ''
+    handlers.onClick?.(event as any)
+    expect(env.show).toHaveBeenCalledWith(expect.objectContaining({ title: 'These changes are no longer available.' }))
+    expect(env.open).not.toHaveBeenCalled()
+    for (messageId of ['handoff', 'later']) handlers.onClick?.(event as any)
+    messageId = 'report'
+    link.dataset.fileLink = '/repo-other/app.ts'
+    handlers.onClick?.(event as any)
+    link.dataset.fileLink = path
+    task.scope.kind = 'uncommitted'
+    handlers.onClick?.(event as any)
+    expect(env.open.mock.calls.map(([file]) => file)).toEqual([path, path, '/repo-other/app.ts', path])
   })
 
   it('opens only confirmed targets on click or Enter, including clicks on formatted labels', () => {

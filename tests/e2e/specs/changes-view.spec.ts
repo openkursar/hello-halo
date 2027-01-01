@@ -21,6 +21,7 @@ import {
   openChangesFromMenu,
   openChangesWithShortcut,
   panelGroups,
+  showFileDiff,
 } from '../fixtures/changes-helpers'
 
 const sorted = (items: string[]) => [...items].sort()
@@ -95,6 +96,40 @@ test.describe('changes view', () => {
 
     await chooseScope(window, 'Uncommitted changes')
     await expect.poll(() => diffCardPaths(window)).toContain('src/app.ts')
+  })
+
+  test('compares both branch sides without checking out the selected branch', { annotation: { type: 'acceptance', description: '{"caseId":"changes.inspect.branch-sides","evidence":"app-e2e","mode":"none","variant":{}}' } }, async ({ window, workspace }) => {
+    const { git, repoRoot } = workspace
+    const app = path.join(repoRoot, 'src/app.ts')
+    const local = fs.readFileSync(app)
+    const index = path.join(repoRoot, '.git/index')
+    const originalIndex = fs.readFileSync(index)
+    git('read-tree', 'origin/main')
+    fs.writeFileSync(app, 'export const topicOnly = true\n')
+    git('add', 'src/app.ts')
+    git('branch', 'topic', git('commit-tree', git('write-tree').trim(), '-p', 'origin/main', '-m', 'Topic').trim())
+    fs.writeFileSync(index, originalIndex)
+    fs.writeFileSync(app, local)
+    await openChangesWithShortcut(window)
+    await window.getByRole('button', { name: /^Compare:/ }).click()
+    await window.getByRole('menuitemradio', { name: /Compare with branch/ }).click()
+    await window.getByRole('menuitem', { name: 'topic', exact: true }).click()
+    const current = window.getByRole('button', { name: 'Working tree (including uncommitted)', exact: true })
+    await expect(current).toHaveAttribute('aria-pressed', 'true')
+    await showFileDiff(window, 'README.md')
+    await showFileDiff(window, 'src/app.ts')
+    await expect(diffCard(window, 'src/app.ts')).toContainText('hello, world')
+    await window.getByRole('button', { name: 'Commits on topic', exact: true }).click()
+    await expect.poll(() => diffCardPaths(window)).toEqual(['src/app.ts'])
+    await expect(diffCard(window, 'src/app.ts')).toContainText('topicOnly')
+    await expect(window.getByRole('button', { name: 'Open in editor' })).toHaveCount(0)
+    await current.click()
+    await showFileDiff(window, 'README.md')
+    await showFileDiff(window, 'src/app.ts')
+    await expect(diffCard(window, 'src/app.ts')).toContainText('hello, world')
+    expect(git('symbolic-ref', '--short', 'HEAD').trim()).toBe('main')
+    expect(fs.readFileSync(index)).toEqual(originalIndex)
+    expect(fs.readFileSync(app)).toEqual(local)
   })
 
   test('keeps small diff editors mounted while scrolling', async ({ window }) => {

@@ -33,10 +33,11 @@ type Translate = ReturnType<typeof useTranslation>['t']
 
 export interface ReviewCardProps {
   state: ReviewCardState
+  reviewedScope?: string
   /** Whether a team review can run; null while not known yet. */
   team: CodeReviewAvailability['team'] | null
-  /** The compare scope has no changes, so there is nothing to review. */
-  nothingToReview: boolean
+  /** Null while the list is unavailable: disable starts without claiming the diff is empty. */
+  fileCount: number | null
   starting: ReviewVariant | null
   /** The last start failed: which review, and why. */
   startError: { variant: ReviewVariant; message: string } | null
@@ -55,6 +56,7 @@ export function ReviewCard(props: ReviewCardProps) {
   return (
     <section className="min-w-0 rounded-lg border border-border bg-card p-3" aria-label={t('AI review')}>
       <p className="sr-only" aria-live="polite">{announcement(state, t)}</p>
+      {props.reviewedScope && state.kind !== 'idle' && <p className="mb-1 break-words text-xs text-subtle-foreground">{props.reviewedScope}</p>}
       {state.kind === 'idle' && <IdleBody {...props} deleted={state.deleted} />}
       {state.kind === 'loading' && (
         <>
@@ -81,7 +83,7 @@ export function ReviewCard(props: ReviewCardProps) {
         </>
       )}
       {state.kind === 'done' && <DoneBody {...props} state={state} />}
-      <StartError {...props} />
+      {!!props.fileCount && <StartError {...props} />}
     </section>
   )
 }
@@ -130,7 +132,7 @@ function StartError({ startError, starting, onStart }: ReviewCardProps) {
 
 // ── Not reviewed yet ──
 
-function IdleBody({ team, nothingToReview, starting, onStart, deleted }: ReviewCardProps & { deleted: boolean }) {
+function IdleBody({ team, fileCount, starting, onStart, deleted }: ReviewCardProps & { deleted: boolean }) {
   const { t } = useTranslation()
   const teamUnavailable = team !== null && !team.available
   const busy = starting !== null
@@ -144,7 +146,7 @@ function IdleBody({ team, nothingToReview, starting, onStart, deleted }: ReviewC
           title={t('Quick review')}
           description={t('One agent reads the changes and the code around them, then writes a report.')}
           meta={t('Usually 1–3 min · follows your project\'s rules (AGENTS.md, CLAUDE.md…)')}
-          disabled={busy || nothingToReview}
+          disabled={busy || !fileCount}
           busy={starting === 'quick'}
           onClick={() => onStart('quick')}
         />
@@ -155,12 +157,12 @@ function IdleBody({ team, nothingToReview, starting, onStart, deleted }: ReviewC
           meta={t('Usually 5–15 min · follows your project\'s rules')}
           note={teamUnavailable ? t('Team review isn\'t available right now') : undefined}
           warning={teamUnavailable ? undefined : t('Starts 3 collaborators · uses about 4–6× the tokens')}
-          disabled={busy || nothingToReview || teamUnavailable}
+          disabled={busy || !fileCount || teamUnavailable}
           busy={starting === 'team'}
           onClick={() => onStart('team')}
         />
       </div>
-      {nothingToReview && <p className="mt-2 text-[12.5px] text-subtle-foreground">{t('No changes to review')}</p>}
+      {fileCount === 0 && <p className="mt-2 text-[12.5px] text-subtle-foreground">{t('No changes to review')}</p>}
     </>
   )
 }
@@ -318,7 +320,7 @@ function MemberRow({ member }: { member: NonNullable<RunningState['members']>[nu
 
 function DoneBody(props: ReviewCardProps & { state: DoneState }) {
   const { t, i18n } = useTranslation()
-  const { state, starting, nothingToReview, onStart, onAddReport, renderReport } = props
+  const { state, starting, fileCount, onStart, onAddReport, renderReport } = props
   const lang = i18n.language
   const when = formatTime(state.finishedAt, lang)
   const meta = [
@@ -333,7 +335,7 @@ function DoneBody(props: ReviewCardProps & { state: DoneState }) {
           <span className="min-w-0 flex-1">
             {t('Based on the changes at {{time}}. {{count}} files have changed since.', { time: formatTime(state.basedOn, lang), count: state.changedSince })}
           </span>
-          <button type="button" disabled={starting !== null || nothingToReview} onClick={() => onStart(state.variant)} className={BUTTON}>
+          <button type="button" disabled={starting !== null || !fileCount} onClick={() => onStart(state.variant)} className={BUTTON}>
             {starting === state.variant ? <Loader2 size={12} className="animate-spin" aria-hidden /> : <RotateCcw size={12} aria-hidden />}
             {t('Review again')}
           </button>
@@ -369,7 +371,7 @@ function ConversationButton({ onOpenConversation }: ReviewCardProps) {
   )
 }
 
-function ReviewAgain({ team, starting, nothingToReview, onStart }: ReviewCardProps & { variant: ReviewVariant }) {
+function ReviewAgain({ team, starting, fileCount, onStart }: ReviewCardProps & { variant: ReviewVariant }) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const anchorRef = useRef<HTMLButtonElement>(null)
@@ -384,8 +386,8 @@ function ReviewAgain({ team, starting, nothingToReview, onStart }: ReviewCardPro
         ref={anchorRef}
         type="button"
         onClick={() => setOpen((v) => !v)}
-        disabled={starting !== null || nothingToReview}
-        title={nothingToReview ? t('No changes to review') : undefined}
+        disabled={starting !== null || !fileCount}
+        title={fileCount === 0 ? t('No changes to review') : undefined}
         aria-haspopup="menu"
         aria-expanded={open}
         className={BUTTON}
@@ -394,7 +396,7 @@ function ReviewAgain({ team, starting, nothingToReview, onStart }: ReviewCardPro
         {t('Review again')}
         <ChevronDown size={12} aria-hidden />
       </button>
-      <Menu open={open} onClose={() => setOpen(false)} anchorRef={anchorRef} label={t('Review again')} align="end">
+      <Menu open={open && !!fileCount} onClose={() => setOpen(false)} anchorRef={anchorRef} label={t('Review again')} align="end">
         <MenuItem icon={<Zap size={13} />} onSelect={() => pick('quick')}>{t('Quick review · one agent')}</MenuItem>
         <MenuItem
           icon={<Users size={13} />}

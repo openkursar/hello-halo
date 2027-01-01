@@ -98,6 +98,37 @@ export function TopBar(props: TopBarProps) {
   )
 }
 
+export function BranchComparison({ scope, onScope, disabled }: Pick<TopBarProps, 'scope' | 'onScope' | 'disabled'>) {
+  const { t } = useTranslation()
+  if (scope.kind !== 'branch' && !(scope.kind === 'revision' && scope.mergeBase)) return null
+  const { revision } = scope
+  const target = scope.kind === 'branch'
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-soft px-3 py-1.5 text-xs">
+      <span className="text-subtle-foreground">
+        {t('Since the common ancestor')}
+        {target && ` · ${t('Read only')}`}
+        {target && scope.range && ` · ${revisionName(scope.range.tip)}`}
+      </span>
+      <div className="inline-flex min-w-0 max-w-full rounded-md bg-secondary p-0.5">
+        {[false, true].map((branch) => {
+          const label = branch ? t('Commits on {{branch}}', { branch: revision }) : t('Working tree (including uncommitted)')
+          return (
+            <button key={label} type="button" title={label} aria-pressed={branch === target} disabled={disabled}
+              onClick={() => {
+                if (branch !== target) onScope(branch ? { kind: 'branch', revision } : { kind: 'revision', revision, mergeBase: true })
+              }}
+              className={`min-w-0 basis-1/2 grow [overflow-wrap:anywhere] rounded-[5px] px-2 py-2 sm:py-1 ${branch === target ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              {branch ? <span className="line-clamp-3">{label}</span> : label}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 function ScopePicker({ spaceId, repo, scope, review, snapshotMissing, onScope, layout }: TopBarProps) {
   const { t, i18n } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -111,6 +142,7 @@ function ScopePicker({ spaceId, repo, scope, review, snapshotMissing, onScope, l
   }
 
   const sinceReview = review && !snapshotMissing
+  const comparingBranch = scope.kind === 'branch' || (scope.kind === 'revision' && scope.mergeBase)
   return (
     <>
       <button
@@ -149,8 +181,8 @@ function ScopePicker({ spaceId, repo, scope, review, snapshotMissing, onScope, l
         </MenuItem>
         <MenuSeparator />
         <MenuItem
-          checked={scope.kind === 'revision' && scope.mergeBase}
-          description={scope.kind === 'revision' && scope.mergeBase ? scopeLabel(scope, t) : undefined}
+          checked={comparingBranch}
+          description={comparingBranch ? scopeLabel(scope, t) : undefined}
           disabled={!repo || repo.unborn}
           onSelect={() => {
             setOpen(false)

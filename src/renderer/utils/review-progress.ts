@@ -73,6 +73,21 @@ export function reviewSpan(messages: readonly Message[]): { start: number; end: 
   return { start, end }
 }
 
+function lastReviewReply(messages: readonly Message[], start: number, end: number): Message | undefined {
+  for (let i = end - 1; i >= start; i--) {
+    if (messages[i].role === 'assistant') return messages[i]
+  }
+}
+
+export function branchReportTask(messages: readonly Message[], messageId: string) {
+  const span = reviewSpan(messages)
+  if (!span) return null
+  const task = messages[span.start].metadata?.task
+  if (task?.scope.kind !== 'branch') return null
+  const reply = lastReviewReply(messages, span.start, span.end)
+  return reply?.id === messageId && !reply.error && hasReviewReport(reply.content, task.language) ? task : null
+}
+
 export interface ReviewConversationView {
   title: string
   updatedAt: string
@@ -124,10 +139,7 @@ export function deriveReviewProgress(input: ReviewProgressInput): ReviewProgress
 
   const span = reviewSpan(conversation.messages) ?? { start: 0, end: conversation.messages.length }
   const own = conversation.messages.slice(span.start, span.end)
-  let lastReply: Message | undefined
-  for (let i = own.length - 1; i >= 0; i--) {
-    if (own[i].role === 'assistant') { lastReply = own[i]; break }
-  }
+  const lastReply = lastReviewReply(own, 0, own.length)
 
   const team = record.variant === 'team'
   const collab = team ? input.collab : null

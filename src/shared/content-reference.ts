@@ -16,6 +16,7 @@ import {
   type ContentReference,
   type ContentReferenceKind,
   type ContentReferenceSource,
+  type DiffReferenceSource,
   type ReferenceLineRange,
 } from './types/content-reference'
 
@@ -155,7 +156,7 @@ function parseSource(value: unknown): ContentReferenceSource | string {
       if (value.side !== 'before' && value.side !== 'after') return 'diff source needs a side of "before" or "after"'
       const compareLabel = optionalLabel(value, 'compareLabel')
       if (!compareLabel) return 'diff source needs a compareLabel'
-      let repo: { root: string; beforeRevision?: string } | undefined
+      let repo: DiffReferenceSource['repo']
       if (value.repo !== undefined && value.repo !== null) {
         if (!isFields(value.repo)) return 'diff source repo must be an object'
         const root = absolutePath(value.repo, 'root')
@@ -166,6 +167,18 @@ function parseSource(value: unknown): ContentReferenceSource | string {
           return 'diff source beforeRevision must be a git object id'
         }
         repo = { root, ...(typeof revision === 'string' ? { beforeRevision: revision } : {}) }
+        if (value.repo.branch !== undefined) {
+          const branch = requiredString(value.repo, 'branch', 256)
+          if (!branch) return 'diff source needs a branch name'
+          repo.branch = branch
+        }
+        const tip = value.repo.afterRevision
+        if (tip !== undefined) {
+          if (!repo.branch || !repo.beforeRevision || typeof tip !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(tip)) {
+            return 'branch diff needs a base and a commit id'
+          }
+          repo.afterRevision = tip
+        }
       }
       return { kind: 'diff', path, side: value.side, compareLabel, ...(repo ? { repo } : {}) }
     }

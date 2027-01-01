@@ -523,7 +523,7 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
   )
   const content = userHasCards ? (
     <div className={`flex flex-col ${alignEnd ? 'items-end' : 'items-start'} gap-1.5 ${isInContainer ? 'w-full' : 'max-w-[85%]'}`}>
-      {task && <MessageTaskCard task={task} />}
+      {task && <MessageTaskCard task={task} conversationId={referenceScope?.conversationId ?? currentConversationId ?? undefined} timestamp={message.timestamp} />}
       <MessageReferenceChips references={userReferences} baseDir={spaceRoot} className={`max-w-full ${alignEnd ? 'justify-end' : 'justify-start'}`} />
       {!userBubbleEmpty && bubble}
       {stoppedNote}

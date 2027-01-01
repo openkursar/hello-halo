@@ -287,6 +287,22 @@ scenarios:
     notes:
       en: Missing-path recovery does not establish slow-filesystem isolation; this requires an independent real-application binding without replacing application handlers.
       zh: 缺失路径恢复不证明慢文件系统隔离；本场景需独立的真实应用绑定，不可替换应用处理器。
+  - id: changes.inspect.branch-sides
+    title:
+      en: Inspect either side since the common ancestor without checking out a branch
+      zh: 不切换分支即可查看共同分叉点以来任一侧的改动
+    verifies: [scopes, read]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    steps:
+      - en: Compare with a branch, inspect the selected branch and return to the working tree.
+        zh: 与分支比较，查看所选分支后返回工作树。
+    expected:
+      - en: The default includes uncommitted work. The read-only branch side shows only its net committed changes, including its own version of a shared file. HEAD, index and local edits stay intact.
+        zh: 默认包含未提交改动。只读侧仅显示所选分支提交的净变化，同名文件显示该分支的版本。当前提交、暂存区和本地编辑保持不变。
   - id: changes.inspect.scopes
     title:
       en: Switch comparison scopes

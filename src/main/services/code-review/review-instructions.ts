@@ -121,7 +121,7 @@ export function describeReviewReading(task: CodeReviewTask, workDir: string): Re
     case 'since-review': {
       const tree = task.scope.snapshot
       return {
-        compare: `the working tree when the previous review started (snapshot tree ${tree}) against the working tree now: what changed since that review, usually fixes made after it.`,
+        compare: `the previous review baseline (${tree}) against the working tree now, including local changes.`,
         commands: [
           { command: `${git} show ${tree}:<path>`, shows: 'a file as it was at the previous review (absent for files added since)' },
           { command: `${git} diff ${tree} -- <path>`, shows: "one file's diff — correct only for files git tracks now" },
@@ -130,6 +130,20 @@ export function describeReviewReading(task: CodeReviewTask, workDir: string): Re
           'A file as it is now is the file on disk (absent for files deleted since).',
           'The snapshot includes files git did not track, so git cannot list these changes for you: the file list below is the complete list, unless it says it was cut.',
         ],
+      }
+    }
+    case 'branch': {
+      if (!task.scope.range) throw new Error('A branch review needs both revisions')
+      const { base, tip } = task.scope.range
+      return {
+        compare: `only the net changes on ${inlineCode(inlineText(task.scope.revision, 200))} from the merge base ${base} to the selected tip ${tip}.`,
+        commands: [
+          { command: `${git} log --no-show-signature --oneline ${base}..${tip}`, shows: 'branch commits for context' },
+          { command: `${git} diff --no-ext-diff --no-textconv --stat ${base} ${tip} --`, shows: 'all changes under review' },
+          { command: `${git} diff --no-ext-diff --no-textconv ${base} ${tip} -- <path>`, shows: "one file's diff" },
+          { command: `${git} show ${tip}:<path>`, shows: 'the file on the selected branch' },
+        ],
+        notes: ['Use these exact revisions for every reviewer. Read files, including project rules, from the selected tip with git show, not from disk. Do not switch branches or review local changes.'],
       }
     }
     case 'revision': {

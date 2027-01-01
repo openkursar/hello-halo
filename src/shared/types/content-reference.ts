@@ -43,7 +43,7 @@ export interface DiffReferenceSource {
    * side was read from (a commit or tree id; absent when that side is the
    * index or the repository has no commits), so the model can read it with git.
    */
-  repo?: { root: string; beforeRevision?: string }
+  repo?: { root: string; beforeRevision?: string; branch?: string; afterRevision?: string }
 }
 
 /** Output shown in a canvas terminal. */

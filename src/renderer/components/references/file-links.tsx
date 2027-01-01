@@ -28,7 +28,7 @@ export interface FileLinkOptions {
   /** Directory relative mentions resolve against (inside the space); default: the space's working directory. */
   baseDir?: string
   /** Handles a click; return true when handled, false to open the file in the canvas. */
-  onOpen?: (target: FileLinkTarget) => boolean
+  onOpen?: (target: FileLinkTarget, messageId?: string) => boolean
 }
 
 const FileLinkContext = createContext<FileLinkOptions | null>(null)
@@ -203,8 +203,8 @@ function targetOf(code: HTMLElement): FileLinkTarget | null {
     : { path }
 }
 
-function openTarget(target: FileLinkTarget, options: FileLinkOptions): void {
-  if (options.onOpen?.(target)) return
+function openTarget(target: FileLinkTarget, options: FileLinkOptions, link: HTMLElement): void {
+  if (options.onOpen?.(target, link.closest<HTMLElement>('[data-message-id]')?.dataset.messageId)) return
   void canvasLifecycle.openFile(target.path, target.range ? { reveal: { range: target.range } } : undefined)
 }
 
@@ -217,9 +217,9 @@ export function fileLinkHandlers(options: FileLinkOptions | null): {
   const activate = (event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
     const code = (event.target as Element).closest?.('code[data-file-link], span[data-file-link]') as HTMLElement | null
     const target = code && targetOf(code)
-    if (!target) return false
+    if (!code || !target) return false
     event.preventDefault()
-    openTarget(target, options)
+    openTarget(target, options, code)
     return true
   }
   return {

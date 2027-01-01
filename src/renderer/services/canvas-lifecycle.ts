@@ -18,7 +18,7 @@ import { canEvictTab, planCanvasBudget, type CanvasBudgetLimits } from './canvas
 import { holdArtifactSpace } from './artifact-space-holds'
 import { gitDiscovery } from './git-discovery'
 import type { ChangesViewMemory } from '../types/changes-view'
-import type { ReferenceLineRange } from '../../shared/types/content-reference'
+import type { DiffReferenceSource, ReferenceLineRange } from '../../shared/types/content-reference'
 import type { BrowserTabOpened } from '../../shared/types/browser-host'
 
 // ============================================
@@ -132,6 +132,8 @@ export interface RevealRequest {
   /** Changes view only: the file and the side of its diff. */
   path?: string
   side?: 'before' | 'after'
+  diffRepo?: DiffReferenceSource['repo']
+  branchReview?: ChangesViewMemory['branchReview']
   /** Changes or team task view: the sub-page to show. */
   page?: 'overview'
   /** Team task view only: a team record to show, the member whose work to show, or the member whose profile to show. */

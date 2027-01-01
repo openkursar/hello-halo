@@ -196,7 +196,7 @@ export async function revealReference(ref: ContentReference, options: { keepFocu
       if (source.repo && space) {
         await canvasLifecycle.openChanges(
           { kind: 'git', spaceId: space.id, repoRoot: source.repo.root },
-          { reveal: { path: source.path, side: source.side, range: ref.range, quote: ref.quote, ...focus } },
+          { reveal: { path: source.path, side: source.side, diffRepo: source.repo, range: ref.range, quote: ref.quote, ...focus } },
         )
         return
       }

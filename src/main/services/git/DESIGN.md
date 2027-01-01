@@ -7,8 +7,7 @@
 ## 1) What it is, and what it is not
 
 The main-process side of the canvas changes view: which repositories a space has,
-their working-tree status, change lists for five compare scopes (the fifth: a
-commit against its first parent), both sides of a
+their working-tree status, change lists including single commits and either side of a branch comparison, both sides of a
 changed file, snapshots of the working tree for reviews, the commit graph (one
 page of history in topo order, read-only browsing — no checkout, no reset), and
 the few writes the view offers (stage, unstage, discard, commit / amend / push,
@@ -191,8 +190,10 @@ Change lists, one tree-ish against the working tree or the index, read with
 | `staged` | `git diff --cached <HEAD>` | HEAD | — |
 | `revision` | `git diff <commit or merge-base>` | `rev-parse <rev>^{commit}`, `merge-base HEAD <commit>` | yes |
 | `since-review` | `git diff-tree -r <snapshot> <now>` | the snapshot tree | inside both trees (`added`) |
+| `branch` | `git diff-tree -r <merge-base> <tip>` | common ancestor with HEAD | — |
 
-- Unmerged paths (`ls-files --unmerged`) are reported `conflicted` in every scope.
+- `branch` pins both commits in the returned scope for details, references and review. A fresh comparison resolves the branch again.
+- Unmerged paths (`ls-files --unmerged`) are reported `conflicted` in working-tree and index comparisons.
 - Untracked files are line-counted from disk: files ≤ 1 MiB, at most 16 MiB read per listing; the rest
   keep a null count. Binary = a NUL in the first 8,000 bytes (git's rule).
 - Untracked entries ending in `/` are nested repositories git does not look into. They are dropped:
@@ -208,7 +209,7 @@ Change lists, one tree-ish against the working tree or the index, read with
 - Before: the blob at `beforeRevision:(oldPath ?? path)` via `ls-tree -l` (gives type and size) then
   `cat-file blob`. The client passes the list's `beforeRevision` back, so every file of one list shares
   a before side and no merge-base is recomputed per file. Only a full object id is accepted.
-- After: index stage 0 for `staged` (`ls-files -s`), the working-tree file otherwise; symlinks read as
+- After: index stage 0 for `staged` (`ls-files -s`), the selected commit for `branch` and `commit`, the working-tree file otherwise; symlinks read as
   their target, a submodule as `Subproject commit <oid>`.
 - A side over `GIT_LIMITS.maxFileBytes` → `tooLarge`, a NUL byte → `binary`; either way both texts are
   omitted and the sizes kept. `beforeBytes` / `afterBytes` are present exactly when the side exists.
