@@ -76,7 +76,7 @@ export function toAgentRequest(body: unknown): { ok: true; request: AgentRequest
 /**
  * Send a message to the agent
  */
-export async function sendMessage(body: unknown, requester?: 'desktop-owner'): Promise<ControllerResponse> {
+export async function sendMessage(body: unknown, requester?: 'desktop-owner'): Promise<ControllerResponse & { code?: string }> {
   const parsed = toAgentRequest(body)
   if (!parsed.ok) {
     console.warn(`[Agent] Send refused at the boundary: ${parsed.error}`)
@@ -86,9 +86,9 @@ export async function sendMessage(body: unknown, requester?: 'desktop-owner'): P
     await agentSendMessage(parsed.request, undefined, requester)
     return { success: true }
   } catch (error: unknown) {
-    const err = error as Error
+    const err = error as Error & { code?: string }
     analytics.trackErrorSurface('agent-send', err)
-    return { success: false, error: err.message }
+    return { success: false, error: err.message, ...(err.code === 'IMAGES_UNSUPPORTED' ? { code: err.code } : {}) }
   }
 }
 

@@ -95,6 +95,25 @@ describe('normalizeAnthropicReasoning', () => {
 
       expect(reshape('claude-sonnet-4-5', 'max', legacyBudget).modified).toBe(false)
     })
+
+    it('turns a non-Off selection into a supported budget when thinking arrived disabled', () => {
+      for (const model of ['claude-sonnet-4-5', 'claude-haiku-4-5']) {
+        const disabled = { thinking: { type: 'disabled' as const } }
+        expect(reshape(model, 'high', disabled).request.thinking).toEqual({ type: 'enabled', budget_tokens: 10_240 })
+        expect(reshape(model, 'low', disabled).request.thinking).toEqual({ type: 'enabled', budget_tokens: 2_048 })
+        expect(reshape(model, 'off', disabled).request.thinking).toEqual({ type: 'disabled' })
+      }
+      expect(reshape('claude-sonnet-4-5', 'high', { thinking: { type: 'disabled' }, max_tokens: 12_000 }).request.thinking)
+        .toEqual({ type: 'enabled', budget_tokens: 12_000 - 4_096 })
+    })
+
+    it('keeps adaptive models on adaptive blocks for a disabled input block', () => {
+      const disabled = { thinking: { type: 'disabled' as const } }
+      expect(reshape('claude-sonnet-4-6', 'high', disabled).request).toMatchObject({
+        thinking: { type: 'adaptive' }, output_config: { effort: 'high' },
+      })
+      expect(reshape('claude-sonnet-4-6', 'off', disabled).request.thinking).toEqual({ type: 'disabled' })
+    })
   })
 
   describe('non-Claude models on the Anthropic wire', () => {

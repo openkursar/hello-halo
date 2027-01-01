@@ -2,6 +2,7 @@ import { NativeSessionResumeError, isNativeSessionResumeError } from '../../../s
 import { prepareConversationContinuation, resolveConversationEngine } from './engine-routing'
 import { prependEngineHandoff } from './engine-handoff'
 import { isEngineId, type EngineId } from '../../../shared/types/engine'
+import { defaultCapabilitiesFor } from './capabilities'
 import { bindSinkToEngine } from './turn-sink'
 /**		      	    				  	  	  	 		 		       	 	 	         	 	    					 
  * Agent Module - Session Manager
@@ -1434,7 +1435,7 @@ async function getOrCreateV2SessionInner(
   if (sessionId && engineId === 'dsh') {
     // A new harness process has no native history, even if given the previous id.
     await recoverNativeSession(new NativeSessionResumeError(engineId, sessionId))
-  } else if (sessionId && workDir && engineId !== 'codex') {
+  } else if (sessionId && workDir && engineId !== 'codex' && engineId !== 'pi') {
     // Attempt to migrate session file from old config directory if needed
     const sessionExists = await migrateSessionIfNeeded(workDir, sessionId, sdkOptions.env?.CLAUDE_CONFIG_DIR, engineId, sdkOptions.strictNativeResume === true)
     if (sessionExists) {
@@ -1594,7 +1595,7 @@ async function getOrCreateV2SessionInner(
       model: sdkOptions.apiCredentials?.model ?? sdkOptions.model ?? '',
       supportsVision: sdkOptions.apiCredentials?.supportsVision,
       visionOverride: sdkOptions.apiCredentials?.visionOverride,
-      ocrAvailable: Boolean(sdkOptions.mcpServers?.ocr),
+      ocrAvailable: (!isEngineId(engineId) || defaultCapabilitiesFor(engineId).features.mcp) && Boolean(sdkOptions.mcpServers?.ocr),
     },
     credentialsGeneration: creationCredentialsGeneration,
     credentialsFingerprint: currentFingerprint,

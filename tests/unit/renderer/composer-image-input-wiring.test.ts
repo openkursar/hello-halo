@@ -18,13 +18,18 @@ describe('the OCR note under attached images', () => {
   it('is shown by the composer only when its host says so, never from the global model choice', () => {
     const code = source('chat/InputArea.tsx')
     expect(code).toMatch(/\{imagesViaOcr && \(/)
+    expect(code).toMatch(/\{imagesUnsupported && \(/)
     expect(code).not.toMatch(/getCurrentSource|resolveModelVision|state\.config\?\.aiSources/)
   })
 
-  it('follows the conversation or digital human on screen in the main chat', () => {
+  it('follows the conversation model and engine MCP/OCR capability in the main chat', () => {
     const code = source('chat/ChatView.tsx')
     expect(code).toMatch(/useSelectionAcceptsImages\(modelTarget\.kind === 'conversation' \? modelTarget\.conversation : modelTarget\)/)
-    expect(code).toMatch(/imagesViaOcr=\{!acceptsImages\}/)
+    expect(code).toMatch(/useEngineCapabilities\(composerEngineId\)/)
+    expect(code).toMatch(/engineSupportsOcr = composerEngineCapabilities\?\.features\.mcp === true/)
+    expect(code).toMatch(/imagesUnsupported = !acceptsImages && composerEngineCapabilities\?\.features\.mcp === false/)
+    expect(code).toMatch(/imagesViaOcr=\{!acceptsImages && engineSupportsOcr\}/)
+    expect(code).toMatch(/imagesUnsupported=\{imagesUnsupported\}/)
   })
 
   it('follows a local teammate\'s own model, and says nothing for one whose model this machine does not know', () => {

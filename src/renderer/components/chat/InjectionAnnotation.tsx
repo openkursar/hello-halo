@@ -20,6 +20,7 @@ import { useTranslation } from '../../i18n'
 import type { Message } from '../../types'
 import { messageReferences } from '../../../shared/content-reference'
 import { MessageReferenceChips } from '../references'
+import { InputOutcomeNote } from './InputOutcomeNote'
 import { MessageImages } from './ImageAttachmentPreview'
 
 /** The card shared by the Queued and Appended notes. */
@@ -61,9 +62,7 @@ export function InjectionAnnotation({ messages }: InjectionAnnotationProps) {
         return (
           <AdditionRow
             key={msg.id}
-            note={msg.metadata?.inputOutcome === 'stopped' && (
-              <span className="text-[11px] leading-4 text-subtle-foreground">{t('Stopped, not handled')}</span>
-            )}
+            note={msg.metadata?.inputOutcome && <InputOutcomeNote outcome={msg.metadata.inputOutcome} subtle />}
           >
             <MessageReferenceChips references={references} compact className="contents" />
             {!!msg.images?.length && <MessageImages images={msg.images} presentation="chips" />}

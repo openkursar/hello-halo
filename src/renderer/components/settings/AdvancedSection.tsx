@@ -9,6 +9,7 @@ import { useTranslation } from '../../i18n'
 import { api } from '../../api'
 import type { EngineAvailabilityReport, EngineId, HaloConfig } from '../../types'
 import { CLIConfigSection } from './CLIConfigSection'
+import { LocalEnginePanel } from './LocalEnginePanel'
 import { RuntimeSection } from './external-runtime/RuntimeSection'
 import type { RuntimeId } from '../../../shared/types/external-runtime'
 import { Switch, switchRowHover } from '../ui/Switch'
@@ -18,6 +19,7 @@ import { useAppStore } from '../../stores/app.store'
 import { DEFAULT_DISABLED_TOOLS } from '../../../shared/constants/disabled-tools'
 import { DEFAULT_MAX_TURNS } from '../../../shared/constants/agent-limits'
 import { hasExplicitCcSelection } from '../../../shared/types/cc-runtime'
+import { ENGINE_IDS, requiresLocalInstallation, type LocalEngineInstallation } from '../../../shared/types/engine'
 import {
   DEFAULT_MAX_RESIDENT_SESSIONS,
   MAX_MAX_RESIDENT_SESSIONS,
@@ -38,8 +40,9 @@ import { saveTeamCircuitLimitChange } from './team-circuit-limits'
  * Engine order shown in the selector. Labels and descriptions stay at the
  * render site as `t()` literals — i18next-parser only extracts literal keys,
  * so moving the copy into this table would drop the existing translations.
+ * Derived from the shared ENGINE_IDS so a new engine cannot be forgotten here.
  */
-const ENGINE_IDS: readonly EngineId[] = ['halo', 'anthropic', 'codex', 'dsh']
+const ENGINE_ORDER: readonly EngineId[] = ['halo', ...ENGINE_IDS.filter(id => id !== 'halo')]
 
 // ─── Built-in MCP Extensions ────────────────────────────────────────────────────
 
@@ -164,15 +167,28 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
   )
   const [capsPanelOpen, setCapsPanelOpen] = useState(false)
   const [engineAvailability, setEngineAvailability] = useState<EngineAvailabilityReport | null>(null)
+  const [piAvailabilityState, setPiAvailabilityState] = useState<'fresh' | 'refreshing' | 'stale'>('fresh')
+  const applyEngineAvailability = (report: EngineAvailabilityReport) => {
+    setEngineAvailability(report)
+    setPiAvailabilityState('fresh')
+  }
   const [focusedRuntime] = useState<RuntimeId | null>(() => {
     const focus = useAppStore.getState().settingsFocus
     return focus === 'codex' ? 'codex' : focus === 'claude-code' ? 'anthropic' : null
   })
-  const [runtimeOpen, setRuntimeOpen] = useState<RuntimeId | null>(() => focusedRuntime
-    ?? (configuredEngine === 'anthropic' || configuredEngine === 'codex' ? configuredEngine : null))
+  const [runtimeOpen, setRuntimeOpen] = useState<EngineId | null>(() => focusedRuntime
+    ?? (requiresLocalInstallation(configuredEngine) ? configuredEngine : null))
   const engineChoice = useRef(0)
+  const availabilityVersion = useRef(0)
+  const piRefreshVersion = useRef(0)
+  const latestConfig = useRef(config)
+  latestConfig.current = config
+  const updateConfig = (next: HaloConfig) => {
+    latestConfig.current = next
+    setConfig(next)
+  }
   const runtimePanelId = useId()
-  const runtimeDisclosure = useRef<Partial<Record<RuntimeId, HTMLButtonElement | null>>>({})
+  const runtimeDisclosure = useRef<Partial<Record<EngineId, HTMLButtonElement | null>>>({})
   const engineCards = useRef<Partial<Record<EngineId, HTMLDivElement | null>>>({})
   const pendingReveal = useRef(focusedRuntime)
 
@@ -193,10 +209,11 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
   useEffect(() => {
     let cancelled = false
     const choice = engineChoice.current
+    const version = ++availabilityVersion.current
     api.getEngineAvailability()
       .then(result => {
-        if (cancelled || choice !== engineChoice.current || !result?.success || !result.data) return
-        setEngineAvailability(result.data as EngineAvailabilityReport)
+        if (cancelled || choice !== engineChoice.current || version !== availabilityVersion.current || !result?.success || !result.data) return
+        applyEngineAvailability(result.data as EngineAvailabilityReport)
       })
       .catch(error => console.warn('[AdvancedSection] Engine availability unavailable:', error))
     return () => { cancelled = true }
@@ -229,6 +246,10 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
       title: t('DeepSeek dsh'),
       description: t('Powered by the open-source DeepSeek dsh runtime, which upstream is still changing and has not stabilized. Best used with DeepSeek models. Experimental.'),
     },
+    pi: {
+      title: t('Pi'),
+      description: t('Connect Pi (pi.dev) for your own coding on this computer. Pi uses your local skills and project settings with the model account selected in Halo. Experimental.'),
+    },
   }
 
   // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -244,15 +265,39 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     const result = await api.setConfig({ agent: patch })
     if (!result.success || !result.data) throw new Error(result.error || 'Settings could not be saved')
     const updated = result.data as HaloConfig
-    setConfig(updated)
+    updateConfig(updated)
     return updated
   }
 
   const handleSdkEngineChange = async (engine: EngineId) => {
     setEngineError(null)
     const external = engine === 'anthropic' || engine === 'codex'
-    setRuntimeOpen(external ? engine : null)
+    setRuntimeOpen(requiresLocalInstallation(engine) ? engine : null)
     const choice = ++engineChoice.current
+    if (engine === 'pi') {
+      let availability = piAvailabilityState === 'fresh' ? engineAvailability : null
+      if (!availability) {
+        const version = ++availabilityVersion.current
+        try {
+          const result = await api.getEngineAvailability()
+          if (!result.success || !result.data) throw new Error('Engine availability could not be checked')
+          if (choice !== engineChoice.current) return
+          availability = result.data as EngineAvailabilityReport
+          if (version === availabilityVersion.current) applyEngineAvailability(availability)
+        } catch (error) {
+          console.warn('[AdvancedSection] Pi availability could not be checked:', error)
+          if (piAvailabilityState !== 'fresh') {
+            if (version === availabilityVersion.current) {
+              setPiAvailabilityState(current => current === 'refreshing' ? 'stale' : current)
+            }
+          } else if (choice === engineChoice.current) {
+            setEngineError(t('Engine availability could not be checked. Please try again.'))
+          }
+          return
+        }
+      }
+      if (!availability.engines.find(item => item.engineId === 'pi')?.available) return
+    }
     if (external) {
       try {
         const result = await api.recordExternalRuntimeIntent(engine)
@@ -265,12 +310,13 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
       }
       let availability = engineAvailability
       if (!availability) {
+        const version = ++availabilityVersion.current
         try {
           const result = await api.getEngineAvailability()
           if (!result.success || !result.data) throw new Error('Engine availability could not be checked')
           if (choice !== engineChoice.current) return
           availability = result.data as EngineAvailabilityReport
-          setEngineAvailability(availability)
+          if (version === availabilityVersion.current) applyEngineAvailability(availability)
         } catch (error) {
           console.warn('[AdvancedSection] Claude Code availability could not be checked:', error)
           if (choice === engineChoice.current) setEngineError(t('Engine availability could not be checked. Please try again.'))
@@ -283,7 +329,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     try {
       const result = await api.setConfig({ agent: { sdkEngine: engine } })
       if (!result.success || !result.data) throw new Error(result.error || 'Settings could not be saved')
-      if (choice === engineChoice.current) setConfig(result.data as HaloConfig)
+      if (choice === engineChoice.current) updateConfig(result.data as HaloConfig)
     } catch (error) {
       console.error('[AdvancedSection] Failed to update sdkEngine:', error)
       if (choice !== engineChoice.current) return
@@ -291,30 +337,98 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
       setEngineError(t('The engine selection could not be saved. Please try again.'))
       return
     }
+    const version = ++availabilityVersion.current
     try {
       const availability = await api.getEngineAvailability()
       if (!availability.success || !availability.data) throw new Error('Engine availability could not be refreshed')
-      if (choice === engineChoice.current) setEngineAvailability(availability.data as EngineAvailabilityReport)
+      if (choice === engineChoice.current && version === availabilityVersion.current) {
+        applyEngineAvailability(availability.data as EngineAvailabilityReport)
+      }
       await useEngineStore.getState().reload()
     } catch (error) {
       console.warn('[AdvancedSection] Saved engine availability could not be refreshed:', error)
+      if (version === availabilityVersion.current) {
+        setPiAvailabilityState(current => current === 'refreshing' ? 'stale' : current)
+      }
       if (choice === engineChoice.current) setEngineError(t('The default engine was saved. Reopen settings to refresh its availability.'))
     }
   }
 
-  const handleRuntimeReady = async (runtimeId: RuntimeId) => {
+  const handleRuntimeReady = async (runtimeId: EngineId) => {
     const choice = engineChoice.current
+    const version = ++availabilityVersion.current
     const availability = await api.getEngineAvailability()
     const settings = await api.getConfig({ snapshot: true })
     if (!settings.success || !settings.data) throw new Error(settings.error || 'Settings could not be read')
     const updated = settings.data as HaloConfig
     if (choice === engineChoice.current) {
-      setConfig(updated)
+      updateConfig(updated)
       setSdkEngineState(updated.agent?.sdkEngine ?? 'halo')
     }
-    if (choice === engineChoice.current && availability.success && availability.data) setEngineAvailability(availability.data as EngineAvailabilityReport)
+    if (choice === engineChoice.current && version === availabilityVersion.current && availability.success && availability.data) {
+      applyEngineAvailability(availability.data as EngineAvailabilityReport)
+    }
     await useEngineStore.getState().reload()
     return choice === engineChoice.current && updated.agent?.sdkEngine === runtimeId
+  }
+
+  const applyPiRuntime = (piRuntime: LocalEngineInstallation) => {
+    if (!latestConfig.current) return false
+    updateConfig({
+      ...latestConfig.current,
+      agent: { maxTurns: DEFAULT_MAX_TURNS, ...latestConfig.current.agent, piRuntime },
+    })
+    return true
+  }
+
+  // Pi connection only updates piRuntime and refreshes availability; it never
+  // advances engineChoice or overwrites the user's selected default engine.
+  const handlePiConnected = async (installation?: LocalEngineInstallation): Promise<void> => {
+    const refreshId = ++piRefreshVersion.current
+    const version = ++availabilityVersion.current
+    setPiAvailabilityState('refreshing')
+    const patched = installation ? applyPiRuntime(installation) : false
+    try {
+      const [availability, settings] = await Promise.all([
+        api.getEngineAvailability().catch(error => {
+          console.warn('[AdvancedSection] Saved Pi availability could not be refreshed:', error)
+          return null
+        }),
+        patched
+          ? Promise.resolve(null)
+          : api.getConfig({ snapshot: true }).catch(error => {
+              console.warn('[AdvancedSection] Saved Pi settings could not be read:', error)
+              return null
+            }),
+      ])
+      if (!patched) {
+        const fetched = settings?.success && settings.data ? settings.data as HaloConfig : null
+        const piRuntime = installation ?? fetched?.agent?.piRuntime
+        if (piRuntime) {
+          if (!applyPiRuntime(piRuntime) && fetched) updateConfig(fetched)
+        } else if (!fetched) {
+          if (refreshId === piRefreshVersion.current) {
+            setPiAvailabilityState(current => current === 'refreshing' ? 'stale' : current)
+          }
+          return
+        }
+      }
+      if (!availability?.success || !availability.data) {
+        if (refreshId === piRefreshVersion.current) {
+          setPiAvailabilityState(current => current === 'refreshing' ? 'stale' : current)
+        }
+        return
+      }
+      if (version === availabilityVersion.current) {
+        applyEngineAvailability(availability.data as EngineAvailabilityReport)
+        await useEngineStore.getState().reload()
+      }
+    } catch (error) {
+      console.warn('[AdvancedSection] Saved Pi availability could not be refreshed:', error)
+      if (refreshId === piRefreshVersion.current) {
+        setPiAvailabilityState(current => current === 'refreshing' ? 'stale' : current)
+      }
+    }
   }
 
   const handleMaxTurnsChange = async (value: number) => {
@@ -467,12 +581,12 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
           )}
 
           <div className="space-y-2">
-            {ENGINE_IDS.map(engineId => {
-              if (!localRuntimeSetup && (engineId === 'anthropic' || engineId === 'codex')) return null
+            {ENGINE_ORDER.map(engineId => {
+              if (!localRuntimeSetup && requiresLocalInstallation(engineId)) return null
               const copy = ENGINE_COPY[engineId]
               // The active engine stays selectable even if its runtime went
               // missing, so the user is never locked out of their own setting.
-              const external = engineId === 'anthropic' || engineId === 'codex'
+              const external = requiresLocalInstallation(engineId)
               const available = external || isEngineAvailable(engineId) || sdkEngine === engineId
               return (
                 <div
@@ -501,14 +615,29 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
                           {!available && <span className="ml-2 text-xs font-normal text-muted-foreground">{t('Not included in this build')}</span>}
                         </p>
                         <p className="text-xs text-muted-foreground">{copy.description}</p>
+                        {engineId === 'pi' && (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {t('Digital humans cannot run on Pi. If Pi is the default, select an engine with MCP support for each digital human.')}
+                          </p>
+                        )}
                         {!available && engineUnavailableReason(engineId) && <p className="mt-1 text-xs text-muted-foreground">{engineUnavailableReason(engineId)}</p>}
                       </div>
                     </label>
-                    {external && <button ref={element => { runtimeDisclosure.current[engineId] = element }} type="button" aria-label={engineId === 'codex' ? t('Set up Codex') : t('Set up Claude Code')} aria-expanded={runtimeOpen === engineId} aria-controls={`${runtimePanelId}-${engineId}`} onClick={() => setRuntimeOpen(open => open === engineId ? null : engineId)} className="m-2 shrink-0 rounded p-2 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
+                    {external && <button ref={element => { runtimeDisclosure.current[engineId] = element }} type="button" aria-label={engineId === 'pi' ? t('Set up Pi') : engineId === 'codex' ? t('Set up Codex') : t('Set up Claude Code')} aria-expanded={runtimeOpen === engineId} aria-controls={`${runtimePanelId}-${engineId}`} onClick={() => setRuntimeOpen(open => open === engineId ? null : engineId)} className="m-2 shrink-0 rounded p-2 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
                       {runtimeOpen === engineId ? <ChevronDown aria-hidden="true" className="h-4 w-4" /> : <ChevronRight aria-hidden="true" className="h-4 w-4" />}
                     </button>}
                   </div>
-                  {external && runtimeOpen === engineId && <RuntimeSection key={engineId} runtimeId={engineId} id={`${runtimePanelId}-${engineId}`} onUse={() => handleRuntimeReady(engineId)} onClose={() => { setRuntimeOpen(null); runtimeDisclosure.current[engineId]?.focus() }} configured={isEngineAvailable(engineId)} onReady={() => revealFocusedCard(engineId)} />}
+                  {engineId === 'pi' && piAvailabilityState === 'stale' && (
+                    <p role="status" className="px-3 pb-3 text-xs text-halo-warning">
+                      {t('Pi connection was saved. Reopen settings to refresh its status.')}
+                    </p>
+                  )}
+                  {engineId === 'pi' && runtimeOpen === engineId && <LocalEnginePanel
+                    id={`${runtimePanelId}-pi`} selected={config?.agent?.piRuntime}
+                    available={piAvailabilityState === 'fresh' ? engineAvailability?.engines.find(item => item.engineId === engineId)?.available : undefined}
+                    onConnected={handlePiConnected}
+                  />}
+                  {external && engineId !== 'pi' && runtimeOpen === engineId && <RuntimeSection key={engineId} runtimeId={engineId} id={`${runtimePanelId}-${engineId}`} onUse={() => handleRuntimeReady(engineId)} onClose={() => { setRuntimeOpen(null); runtimeDisclosure.current[engineId]?.focus() }} configured={isEngineAvailable(engineId)} onReady={() => revealFocusedCard(engineId)} />}
                 </div>
               )
             })}

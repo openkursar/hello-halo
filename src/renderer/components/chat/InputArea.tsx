@@ -246,10 +246,16 @@ interface InputAreaProps {
   goal?: GoalComposerConfig
   /**
    * The model this composer sends to reads images as text through on-device
-   * OCR (`useSelectionAcceptsImages`). Only the host knows that model, so the
-   * note under attached images shows only when the host says so.
+   * OCR (`useSelectionAcceptsImages`). Only the host knows that model and
+   * whether its engine can mount Halo's OCR tool, so the note shows only when
+   * the host says so.
    */
   imagesViaOcr?: boolean
+  /**
+   * Neither the selected model (vision) nor the running engine (Halo OCR MCP)
+   * can read attached images.
+   */
+  imagesUnsupported?: boolean
 }
 
 // Draft attachments stay in memory; image data must not fill browser storage.
@@ -297,7 +303,7 @@ interface ImageError {
 }
 
 // Memoized: the composer is large and its parent re-renders on every turn-state change.
-export const InputArea = memo(function InputArea({ onSend, onInject, supportsImageInjection = true, recoverAdditions, onStop, isGenerating, placeholder, isCompact = false, toolbarSlot, leadingSlot, sendSlot, draftKey, referenceKey: referenceKeyProp, slashCommands = [], mentionSpaceId, mentionConversations = [], hideToolsetControls = false, hideKnowledgeControls = false, standalone = false, digitalHumanSelector, goal, imagesViaOcr = false }: InputAreaProps) {
+export const InputArea = memo(function InputArea({ onSend, onInject, supportsImageInjection = true, recoverAdditions, onStop, isGenerating, placeholder, isCompact = false, toolbarSlot, leadingSlot, sendSlot, draftKey, referenceKey: referenceKeyProp, slashCommands = [], mentionSpaceId, mentionConversations = [], hideToolsetControls = false, hideKnowledgeControls = false, standalone = false, digitalHumanSelector, goal, imagesViaOcr = false, imagesUnsupported = false }: InputAreaProps) {
   const { t } = useTranslation()
   const sendKeyMode = useAppStore(state => state.config?.chat?.sendKeyMode ?? 'enter')
   const currentDraftKey = useRef(draftKey)
@@ -1524,6 +1530,11 @@ export const InputArea = memo(function InputArea({ onSend, onInject, supportsIma
               {imagesViaOcr && (
                 <div className="px-4 py-1.5 text-xs text-muted-foreground border-b border-border/30">
                   {t('Current model has no vision — images will be read via local OCR (text only)')}
+                </div>
+              )}
+              {imagesUnsupported && (
+                <div role="status" className="px-4 py-1.5 text-xs text-halo-warning border-b border-border/30">
+                  {t('Current model has no vision and this engine does not support local OCR — switch models or remove the image to send')}
                 </div>
               )}
             </>

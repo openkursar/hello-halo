@@ -55,7 +55,9 @@ import {
 import { formatTurnAttachments } from './references'
 import { orgConversationKey, prepareOrgReminder } from './org-context'
 import { opensWithSlashCommand } from './opening-context'
-import { prepareNonVisionImageFallback, OCR_TOOLSET_ID } from './image-attachments'
+import { modelAcceptsImages, prepareNonVisionImageFallback, OCR_TOOLSET_ID } from './image-attachments'
+import { defaultCapabilitiesFor } from './capabilities'
+import { isEngineId } from '../../../shared/types/engine'
 import { captureToolsetExecutionOptions, resolveCredentialsForSdk, buildUserSessionSdkOptions } from './sdk-config'
 import { captureDelegatedModelContext, getSessionDelegatedModelContext, setSessionDelegatedModelContext } from './delegated-model'
 import { resolveSpaceMemorySession, buildSpaceMemoryPreamble } from './space-memory'
@@ -155,6 +157,17 @@ async function sendMessageInner(
   const requestedEffort = pickReasoningEffort(request.reasoningEffort, inheritedReasoning?.effort)
   const engineId = await resolveConversationEngine(originalConversation, getSessionEngineId(conversationId), isSessionBusy(conversationId))
   assertSpaceOperationCurrent(maintenanceSignal)
+  const engineSupportsMcp = !isEngineId(engineId) || defaultCapabilitiesFor(engineId).features.mcp
+  if (images?.length && !engineSupportsMcp) {
+    const preflightCredentials = await getApiCredentialsForSelection(originalConversation)
+    assertSpaceOperationCurrent(maintenanceSignal)
+    if (!modelAcceptsImages(preflightCredentials)) {
+      throw Object.assign(
+        new Error('Current model cannot read images, and this engine does not support local OCR. Switch to a vision-capable model or another engine.'),
+        { code: 'IMAGES_UNSUPPORTED' as const }
+      )
+    }
+  }
   const turnGoal = request.goal ? prepareGoalInput(request.goal, engineId) : null
 
   console.log(`[Agent] sendMessage: conv=${conversationId}${images && images.length > 0 ? `, images=${images.length}` : ''}${thinkingEnabled ? ', thinking=ON' : ''}${canvasContext?.isOpen ? `, canvas tabs=${canvasContext.tabCount}` : ''}${references?.length ? `, references=${references.length}` : ''}${task ? `, task=${task.type}/${task.variant}` : ''}`)
@@ -309,15 +322,24 @@ async function sendMessageInner(
     const electronPath = getHeadlessElectronPath()
 
     // Non-vision models can't receive image blocks: persist images to files and
-    // inject their paths for the ocr_image tool instead. Runs before session
-    // creation — the OCR auto-open below schedules a rebuild that must be
-    // seeded into this turn's session.
+    // inject their paths for the ocr_image tool instead (only on engines that
+    // can mount Halo's OCR MCP server). Runs before session creation — the OCR
+    // auto-open below schedules a rebuild that must be seeded into this turn's
+    // session.
     const toolsetScope = { spaceId, conversationId, workDir }
-    const imageFallback = prepareNonVisionImageFallback({
-      scope: toolsetScope,
-      credentials,
-      images
-    })
+    if (images?.length && !engineSupportsMcp && !modelAcceptsImages(credentials)) {
+      throw Object.assign(
+        new Error('Current model cannot read images, and this engine does not support local OCR. Switch to a vision-capable model or another engine.'),
+        { code: 'IMAGES_UNSUPPORTED' as const }
+      )
+    }
+    const imageFallback = engineSupportsMcp
+      ? prepareNonVisionImageFallback({
+        scope: toolsetScope,
+        credentials,
+        images
+      })
+      : null
     if (imageFallback && (engineId !== 'halo' || getToolsetContextMode(conversationId) === 'manual')) {
       const opened = openToolset(toolsetScope, OCR_TOOLSET_ID, 'system')
       if (!opened.ok) {

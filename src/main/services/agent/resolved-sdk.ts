@@ -1,11 +1,11 @@
 /** Engine factories are shared; every session and query borrows one captured engine. */
 import { getConfig } from '../../foundation/config.service'
 import { installSdkLogger } from '../../foundation/logging'
-import { ENGINE_IDS, isEngineId, type EngineId } from '../../../shared/types/engine'
+import { requiresLocalInstallation, ENGINE_IDS, isEngineId, type EngineId } from '../../../shared/types/engine'
 import { getSdkInitialization, initializeSdkOnce, waitForSdkInitialization } from './initialization'
 import { resolveHistoricalEngine } from './engine-migration'
-import { getEngineAvailability } from './engine-availability'
-import { defaultCapabilitiesFor, type EngineCapabilities } from './capabilities'
+import { getEngineAvailability, type EngineAvailability } from './engine-availability'
+import { assertQueryTaskCapabilities, defaultCapabilitiesFor, type EngineCapabilities } from './capabilities'
 import { tool as defineTool, createSdkMcpServer as defineMcpServer } from './mcp/sdk-server'
 import { bindToolWaits } from './mcp/tool-waits'
 import { withClaudeCodeSkills } from './skill-availability'
@@ -55,10 +55,10 @@ export class EngineUnavailableError extends Error {
   }
 }
 
-function preference(): { engineId: EngineId; key: string } {
-  const agent = getConfig().agent
-  const engineId = resolveHistoricalEngine(isEngineId(agent?.sdkEngine) ? agent.sdkEngine : 'halo')
-  return { engineId, key: JSON.stringify([engineId, agent?.ccRuntime?.selectedPath ?? '', agent?.codexRuntime?.selectedPath ?? '']) }
+function preference(config: ReturnType<typeof getConfig> = getConfig()): { engineId: EngineId; key: string } {
+  const agent = config.agent
+  const engineId = resolveHistoricalEngine(isEngineId(agent?.sdkEngine) ? agent.sdkEngine : 'halo', config)
+  return { engineId, key: JSON.stringify([engineId, agent?.ccRuntime?.selectedPath ?? '', agent?.codexRuntime?.selectedPath ?? '', agent?.piRuntime?.selectedPath ?? '']) }
 }
 
 function entryFor(engineId: EngineId): EngineEntry {
@@ -77,6 +77,7 @@ async function loadEngine(engineId: EngineId): Promise<SdkModule> {
   }
   if (engineId === 'codex') return (await import('./codex')).createCodexSdkModule() as unknown as SdkModule
   if (engineId === 'dsh') return (await import('./dsh')).createDshSdkModule() as unknown as SdkModule
+  if (engineId === 'pi') return (await import('./pi')).createPiSdkModule() as unknown as SdkModule
   return (await import('./cc')).createCcSdkModule() as SdkModule
 }
 
@@ -149,11 +150,11 @@ async function resolveCurrentDefault(): Promise<EngineId> {
       if (resolvedDefaultKey === preference().key && defaultEngine) return defaultEngine
       continue
     }
-    if (defaultEngine && resolvedDefaultKey === wanted.key && wanted.engineId !== 'anthropic' && wanted.engineId !== 'codex') return defaultEngine
+    if (defaultEngine && resolvedDefaultKey === wanted.key && !requiresLocalInstallation(wanted.engineId)) return defaultEngine
     const resolution = (async () => {
       for (const engineId of [...new Set([wanted.engineId, ...FALLBACK_ORDER])]) {
         try { await ensureModule(engineId) } catch (error) {
-          if (error instanceof EngineUnavailableError && (wanted.engineId === 'anthropic' || wanted.engineId === 'codex') && preference().key === wanted.key) {
+          if (error instanceof EngineUnavailableError && requiresLocalInstallation(wanted.engineId) && preference().key === wanted.key) {
             const previous = defaultEngine
             defaultEngine = null
             resolvedDefaultKey = undefined
@@ -161,7 +162,7 @@ async function resolveCurrentDefault(): Promise<EngineId> {
             if (previous) void closeEntry(entryFor(previous))
             throw error
           }
-          if (!(error instanceof EngineUnavailableError) || wanted.engineId === 'anthropic' || wanted.engineId === 'codex') throw error
+          if (!(error instanceof EngineUnavailableError) || requiresLocalInstallation(wanted.engineId)) throw error
           console.warn('[SDK] Configured engine unavailable; trying bundled fallback', { engineId })
           continue
         }
@@ -188,7 +189,7 @@ export function initSdk(): Promise<void> {
   return initializeSdkOnce(async () => {
     try { startupEngine = await resolveCurrentDefault() }
     catch (error) {
-      if (error instanceof EngineUnavailableError && (error.engineId === 'anthropic' || error.engineId === 'codex')) {
+      if (error instanceof EngineUnavailableError && requiresLocalInstallation(error.engineId)) {
         console.warn('[SDK] Selected external engine is unavailable; startup retained the selection without fallback', { engineId: error.engineId, reason: error.message })
       } else console.error('[SDK] No agent engine could be initialized:', error)
     }
@@ -203,11 +204,38 @@ export async function resolveDefaultEngine(): Promise<EngineId> {
 }
 
 /** Synchronous compatibility view; execution paths use resolveDefaultEngine before binding. */
-export function getDefaultEngine(): EngineId {
-  const wanted = preference().engineId
-  if (wanted === 'codex' || wanted === 'anthropic') return wanted
+export function getDefaultEngine(config: ReturnType<typeof getConfig> = getConfig()): EngineId {
+  const wanted = preference(config).engineId
+  if (requiresLocalInstallation(wanted)) return wanted
   return defaultEngine ?? 'halo'
 }
+
+export interface EngineAvailabilityReport {
+  engines: EngineAvailability[]
+  activeEngine: EngineId | null
+  defaultEngine: EngineId
+  degradedFrom: EngineId | null
+}
+
+/**
+ * Availability report shared by desktop IPC and remote HTTP. `defaultEngine` is
+ * the configured preference even when a local installation cannot run and
+ * `activeEngine` is null; execution still refuses fallback for that engine,
+ * while pickers get the configured choice and the runnable alternatives.
+ */
+export async function getEngineAvailabilityReport(): Promise<EngineAvailabilityReport> {
+  const config = getConfig()
+  try { await resolveDefaultEngine() } catch (error) {
+    if (!(error instanceof EngineUnavailableError)) throw error
+  }
+  return {
+    engines: await getEngineAvailability(ENGINE_IDS, config),
+    activeEngine: getActiveEngine(),
+    defaultEngine: getDefaultEngine(config),
+    degradedFrom: getDegradedFromEngine(),
+  }
+}
+
 export function getStartupEngine(): EngineId { return startupEngine ?? getDefaultEngine() }
 export function getActiveEngine(): EngineId | null { return defaultEngine }
 export function getDegradedFromEngine(): EngineId | null { return degradedFrom }
@@ -328,6 +356,7 @@ export function query(params: any): AsyncIterable<any> { return queryIterable(pa
 async function* queryIterable(params: any): AsyncGenerator<any> {
   await waitForSdkInitialization()
   const engineId = params.options?.engineId ?? await resolveDefaultEngine()
+  assertQueryTaskCapabilities(engineId, getEngineCapabilities(engineId) ?? defaultCapabilitiesFor(engineId), params.options ?? {})
   const borrow = await borrowEngine(engineId, params.options?.abortController?.signal)
   const { engineId: _engineId, engineHandoffContent: _engineHandoffContent, engineHandoffRecovered: _engineHandoffRecovered, ...options } = params.options ?? {}
   try {

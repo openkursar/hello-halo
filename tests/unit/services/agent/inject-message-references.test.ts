@@ -84,6 +84,22 @@ describe('injectMessage with references', () => {
     expect(m.addMessage).not.toHaveBeenCalled()
   })
 
+  it('explains that local OCR is unsupported when refusing images on a non-vision Pi turn', () => {
+    m.sessions.set('conv-1', {
+      spaceId: 'space-1',
+      engineId: 'pi',
+      imageInput: { model: 'deepseek-chat', supportsVision: false, ocrAvailable: false },
+    })
+    expect(() => injectMessage('conv-1', 'read', undefined, [{ id: 'i', type: 'image', mediaType: 'image/png', data: 'aA==' }]))
+      .toThrow(expect.objectContaining({
+        retryable: false,
+        message: expect.stringMatching(/does not support local OCR/i),
+      }))
+    expect(m.fallback).not.toHaveBeenCalled()
+    expect(m.liveSend).not.toHaveBeenCalled()
+    expect(m.addMessage).not.toHaveBeenCalled()
+  })
+
   it('allows fallback without a live session and does not record the addition', () => {
     expect(injectMessage('missing', 'x')).toBe('no_turn')
     expect(m.addMessage).not.toHaveBeenCalled()

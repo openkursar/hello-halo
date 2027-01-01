@@ -38,6 +38,7 @@ import { agentErrorText } from './agent-error-text'
 import { TeamTurnNotice } from './TeamTurnNotice'
 import { readTeamTurnTimeoutMs } from '../../../shared/reply-ending'
 import { ReplyEndingNote } from './ReplyEndingNote'
+import { InputOutcomeNote } from './InputOutcomeNote'
 import { InjectionAnnotation } from './InjectionAnnotation'
 import { useTranslation } from '../../i18n'
 import { useChatStore, selectActiveConversationId } from '../../stores/chat.store'
@@ -301,7 +302,7 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
   const task = isUser ? message.metadata?.task : undefined
   const userReferences = userParts?.references ?? []
   const userHasCards = !!task || userReferences.length > 0
-  const stoppedUnhandled = isUser && message.metadata?.inputOutcome === 'stopped'
+  const inputOutcome = isUser ? message.metadata?.inputOutcome : undefined
   const spaceRoot = useSpaceStore(s => (s.currentSpace ? s.currentSpace.workingDir || s.currentSpace.path : undefined))
 
   // A finished reply in the main chat can be pointed at, passage by passage.
@@ -376,7 +377,7 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
         // Assistant bubbles hold the column width so the layout does not shift when
         // the streaming bubble is replaced; user bubbles shrink to their content
         // (within the cards' column when the message carries cards).
-        isInContainer ? 'w-full' : isUser ? (userHasCards || stoppedUnhandled ? 'max-w-full' : 'max-w-[85%]') : 'w-[85%]'
+        isInContainer ? 'w-full' : isUser ? (userHasCards || inputOutcome ? 'max-w-full' : 'max-w-[85%]') : 'w-[85%]'
       }`}
     >
       {/* Working indicator - shows when AI is working */}
@@ -518,20 +519,18 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
 
   // A user message's task card and reference chips sit above its bubble; a message of references alone shows no empty bubble.
   const userBubbleEmpty = isUser && !userParts?.text.trim() && !message.images?.length && !message.metadata?.goal && !message.error
-  const stoppedNote = stoppedUnhandled && (
-    <span className="text-[11px] leading-4 text-muted-foreground">{t('Stopped, not handled')}</span>
-  )
+  const outcomeNote = inputOutcome && <InputOutcomeNote outcome={inputOutcome} />
   const content = userHasCards ? (
     <div className={`flex flex-col ${alignEnd ? 'items-end' : 'items-start'} gap-1.5 ${isInContainer ? 'w-full' : 'max-w-[85%]'}`}>
       {task && <MessageTaskCard task={task} />}
       <MessageReferenceChips references={userReferences} baseDir={spaceRoot} className={`max-w-full ${alignEnd ? 'justify-end' : 'justify-start'}`} />
       {!userBubbleEmpty && bubble}
-      {stoppedNote}
+      {outcomeNote}
     </div>
-  ) : stoppedUnhandled ? (
+  ) : inputOutcome ? (
     <div className={`flex flex-col ${alignEnd ? 'items-end' : 'items-start'} gap-1 ${isInContainer ? 'w-full' : 'max-w-[85%]'}`}>
       {bubble}
-      {stoppedNote}
+      {outcomeNote}
     </div>
   ) : bubble
 

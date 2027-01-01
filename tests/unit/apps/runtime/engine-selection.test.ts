@@ -21,6 +21,7 @@ vi.mock('../../../../src/main/services/agent', async () => ({
     state.checked.push(engineId)
     if (engineId === state.unavailable) throw new Error('Engine unavailable')
   }),
+  getEngineCapabilities: (id: string) => ({ features: { mcp: id !== 'pi' } }),
   getLegacyEngine: () => state.legacyEngine,
   resolveHistoricalEngine: (engine: string) => engine === 'anthropic' && !state.explicitCc ? 'halo' : engine,
   getSessionEngineId: () => state.residentEngine,
@@ -58,6 +59,14 @@ beforeEach(() => {
 })
 
 describe('digital human engine selection', () => {
+  it('refuses engines without Halo tools even when inherited from the global default', async () => {
+    state.defaultEngine = 'pi'
+    await expect(resolveAppSessionEngine({})).rejects.toThrow('MCP support')
+    await expect(resolveAppSessionEngine({ engineId: 'pi' })).rejects.toThrow('MCP support')
+    expect(state.checked).toEqual([])
+    expect(await resolveAppSessionEngine({ engineId: 'halo' })).toBe('halo')
+  })
+
   it('uses the default only for a fresh conversation or task', async () => {
     expect(await resolveAppSessionEngine({})).toBe('halo')
     state.defaultEngine = 'codex'

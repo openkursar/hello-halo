@@ -104,7 +104,7 @@ describe('explicit external engine choice', () => {
     expect(saved.agent?.codexRuntime).toBeUndefined()
   })
 
-  it.each(['ccRuntime', 'codexRuntime'] as const)('does not accept %s paths, integrity or selection origin from a client snapshot', key => {
+  it.each(['ccRuntime', 'codexRuntime', 'piRuntime'] as const)('does not accept %s paths, integrity or selection origin from a client snapshot', key => {
     vi.mocked(getConfig).mockReturnValue({ agent: { sdkEngine: 'halo', [key]: { selectedPath: '/checked', selectionOrigin: 'user' } } } as any)
     vi.mocked(saveConfig).mockClear()
     setConfig({ agent: { maxTurns: 200, [key]: { selectedPath: '/untrusted', selectionOrigin: 'user', managedIntegrity: 'untrusted' } } })

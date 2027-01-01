@@ -10,6 +10,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { join } from 'path'
 import { homedir } from 'os'
+import { DEFAULT_MAX_TURNS } from '../../../src/shared/constants/agent-limits'
 import {
   resolveClaudeConfigDir,
   saveConfig,
@@ -17,7 +18,7 @@ import {
 } from '../../../src/main/foundation/config.service'
 
 function setAgentConfig(agent: Record<string, unknown>): void {
-  saveConfig({ agent: { ...getConfig().agent, ...agent } })
+  saveConfig({ agent: { maxTurns: DEFAULT_MAX_TURNS, ...getConfig().agent, ...agent } })
 }
 
 describe('resolveClaudeConfigDir', () => {

@@ -2,6 +2,7 @@ import type { EngineId } from '../../../shared/types/engine'
 import type { EngineSessionBinding, EngineSessionState } from '../../../shared/types/engine-session'
 import {
   ensureEngineAvailable,
+  getEngineCapabilities,
   getLegacyEngine,
   resolveHistoricalEngine,
   getSessionEngineId,
@@ -27,6 +28,9 @@ export async function resolveAppSessionEngine(selection: AppEngineSelection): Pr
   const historical = selection.binding?.engineId ?? selection.routingEngine
   const engineId = selection.engineId ?? resident ?? (historical ? resolveHistoricalEngine(historical) : undefined)
       ?? (selection.legacySessionId ? getLegacyEngine() : await resolveDefaultEngine())
+  if (getEngineCapabilities(engineId)?.features.mcp === false) {
+    throw new Error('Digital humans require Halo tools. Choose an engine with MCP support.')
+  }
   await ensureEngineAvailable(engineId)
   return engineId
 }

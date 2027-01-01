@@ -49,6 +49,17 @@ import type { Message } from '../../../src/renderer/types'
 const sent: Message = { id: 'm1', role: 'user', content: 'also check the logs', timestamp: '2026-10-13T10:00:00.000Z' }
 const stopped: Message = { ...sent, metadata: { inputOutcome: 'stopped' } }
 
+it('distinguishes a rejected addition from one that might have been delivered', () => {
+  const html = renderToStaticMarkup(createElement(InjectionAnnotation, {
+    messages: [
+      { ...sent, source: 'injection', metadata: { inputOutcome: 'rejected' } },
+      { ...sent, id: 'm2', source: 'injection', content: 'verify', metadata: { inputOutcome: 'unconfirmed' } },
+    ],
+  }))
+  expect(html).toMatch(/also check the logs.*Not delivered.*send this message again.*verify.*Check the reply before resending/)
+  expect(html).not.toContain('Stopped, not handled')
+})
+
 describe('supplement image chips', () => {
   const images: NonNullable<Message['images']> = [
     { id: 'first', type: 'image', name: 'first.png', mediaType: 'image/png', data: 'AAAA' },
