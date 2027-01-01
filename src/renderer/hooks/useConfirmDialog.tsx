@@ -10,6 +10,7 @@ interface ConfirmOptions {
   title: string
   message?: string
   confirmLabel: string
+  confirmOnEnter?: boolean
   cancelLabel: string
   variant?: 'danger' | 'warning' | 'default'
 }

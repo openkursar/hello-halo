@@ -61,6 +61,9 @@ export const gitClient = {
   onRepositoryDiscovered: (spaceId: string, listener: (repository: GitRepositoryEntry) => void): (() => void) =>
     gitDiscovery.subscribe(spaceId, listener),
   invalidateDiscovery: (spaceId: string): void => gitDiscovery.forget(spaceId),
+  removeRepository: (spaceId: string, repoRoot: string): Promise<void> =>
+    unwrap(api.gitRemoveRepository(spaceId, repoRoot)),
+  forgetRepository: (spaceId: string, repoRoot: string): void => gitDiscovery.forgetRepository(spaceId, repoRoot),
   openRepository: (spaceId: string, repoRoot: string): Promise<GitRepository> =>
     unwrap(api.gitOpenRepository(spaceId, repoRoot)),
   getStatus: async (spaceId: string, repoRoot: string, remember?: boolean): Promise<GitWorkingTreeStatus> => {

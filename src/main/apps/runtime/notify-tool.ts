@@ -423,7 +423,8 @@ function buildNotifyBotTool(context: NotifyToolContext) {
             sentMessage = true
           } else {
             console.warn(`[Runtime][${runTag}] Bot message failed to "${chatId}"`)
-            return textResult(`Failed to send message to "${chatId}". The channel returned false.`, true)
+            const guidance = instance.explainPushFailure?.(chatId, session.chatType)
+            return textResult(guidance ?? `Failed to send message to "${chatId}". The channel returned false.`, true)
           }
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err)

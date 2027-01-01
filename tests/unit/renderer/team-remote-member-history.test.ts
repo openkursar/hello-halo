@@ -68,6 +68,20 @@ describe('a team member running on another computer', () => {
     expect(messages[1].metadata).toBeUndefined()
   })
 
+  it('restores valid human attribution from the dedicated wire field only', async () => {
+    const author = { nodeId: 'node-a', displayName: 'Operator A' }
+    const rows = [
+      { ...wire(1, 'user', 'Start'), teamInputAuthor: author },
+      wire(2, 'user', 'Legacy input'),
+      { ...wire(3, 'assistant', 'Reply'), teamInputAuthor: author },
+      { ...wire(4, 'user', 'Invalid author'), teamInputAuthor: { ...author, displayName: '  ' } },
+      { ...wire(5, 'user', 'Unexpected metadata'), metadata: { teamInputAuthor: author } },
+    ]
+    const { messages } = await openRemoteMember(rows)
+    expect(messages[0]).toMatchObject({ role: 'user', metadata: { teamInputAuthor: author } })
+    expect(messages.slice(1).map(row => row.metadata)).toEqual([undefined, undefined, undefined, undefined])
+  })
+
   it('uses a confirmed time limit only on the owner’s assistant reply', async () => {
     const rows = [
       { ...wire(1, 'user', 'Start'), teamTurnTimeoutMs: 30_000 },
@@ -96,6 +110,23 @@ describe('a team member running on another computer', () => {
     expect(new Set(tail.map(message => message.id)).size).toBe(5)
   })
 
+  it('drops a retracted tail from cache and screen without losing an optimistic arrival', async () => {
+    const { epochId, messages } = await openRemoteMember([...remoteTranscript, wire(5, 'user', 'queued'), wire(6, 'system', 'withdrawn')])
+    const read = async () => (await loadTeamSessionHistory('remote-member', 'space', 'team', epochId)).data as Message[]
+    const tail = [remoteTranscript[3], wire(5, 'user', 'queued')]
+    env.teamChatMessages.mockResolvedValueOnce({ success: true, data: tail, stale: true })
+    expect(await read()).toHaveLength(6)
+    env.teamChatMessages.mockResolvedValueOnce({ success: true, data: tail })
+    const corrected = await read()
+    expect(corrected).toHaveLength(5)
+    expect(mergeTeamSessionHistory([...messages, arrival], corrected)).toEqual([...corrected, arrival])
+    env.teamChatMessages.mockResolvedValueOnce({ success: true, data: [] }).mockResolvedValueOnce({ success: true, data: remoteTranscript.slice(0, 2) })
+    const shorter = await read()
+    expect(shorter).toEqual(messages.slice(0, 2))
+    expect(mergeTeamSessionHistory(corrected, shorter)).toEqual(shorter)
+    expect(mergeTeamSessionHistory(shorter, [])).toEqual([])
+  })
+
   it('keeps each execution record and report apart', async () => {
     const { messages } = await openRemoteMember()
     const turns = executionTurns(messages)
@@ -104,7 +135,7 @@ describe('a team member running on another computer', () => {
     expect(new Set(rows.map(row => row.id)).size).toBe(messages.length)
   })
 
-  it('lists a long conversation and its reports in the order they were written', async () => {
+  it('lists a long conversation in the order it was written and its reports newest first', async () => {
     const chat = Array.from({ length: 24 }, (_, i) => wire(i + 1, i % 2 ? 'assistant' : 'user', `m${i + 1}`))
     const room = taskConversationRows((await openRemoteMember(chat)).messages, [], 'epoch', 'remote-member')
     expect(room.map(row => row.message?.content)).toEqual(chat.map(row => row.content))
@@ -112,7 +143,20 @@ describe('a team member running on another computer', () => {
     const work = Array.from({ length: 24 }, (_, i) => wire(i + 1, i % 2 ? 'assistant' : 'system', `w${i + 1}`))
     const { messages } = await openRemoteMember(work)
     const reports = taskActivityRows(taskReportMessages(messages).map(message => ({ appId: 'remote-member', message })), [])
-    expect(reports.map(row => row.message?.content)).toEqual(work.filter(row => row.role === 'assistant').map(row => row.content))
+    expect(reports.map(row => row.message?.content)).toEqual(work.filter(row => row.role === 'assistant').map(row => row.content).reverse())
+  })
+
+  it('places its conversation among its team messages by when each was written', async () => {
+    const at = (seq: number) => Date.parse('2026-10-20T09:00:00.000Z') + seq * 60_000
+    const chat = [1, 2, 3, 4].map(seq => ({ ...wire(seq, seq % 2 ? 'user' : 'assistant', `m${seq}`), ts: at(seq) }))
+    const { messages } = await openRemoteMember(chat)
+    expect(messages[0].timestamp).toBe(new Date(at(1)).toISOString())
+    const message = (id: string, actorAppId: string, targetAppId: string, time: number) =>
+      ({ id, teamId: 'team', epochId: 'epoch', kind: 'message', actorAppId, targetAppId, subject: id, createdAt: time }) as never
+    const rows = taskConversationRows(messages, [message('sent', 'remote-member', 'writer', at(3.5)), message('report', 'writer', 'remote-member', at(4.5))], 'epoch', 'remote-member', [], { compact: true })
+    expect(rows.map(row => row.message?.content ?? row.activities?.map(activity => activity.id).join())).toEqual(['m1', 'm2', 'm3', 'm4', 'report'])
+    const reply = rows[3]
+    expect(reply.message ? reply.dispatches?.map(activity => activity.id) : undefined).toEqual(['sent'])
   })
 
   it('draws an addition it received mid-turn once, and keeps a stop on that row', async () => {

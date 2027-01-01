@@ -91,7 +91,24 @@ export function MemorySettingsPanel({
     void refresh()
   }
 
-  const lastFailed = status?.lastAttempt && status.lastAttempt.outcome !== 'committed'
+  const lastAttempt = status?.lastAttempt
+
+  function consolidationHint(reason?: string) {
+    // Only match the outer reason. Nested errors can contain arbitrary provider or memory text.
+    if (typeof reason === 'string') {
+      if (reason.startsWith('no model available: ')) return t('No model was available. Check your model settings.')
+      if (/^timed out after \d+s$/.test(reason)) return t('Consolidation timed out. Try again later.')
+      if (reason.startsWith('rejected: ')) return t('The result failed validation. Try consolidating again.')
+      if (
+        reason.startsWith('conflict: ') ||
+        reason.startsWith('changes made meanwhile not merged into ') ||
+        reason === 'ran out of turns while merging changes made meanwhile'
+      ) {
+        return t('Memory changed during consolidation. Try again when the current task finishes.')
+      }
+    }
+    return t('Reason unknown. Try again later.')
+  }
 
   return (
     <div className="space-y-3">
@@ -169,11 +186,12 @@ export function MemorySettingsPanel({
               : t('Never consolidated')}
           </span>
         </div>
-        {lastFailed && status?.lastAttempt && (
+        {lastAttempt && lastAttempt.outcome !== 'committed' && (
           <p className="text-xs text-muted-foreground">
-            {status.lastAttempt.outcome === 'trimmed'
+            {lastAttempt.outcome === 'trimmed'
               ? t('Last attempt could not reorganize memory; old history was archived instead.')
-              : t('Last attempt did not complete.')}
+              : t('Last attempt did not complete.')}{' '}
+            {consolidationHint(lastAttempt.reason)}
           </p>
         )}
         <div className="flex flex-wrap items-center gap-2">

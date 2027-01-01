@@ -193,11 +193,11 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     preconditions:
-      - An isolated digital human has a signed webhook subscription with a correlation key.
+      - An isolated digital human has a signed webhook subscription keyed by the upstream PR ID, unique across repositories.
     steps:
-      - During a real tool call send updates for the same object and a different repository. Restart after completion, send another update and repeat it.
+      - During a real tool call add repository metadata to an update for the same ID and send a different PR ID with the same local number in another repository. Restart after completion, send another update and repeat it.
     expected:
-      - The first update arrives at the next model step. Only the original task retains its prior finding and shows one new result after restart. The other repository has its own process.
+      - The first update arrives at the next model step. Only the original task retains its prior finding and shows one new result after restart. The other ID has its own process.
   - id: automation.runs.live-input
     title:
       en: Add an instruction while a tool is running

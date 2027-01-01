@@ -73,6 +73,12 @@ describe('Codex system instructions', () => {
 })
 
 describe('Codex captured-account egress', () => {
+  it('retains the automatic Responses route when rebuilding the Codex router key', async () => {
+    const backend = { url: 'https://api.openai.com/v1/responses', key: 'fixture', model: 'gpt-5', apiType: 'responses', autoResponses: true } as const
+    const resolved = await resolveCodexOptions({ env: { ANTHROPIC_API_KEY: encodeBackendConfig(backend) } })
+    expect(decodeBackendConfig(resolved.env.HALO_ROUTER_KEY!)).toMatchObject(backend)
+  })
+
   it('always disables native collaboration while retaining the host MCP bridge', async () => {
     const resolved = await resolveCodexOptions({ cwd: '/work', apiCredentials: credentials() })
     expect(resolved.threadParams.config).toMatchObject({ features: { multi_agent: false, multi_agent_v2: false } })

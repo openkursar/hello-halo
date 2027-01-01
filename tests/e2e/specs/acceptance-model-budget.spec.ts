@@ -252,11 +252,15 @@ test('the DeepSeek preset creates Flash without rewriting an existing account', 
 })
 
 for (const enabled of [true, false]) {
-  const models = enabled ? ['deepseek-flash', 'deepseek-v4.1-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp', 'Pro/deepseek-ai/DeepSeek-V4.1-Flash'] : ['deepseek-chat', 'deepseek-reasoner', 'deepseek-v4-pro', 'deepseek-v4.1-flash']
+  const models = enabled
+    ? ['deepseek-flash', 'deepseek-v4.1-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp', 'Pro/deepseek-ai/DeepSeek-V4.1-Flash', 'glm-5.4']
+    : ['deepseek-chat', 'deepseek-reasoner', 'deepseek-v4-pro', 'deepseek-v4.1-flash', 'glm-5.4']
   for (const id of models) {
     test(`${id} ${enabled ? 'delivers' : 'excludes'} raw image content`, acceptance(`chat.attachments.${enabled ? 'deepseek-flash' : 'vision-disabled'}`, { model: id }), async ({ acceptanceApp, model, window }) => {
       await addAccount(window, model, id)
-      if (!enabled && id === 'deepseek-v4.1-flash') await aiSection(window).getByLabel('Vision', { exact: true }).uncheck()
+      if (!enabled && (id === 'deepseek-v4.1-flash' || id === 'glm-5.4')) {
+        await aiSection(window).getByLabel('Vision', { exact: true }).uncheck()
+      }
       await expect(aiSection(window).getByLabel('Vision', { exact: true })).toBeChecked({ checked: enabled })
       await saveAccount(window)
       const page = await restartEngine(acceptanceApp, 'halo')

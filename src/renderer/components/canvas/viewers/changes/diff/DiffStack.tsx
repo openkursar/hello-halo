@@ -143,18 +143,39 @@ export const DiffStack = forwardRef<DiffStackHandle, DiffStackProps>(function Di
     const content = contentRef.current
     if (!scroller || !content) return
     const scope = resources.scope()
-    const observer = scope.add(new ResizeObserver(schedulePlace))
+    // Earlier files may expand after the user has already selected code. Preserve
+    // the selected card's content offset, not the scroll position of the stack.
+    let reading: { card: HTMLElement; offset: number } | null = null
+    const contentOffset = (card: HTMLElement) => card.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop
+    const observer = scope.add(new ResizeObserver(() => {
+      if (!reading || position.current || !reading.card.isConnected) return schedulePlace()
+      const offset = contentOffset(reading.card)
+      const delta = offset - reading.offset
+      reading.offset = offset
+      if (Math.abs(delta) > 1) scroller.scrollBy({ top: delta })
+    }))
     observer.observe(content)
     const release = () => {
+      if (reading) scroller.style.removeProperty('overflow-anchor')
+      reading = null
       position.current = null
       pending.current = null
     }
+    const onPointerDown = (event: PointerEvent) => {
+      release()
+      const target = event.target
+      if (!(target instanceof Element) || !scroller.contains(target) || !target.closest('.cm-content')) return
+      const card = target.closest<HTMLElement>('[data-file-key]')
+      if (!card) return
+      scroller.style.setProperty('overflow-anchor', 'none')
+      reading = { card, offset: contentOffset(card) }
+    }
     for (const type of USER_SCROLL_EVENTS) scroller.addEventListener(type, release, { passive: true })
-    document.addEventListener('pointerdown', release, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('keydown', release, true)
     scope.add(() => {
       pending.current = null
-      document.removeEventListener('pointerdown', release, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('keydown', release, true)
       for (const type of USER_SCROLL_EVENTS) scroller.removeEventListener(type, release)
       cancelAnimationFrame(frame.current)

@@ -19,13 +19,12 @@
 
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { acquireAppChatSessions, getAppChatSessions, isHaloChatRecord, subscribeAppChatSessions } from '../stores/app-chat-sessions'
-import { useAppChatPinsStore } from '../stores/app-chat-pins.store'
+import type { ConversationCategories } from '../../shared/types/conversation-categories'
 import { useSpaceDigitalHumans } from './useSpaceDigitalHumans'
 import { getCurrentLanguage } from '../i18n'
 import { resolveSpecI18n } from '../utils/spec-i18n'
 import { getAppChatConversationId } from '../api/_shared'
 import { buildLocalSessionKey } from '../../shared/apps/im-keys'
-import type { AppStatus } from '../../shared/apps/app-types'
 
 export interface AppChatConversationRow {
   /** conversationId — native default ("app-chat:{appId}") or a 5-segment local key. */
@@ -47,7 +46,6 @@ export interface AppChatConversationRow {
   /** Absent (not just 0) when the registry has no record yet — safe-default distinction. */
   messageCount: number | undefined
   starred: boolean
-  status: AppStatus
   uninstalled: boolean
 }
 
@@ -59,11 +57,13 @@ export interface AppChatConversationRow {
  */
 const noSubscription = () => () => {}
 
-export function useAppChatConversationRows(spaceId: string | null, { enabled = true }: { enabled?: boolean } = {}): AppChatConversationRow[] {
+export function useAppChatConversationRows(spaceId: string | null, { enabled = true, states }: {
+  enabled?: boolean
+  states?: ConversationCategories['states']
+} = {}): AppChatConversationRow[] {
   // Soft-deleted apps stay in: their past conversations remain listed (faded)
   // so reinstalling restores them instead of silently losing the history.
   const digitalHumans = useSpaceDigitalHumans(spaceId, { includeUninstalled: true })
-  const pinnedForSpace = useAppChatPinsStore(s => (spaceId ? s.pinned[spaceId] : undefined))
   const sessions = useSyncExternalStore(enabled ? subscribeAppChatSessions : noSubscription, getAppChatSessions)
 
   useEffect(() => (enabled ? acquireAppChatSessions() : undefined), [enabled])
@@ -71,14 +71,16 @@ export function useAppChatConversationRows(spaceId: string | null, { enabled = t
   return useMemo(() => {
     if (!spaceId) return []
     const locale = getCurrentLanguage()
-    const pinned = pinnedForSpace ?? []
+    const pinned = (appId: string, id: string) => {
+      const state = states?.[id]
+      return state?.ref.kind === 'app' && state.ref.appId === appId && state.ref.conversationId === id && state.pinned
+    }
     const rows: AppChatConversationRow[] = []
 
     for (const app of digitalHumans) {
       const { name } = resolveSpecI18n(app.spec, locale)
       const digitalHumanName = name || app.id
-      const status: AppStatus = app.status ?? 'active'
-      const uninstalled = status === 'uninstalled'
+      const uninstalled = app.status === 'uninstalled'
       const fallbackUpdatedAt = app.lastRunAt ?? app.installedAt
 
       // Only when it actually holds a conversation: the record is written on
@@ -100,8 +102,7 @@ export function useAppChatConversationRows(spaceId: string | null, { enabled = t
           lastMessage: defaultRecord.lastMessage,
           updatedAt: defaultRecord.lastActiveAt ?? fallbackUpdatedAt,
           messageCount: defaultRecord.messageCount,
-          starred: pinned.includes(defaultConversationId),
-          status,
+          starred: pinned(app.id, defaultConversationId),
           uninstalled,
         })
       }
@@ -121,13 +122,12 @@ export function useAppChatConversationRows(spaceId: string | null, { enabled = t
           lastMessage: session.lastMessage,
           updatedAt: session.lastActiveAt,
           messageCount: session.messageCount,
-          starred: pinned.includes(conversationId),
-          status,
+          starred: pinned(app.id, conversationId),
           uninstalled,
         })
       }
     }
 
     return rows
-  }, [digitalHumans, sessions, pinnedForSpace, spaceId])
+  }, [digitalHumans, sessions, states, spaceId])
 }

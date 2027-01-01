@@ -43,7 +43,6 @@ export function buildToolViews(
         ...(record.auth ? { auth: record.auth } : {}),
         ...(record.withdrawn ? { withdrawn: true } : {}),
         inUse: tool.current !== version && !!record.dir && launched.has(record.dir),
-        removable: tool.current !== version && record.source !== 'preset' && !(record.source === 'catalog' && tool.autoInstall),
         ...(record.external
           ? {
               external: {
@@ -65,7 +64,6 @@ export function buildToolViews(
       disabled: tool.disabled === true,
       revoked: tool.revoked,
       delisted: tool.delisted === true,
-      ...(tool.catalogUpdate ? { catalogUpdate: tool.catalogUpdate } : {}),
       hasPreset: Object.values(tool.versions).some(v => v.source === 'preset'),
       adminManaged: tool.autoInstall === true,
       commands: current?.commands.map(c => c.name) ?? [],

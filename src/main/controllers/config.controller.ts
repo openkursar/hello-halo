@@ -20,7 +20,7 @@ import { getProductFederationGatewayUrl } from '../foundation/product-config'
 import { validateApiConnection } from '../services/api-validator.service'
 import { changeImageSettings as saveImageChange, fetchModelList, noteModelListRead, withBackendMarks } from '../services/ai-sources'
 import { ModelFetchError } from '../../shared/model-fetch-error'
-import { CONFIG_RELOAD_REQUIRED_CODE, CONFIG_UNREADABLE_CODE, type ConfigReadMetadata } from '../../shared/rpc/contracts/config.contract'
+import { CONFIG_RELOAD_REQUIRED_CODE, CONFIG_UNREADABLE_CODE, type ApiValidationProtocol, type ConfigReadMetadata } from '../../shared/rpc/contracts/config.contract'
 import type { AISourcesConfig } from '../../shared/types/ai-sources'
 
 export interface ControllerResponse<T = unknown> {
@@ -253,14 +253,14 @@ export function setConfig(updates: Record<string, unknown>, snapshotEpoch?: numb
 export async function validateApi(
   apiKey: string,
   apiUrl: string,
-  provider: string,
+  provider: ApiValidationProtocol,
   model?: string
 ): Promise<ControllerResponse> {
   try {
     const result = await validateApiConnection({
       apiKey,
       apiUrl,
-      provider: provider as 'anthropic' | 'openai',
+      provider,
       model
     })
     return {

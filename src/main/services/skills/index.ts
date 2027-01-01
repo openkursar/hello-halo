@@ -12,6 +12,7 @@ export async function scanClaudePluginSkills(home: string) {
 export { claudePluginSnapshotRoot } from './claude-plugin-snapshot'
 export {
   HALO_SKILL_MARK, insideAsar, readSkillPackage, writeSkillPackage, writeSkillContent, moveSkillFiles,
+  readMarkedSkillPackage, writeMarkedSkillPackage,
   skillRevision, skillPackageDigest, skillPackageFromBytes, withoutIncidentalFiles, assertSkillRevision, skillRemovalPath, prepareSkillPackage, prepareSkillRemoval,
 } from './files'
 export type { SkillPackage } from './files'

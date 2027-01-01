@@ -21,10 +21,6 @@ function identifier(value: unknown): string | number | undefined {
   if (typeof value === 'number' && Number.isSafeInteger(value)) return value
 }
 
-function isJsonObject(value: unknown): boolean {
-  return value !== null && typeof value === 'object' && !Array.isArray(value)
-}
-
 function field(value: unknown, path: string): unknown {
   for (const key of path.split('.')) {
     if (!value || typeof value !== 'object' || !Object.prototype.hasOwnProperty.call(value, key)) return
@@ -35,25 +31,19 @@ function field(value: unknown, path: string): unknown {
 
 export function webhookRoute(app: InstalledApp, sub: SubscriptionDef, index: number, event: AutomationEvent): WebhookRoute | undefined {
   if (sub.source.type !== 'webhook') return
-  const { path, secret, correlation_key: key } = sub.source.config
+  const { path, secret, unique_key: key } = sub.source.config
   if (!key?.startsWith('body.') || !path || !secret?.trim() || !event.webhook?.verifiedFor(secret)) return
   const body = event.payload.body as Record<string, unknown> | undefined
   const value = identifier(field(event.payload, key))
   if (!body || value === undefined) return
 
-  const repo = body.repository
-  const repository = identifier(field(repo, 'id')) ?? identifier(field(repo, 'full_name')) ?? identifier(repo)
-  const repositoryNumber = key === 'body.pull_request.number' || key === 'body.issue.number' ||
-    (key === 'body.number' && (isJsonObject(body.pull_request) || isJsonObject(body.issue)))
-  if (repository === undefined && ('repository' in body || repositoryNumber)) return
-
   const matches = (entry: SubscriptionDef) => entry.source.type === 'webhook' && (entry.id || '') === (sub.id || '') &&
-    entry.source.config.path === path && entry.source.config.secret === secret && entry.source.config.correlation_key === key
+    entry.source.config.path === path && entry.source.config.secret === secret && entry.source.config.unique_key === key && entry.source.config.correlation_key === undefined
   const subscriptions = app.spec.type === 'automation' ? app.spec.subscriptions : undefined
   if (!subscriptions?.[index] || !matches(subscriptions[index])) return
   // An array position alone can change owners when an author reorders anonymous subscriptions.
   const ordinal = sub.id ? 0 : subscriptions.slice(0, index).filter(matches).length
-  const objectId = digest([app.id, sub.id || [secret, ordinal], path, key, repository, value])
+  const objectId = digest([app.id, sub.id || [secret, ordinal], path, key, value])
   const retryKey = typeof body.dedupKey === 'string' && body.dedupKey.trim()
   return {
     objectId, deliveryId: digest([objectId, retryKey || body]),

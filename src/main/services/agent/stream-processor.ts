@@ -61,9 +61,7 @@ import { AnalyticsEvents } from '../analytics/types'
 import { createModelCallTelemetry, type ModelCallTelemetry } from './model-call-telemetry'
 import { beginApiRetry, endApiRetry, parseApiRetryMessage } from './api-retry'
 import { explainEngineError } from './local-connection'
-
-// Unified fallback error suffix - guides user to check logs
-const FALLBACK_ERROR_HINT = 'Check logs in Settings > System > Logs.'
+import { EMPTY_MODEL_RESPONSE } from '../../../shared/constants/agent-errors'
 
 // A turn that ran out of steps, with or without a partial answer
 const MAX_TURNS_NOTICE = 'Reached the maximum turn limit. Send a message to continue.'
@@ -419,7 +417,7 @@ async function consumeStream(
   let lastTextContent = ''
 
   // A trailing frame must not rewrite the reply finalized by the result envelope.
-  let lockedFinalContent = ''
+  let lockedFinalContent: string | undefined
 
   let capturedSessionId: string | undefined
 
@@ -445,6 +443,7 @@ async function consumeStream(
   let currentStreamingText = ''  // Accumulates text_delta tokens
   let isStreamingTextBlock = false  // True when inside a text content block
   let streamingTextBlockIndex: number | undefined
+  let textStartedAfterTool = false
   // The aggregate for a streamed response still adds a thought, but not its text twice.
   let streamedTextResponse: { messageId: string | undefined } | null = null
 
@@ -617,8 +616,8 @@ async function consumeStream(
         isStreaming: false,
       }
     })
-    const finalContent = lockedFinalContent ||
-      (isStreamingTextBlock ? currentStreamingText : lastTextContent || currentStreamingText) || ''
+    const finalContent = lockedFinalContent ??
+      (isStreamingTextBlock ? currentStreamingText : lastTextContent || currentStreamingText)
     const errorThought = thoughts.find(thought => thought.type === 'error')
     const wasAborted = abortController.signal.aborted
     const reason = abortController.signal.reason
@@ -824,13 +823,13 @@ async function consumeStream(
         streamingTextBlockIndex = event.index ?? 0
         streamedTextResponse = { messageId: streamingMessageId }
         const blockText = event.content_block.text || ''
-        if (hadSubstantiveToolSinceLastText) {
+        textStartedAfterTool = hadSubstantiveToolSinceLastText
+        if (textStartedAfterTool) {
           lastTextContent = ''
         }
         currentStreamingText = lastTextContent
           ? lastTextContent + '\n\n' + blockText
           : blockText
-        hadSubstantiveToolSinceLastText = false
 
         // 🔑 Send precise signal for new text block (fixes truncation bug)
         // This is 100% reliable - comes directly from SDK's content_block_start event
@@ -906,6 +905,8 @@ async function consumeStream(
         // Mark substantive tool — breaks text continuity (transparent tools like TodoWrite do not)
         if (!isTransparentTool(toolName)) {
           hadSubstantiveToolSinceLastText = true
+          // A narration block can close after the next tool has already started.
+          textStartedAfterTool = false
         }
 
         // Track this block for delta correlation
@@ -1045,6 +1046,7 @@ async function consumeStream(
           })
           // Update lastTextContent — currentStreamingText already contains merged consecutive blocks
           lastTextContent = currentStreamingText
+          if (textStartedAfterTool && lastTextContent.trim()) hadSubstantiveToolSinceLastText = false
           if (isDeveloperMode()) {
             console.log(`[Agent][${conversationId}] Text block completed, length: ${currentStreamingText.length}`)
           }
@@ -1188,7 +1190,7 @@ async function consumeStream(
             }
             if (hadSubstantiveToolSinceLastText || !lastTextContent) {
               lastTextContent = thought.content
-              hadSubstantiveToolSinceLastText = false
+              if (hadSubstantiveToolSinceLastText && lastTextContent.trim()) hadSubstantiveToolSinceLastText = false
             } else {
               lastTextContent += '\n\n' + thought.content
             }
@@ -1202,6 +1204,7 @@ async function consumeStream(
           // Mark substantive tool — breaks text continuity
           if (!isTransparentTool(thought.toolName || '')) {
             hadSubstantiveToolSinceLastText = true
+            textStartedAfterTool = false
           }
           // Send tool call event
           const toolCall: ToolCall = {
@@ -1223,12 +1226,12 @@ async function consumeStream(
             errorCode: thought.errorCode  // Preserve error code for debugging
           })
         } else if (thought.type === 'result') {
-          // Final result - use the last text block as the final reply
-          const finalContent = lastTextContent || thought.content
-          // Lock the final content now. lastTextContent is correct at this moment, but the stream
-          // loop may continue after the result thought and overwrite it with trailing events.
-          // lockedFinalContent captures the value here and is never written again.
-          lockedFinalContent = finalContent
+          // A silent final check can retain an earlier answer in the result. Neither
+          // a blank text block nor narration before the last tool is that answer.
+          const afterTool = hadSubstantiveToolSinceLastText && !isStreamingTextBlock && sdkMessage.type === 'result' &&
+            sdkMessage.subtype === 'success' && sdkMessage.stop_reason === 'end_turn'
+          const finalContent = afterTool ? thought.content : lastTextContent || thought.content
+          lockedFinalContent = afterTool ? finalContent : finalContent || undefined
           emitAgentEvent('agent:message', spaceId, conversationId, {
             type: 'message',
             content: finalContent,
@@ -1486,7 +1489,7 @@ async function consumeStream(
       if (hadMaxTurnsReached) return MAX_TURNS_NOTICE
       return isInterrupted
         ? 'Model response interrupted unexpectedly.'
-        : `Unexpected empty response. ${FALLBACK_ERROR_HINT}`
+        : EMPTY_MODEL_RESPONSE
     }
   }
 

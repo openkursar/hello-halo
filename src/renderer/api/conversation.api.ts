@@ -5,7 +5,10 @@
 import {
   httpRequest,
   isElectron,
+  onEvent,
 } from './_shared'
+import { ensureExtendedServicesReady } from './bootstrap-ready'
+import type { CategoryEvent, CategoryPatch, CategoryQuery, CategoryRead } from '../../shared/types/conversation-categories'
 import type {
   ApiResponse,
 } from './_shared'
@@ -13,6 +16,39 @@ import type { ReasoningEffortLevel } from '../../shared/constants/reasoning-effo
 
 export const conversationApi = {
   // ===== Conversation =====
+  setCategoryViews: async (spaces: string[]) => {
+    await ensureExtendedServicesReady()
+    return window.halo.setCategoryViews(spaces)
+  },
+  getConversationCategories: async (
+    spaceId: string,
+    context?: string,
+    knownRevision?: string,
+    cursor: CategoryQuery = { limits: {}, refs: [] }
+  ): Promise<ApiResponse<CategoryRead>> => {
+    if (isElectron()) {
+      await ensureExtendedServicesReady()
+      return window.halo.getConversationCategories(spaceId, context, knownRevision, cursor)
+    }
+    return httpRequest('POST', `/api/spaces/${encodeURIComponent(spaceId)}/conversation-categories/read`, { context, knownRevision, cursor })
+  },
+
+  saveConversationCategories: async (
+    spaceId: string,
+    context: string,
+    revision: string,
+    patch: CategoryPatch
+  ): Promise<ApiResponse<CategoryEvent>> => {
+    if (isElectron()) {
+      await ensureExtendedServicesReady()
+      return window.halo.saveConversationCategories(spaceId, context, revision, patch)
+    }
+    return httpRequest('PATCH', `/api/spaces/${encodeURIComponent(spaceId)}/conversation-categories`, { context, revision, patch })
+  },
+
+  onConversationCategoriesChanged: (callback: (event: CategoryEvent) => void): (() => void) =>
+    onEvent('conversation:categories-changed', callback),
+
   listConversations: async (spaceId: string): Promise<ApiResponse> => {
     if (isElectron()) {
       return window.halo.listConversations(spaceId)

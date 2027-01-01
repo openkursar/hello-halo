@@ -129,6 +129,14 @@ beforeEach(() => {
 })
 
 describe('sendMessage with references and a task', () => {
+  it('rejects late fallback after stop before recording or starting a human request', async () => {
+    const { emitHumanRequest } = await import('../../../../src/main/services/agent/events')
+    await expect(sendMessage({ spaceId: 's', conversationId: 'conv-1', expectedTurnId: 'retired', message: 'Wait' })).rejects.toThrow(/stopped or replaced/)
+    expect(emitHumanRequest).not.toHaveBeenCalled()
+    expect(m.addMessage).not.toHaveBeenCalled()
+    expect(m.acquireV2Session).not.toHaveBeenCalled()
+  })
+
   it('records references and task on the user message, text as typed', async () => {
     await sendMessage({ spaceId: 's', conversationId: 'conv-1', message: 'Look', references, task })
     const recorded = m.addMessage.mock.calls[0][2]

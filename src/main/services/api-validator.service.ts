@@ -13,7 +13,7 @@
  */
 
 import { createSession } from './agent/resolved-sdk'
-import { ensureOpenAICompatRouter, encodeBackendConfig, normalizeApiUrl } from '../openai-compat-router'
+import { ensureOpenAICompatRouter, encodeBackendConfig, normalizeApiUrl, resolveOpenAIWireEndpoint } from '../openai-compat-router'
 import type { BackendConfig } from '../openai-compat-router'
 import { buildSdkEnv } from './agent/sdk-config'
 import { getTempSpacePath } from '../foundation/config.service'
@@ -21,6 +21,7 @@ import { DEFAULT_MODEL } from '../../shared/types/ai-sources'
 import { getHeadlessElectronPath } from './agent/helpers'
 import { normalizeApiKey } from '../../shared/api-key'
 import { redactApiKey } from '../../shared/gateway-error-text'
+import type { ApiValidationProtocol } from '../../shared/rpc/contracts/config.contract'
 import {
   EngineFailure,
   describeConnectionFailure,
@@ -36,7 +37,7 @@ export { normalizeApiUrl } from '../openai-compat-router'
 export interface ValidateApiParams {
   apiKey: string
   apiUrl: string
-  provider: 'anthropic' | 'openai'
+  provider: ApiValidationProtocol
   model?: string
 }
 
@@ -103,19 +104,21 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
 
   // Step 1: Normalize URL
   const normalizedUrl = normalizeApiUrl(apiUrl, provider)
+  // GPT-5.x/GPT-6.x on OpenAI's own API only work through /v1/responses.
+  // The test must hit the same endpoint a real chat will use.
+  const wire = provider === 'openai' && model
+    ? resolveOpenAIWireEndpoint(normalizedUrl, model)
+    : { url: normalizedUrl, apiType: provider === 'responses' ? 'responses' as const : undefined }
 
   // Step 2: Build backend config for router
   let anthropicBaseUrl: string
   let anthropicApiKey: string
 
-  if (provider === 'openai') {
+  if (provider !== 'anthropic') {
     // Route through OpenAI compat router
     const routerInfo = await ensureOpenAICompatRouter({ debug: false })
 
-    const backendConfig: BackendConfig = {
-      url: normalizedUrl,
-      key: apiKey
-    }
+    const backendConfig: BackendConfig = { ...wire, key: apiKey }
 
     anthropicBaseUrl = routerInfo.baseUrl
     anthropicApiKey = encodeBackendConfig(backendConfig)
@@ -131,7 +134,7 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
   // Do NOT fall back to a Claude model name for OpenAI-compat providers — providers like Gemini
   // will reject unknown model IDs such as 'claude-sonnet-4-20250514' with a 404/400 error.
   // For Anthropic: use model from config or the default Claude Sonnet.
-  if (provider === 'openai' && !model) {
+  if (provider !== 'anthropic' && !model) {
     return {
       valid: false,
       normalizedUrl,
@@ -140,7 +143,21 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
   }
   const testModel = model || DEFAULT_MODEL
 
-  // Step 4: Get headless Electron path (same as agent module, used for executable fallback)
+  const { url: baseUrl, ...routing } = wire
+  const sdkProvider = provider === 'responses' ? 'openai' : provider
+  return validateSession({ baseUrl, apiKey, model: testModel, provider: sdkProvider, ...routing }, normalizedUrl, anthropicBaseUrl, anthropicApiKey, testModel)
+}
+
+/** Use the saved account's complete routing descriptor, including OAuth, headers and proxy policy. */
+export async function validateSavedModel(credentials: import('./agent').ApiCredentials): Promise<boolean> {
+  if (credentials.delegatedAuth || !credentials.model) return false
+  const { resolveCredentialsForSdk } = await import('./agent')
+  const route = await resolveCredentialsForSdk(credentials, undefined, 'halo')
+  return (await validateSession(credentials, credentials.baseUrl, route.anthropicBaseUrl, route.anthropicApiKey, route.sdkModel)).valid
+}
+
+async function validateSession(credentials: import('./agent').ApiCredentials, normalizedUrl: string, anthropicBaseUrl: string, anthropicApiKey: string, testModel: string): Promise<ValidateApiResult> {
+  const { apiKey } = credentials
   const electronPath = getHeadlessElectronPath()
 
   // Step 5: Create temporary SDK session with same pattern as session-manager.ts
@@ -179,7 +196,7 @@ export async function validateApiConnection(params: ValidateApiParams): Promise<
     const sdkOptions: Record<string, unknown> = {
       engineId: 'halo',
       model: testModel,
-      apiCredentials: { baseUrl: normalizedUrl, apiKey, model: testModel, provider },
+      apiCredentials: credentials,
       // Halo's own temp space, never the OS temp dir: on macOS the latter is the
       // shared $TMPDIR that Chromium fills with short-lived `.<bundle-id>.XXXXXX`
       // files, and a CLI subprocess rooted there races their deletion (ENOENT).

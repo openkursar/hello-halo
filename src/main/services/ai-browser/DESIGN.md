@@ -152,7 +152,16 @@ Two rules, from whom the tab belongs to:
 - an **interactive** context sees the user's tabs and never an automation's —
   the user asked about the page in front of them.
 
-Both were previously unenforced: tools read `getAllStates()` directly, so any
+`browser_tab` also lists native website popups, but only in the context that
+owns the root page. They are not shared guest tabs or WebCLI bindings. Selection
+uses the original WebContents without moving focus or creating a Canvas entry.
+An active-view event with a null viewId clears the previous live selection only.
+Navigation stays with the website and native downloads keep the system dialog.
+A close request leaves the popup selected until it actually closes; the context
+then returns to its live opener unless the caller already selected another page.
+Releasing an interactive context removes access without closing the user's windows.
+
+Both tab rules were previously unenforced: tools read `getAllStates()` directly, so any
 agent could list, select and navigate any other agent's pages *and* the user's.
 The victim keeps pointing at the same view id, so its next snapshot silently
 returns someone else's page — no error, no signal. `ownedViewIds` existed but

@@ -383,6 +383,12 @@ class WeixinIlinkBotInstance implements ImChannelInstance {
     return true
   }
 
+  explainPushFailure(chatId: string, chatType: 'direct' | 'group'): string | undefined {
+    if (chatType === 'direct' && this.config.botToken && !this.contextTokens.get(this.contextTokenKey(chatId))) {
+      return 'This WeChat reminder was not sent because no private chat context is available. Ask the recipient to message this bot privately on WeChat, then retry.'
+    }
+  }
+
   // ── Long-poll loop ────────────────────────────────────────────
 
   /**

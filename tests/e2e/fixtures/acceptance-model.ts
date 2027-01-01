@@ -20,6 +20,8 @@ export interface ModelRequest {
 
 export interface ModelReply {
   text?: string
+  reasoning?: string
+  reasoningContinuation?: { after: Promise<void>; text: string }
   tools?: ModelToolCall[]
   /** Ends the reply without text or a tool call, as a model with nothing to say does. */
   silent?: true
@@ -119,22 +121,22 @@ function normalizeRequest(body: Record<string, any>, protocol: ModelRequest['pro
   return { sequence, protocol, body, messages, tools, text: messages.map((message: Record<string, any>) => contentText(message.content)).join('\n'), lastUserText: contentText(user.at(-1)?.content), toolResults }
 }
 
-async function readJson(request: IncomingMessage): Promise<Record<string, any>> {
+async function readJson(request: IncomingMessage, limitMiB: number) {
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of request) {
     size += chunk.length
-    if (size > 24 * 1024 * 1024) throw new Error('Scripted model request exceeds 24 MiB')
+    if (size > limitMiB * 1024 * 1024) throw new Error(`Scripted model request exceeds ${limitMiB} MiB`)
     chunks.push(Buffer.from(chunk))
   }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  return { body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, any>, size }
 }
 
-export async function startAcceptanceModel() {
+export async function startAcceptanceModel(limitMiB = 24) {
   const exchanges: ModelExchange[] = []
   const errors: string[] = []
   const responses = new Set<ServerResponse>()
-  let handler: (request: ModelRequest) => ModelReply | Promise<ModelReply> = request => {
+  let handler: (request: ModelRequest, requestBytes: number) => ModelReply | Promise<ModelReply> = request => {
     throw new Error(`No script registered for model request ${request.sequence}`)
   }
 
@@ -155,18 +157,18 @@ export async function startAcceptanceModel() {
       return
     }
     if (request.method === 'POST' && route.endsWith('/messages/count_tokens')) {
-      await readJson(request)
+      await readJson(request, limitMiB)
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ input_tokens: 100 }))
       return
     }
     if (request.method !== 'POST' || (!route.endsWith('/messages') && !route.endsWith('/chat/completions'))) {
       throw new Error(`Unexpected scripted model endpoint: ${request.method} ${route}`)
     }
-    const body = await readJson(request)
+    const { body, size } = await readJson(request, limitMiB)
     const normalized = normalizeRequest(body, route.endsWith('/messages') ? 'anthropic' : 'openai', exchanges.length + 1)
     const exchange: ModelExchange = { request: normalized, startedAt: new Date().toISOString(), completed: false, cancelled: false }
     exchanges.push(exchange)
-    const reply = await handler(normalized)
+    const reply = await handler(normalized, size)
     exchange.reply = { text: reply.text, tools: reply.tools, silent: reply.silent, refusal: reply.refusal, failure: reply.failure }
     if (reply.failure) {
       const { status, type, message } = reply.failure
@@ -179,6 +181,7 @@ export async function startAcceptanceModel() {
     const id = `acceptance-${randomUUID()}`
     const model = String(body.model ?? 'gpt-4o')
     const calls = reply.tools ?? []
+    if (reply.reasoning && (normalized.protocol !== 'openai' || body.stream === false)) throw new Error('Scripted reasoning requires OpenAI streaming')
     const content = [
       ...(reply.text ? [{ type: 'text', text: reply.text }] : []),
       ...calls.map(call => ({ type: 'tool_use', id: call.id, name: call.name, input: call.input })),
@@ -222,6 +225,12 @@ export async function startAcceptanceModel() {
         event('content_block_stop', { type: 'content_block_stop', index })
       }
     } else {
+      if (reply.reasoning) chunk({ reasoning_content: reply.reasoning })
+      if (reply.reasoningContinuation) {
+        await Promise.race([reply.reasoningContinuation.after, closed])
+        if (response.destroyed) return
+        chunk({ reasoning_content: reply.reasoningContinuation.text })
+      }
       chunk({ role: 'assistant', ...(reply.text ? { content: reply.text } : {}) })
       for (const [index, call] of calls.entries()) chunk({ tool_calls: [{ index, id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.input) } }] })
     }

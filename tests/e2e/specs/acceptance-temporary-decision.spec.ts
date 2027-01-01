@@ -8,6 +8,7 @@ import { buildTeamSessionKey } from '../../../src/shared/apps/team-types'
 import { parseAppChatKey } from '../../../src/shared/apps/im-keys'
 import { test, expect, acceptance } from '../fixtures/acceptance-automation'
 import { sendAcceptanceMessage, waitForAcceptanceIdle } from '../fixtures/acceptance-app'
+import { selectTaskMember } from '../fixtures/acceptance-task-member'
 import { openManagedPerson } from '../fixtures/acceptance-management'
 import { readDecision, pendingDecisions } from '../fixtures/acceptance-decisions'
 import { collaboratorReceipt, hasRetiredDailyTeamTool, type CollaboratorReceipt } from '../fixtures/acceptance-collaboration'
@@ -41,18 +42,6 @@ async function waitForMemberIdle(page: Page, scope: Scope, appId: string) {
     if (!result.success) throw new Error(result.error)
     return (result.data as { isActive: boolean }).isActive
   }, { timeout: 30000 }).toBe(false)
-}
-
-async function openMemberRoom(page: Page, scope: Scope, member: CollaboratorReceipt) {
-  const summary = page.getByRole('group', { name: scope.name, exact: true }).last()
-  await expect(summary).toBeVisible()
-  await summary.getByRole('button', { name: 'View team', exact: true }).click()
-  const header = page.getByRole('heading', { name: scope.name, level: 1, exact: true }).locator('xpath=ancestor::header')
-  await expect(header).toBeVisible()
-  const select = page.getByRole('button', { name: `View ${member.name}’s work in this task`, exact: true })
-  if (!await select.isVisible()) await header.getByRole('button', { name: 'Members', exact: true }).click()
-  await select.click()
-  return page.getByRole('region', { name: 'Task room', exact: true })
 }
 
 test('a temporary collaborator asks its owner and continues the same work after a UI answer',
@@ -147,7 +136,7 @@ test('a temporary collaborator asks its owner and continues the same work after 
     expect(await appIds(window)).toEqual(installedBefore)
     expect((await window.evaluate(id => (globalThis as unknown as { halo: HaloAPI }).halo.appGet(id), member.handle)).data ?? null).toBeNull()
 
-    const room = await openMemberRoom(window, scope, member)
+    const room = await selectTaskMember(window, member.handle, member.name)
     const card = room.locator(`[id="decision-${decision.id}"]`)
     await expect(card).toHaveCount(1)
     await expect(card.getByRole('textbox', { name: question, exact: true })).toBeVisible()
@@ -194,7 +183,7 @@ test('a temporary collaborator asks its owner and continues the same work after 
     await reopened.getByText(sourceName, { exact: true }).click()
     await expect(reopened.locator('.message-user [data-message-content]').filter({ hasText: start })).toBeVisible()
     expect((await sourceTranscript(reopened)).messages).toEqual(sourceHistory.messages)
-    const restoredRoom = await openMemberRoom(reopened, scope, member)
+    const restoredRoom = await selectTaskMember(reopened, member.handle, member.name)
     await expect(restoredRoom.locator(`[id="decision-${decision.id}"]`)).toContainText(answer)
     expect(await history(reopened, scope, member.handle, source.spaceId)).toEqual(after)
     expect(await readDecision(reopened, member.handle, decision.id)).toMatchObject({ id: decision.id, appId: member.handle, sessionKey,

@@ -301,7 +301,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       }
     }
     const input: EventInput = buildEventTriggerContext(event.type, event.payload, app, describeSubscription(sub, index))
-    if (sub.source.type === 'webhook' && sub.source.config.correlation_key !== undefined) {
+    if (sub.source.type === 'webhook' && sub.source.config.unique_key !== undefined) {
       const route = webhookRoute(app, sub, index, event)
       if (!route?.current(app) || !activations.has(appId) || store.hasPendingSoloEscalation(appId) || store.hasQueuedSoloContinuation(appId)) {
         console.warn('[Runtime] Webhook not admitted: invalid signature, key or inactive subscription', { appId, index })
@@ -421,7 +421,6 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     app: InstalledApp,
     sessionId?: string,
     userMessage?: string,
-    interactive?: boolean,
     references?: ContentReference[]
   ): TriggerContext {
     return {
@@ -431,7 +430,6 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       continue: {
         sessionId,
         userMessage,
-        interactive,
         ...(references?.length ? { references } : {}),
       },
     }
@@ -747,13 +745,20 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       existingRunId = original?.runId ?? existingRunId
       const target = webhook && { objectId: webhook.route.objectId, authority: webhookAuthority(app), acceptsUpdates: true }
       if (existingRunId) store.reopenRun(existingRunId, webhook ? Date.now() : undefined)
+      // A follow-up reuses the run ID; only this attempt's reports count for notification delivery.
+      let completionNotified = false
       const result = await executeRun({
         app,
         trigger,
         store,
         memory,
         abortSignal: abortController.signal,
-        emitEntry: emitActivityEntry,
+        emitEntry: entry => {
+          emitActivityEntry(entry)
+          if (entry.type === 'run_complete' || entry.type === 'run_skipped' || entry.type === 'output') {
+            completionNotified = true
+          }
+        },
         existingRunId,
         existingSessionKey: original?.sessionKey ?? options?.existingSessionKey,
         webhook: webhook && target ? {
@@ -838,42 +843,6 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
       })
 
       const runTag = result.runId.slice(0, 8)
-      let fallbackEntryId: string | undefined
-
-      // ── Fallback activity entry ──────────────────────
-      // If the AI didn't call report_to_user (e.g., non-Anthropic model
-      // couldn't find the tool, or simply didn't report), insert a synthetic
-      // activity entry so the Activity Thread is never empty for a completed run.
-      if (result.outcome !== 'error') {
-        try {
-          const existingEntries = store.getEntriesForRun(result.runId)
-          if (existingEntries.length === 0) {
-            const fallbackSummary = result.finalText
-              ? result.finalText.slice(0, 500)
-              : `${app.spec.name} completed (${result.durationMs}ms)`
-
-            fallbackEntryId = randomUUID()
-            const fallbackEntry: ActivityEntry = {
-              id: fallbackEntryId,
-              appId: app.id,
-              runId: result.runId,
-              type: result.outcome === 'noop' ? 'run_skipped' : 'run_complete',
-              ts: result.finishedAt,
-              sessionKey: result.sessionKey,
-              content: {
-                summary: fallbackSummary,
-                status: result.outcome === 'noop' ? 'skipped' : 'ok',
-                durationMs: result.durationMs,
-              },
-            }
-
-            emitActivityEntry(fallbackEntry)
-            console.log(`[Runtime][${runTag}] Fallback activity entry created (AI did not call report_to_user)`)
-          }
-        } catch (fallbackErr) {
-          console.error(`[Runtime][${runTag}] Failed to create fallback activity entry:`, fallbackErr)
-        }
-      }
 
       try {
         noteSkippedSchedules(app.id, result.runId, busySince)
@@ -922,18 +891,10 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         }
       }
 
-      // Desktop notification on run completion (system notification only).
-      // External channel notifications are now AI-driven via notify_channel / notify_bot tools.
-      // Respects per-app notificationLevel: 'none' = skip, 'important' = skip (run_complete is not important), 'all' = send.
-      // Only sends if the AI did NOT already call report_to_user (which handles its own notification in report-tool.ts).
-      const notificationLevel = app.userOverrides?.notificationLevel ?? 'important'
-      if (outcome !== 'error' && notificationLevel === 'all') {
+      if (app.userOverrides?.notificationLevel === 'all' && !completionNotified && !abortController.signal.aborted) {
         try {
-          // Query entries for THIS run only — avoid showing stale content from previous runs
-          const runEntries = store.getEntriesForRun(result.runId)
-          const completionEntry = runEntries.find(e => e.id !== fallbackEntryId && (e.type === 'run_complete' || e.type === 'output'))
-          // Only send if AI didn't report (report-tool.ts already sent its own notification)
-          if (!completionEntry) {
+          // A run awaiting a decision also has outcome 'useful'. Only 'ok' means it finished successfully.
+          if (store.getRun(result.runId)?.status === 'ok') {
             const body = result.finalText
               ? result.finalText.slice(0, 200)
               : `${app.spec.name} completed`
@@ -1247,7 +1208,13 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
     sub: SubscriptionDef
   ): EventFilter | null {
     const filter = sourceConfigToEventFilter(sub.source.type, sub.source.config as Record<string, unknown>)
-    if (filter && sub.source.type === 'webhook' && sub.source.config.correlation_key) filter.correlatedWebhook = true
+    if (sub.source.type === 'webhook') {
+      if (sub.source.config.correlation_key !== undefined) {
+        console.warn('[Runtime] Webhook inactive: replace correlation_key with a subscription-wide unique_key', { subscription: sub.id })
+        return null
+      }
+      if (filter && sub.source.config.unique_key) filter.correlatedWebhook = true
+    }
     return filter
   }
 
@@ -1835,13 +1802,7 @@ export function createAppRuntimeService(deps: AppRuntimeDeps): AppRuntimeService
         throw new Error(`App ${appId} is busy with another run — try again once it finishes`)
       }
 
-      // A follow-up to a run that already completed successfully (status 'ok' ⇒
-      // report_to_user was called) is a conversation, not task execution: mark it
-      // interactive so executeRun replies without the report_to_user enforcement.
-      // A follow-up to a prematurely-ended run (status 'error', report never
-      // called) is left non-interactive so it still drives the task to completion.
-      const interactive = run.status === 'ok'
-      const trigger = buildContinueTriggerContext(app, run.sessionId, trimmed, interactive, references)
+      const trigger = buildContinueTriggerContext(app, run.sessionId, trimmed, references)
       executeWithConcurrency(app, trigger, {
         existingRunId: run.runId,
         existingSessionKey: run.sessionKey,

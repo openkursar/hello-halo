@@ -60,7 +60,7 @@ describe('replication reaches the renderer as deltas', () => {
 
   it('the renderer merges a board row without reloading run history, and honours the changed hint', () => {
     const store = readSource('src/renderer/stores/team.store.ts')
-    const onRow = block(store, 'applyTeamBlackboard: (event) =>', '\n  retainTeamView:')
+    const onRow = block(store, 'applyTeamBlackboard: (event) =>', '\n  },\n')
     expect(onRow).not.toMatch(/loadEpochs\(/)
     const onUpdated = block(store, 'applyTeamUpdated: (event) =>', '\n  applyTeamBlackboard:')
     expect(onUpdated).toMatch(/changed\.includes\('epochs'\)/)

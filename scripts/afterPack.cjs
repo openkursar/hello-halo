@@ -815,18 +815,18 @@ function validateOfficeRuntime(context) {
   }
 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
-  const libraries = Object.keys(manifest.packages ?? {});
+  const pinned = require('../runtimes/office/package.json').dependencies;
+  const libraries = Object.keys(pinned);
   const fonts = manifest.fonts ?? [];
-  if (libraries.length === 0) {
-    throw new Error(`[afterPack] Office runtime manifest lists no libraries: ${manifestPath}`);
+  if (libraries.some(name => manifest.packages?.[name] !== pinned[name]) || !fonts.length) {
+    throw new Error(`[afterPack] Stale Office runtime manifest: ${manifestPath}. Run "npm run runtime:office".`);
   }
 
   const missing = [
-    ...libraries
-      .filter(name => !fs.existsSync(path.join(runtimeDir, 'node_modules', ...name.split('/'), 'package.json')))
-      .map(name => `node_modules/${name}`),
-    ...fonts.filter(file => !fs.existsSync(path.join(runtimeDir, 'fonts', file))).map(file => `fonts/${file}`),
-  ];
+    'THIRD-PARTY-NOTICES.txt',
+    ...libraries.flatMap(name => [`node_modules/${name}/package.json`, `node_modules/${name}/index.cjs`]),
+    ...fonts.map(file => `fonts/${file}`),
+  ].filter(file => !fs.statSync(path.join(runtimeDir, file), { throwIfNoEntry: false })?.size);
   if (missing.length > 0) {
     throw new Error(
       `[afterPack] Office runtime is incomplete in resources/office-runtime: ${missing.join(', ')}. ` +
@@ -903,6 +903,10 @@ module.exports = async function(context, validateProductFiles) {
   validateDshRuntimeBundle(context);
 
   validatePackagedArtifact(context, validateProductFiles);
+  if (context.electronPlatformName === 'win32') {
+    const { assertGitBashRuntime } = await import('./lib/git-bash-runtime.mjs');
+    assertGitBashRuntime(path.join(getResourcesDir(context), 'git-bash'));
+  }
   const { sanitizeStaging } = require('./lib/distribution-policy.cjs');
   const resourcesDir = getResourcesDir(context);
   for (const directory of ['app.asar.unpacked', 'office-runtime', 'ocr']) {

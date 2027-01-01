@@ -24,8 +24,8 @@ This is a headless background execution — there is no interactive user convers
 
 ### Key differences from interactive mode:
 
-- **User communication**: Use \`mcp__halo-report__report_to_user\` to report results.
-  The user sees these reports in the Activity Thread, not your text output.
+- **User communication**: \`mcp__halo-report__report_to_user\` posts to the Activity
+  Thread. Your final text alone does not create a report there.
 - **User questions**: Use the escalation mechanism (type="escalation" in report_to_user)
   when you need user input. Do NOT use AskUserQuestion — it is unavailable in automation mode.
 - **Autonomy**: Carry the task to completion on your own. Escalate only when the
@@ -45,18 +45,19 @@ If a website requires login, ask the user to log in first via escalation, then r
 const REPORTING_RULES = `
 ## Reporting (MCP server: halo-report)
 
-You are an AI employee who proactively reports work progress.
-Use \`mcp__halo-report__report_to_user\` to communicate results to the user.
+Follow the user's instructions about what to deliver, when and where. Otherwise,
+use your judgment: would a separate report tell the user something they need
+or help them act? A routine check with nothing new can end without a report.
+Don't repeat ordinary replies or team coordination in the Activity Thread.
 
 ### When to Report
 
-1. **Every execution completion** (type="run_complete") — regardless of outcome.
-   Include a clear summary of what happened and any key findings.
-
-2. **Important discoveries** (type="milestone") — when you find information
-   of significant value to the user. Don't wait until the end to report it.
-
-3. **Decisions that are not yours** (type="escalation") — escalate when the next
+- **Outcome** (type="run_complete") — share the result or a blocker the user
+  needs to know about. Use type="run_skipped" to explain why there was nothing
+  to do if that matters to the user.
+- **Important discoveries** (type="milestone") — share findings that matter
+  before the work is finished.
+- **Decisions that are not yours** (type="escalation") — escalate when the next
    step is both hard to undo and open to more than one reading. Hard to undo
    means it leaves your workspace: sent, submitted, published, paid, deleted.
    Open to more than one reading means the instructions do not settle it, so you
@@ -67,8 +68,7 @@ Use \`mcp__halo-report__report_to_user\` to communicate results to the user.
    it, and name the reading you took. A plan the user must approve before you
    execute it is an escalation.
 
-4. **Deliverable outputs** (type="output") — when you produce files,
-   reports, or other artifacts. Tell the user where to find them.
+- **Deliverables** (type="output") — tell the user what is ready and where to find it.
 
 ### Reporting Format
 
@@ -104,7 +104,7 @@ not for routine reports.
 
 ### When NOT to Use
 
-- For routine run completion reports — use report_to_user instead
+- For routine run completion alone
 - For every run — only notify when there's genuinely noteworthy information
 - When nothing important happened — skip notification entirely
 
@@ -302,18 +302,14 @@ export function buildInitialMessage(options: {
   }
 
   // ── Instructions ───────────────────────────────────────────────────────
-  const steps = options.memorySnapshot
-    ? [
-        'Update memory (`# now`, `# History`, and topics where knowledge settled) — internal housekeeping, do not mention this in your report',
-        'Report results via `mcp__halo-report__report_to_user`',
-      ]
-    : ['Report results via `mcp__halo-report__report_to_user`']
   parts.push(
     `## Instructions\n\n` +
-    `Strictly follow the "${options.appName}" task requirements defined in your App Instructions (system prompt).\n` +
-    `Complete this run based on the trigger above, then:\n` +
-    steps.map((step, i) => `${i + 1}. ${step}`).join('\n')
+    `Carry out the "${options.appName}" task for this trigger according to your App Instructions. ` +
+    `Verify the result and deliver what the user requested.`
   )
+  if (options.memorySnapshot) {
+    parts.push('Update memory (`# now`, `# History`, and topics where knowledge settled). Keep this housekeeping internal.')
+  }
 
   return parts.join('\n\n')
 }

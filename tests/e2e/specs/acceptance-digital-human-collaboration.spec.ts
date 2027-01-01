@@ -3,12 +3,65 @@ import type { HaloAPI } from '../../../src/preload'
 import { getAppChatConversationId } from '../../../src/shared/apps/im-keys'
 import { test, expect, acceptance } from '../fixtures/acceptance-automation'
 import { collaboratorReceipt, hasRetiredDailyTeamTool, type CollaboratorReceipt } from '../fixtures/acceptance-collaboration'
-import { modelTool, type ModelRequest } from '../fixtures/acceptance-model'
+import { createModelGate, modelTool, type ModelRequest } from '../fixtures/acceptance-model'
 
 test.setTimeout(180000)
 
+test('a due reminder can delegate after an unrelated stop', acceptance('automation.reminders.delegate-after-stop'), async ({ model, automation, window }) => {
+  const { appId } = automation
+  const conversationId = getAppChatConversationId(appId)
+  const target = { appId, spaceId: 'halo-temp', conversationId }
+  const start = 'Set a reminder to check the report later.'
+  const stop = 'Start a separate review now.'
+  const due = 'Delegate the due report check.'
+  const assignment = 'Verify the scheduled report token.'
+  const gate = createModelGate()
+  let started = 0
+  let assigned = 0
+  let received = 0
+  let scheduled = false
+  model.respond(request => {
+    if (request.text.includes(start)) {
+      if (request.lastUserText.includes(due) || request.toolResults.some(result => result.id === 'delegate-check')) {
+        if (request.toolResults.some(result => result.id === 'delegate-check')) return { text: 'Assignment handled.' }
+        assigned++
+        return { tools: [modelTool(request, 'spawn_agent', { name: 'Verifier', prompt: assignment }, 'delegate-check')] }
+      }
+      if (request.lastUserText.includes(stop)) {
+        started++
+        return { text: 'Unrelated review in progress.', hold: gate.promise }
+      }
+      const reminder = request.toolResults.find(result => result.id === 'set-check')
+      if (!reminder) return { tools: [modelTool(request, 'set_reminder', { message: due, after_minutes: 0.3 }, 'set-check')] }
+      scheduled = reminder.text.includes('Reminder set')
+      return { text: 'Reminder recorded.' }
+    }
+    if (request.text.includes(assignment)) received++
+    return { text: 'Verification complete.' }
+  })
+  const send = (message: string) => window.evaluate(input => (globalThis as unknown as { halo: HaloAPI }).halo.appChatSend(input), { ...target, message })
+  const idle = () => window.evaluate(async ({ appId, conversationId }) =>
+    (await (globalThis as unknown as { halo: HaloAPI }).halo.appChatStatus(appId, conversationId)).data?.isGenerating === false, target)
+  try {
+    expect((await send(start)).success).toBe(true)
+    await expect.poll(() => scheduled, { timeout: 20000 }).toBe(true)
+    await expect.poll(idle).toBe(true)
+    expect((await send(stop)).success).toBe(true)
+    await expect.poll(() => started).toBe(1)
+    expect((await window.evaluate(({ appId, conversationId }) => (globalThis as unknown as { halo: HaloAPI }).halo.appChatStop(appId, conversationId), target)).success).toBe(true)
+    await expect.poll(idle).toBe(true)
+    expect(assigned).toBe(0)
+    gate.release()
+    await expect.poll(() => received, { timeout: 60000 }).toBe(1)
+    expect((await api(window).collabFor(conversationId)).data).toMatchObject({ members: [{ memberName: 'Verifier' }] })
+    expect((await api(window).messages(target)).data?.filter(row => row.source === 'reminder')).toHaveLength(1)
+    expect({ started, assigned }).toEqual({ started: 1, assigned: 1 })
+  } finally { gate.release() }
+})
+
 const startMessage = 'Organize a temporary team: one checker verifies item alpha and reports back to me here.'
-const dispatch = 'Check item alpha and report the result to lead.'
+const dispatch = 'Check item alpha and wait for my follow-up before reporting.'
+const followUp = 'Send the verified alpha result to lead.'
 const memberResult = 'alpha-checked-417'
 const coordinatorReply = `The checker reported ${memberResult}.`
 
@@ -26,11 +79,13 @@ function scriptCollaboration() {
       if (!duplicate) return { tools: [modelTool(request, 'spawn_agent', { name: ' Checker ', prompt: 'Do not create a second checker.' }, 'dh-collab-duplicate')] }
       if (!duplicate.text.includes('already uses the address')) { errors.push('A duplicate checker was not refused.'); return { text: 'Could not verify duplicate name handling.' } }
       const sent = request.toolResults.find(result => result.id === 'dh-collab-send')
-      if (!sent) return { tools: [modelTool(request, 'team_send', { to: created.handle, message: 'Send the verified alpha result to lead.' }, 'dh-collab-send')] }
+      if (!sent) return { tools: [modelTool(request, 'team_send', { to: created.handle, message: followUp }, 'dh-collab-send')] }
       if (sent.error) { errors.push(`Dispatch failed: ${sent.text}`); return { text: 'The collaborator could not receive the follow-up.' } }
       return { text: request.text.includes(coordinatorReply) ? 'There are no additional findings.' : request.text.includes(memberResult) ? coordinatorReply : 'The checker is working on item alpha.' }
     }
     if (request.text.includes(dispatch)) {
+      // Reporting before the follow-up races the new instruction, which cancels stale calls.
+      if (!request.text.includes(followUp)) return { text: 'The alpha check is ready.' }
       const reported = request.toolResults.find(result => result.id === 'dh-member-report')
       if (!reported) return { tools: [modelTool(request, 'team_send', { to: 'lead', message: memberResult }, 'dh-member-report')] }
       if (reported.error) errors.push(`Member report failed: ${reported.text}`)

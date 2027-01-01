@@ -1,3 +1,7 @@
+use crate::{
+    filesystem::bounded::{self, Lane},
+    processes::OwnedProcesses,
+};
 use regex_syntax::ast::{self, Ast, ClassSetItem, Flag};
 use std::{
     borrow::Cow,
@@ -12,6 +16,7 @@ use tokio::{
     process::Command,
     sync::OnceCell,
 };
+use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 struct EndLines(Vec<usize>);
@@ -157,7 +162,12 @@ impl Executable {
     }
 }
 
-fn identify(program: &Path, path: Option<&str>, directory: Option<&Path>) -> Option<Executable> {
+fn identify(
+    program: &Path,
+    path: Option<&str>,
+    directory: Option<&Path>,
+    progress: &bounded::Progress,
+) -> Option<Executable> {
     if program.is_absolute() {
         return Executable::identify(program.to_owned());
     }
@@ -171,6 +181,9 @@ fn identify(program: &Path, path: Option<&str>, directory: Option<&Path>) -> Opt
                 .join(dir.unwrap_or(Path::new(""))),
         };
         for entry in std::env::split_paths(path?) {
+            if !progress.advance() {
+                return None;
+            }
             let candidate = cwd.join(entry).join(program);
             let name = std::ffi::CString::new(candidate.as_os_str().as_bytes()).ok()?;
             if candidate.is_file() && unsafe { libc::access(name.as_ptr(), libc::X_OK) } == 0 {
@@ -179,7 +192,7 @@ fn identify(program: &Path, path: Option<&str>, directory: Option<&Path>) -> Opt
         }
     }
     #[cfg(windows)]
-    let _ = (path, directory); // Windows callers already resolved the session PATH to an absolute program.
+    let _ = (path, directory, progress); // Windows callers already resolved the session PATH to an absolute program.
     None
 }
 
@@ -224,7 +237,11 @@ where
 #[cfg(test)]
 mod tests;
 
-async fn probe(program: &Path) -> Result<bool, ()> {
+async fn probe(
+    program: &Path,
+    processes: &Arc<OwnedProcesses>,
+    cancel: &CancellationToken,
+) -> Result<bool, ()> {
     let mut cmd = Command::new(program);
     cmd.args([
         "--no-config",
@@ -235,32 +252,32 @@ async fn probe(program: &Path) -> Result<bool, ()> {
         "-",
     ])
     .env_clear()
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
+    .stdin(Stdio::piped());
     #[cfg(windows)]
-    {
-        cmd.creation_flags(0x08000000);
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            cmd.env("SystemRoot", root);
-        }
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", root);
     }
     if let Some(parent) = program.parent() {
         cmd.current_dir(parent);
     }
-    let mut child = cmd.spawn().map_err(|_| ())?;
-    let mut stdin = child.stdin.take().ok_or(())?;
-    let stdout = child.stdout.take().ok_or(())?;
-    let stderr = child.stderr.take().ok_or(())?;
+    let super::Ripgrep {
+        mut process,
+        stdin,
+        stdout,
+        stderr,
+    } = super::spawn_ripgrep(cmd, processes, cancel, None)
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
+    let mut stdin = stdin.ok_or(())?;
     let mut found = Vec::new();
     let mut diagnostic = Vec::new();
-    let (sent, output, errors, status) = tokio::join!(
+    let (sent, output, errors) = tokio::join!(
         async move { stdin.write_all(b"x\r\n").await },
         async { stdout.take(8).read_to_end(&mut found).await },
         async { stderr.take(1024).read_to_end(&mut diagnostic).await },
-        child.wait(),
     );
+    let status = process.wait().await;
     output.map_err(|_| ())?;
     errors.map_err(|_| ())?;
     let diagnostic = String::from_utf8_lossy(&diagnostic);
@@ -283,6 +300,8 @@ pub(super) async fn prepare<'a>(
     program: &'a Path,
     path: Option<&str>,
     directory: Option<&Path>,
+    processes: &Arc<OwnedProcesses>,
+    cancel: &CancellationToken,
 ) -> (Cow<'a, Path>, Cow<'a, str>) {
     let original = (Cow::Borrowed(program), Cow::Borrowed(pattern));
     let Some(updated) = rewrite(pattern) else {
@@ -295,15 +314,24 @@ pub(super) async fn prepare<'a>(
         path.map(str::to_owned)
     };
     let directory = directory.map(Path::to_owned);
-    let lookup =
-        tokio::task::spawn_blocking(move || identify(&name, path.as_deref(), directory.as_deref()));
-    let Ok(Ok(Some(identity))) = tokio::time::timeout(Duration::from_secs(2), lookup).await else {
-        return original;
+    let lookup = bounded::run(cancel, Lane::Search, move |progress| {
+        identify(&name, path.as_deref(), directory.as_deref(), progress)
+    });
+    let identity = match tokio::time::timeout(Duration::from_secs(2), lookup).await {
+        Ok(Ok(Some(identity))) => identity,
+        Ok(_) => return original,
+        Err(_) => {
+            tracing::warn!("Ripgrep identification timed out; using the original pattern");
+            return original;
+        }
     };
     let Some(cell) = cell(&identity) else {
         return original;
     };
-    let supported = capability(&cell, Duration::from_secs(2), || probe(&identity.path)).await;
+    let supported = capability(&cell, Duration::from_secs(2), || {
+        probe(&identity.path, processes, cancel)
+    })
+    .await;
     (
         identity.path.into(),
         if supported {

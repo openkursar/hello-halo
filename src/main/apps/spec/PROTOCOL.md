@@ -174,9 +174,13 @@ source:
 |---|---|---|
 | `path` | string | Webhook path, mounted under `/hooks/{path}`. Triggers on POST requests to this path. When omitted, all paths are accepted. |
 | `secret` | string | HMAC-SHA256 signing secret. When provided, the `x-hub-signature-256` or `x-webhook-signature` request header is verified. Returns 401 if verification fails. |
-| `correlation_key` | string | Optional signed JSON field, e.g. `body.ticket_id` or `body.pull_request.id`. Requires `path` and `secret`. Use a stable, unique subscription `id` and an identifier unique within its repository or source. |
+| `unique_key` | string | Optional path to a stable field in the signed JSON body, e.g. `body.ticket_id` or `body.pull_request.id`. Requires `path` and `secret`. The value must identify one object across the entire subscription. |
 
-With correlation enabled, unsigned query parameters are not forwarded to the task. Send a nonblank string or safe integer as the key. For repository-local numbers include `repository.id` or `repository.full_name`. Missing or invalid keys are ignored. An update joins the same object's automatic work or continues its successful run. After human input, a stop, closure or transcript removal, new updates start separately. Paused or decision-blocked work cannot be resumed by an event. Each distinct update needs a distinct `body.dedupKey` if supplied; otherwise the JSON body identifies retries. Receipts expire with the run record.
+Use a nonblank string or safe integer. Only that value identifies the object within a digital human's subscription. For example, if two repositories both have PR #7, choose `body.pull_request.id`, not `body.pull_request.number`. If the source has no unique field, have it send a single combined ID or use separate subscriptions. Other metadata does not split tasks.
+
+Subscriptions with the experimental `correlation_key` are inactive. Replace it explicitly with `unique_key` after verifying uniqueness. This starts a new history without reopening experimental runs. Subscriptions with neither field keep their usual delivery behavior.
+
+With correlation enabled, unsigned query parameters are not forwarded to the task. Missing or invalid keys are ignored. An update joins the same object's automatic work or continues its successful run. After human input, a stop, closure or transcript removal, new updates start separately. Paused or decision-blocked work cannot be resumed by an event. Each distinct update needs a distinct `body.dedupKey` if supplied; otherwise the JSON body identifies retries. Receipts expire with the run record.
 
 > **Runtime behavior**: `WebhookSource` registers its POST route on the webhook ingress router
 > (mounted at `/hooks` by the HTTP server ahead of auth middleware and frontend fallbacks) and

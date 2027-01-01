@@ -144,6 +144,16 @@ describe('AppManager', () => {
   // Installation
   // ===========================================================================
 
+  it('keeps progress replies per digital human and rejects malformed patches without changing other settings', async () => {
+    const appId = await service.install(TEST_SPACE_ID, createTestSpec())
+    expect(service.getApp(appId)!.userOverrides.chatProgressReplies).toBeUndefined()
+    service.updateOverrides(appId, { chatProgressReplies: true, notificationLevel: 'none' })
+    expect(() => service.updateOverrides(appId, { chatProgressReplies: 'false', notificationLevel: 'all' } as never)).toThrow()
+    expect(service.getApp(appId)!.userOverrides).toMatchObject({ chatProgressReplies: true, notificationLevel: 'none' })
+    service.updateOverrides(appId, { chatProgressReplies: false })
+    expect(service.getApp(appId)!.userOverrides).toMatchObject({ chatProgressReplies: false, notificationLevel: 'none' })
+  })
+
   describe('tags', () => {
     it('stores a cleaned tag list on the install, never on the spec, and clears it', async () => {
       const appId = await service.install(TEST_SPACE_ID, createTestSpec())
@@ -957,6 +967,15 @@ describe('AppManager', () => {
   })
 
   describe('listApps', () => {
+    it('projects only space-bound app locations, retaining removal status and canonical names', async () => {
+      const id = await service.install(TEST_SPACE_ID, createTestSpec({ name: 'writer' }))
+      await service.install(TEST_SPACE_ID_2, createTestSpec({ name: 'editor' }))
+      await service.install(null, createTestSpec({ name: 'global', type: 'skill' }))
+      await service.uninstall(id)
+      expect(service.listAppLocations(TEST_SPACE_ID)).toEqual([{ id, spaceId: TEST_SPACE_ID, name: 'writer', status: 'uninstalled' }])
+      expect(service.listAppLocations().map(row => row.name).sort()).toEqual(['editor', 'writer'])
+    })
+
     it('should return empty array when no Apps are installed', () => {
       expect(service.listApps()).toEqual([])
     })

@@ -326,7 +326,14 @@ describe('config IPC model fetching', () => {
     }
 
     await handlers.fetchModels('sk-test-placeholder', 'https://user:pw@gateway.example:8443/private/v1?key=abc')
-    await handlers.validateApi('sk-test-placeholder', 'https://user:pw@gateway.example:8443/private/v1?key=abc', 'openai', 'm1')
+    await handlers.validateApi('sk-test-placeholder', 'https://user:pw@gateway.example:8443/private/v1?key=abc', 'responses', 'm1')
+
+    expect(validateApiConnectionMock).toHaveBeenCalledWith({
+      apiKey: 'sk-test-placeholder',
+      apiUrl: 'https://user:pw@gateway.example:8443/private/v1?key=abc',
+      provider: 'responses',
+      model: 'm1'
+    })
 
     const lines = JSON.stringify(logged)
     expect(lines).toContain('gateway.example:8443')

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   test as appTest, expect, acceptance, readAcceptanceConversation, readAcceptanceErrors,
   sendAcceptanceMessage, waitForAcceptanceIdle,
@@ -27,6 +29,40 @@ const test = appTest.extend<{ kiro: KiroUpstream }>({
 })
 
 test.setTimeout(150000)
+
+test('a Kiro model receives the picture and its Read receipt together', acceptance('chat.attachments.kiro-tool-image'), async ({ acceptanceApp, kiro, window }, info) => {
+  const file = join(acceptanceApp.profile, '.halo/temp/artifacts', 'sample.png')
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  writeFileSync(file, Buffer.from(data, 'base64'))
+  const toolUseId = 'read-picture'
+  const answer = 'The picture arrived.'
+  kiro.respond(({ sequence, body }) => {
+    if (sequence === 1) return [{ event: 'toolUseEvent', payload: { toolUseId, name: 'Read', input: { file_path: file }, stop: true } }]
+    const message = body.conversationState?.currentMessage?.userInputMessage
+    const received = message?.images?.[0]?.source?.bytes === data
+    return [{ event: 'assistantResponseEvent', payload: { content: received ? answer : 'Missing picture.' } }]
+  })
+  await navigateToChat(window)
+  const turn = await sendAcceptanceMessage(window, `Read the picture at ${file}.`)
+  await waitForAcceptanceIdle(window, turn.conversationId)
+  const observations = kiro.requests.map(({ body }) => {
+    const message = body.conversationState.currentMessage.userInputMessage
+    return {
+      images: message.images?.length ?? 0,
+      original: message.images?.[0]?.source?.bytes === data,
+      receipts: message.userInputMessageContext?.toolResults?.map((item: { toolUseId: string }) => item.toolUseId) ?? [],
+      bytesInText: JSON.stringify(message.userInputMessageContext?.toolResults ?? []).includes(data),
+    }
+  })
+  await info.attach('kiro-tool-image', { body: JSON.stringify(observations), contentType: 'application/json' })
+  expect(observations).toEqual([
+    { images: 0, original: false, receipts: [], bytesInText: false },
+    { images: 1, original: true, receipts: [toolUseId], bytesInText: false },
+  ])
+  await expect(window.locator('.message-assistant [data-message-content]').last()).toHaveText(answer)
+  const saved = await readAcceptanceConversation(window, turn.spaceId, turn.conversationId)
+  expect(saved.messages.at(-1)?.content).toBe(answer)
+})
 
 async function failsOnceThenRecovers(
   { kiro, window }: { kiro: KiroUpstream; window: import('@playwright/test').Page },

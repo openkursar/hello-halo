@@ -1,12 +1,5 @@
-/**
- * Git Bash Service - Detection and path management for Windows
- *
- * Claude Code CLI on Windows requires Git Bash as the shell execution environment.
- * This service detects existing Git Bash installations and manages paths.
- */
-
 import { existsSync } from 'fs'
-import { join } from 'path'
+import { isAbsolute, join } from 'path'
 import { app } from 'electron'
 
 const MOCK_BASH_MARKER = 'mock-bash'
@@ -26,15 +19,26 @@ export interface GitBashAvailability {
   configUpdated?: boolean
 }
 
-/**
- * Detect Git Bash installation on the system
- *
- * Detection order:
- * 1. Environment variable (CLAUDE_CODE_GIT_BASH_PATH)
- * 2. App-local installation (userData/git-bash)
- * 3. System installation (Program Files)
- * 4. PATH-based discovery
- */
+function bundledBashPath(): string | null {
+  return app.isPackaged && process.resourcesPath
+    ? join(process.resourcesPath, 'git-bash', 'bin', 'bash.exe')
+    : null
+}
+
+// A cancelled extraction may have left the launcher but not the shell itself.
+export function hasPortableBash(root: string): boolean {
+  return ['bin/bash.exe', 'usr/bin/bash.exe', 'usr/bin/sh.exe', 'usr/bin/msys-2.0.dll', 'cmd/git.exe', 'mingw64/bin/git.exe']
+    .every(file => existsSync(join(root, file)))
+}
+
+function usableShell(file: string): boolean {
+  if (file === bundledBashPath() || file === join(getAppLocalGitBashDir(), 'bin', 'bash.exe')) {
+    return hasPortableBash(join(file, '..', '..'))
+  }
+  return existsSync(file)
+}
+
+// Upgrades retain the user's shell. Only fall back to the shipped copy on a clean machine.
 export function detectGitBash(): GitBashDetectionResult {
   // Non-Windows platforms use system bash
   if (process.platform !== 'win32') {
@@ -44,14 +48,14 @@ export function detectGitBash(): GitBashDetectionResult {
   // 1. Check environment variable. Ignore Halo's mock bash fallback so it
   // cannot mask a real Git Bash installation added after the user skipped setup.
   const envPath = process.env.CLAUDE_CODE_GIT_BASH_PATH
-  if (envPath && !envPath.includes(MOCK_BASH_MARKER) && existsSync(envPath)) {
+  if (envPath && !envPath.includes(MOCK_BASH_MARKER) && usableShell(envPath)) {
     console.log('[GitBash] Found via environment variable:', envPath)
     return { found: true, path: envPath, source: 'env-var' }
   }
 
   // 2. Check app-local installation (managed by Halo)
-  const localGitBash = join(app.getPath('userData'), 'git-bash', 'bin', 'bash.exe')
-  if (existsSync(localGitBash)) {
+  const localGitBash = join(getAppLocalGitBashDir(), 'bin', 'bash.exe')
+  if (hasPortableBash(getAppLocalGitBashDir())) {
     console.log('[GitBash] Found app-local installation:', localGitBash)
     return { found: true, path: localGitBash, source: 'app-local' }
   }
@@ -66,7 +70,7 @@ export function detectGitBash(): GitBashDetectionResult {
   ]
 
   for (const p of systemPaths) {
-    if (p && existsSync(p)) {
+    if (isAbsolute(p) && existsSync(p)) {
       console.log('[GitBash] Found system installation:', p)
       return { found: true, path: p, source: 'system' }
     }
@@ -84,7 +88,12 @@ export function detectGitBash(): GitBashDetectionResult {
     }
   }
 
-  console.log('[GitBash] Not found')
+  const bundled = bundledBashPath()
+  if (bundled && usableShell(bundled)) {
+    return { found: true, path: bundled, source: 'app-local' }
+  }
+
+  console.warn('[GitBash] No existing or bundled shell found; using setup fallback')
   return { found: false, path: null, source: null }
 }
 
@@ -96,6 +105,7 @@ function findGitInPath(): string | null {
   const paths = pathEnv.split(';')
 
   for (const p of paths) {
+    if (!isAbsolute(p)) continue
     const gitExe = join(p, 'git.exe')
     if (existsSync(gitExe)) {
       return gitExe
@@ -123,7 +133,7 @@ export function resolveGitBashAvailability(config: {
 
   const savedPath = config.gitBash?.installed && config.gitBash?.path ? config.gitBash.path : null
   if (savedPath) {
-    if (existsSync(savedPath)) {
+    if (usableShell(savedPath)) {
       return { available: true, needsSetup: false, mockMode: false, path: savedPath, source: 'app-local' }
     }
 
@@ -132,6 +142,11 @@ export function resolveGitBashAvailability(config: {
 
   const detection = detectGitBash()
   if (detection.found && detection.path) {
+    // The installation directory is not a user preference. In particular, a
+    // second build sharing this profile must not depend on the first one's files.
+    if (detection.path === bundledBashPath()) {
+      return { available: true, needsSetup: false, mockMode: false, path: detection.path, source: 'app-local' }
+    }
     const configUpdated = !config.gitBash?.installed || config.gitBash.path !== detection.path || !!config.gitBash.skipped
     if (configUpdated) {
       persistConfig?.({ installed: true, path: detection.path, skipped: false })

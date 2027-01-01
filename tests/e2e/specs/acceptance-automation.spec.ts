@@ -166,8 +166,8 @@ shutdownTest('signed updates return to the right process after restart', accepta
       server.close(error => error ? reject(error) : resolve(value))
     })
   })
-  const post = async (revision: string, repository = 1) => {
-    const body = JSON.stringify({ repository: { id: repository }, pull_request: { number: 7 }, revision })
+  const post = async (revision: string, id = 101, repository?: { id: number } | null) => {
+    const body = JSON.stringify({ repository, pull_request: { id, number: 7 }, revision })
     const signature = createHmac('sha256', secret).update(body).digest('hex')
     const response = await fetch(`http://127.0.0.1:${port}/hooks/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-signature-256': signature }, body })
     expect(response.ok).toBe(true)
@@ -176,7 +176,7 @@ shutdownTest('signed updates return to the right process after restart', accepta
     await openAutomation(window, automation)
     await window.evaluate(async ({ appId, path, secret, port }) => {
       const api = (globalThis as unknown as { halo: HaloAPI }).halo
-      const updated = await api.appUpdateSpec({ appId, specPatch: { subscriptions: [{ id: 'review', source: { type: 'webhook', config: { path, secret, correlation_key: 'body.pull_request.number' } } }] } })
+      const updated = await api.appUpdateSpec({ appId, specPatch: { subscriptions: [{ id: 'review', source: { type: 'webhook', config: { path, secret, unique_key: 'body.pull_request.id' } } }] } })
       if (!updated.success) throw new Error(String(updated.error))
       const enabled = await api.enableRemoteAccess(port)
       if (!enabled.success) throw new Error(String(enabled.error))
@@ -184,8 +184,8 @@ shutdownTest('signed updates return to the right process after restart', accepta
     await post(first)
     await expect.poll(gate.started, { timeout: 30000 }).toBe(true)
     const [{ runId }] = await readAutomationRuns(window, appId)
-    await post(live)
-    await post(other, 2)
+    await post(live, 101, { id: 1 })
+    await post(other, 102, { id: 2 })
     gate.release()
     await expect.poll(async () => (await readAutomationRuns(window, appId)).filter(run => run.status === 'ok').length, { timeout: 45000 }).toBe(2)
     const reopened = await session.restart()
@@ -195,8 +195,8 @@ shutdownTest('signed updates return to the right process after restart', accepta
       const status = await api.getRemoteStatus()
       if (!(status.data as { server?: { running?: boolean } })?.server?.running) await api.enableRemoteAccess(port)
     }, port)
-    await post(next)
-    await post(next)
+    await post(next, 101, null)
+    await post(next, 101, null)
     await expect.poll(() => observed, { timeout: 30000 }).toEqual(['live', 'separate', 'resumed'])
     await waitForAutomationResult(reopened, appId, runId, 'ok')
     expect(await readAutomationRuns(reopened, appId)).toHaveLength(2)

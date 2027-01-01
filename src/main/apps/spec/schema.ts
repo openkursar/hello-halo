@@ -158,8 +158,11 @@ export const WebhookSourceConfigSchema = z.object({
   path: z.string().optional(),
   /** Secret for HMAC verification */
   secret: z.string().optional(),
-  correlation_key: z.string().regex(/^body(?:\.[^.\s]+)+$/, 'Use a field such as body.ticket_id').optional()
-}).refine(config => !config.correlation_key || (!!config.path?.replaceAll('/', '').trim() && !!config.secret?.trim()), {
+  unique_key: z.string().regex(/^body(?:\.[^.\s]+)+$/, 'Use a field such as body.ticket_id').optional(),
+  correlation_key: z.string().optional()
+}).refine(config => config.correlation_key === undefined, {
+  message: 'Replace correlation_key with unique_key and choose an ID unique across the entire subscription'
+}).refine(config => !config.unique_key || (!!config.path?.replaceAll('/', '').trim() && !!config.secret?.trim()), {
   message: 'Webhook correlation requires a path and a signing secret'
 })
 

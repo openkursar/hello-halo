@@ -111,7 +111,7 @@ digital-human chat in `app-chat.ts`) rather than routing through the space chat'
   admission probes a hold whose transport died without an exit notification.
   Abandoned live preparation still releases in `finally`.
   A manager-owned follow-up sets `streamOwner: 'caller'` and holds its lease and
-  active session for the entire execution, including auto-continue. Sending does
+  active session until all accepted input has been processed. Sending does
   not transfer ownership to a chat consumer or leave an unacknowledged-init marker.
   The caller then closes its own instance and releases
   before unregistering. Its cleanup cannot close a successor; transient runs close directly.
@@ -400,7 +400,7 @@ IPC handlers and HTTP routes are a separate concern (Phase 3 task ⑫).
 (`processStream`). The loop:
 - appends each aggregate `assistant` / `user` message to the run JSONL
   (`session-store`) — the run-detail view reads it back via `app:get-session`;
-- detects `report_to_user` (the completion signal) from `tool_use` blocks;
+- tracks engine results and failures independently of any reports (§2.11);
 - collects final text, token usage, and the CC `session_id` (for resume);
 - emits **no** `agent:*` renderer events.
 
@@ -467,13 +467,11 @@ there and in the team runtime's host (`team/run-work.ts`);
 `execute.ts` imports nothing of the team runtime (guarded by
 `tests/unit/architecture/agent-execution-boundary.guard.test.ts`). What stays here
 is the automation's own business: the JSONL transcript, `report_to_user`, the
-escalation cut, auto-continue and the Activity entries.
+escalation cut, run outcome and Activity entries.
 
-Normal completion is still the run's decision, made from two facts the execution
-provides. `report_to_user` refuses a final report while `canComplete()` is false
-(owned work unfinished or input unread), and a report counts only while no input
-has been accepted since it was saved (`reportedAt === execution.inputRevision`),
-so an answer to earlier input never stands for later input. Reports retain
+`report_to_user` refuses a final report while `canComplete()` is false
+(owned work unfinished or input unread). Saving a report does not end the
+execution or discharge later input. Collaborator replies retain
 teammate provenance in the run transcript, join the next model step while the
 source is running, or continue the same session between turns; they never become
 human authorization. The ordinary cross-conversation run source remains one-way.
@@ -490,22 +488,24 @@ stopped member is not lost and is never counted twice. Old reports cannot enter 
 continuation. Participants retain their ordinary isolated identity, memory
 protection and inherited tool/permission floor.
 
-### 2.11 Auto-Continue on Missing report_to_user
+### 2.11 Run completion and optional reports
 
-**Decision**: `report_to_user` is the definitive completion signal for
-automation runs. If the LLM ends a turn without calling it (and no SDK error
-occurred), the runtime automatically sends a follow-up message prompting the
-AI to continue — up to `MAX_AUTO_CONTINUES` (10) times. If all auto-retries
-are exhausted the run is marked as `error`, and the user may manually resume
-via the "Continue" button (in the Activity Thread or Session Detail view).
+**Decision**: the engine result determines whether a run finished. A normal
+result is `ok` even without a `report_to_user` call. An engine failure, a stream
+ending without a result, or an external stop is `error`, even if a report was
+already saved. An unanswered decision still puts the run in `waiting_user`
+(§2.3); cutting the turn to wait for an answer is not an external stop.
 
-**Auto-continue loop**:
-- Each retry sends a single unified message: `"Continue. " + AUTO_CONTINUE_MESSAGE`
-  (no graduated messaging — one clear, consistent reminder).
-- `MAX_AUTO_CONTINUES = 10` (was 3). Raised to tolerate longer periods of
-  context pressure or transient backend issues without user intervention.
-- After all retries: the run's `sessionId` is persisted on the DB record so the
-  session can be restored on user-initiated continue.
+One submission can yield several turns. The execution drains accepted input and
+owned work before settling, but never submits a reminder just because no report
+was filed. Repeating a finished task could repeat its side effects.
+
+**Delivery**: the run transcript keeps the reply. Only an explicit report adds
+a report to the activity timeline; Halo does not turn a successful reply into a
+`run_complete` or `run_skipped` entry. `autoSyncRunResult` still sends nonempty
+final text from successful runs to the IM chats the owner selected. With desktop
+notifications set to `all`, completion still notifies the owner without duplicating
+a completion or output notification already sent by the report tool.
 
 **User-initiated continue** (`trigger_type = 'continue_followup'`):
 - Triggered by the "Continue" button on `run_error` activity entries that offer
@@ -519,22 +519,8 @@ via the "Continue" button (in the Activity Thread or Session Detail view).
   intent is clear and context is already in the session). Memory instructions
   retain the original run's author tag and trigger origin; no new History heading
   or opening snapshot is inserted for a continuation.
-- Resets the auto-continue counter to 0; the 10-retry loop runs again.
-  This cycle repeats indefinitely until `report_to_user` is finally called.
-
-**Rationale**:
-- LLMs occasionally return `end_turn` prematurely due to model quirks, context
-  issues, or non-deterministic behavior. In interactive sessions a human types
-  "continue"; automation runs have no human operator.
-- `report_to_user` is already mandated by the system prompt and powers the
-  Activity Thread. Using it as the completion gate adds zero new concepts.
-- The per-cycle turn limit is the user's `agent.maxTurns`, falling back to the
-  shared `DEFAULT_MAX_TURNS` (`shared/constants/agent-limits.ts`) like every
-  other entry point, so a run is not cut short before it can report.
-
-**Trade-off**: Up to 10 extra LLM round-trips per cycle in pathological cases,
-plus indefinite user-driven cycles. Acceptable: the alternative is a silently
-incomplete run with no recovery path.
+- The resumed run uses the same completion rules and the user's `agent.maxTurns`
+  limit, defaulting to `DEFAULT_MAX_TURNS` (`shared/constants/agent-limits.ts`).
 
 ### 2.12 App Chat Prompt Layering (Three-Layer Assembler)
 
@@ -735,6 +721,10 @@ Consequences that matter:
   failure callback: unexpected termination checkpoints the user message and failure,
   emits error/completion synchronously, then discards delayed predecessor failures.
   An empty interrupted/errored turn rejects rather than leaving an IM stream open.
+  An inbound IM request opts into a reply even if the model finishes normally
+  without text. The channel closes its reply with a notice once; this neither
+  replays work nor writes placeholder content into model history. An explicit
+  stop, a question already delivered or a quiet end does not need that notice.
 - **A turn that stopped short says so** (`turn-ending.ts`). Reaching the step
   limit, or being cut off other than by the person's own stop, leaves the answer
   unfinished. The round hands its caller the ending with whatever was written
@@ -853,6 +843,18 @@ sessions, modeled as a new `'local'` session **source** in the existing
 `ImSessionRegistry` rather than a parallel store. The legacy single native
 session (`app-chat:{appId}`, runId `chat`) is untouched and remains the
 default; extra sessions are keyed `app-chat:{appId}:local:direct:{uuid}`.
+
+`inspectOrganizationSources` checks the application ID embedded in the native
+key, the installation's current space and the exact registry entry. It reads no
+transcript. Team references use the team store's exact sidebar projection and
+unanswered local decisions. `listOrganizationTaskWindows` uses that same access
+check to count visible category, source and hidden rows. It returns the union of
+those windows, pins, pending decisions and filed failure or completion candidates;
+only the client knows which completions it already read.
+`pendingOrganizationTasks` supplies candidates only:
+recheck each organizing space before restoring a hidden task. Register
+`watchOrganizationSources` before the manager prunes old installations, and
+dispose it at shutdown. A source becoming inaccessible is not proof of deletion.
 
 **Why reuse the IM session plumbing**:
 - The app-chat send path (`sendAppChatMessage`) already accepts an arbitrary
@@ -1118,12 +1120,11 @@ consumer:
 | UI (`app:trigger`) / HTTP | `triggerManually` | The panel shows live progress from `app:status_changed` + the activity thread, so the pending call costs the user nothing. |
 | `trigger_automation_app` MCP tool | `startManually` | The call sits inside a user's conversation. A run takes minutes; blocking it froze the conversation with no output, indistinguishable from a hang. |
 
-**Why the conversation must not wait**: a digital human already owns its result
-delivery — `report_to_user`, the configured output channel, the activity
-timeline. Holding the conversation open to relay that result is duplicate
-delivery bought with an unbounded stall. `get_automation_status` closes the loop
-after the fact (`runtime_status` + `latest_run_output`) for the case where the
-user does come back and ask.
+**Why the conversation must not wait**: the run keeps its own transcript and
+handles subscribed delivery and explicit reports (§2.11). Keeping the initiating
+conversation open would block it for the duration of the task.
+`get_automation_status` can check the run later; a successful run need not have
+a report on the activity timeline.
 
 **Admission signal**: `startManually` settles on the first of — `onQueued` (no
 global slot free), `onStarted` (the run row exists, fired from `executeRun`'s
@@ -1521,8 +1522,9 @@ is left to run until it ends or the user stops it. Pause keeps its meaning
   one, and only once) when the run is still going 3 s later or the engine cannot
   interrupt. Closing ends the stream, so a run whose engine went silent (a hung
   tool, MCP server or model request) still ends within about 10 s. A run stopped
-  while its engine was starting sends no turn at all. A stopped run that
-  reported nothing ends `error` as "Stopped before it reported results".
+  while its engine was starting sends no turn at all. An external stop ends the
+  run as `error` regardless of earlier reports. Waiting for an unanswered
+  decision is a separate state (§2.11).
 - **Schedule after a stop**: the scheduler handler reports a stopped or closed
   run as `noop`, so the scheduler neither backs off the next time nor counts the
   stop toward disabling the job. The runtime's own consecutive-error count
@@ -1673,11 +1675,18 @@ create a digital human for a reminder.
   (the session registry cascades, as for pending relays) or an uninstalled digital human,
   and is not stopped by "Pause automatic tasks" — the paused digital human
   still answers its chats, and a reminder it promised must not fall silent.
-  Its page lists every reminder (Trigger group) with a cancel.
+  Its page lists every reminder (Trigger group) with a cancel. Conversation list
+  rows request only counts (`app:reminder-counts`, `POST /api/apps/reminder-counts`)
+  in batches of visible digital humans. Rows share their digital human’s nonzero
+  conversation counts until a session update or cancellation refreshes them.
+  Only the open chat or settings reads bodies.
 - **Stopping or clearing a chat leaves its reminders.** `/stop` stops the turn
   that is running, not a reminder: one that came due and was waiting for the
   chat starts its turn as soon as the stopped turn has wound down — it is due,
-  and nobody cancelled it. `/clear` and "Clear all conversations" empty the
+  and nobody cancelled it. When only due reminders open a native chat turn after
+  a stop, they may delegate under a fresh request. The old request stays cancelled.
+  Joining a live turn or a batch with other inputs never renews work this way.
+  `/clear` and "Clear all conversations" empty the
   chat's history and keep its reminders (cancelled on the page, or by asking in
   the chat). The clear holds the chat from its abort to its last step, so one
   that was waiting, like one coming due later, starts in the fresh
@@ -1795,12 +1804,15 @@ set. Original messages keep their own transcript rows and provenance even when
 the model receives one ordered batch.
 
 File and ordinary event arrivals use owner-authority mailboxes and join an
-unscoped active run. An opt-in `correlation_key` on a signed webhook instead
-partitions the same mailbox by person, subscription, repository and object.
+unscoped active run. A signed webhook's optional `unique_key` partitions the
+same mailbox by person, subscription and the complete upstream identifier.
+The previous experimental `correlation_key` requires an explicit replacement;
+its scoped identifiers cannot be safely interpreted as subscription-wide IDs.
 The ingress proof never enters the payload. Only matching updates with unchanged
 permissions join an automatic turn. After a resource wait the runtime checks the
 subscription again and looks up a successful run by index. It resumes as an
-event, with current tools and mandatory reporting, not an interactive follow-up.
+event with current tools, not an interactive follow-up. Reports are optional;
+completion notifications depend only on the current attempt.
 Human input detaches the association. Delivery receipts are recorded on engine
 acceptance, survive detachment, and expire with the run by foreign key. Startup arrivals flush after its initial SDK send. Scheduled ticks
 and manual restarts retain their existing admission rules. A decision answer
@@ -1816,6 +1828,37 @@ by a native engine cannot be retracted; a later notice remains an ordered update
 No periodic polling or per-token logging is added to make delivery work. Existing
 readiness/completion events drive the mailboxes, with bounded recovery timers for
 missed lifecycle notifications.
+
+### Adding to a turn that serves someone else, and withdrawing it
+
+`injectIntoAppChatWhenLive` answers `delivered`, `no_turn`, `stopped`, `refused` or
+`after_turn`. `after_turn` means the running turn serves another person (a
+colleague's or a guest's request, `appChatTurnServesOther`): the owner's words are
+never folded into it, so the caller sends them as the owner's next message, queued
+behind that turn, and the renderer says so (`WaitingAfterTurn`). Such a queued
+message can be taken back while it still waits: `app:chat-withdraw` /
+`POST /api/apps/:appId/chat/withdraw` asks `app-chat-delivery.withdraw`, which drops
+it from the buffer if it has not been dispatched and answers `false` once it has.
+Withdrawal uses the host-assigned correlation ID (text only for legacy clients).
+For a queued send with `trackInput`, `app:chat-receipt` returns just that ID,
+conversation and status to the desktop or authenticated web clients. A record or
+live acceptance settles it independently of the reply; only failure before both
+allows restoring the input. The renderer subscribes before submission, retaining
+unsent inputs across member changes until recovery without replacing newer drafts.
+Remote clients reconnecting with unresolved sends query `POST /api/apps/chat/receipts`
+by conversation and host-issued correlation ID after WebSocket authentication.
+Only the last 1,024 remote outcomes are available for up to 15 minutes in memory;
+no input content is retained there. While a tracked Web input is in flight, its
+ID and conversation distinguish pending work from an expired outcome. A missing
+receipt alone never settles an input. When withdrawal also finds neither a queued
+nor an in-flight input and no record confirms it, the person can restore the
+unconfirmed input into an empty composer. This never resends it. A late receipt
+or matching record still settles the item until it is restored.
+An accepted live addition marks the run's first human participation through the
+same epoch publication as a normal send, without reopening work or starting a turn.
+A refusal while the owner's own turn is live
+(`refused`) hands the draft back to the composer rather than starting a new turn;
+this differs from a space conversation, whose late refusal starts the next turn.
 
 ## 3. SQLite Schema
 
@@ -2008,6 +2051,13 @@ connection (WeCom's `nameResolveUrl`) should declare it in
 `instance.updateConfig()` instead of a stop+recreate — otherwise every
 change resets whatever connection-scoped state (WS session, reply-window
 caches, ...) a full recreate would wipe.
+
+WeCom and Feishu keep the downloaded attachment unchanged in the existing
+staging area and the original image bytes in the chat record and OCR input.
+`im-channels/inbound-image.ts` associates smaller copies with their source
+objects only in memory. `app-chat.ts` selects them only for vision input,
+including live additions and merged messages. Staging cleanup does not affect
+chat images. Unsupported transformations and decode failures keep the original.
 
 ### 4.2 How long one message can be is the provider's
 
@@ -2326,8 +2376,9 @@ Deletion impact is computed only on an explicit detail request with
 
 All activity producers pass through `ActivityStore.insertEntry`. `report-tool.ts`
 creates standalone and team reports/requests with explicit source snapshots;
-ordinary native/IM chat does not mount this reporting tool. `execute.ts` creates
-fallback completion/error entries linked to the persisted run. `service.ts`
+ordinary native/IM chat does not mount this reporting tool. `execute.ts` records
+run failures as `run_error`; successful runs without a report leave no synthetic
+activity entry (§2.11). `service.ts`
 records admission skips, interrupted startup runs and continuation state changes.
 The store resolves standalone source only through an existing run, team source
 through trusted team context, and otherwise uses `unknown`. Team reports retain
@@ -2418,17 +2469,16 @@ checks, file guards, execution and audit records.
     read them (`foundation/path-containment`: `~` is the home folder);
   - the space's `.halo/` stays closed except for the memory above. Both engines
     get read-deny rules for it (`closedFolderDenyRules`, `Read(//…)` in
-    `disallowedTools`) and apply them while walking — the Halo engine through
-    its `utils/read-deny` — so a search from the workspace root never opens a
-    closed file and nothing about its result window can depend on one. The one
-    exception is `.halo/attachments`, which holds this turn's persisted images
-    and is left to the hook, file by file. Two backstops sit behind the rules:
-    a granted search is rewritten to run at the physical path that was judged
-    (`searchPathRewrite`, the pre-tool hook's `updatedInput`; links resolved, so
-    `/Volumes/Macintosh HD/…` runs as the workspace itself), and closed lines
-    are removed from its output (`filterSearchOutput`) without a trace — no
-    count of hidden lines, and the engine's own "no matches" text when nothing
-    is left;
+    `disallowedTools`) and apply them while walking, before the result window
+    is filled. An attachment folder stays closed unless it contains a file handed
+    to this turn. The hook checks individual results without enumerating previous
+    attachments. `searchPathRewrite` resolves links before the search runs so the
+    engine prints paths under the root that was checked. `filterSearchOutput`
+    leaves the engine's response intact unless it removes a closed path. It then
+    reports the exclusion once, even on a wholly filtered page, without listing
+    the removed paths or contents. Grep continuation uses the engine's offset,
+    not the number of visible rows. The Halo SDK withholds unchecked search pages
+    when the output filter fails or is interrupted;
   - a file in the closed folder cannot be sent out either (`turnFileExportRefusal`,
     checked by the notify tool's export gate, the IM file-send tool and email
     attachments).

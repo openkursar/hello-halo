@@ -467,6 +467,31 @@ describe('createSession — session control', () => {
     }
   });
 
+  it('selects the built-in Bash wording for the exact model and restores it after switching back', async () => {
+    const provider = makeMockProvider(['ok']);
+    const stream = vi.spyOn(provider, 'createMessageStream');
+    const model = 'deepseek-v4.1-flash';
+    const session = await makeSession(provider, { model, persistSession: false, tools: ['Read', 'Bash'] });
+    try {
+      for (const next of [model, `${model}-fast`, 'glm-5.3-flash', model]) {
+        if (stream.mock.calls.length) await session.setModel(next);
+        await session.send('Hello');
+        expect(findFirst(await drainTurn(session), 'result')).toMatchObject({ is_error: false });
+        expect(stream.mock.calls.at(-1)?.[0].model).toBe(next);
+      }
+      const [initial, fast, glm, restored] = stream.mock.calls.map(([request]) => request.tools!);
+      expect(fast).toEqual(glm);
+      expect(restored).toEqual(initial);
+      const wording = initial.find(tool => tool.name === 'Bash')!.description;
+      expect(wording).toContain('Grep for text (including context)');
+      expect(fast.find(tool => tool.name === 'Bash')!.description).not.toEqual(wording);
+      expect(initial).toEqual(fast.map(tool => tool.name === 'Bash' ? { ...tool, description: wording } : tool));
+    } finally {
+      session.close();
+      await session.flush();
+    }
+  });
+
   it('interrupt() during idle stream exits cleanly', async () => {
     const session = await makeSession(makeMockProvider(['done']));
     try {

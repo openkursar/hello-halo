@@ -18,6 +18,9 @@ function forbiddenPath(file) {
   if (/(?:^|\/)node_modules\/@openai\/codex(?:-sdk|-(?:darwin|linux|win32)-[^/]+)?(?:\/|$)/.test(normalized)) return 'bundled external Codex runtime'
   if (/(?:^|\/)(?:\.temp|\.halo|\.e2e[^/]*|\.acceptance[^/]*)(?:\/|$)/.test(normalized)) return 'development artifact'
   if (/\.(?:spec|test)\.[cm]?[jt]sx?$/.test(normalized)) return 'test source'
+  // Both addons load prebuilt binaries. Keep their JS loaders, licenses and native helpers.
+  if (/^node_modules\/better-sqlite3\/(?:src|deps)\/.+\.(?:c|cpp|h|hpp|gypi?|patch)$/.test(normalized) ||
+      /^node_modules\/node-pty\/(?:src|deps\/winpty\/src)\/.+\.(?:c|cc|cpp|h|hh|hpp|ts|gypi?|mk)$/.test(normalized)) return 'native build input'
   const sdkOffset = normalized.indexOf(SDK_ROOT)
   if (sdkOffset >= 0) {
     const relative = normalized.slice(sdkOffset + SDK_ROOT.length)

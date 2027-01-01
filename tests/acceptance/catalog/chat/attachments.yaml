@@ -16,6 +16,8 @@ references:
   - src/renderer/hooks/useSelectionAcceptsImages.ts
   - tests/e2e/specs/acceptance-input.spec.ts
   - tests/e2e/specs/acceptance-image-ocr-note.spec.ts
+  - src/main/openai-compat-router/adapters/kiro.adapter.ts
+  - tests/e2e/specs/acceptance-kiro-replies.spec.ts
 promises:
   image:
     en: Attached images reach a selected vision-capable model and remain part of the conversation; model aliases and routing prefixes do not silently remove supported images.
@@ -32,17 +34,20 @@ promises:
   remove:
     en: Removing a pending attachment prevents it from being sent.
     zh: 发送前移除附件后，该附件不会发送。
+  tool-image:
+    en: A vision-capable model receives the image returned by the tool with the corresponding receipt, without copying binary data into the receipt text.
+    zh: 支持视觉的模型能收到工具返回的图片和对应回执，图片数据不会混进回执文字。
   unusable-tool-image:
     en: Reading an empty image reports that no image was attached and leaves the same conversation usable.
     zh: 读取空图片时会说明没有附上图片，并且同一对话可以继续使用。
   image-history-budget:
-    en: Long conversations containing tool images remain usable; outgoing requests retain recent images within the application image budget without destroying original image history.
-    zh: 含工具图片的长对话可以继续；发送请求会在应用图片预算内保留近期图片，同时不破坏原始图片历史。
+    en: The AI receives every image that fits. If a long conversation would exceed the request limit, only the oldest images needed to make room are omitted from the request. The originals remain available and the conversation can continue after a restart.
+    zh: 在请求允许的范围内，AI 能收到所有图片。只有长对话即将超过请求上限时，才从本次请求中按需略去最早的图片。原图仍保留，重启后也能继续对话。
 scenarios:
   - id: chat.attachments.image-history-budget
     title:
-      en: Continue after multi-turn tool images exceed the former SDK image limit
-      zh: 多轮工具图片超过原 SDK 图片限制后继续对话
+      en: Compare multiple images and continue after the original history exceeds 50 MiB
+      zh: 比较多张图片，并在原始历史超过 50 MiB 后继续对话
     verifies: [image-history-budget]
     platforms: [darwin, win32, linux]
     profiles: [regression]
@@ -51,17 +56,38 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     preconditions:
-      - en: Prepare twelve deterministic valid 768 by 640 PNGs in an isolated profile, each below the Read single-image limit and with base64 content above 1.8 MiB; use only a local scripted model endpoint.
-        zh: 在隔离配置目录准备十二张确定性有效的 768×640 PNG，每张低于 Read 单图限制且 base64 大于 1.8 MiB；只使用本地脚本模型端点。
+      - en: Prepare 30 distinct valid 768 by 640 PNGs in an isolated profile, each below the Read single-image limit and together above 50 MiB in base64. Use only a local scripted model endpoint.
+        zh: 在隔离配置目录准备 30 张不同的有效 768×640 PNG，每张低于 Read 单图限制，合计 base64 超过 50 MiB。只使用本地脚本模型端点。
     steps:
-      - en: Through the real Halo SDK, ask Read to load six files in each of two successive user turns, then send a follow-up in the same conversation.
-        zh: 通过真实 Halo SDK，在连续两条用户消息中分别让 Read 读取六个文件，然后在同一对话发送后续消息。
+      - en: Ask Read to load six files in each of five successive turns, send a text-only follow-up, restart Halo and ask another text-only question in the same conversation.
+        zh: 连续五轮分别让 Read 读取六个文件，发送纯文字追问，重启 Halo 后在同一对话再次用文字追问。
     expected:
-      - en: Accumulated original image base64 exceeds 20 MiB. The real router sends no more than 3.5 MiB of image base64, retains the newest image and replaces older images with explicit placeholders. All twelve original images remain in actual persisted execution history, and the follow-up completes in the same conversation.
-        zh: 累计原图 base64 超过 20 MiB；真实路由发送的图片 base64 不超过 3.5 MiB，保留最新图片并将较早图片替换为明确占位文本；实际持久化执行历史仍保留全部十二张原图，后续消息在同一对话完成。
+      - en: The model receives all images through batch four. When the fifth batch would exceed 50 MiB, only the oldest images needed to fit are replaced by explicit notices. All six new images arrive intact.
+        zh: 前四批图片全部传给模型。第五批将使请求超过 50 MiB 时，只将最早的必要数量图片替换为明确说明，六张新图全部完整送达。
+      - en: Both follow-ups complete with the preceding progress available to the model. All 30 originals remain unchanged on disk and in the original execution history.
+        zh: 两次追问都能接续之前的进度并完成。磁盘文件和原执行历史中的 30 张原图均保持不变。
     notes:
       en: Exercises real Read image tool results, SDK execution and the router with a replaced model endpoint only. It does not exercise an external MCP server or establish vendor image-understanding quality.
       zh: 覆盖真实 Read 图片工具结果、SDK 执行和路由，仅替换模型端点；不覆盖外部 MCP 服务，也不证明厂商图片理解质量。
+  - id: chat.attachments.kiro-tool-image
+    title:
+      en: Send the picture returned by Read to a vision-capable Kiro model
+      zh: 将读取工具返回的图片传给支持视觉的 Kiro 模型
+    verifies: [tool-image]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - Prepare a valid PNG in an isolated workspace. Use a vision-capable model on a local Kiro event-stream endpoint.
+    steps:
+      - Ask the AI to read the file. Send one Read call and check the next request before answering.
+    expected:
+      - The second request carries one copy of the original picture and its matching result. The image bytes are not embedded in the tool's text.
+      - The conversation displays and saves the answer without a third request.
+    notes: Checks image delivery and tool ownership, not sign-in or the provider's visual understanding.
   - id: chat.attachments.empty-tool-image
     title:
       en: Continue after reading an empty image
@@ -87,8 +113,8 @@ scenarios:
       zh: 覆盖应用中的 Read 路径和后续对话；旧历史修复与模型端点拒绝图片另有编译后 SDK 检查。
   - id: chat.attachments.deepseek-flash
     title:
-      en: Deliver images through DeepSeek Flash aliases
-      zh: 通过 DeepSeek Flash 别名传递图片
+      en: Deliver images to DeepSeek Flash aliases and GLM-5.4
+      zh: 向 DeepSeek Flash 别名和 GLM-5.4 传递图片
     verifies: [image]
     platforms: [darwin, win32, linux]
     profiles: [regression]
@@ -97,7 +123,7 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     variants:
-      model: [deepseek-flash, deepseek-v4.1-flash, deepseek-v4-flash, deepseek-v4-flash-vision-exp, Pro/deepseek-ai/DeepSeek-V4.1-Flash]
+      model: [deepseek-flash, deepseek-v4.1-flash, deepseek-v4-flash, deepseek-v4-flash-vision-exp, Pro/deepseek-ai/DeepSeek-V4.1-Flash, glm-5.4]
     preconditions:
       - en: An isolated local provider accepts the chosen wire model ID, supplies no vision override and records incoming image content. Prepare a synthetic image with a unique marker.
         zh: 隔离本地服务接受所选传输模型 ID，不提供视觉覆盖值，并记录收到的图片内容；准备带唯一标记的合成图片。
@@ -122,10 +148,10 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     variants:
-      model: [deepseek-chat, deepseek-reasoner, deepseek-v4-pro, deepseek-v4.1-flash]
+      model: [deepseek-chat, deepseek-reasoner, deepseek-v4-pro, deepseek-v4.1-flash, glm-5.4]
     preconditions:
-      - en: Use an isolated local provider. Leave the legacy text-only models at their defaults; for deepseek-v4.1-flash explicitly disable Vision in Model Config, save and restart. Do not enable OCR or any external service for this case.
-        zh: 使用隔离本地服务。纯文本旧型号保持默认；对 deepseek-v4.1-flash 在模型配置中明确关闭视觉，保存并重启。本例不启用 OCR 或任何外部服务。
+      - en: Use an isolated local provider. Leave the legacy text-only models at their defaults; for deepseek-v4.1-flash and glm-5.4 explicitly disable Vision in Model Config, save and restart. Do not enable OCR or any external service for this case.
+        zh: 使用隔离本地服务。纯文本旧型号保持默认；对 deepseek-v4.1-flash 和 glm-5.4 在模型配置中明确关闭视觉，保存并重启。本例不启用 OCR 或任何外部服务。
     steps:
       - en: Open the conversation, inspect its image-input guidance and attempt to supply a synthetic image through the composer.
         zh: 打开对话，检查图片输入提示，并尝试通过输入框提供合成图片。
@@ -207,6 +233,40 @@ scenarios:
         zh: 工具读取的是指定文件，回复可对应文件内容。
     requirements:
       - halo-sdk
+  - id: chat.attachments.live-image
+    title:
+      en: Add images while a reply is running
+      zh: 回复进行时附加图片
+    verifies:
+      - image
+    platforms: *a1
+    profiles:
+      - regression
+    evidence: app-e2e
+    mode: scripted
+    automation: planned
+    preconditions:
+      - en: A vision-capable scripted model is running a controllable tool in an isolated chat.
+        zh: 隔离对话中，支持图片的脚本化模型正在执行可控制的工具。
+    steps:
+      - en: Add an image with or without text and submit before allowing the tool to finish.
+        zh: 在工具结束前附加图片，可带文字或仅图片，然后发送。
+    expected:
+      - en: The next model request receives the image; the composer clears it, pending and accepted additions show compact icon-and-name chips before the text, and the appended record retains them after reload. Clicking a chip opens that image in the viewer; images are not expanded inline.
+        zh: 下一模型请求收到图片；输入框清空已发送图片，等待接收和已接收的附加消息均在文字前显示图标加名称的小胶囊，重新打开后仍保留。点击胶囊可查看对应图片，不在附加区直接展开大图。
+      - en: A refused addition restores its attachments alongside any newly attached images without interrupting the running reply; a turn that has already ended uses the normal-send fallback with all attachments.
+        zh: 附加被拒绝时恢复原附件并保留之后新加的图片，且不中断当前回复；原轮次已经结束时，正常发送回退携带全部附件。
+    variants:
+      surface:
+        - space
+        - digital-human
+        - local-team
+      content:
+        - image-only
+        - image-and-text
+    notes:
+      en: Composer, transport, engine handoff and record boundaries have unit coverage; the complete application journey still needs executable acceptance coverage. Automation run-detail inputs and remote-team injection are not extended.
+      zh: 输入框、传输、引擎交接及记录边界已有单测；完整应用流程仍缺可执行验收。自动运行详情输入框及远程团队附加不在扩展范围。
   - id: chat.attachments.remove
     title:
       en: Remove an attachment before sending

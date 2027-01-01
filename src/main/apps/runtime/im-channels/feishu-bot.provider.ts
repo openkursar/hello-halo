@@ -72,7 +72,9 @@ import type {
   ReplyHandle,
   StreamingHandle,
 } from '../../../../shared/types/inbound-message'
-import type { ImageAttachment, ImageMediaType } from '../../../../shared/types/image-attachment'
+import type { ImageAttachment } from '../../../../shared/types/image-attachment'
+import { detectImageMediaType } from '../../../../shared/image-media-type'
+import { inboundImage } from './inbound-image'
 import { pruneMediaTempDir, stageMediaFile } from './media-temp-files'
 import { sendAsMessages, sendAsMessagesOrThrow, type MessageLimit } from './message-parts'
 import {
@@ -136,14 +138,6 @@ const FEISHU_MESSAGE_MAX_CHARS = 3500
 const FEISHU_MESSAGE_LIMIT: MessageLimit = { maxChars: FEISHU_MESSAGE_MAX_CHARS }
 /** Extensions sent as Feishu images rather than generic files. */
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp'])
-/** Extension → multimodal media type for inbound images. */
-const IMAGE_MEDIA_TYPES: Record<string, ImageMediaType> = {
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-}
 
 // ============================================
 // Structured Logging
@@ -1531,7 +1525,7 @@ class FeishuBotInstance implements ImChannelInstance {
           TEMP_FILE_MAX_AGE_MS,
         )
         this.counters.totalMedia++
-        const mediaType = isImage ? imageMediaType(buffer, staged.filename) : undefined
+        const mediaType = isImage ? detectImageMediaType(buffer) : undefined
 
         attachments.push({
           type: isImage ? 'image' : resource.type === 'video' ? 'video' : 'file',
@@ -1540,17 +1534,14 @@ class FeishuBotInstance implements ImChannelInstance {
           ...(mediaType ? { mimeType: mediaType } : {}),
         })
 
-        if (isImage && mediaType) {
-          // Also pass the bytes inline so the model can actually see the image,
-          // not just know a file exists.
-          images.push({
+        if (mediaType) {
+          images.push(await inboundImage(buffer, {
             id: `feishu-${resource.fileKey.slice(0, 16)}-${images.length}`,
-            type: 'image',
-            mediaType,
-            data: buffer.toString('base64'),
             name: staged.filename,
-            size: buffer.byteLength,
-          })
+            mediaType,
+          }, this.instanceId))
+        } else if (isImage) {
+          logEvent(this.instanceId, 'warn', 'image_format_unrecognized', { trace, bytes: buffer.length })
         }
 
         logEvent(this.instanceId, 'info', 'media_download_done', {
@@ -1762,33 +1753,6 @@ function createChannelHttpInstance(axios: AxiosStatic, agent: Agent | undefined)
     return resp.data
   })
   return instance as HttpInstance
-}
-
-/**
- * Media type for an inbound image, sniffed from the bytes with the filename as
- * a fallback.
- *
- * The bytes win because the name is not evidence: Feishu often omits it, and
- * this provider then invents one. A model handed a PNG labelled `image/jpeg`
- * rejects the whole message, so a wrong label costs more than no image at all —
- * hence undefined (attachment only, no inline copy) when neither source
- * identifies a format the model accepts.
- */
-function imageMediaType(buffer: Buffer, filename: string): ImageMediaType | undefined {
-  if (buffer.length >= 12) {
-    if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg'
-    if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-      return 'image/png'
-    }
-    if (buffer.subarray(0, 3).toString('ascii') === 'GIF') return 'image/gif'
-    if (
-      buffer.subarray(0, 4).toString('ascii') === 'RIFF'
-      && buffer.subarray(8, 12).toString('ascii') === 'WEBP'
-    ) {
-      return 'image/webp'
-    }
-  }
-  return IMAGE_MEDIA_TYPES[extname(filename).toLowerCase()]
 }
 
 /** Filename for a resource Feishu delivered without one. */

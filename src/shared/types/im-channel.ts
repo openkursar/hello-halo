@@ -468,6 +468,9 @@ export interface ImChannelInstance {
    */
   pushToChat(chatId: string, text: string, chatType: 'direct' | 'group'): boolean
 
+  /** Safe guidance for the caller immediately after pushToChat returns false. */
+  explainPushFailure?(chatId: string, chatType: 'direct' | 'group'): string | undefined
+
   /**
    * Register a handler for inbound messages.
    * The Manager calls this once after creating the instance.

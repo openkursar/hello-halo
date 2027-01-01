@@ -40,6 +40,7 @@ export {
   getRouterInfo,
   isRouterRunning,
   createApp,
+  ROUTER_MAX_REQUEST_BYTES,
   setRequestCredentialResolver,
   setGroupPlanResolver,
   onGroupRouteFact,
@@ -107,6 +108,8 @@ export {
   // URL helpers
   extractBaseUrl,
   normalizeApiUrl,
+  isNativeOpenAIHost,
+  resolveOpenAIWireEndpoint,
   // ID generation
   generateId,
   generateMessageId,

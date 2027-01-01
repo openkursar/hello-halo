@@ -12,7 +12,9 @@ export const MODULE: RouteModuleMeta = {
       notes: [
         'spaceId is required: a workspace ID includes that workspace and global copies; null inspects only global scope. The supplied workspace is used exactly as sent, including another workspace.',
         'Optional q (at most 1024 characters), source (all|mine|digital-human|builtin), offset (non-negative safe integer), limit (1–100; default 50). Follow pagination and report warnings/truncation rather than treating uninspected files as absent.',
+        'Use q and limit to narrow results. Read instruction text directly from the selected file when permitted; the detail endpoint also returns package data. Filter responses locally to the fields needed.',
         'Copy IDs are opaque discovered references, not paths. A ref is {id:copy.id,spaceId:<the inspected workspace or null>}; read again before file mutations. Do not invent IDs or use a path as an ID.',
+        'Before moving, replacing or deleting, explain the selected copy, shared scope and affected files and obtain authorization.',
       ].join('\n'),
     },
     'POST /api/skills/read': {

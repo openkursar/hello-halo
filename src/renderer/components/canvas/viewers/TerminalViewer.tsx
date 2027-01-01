@@ -119,8 +119,8 @@ export function TerminalViewer({ tab }: TerminalViewerProps) {
         // Over HTTP remote access the copy goes through a temporary text field,
         // which takes the keyboard focus with it when it is removed.
         void copyToClipboard(text)
-          .then(() => { if (document.activeElement === document.body) term.focus() })
           .catch(error => console.warn('[TerminalViewer] Copying the selection failed', { sessionId, error }))
+          .finally(() => { if (document.activeElement === document.body) term.focus() })
       }
       return false
     })

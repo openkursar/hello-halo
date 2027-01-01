@@ -19,6 +19,7 @@ const log = (...args: unknown[]) => console.log('[AI Browser][tab]', ...args)
 
 export function buildTabTools(ctx: BrowserContext) {
 
+let knownPageIds: string[] = []
 const browser_tab = tool(
   'browser_tab',
   `Manage browser tabs: list all open tabs, open a new tab, switch between tabs, or close a tab.
@@ -32,7 +33,7 @@ Examples:
 
 Use browser_navigate for normal page opening. Use action: "new" only when you need to keep the current page open. After "new" or "select", take a browser_snapshot to see the active tab's content and get fresh UIDs. Tab indices may shift after closing a tab — use "list" to get current indices.
 
-The last remaining tab cannot be closed.`,
+List and select website popups here too. Leave sign-in and authorization decisions to the user. Closing a tab also closes its native popups. The last remaining tab cannot be closed.`,
   {
     action: z.enum(['list', 'new', 'select', 'close']).describe(
       'Tab management action: "list" shows tabs, "new" opens a new tab, "select" switches tabs, "close" closes a tab.'
@@ -55,16 +56,28 @@ The last remaining tab cannot be closed.`,
     // manager directly let one agent list, select and navigate another's pages
     // (and the user's), which is how a page being worked on got overwritten
     // with no signal to the side that lost it.
-    const states = ctx.visibleViewStates()
+    const tabs = ctx.visibleViewStates()
+    const states = [...tabs, ...ctx.popupPages()]
+
+    if ((args.action === 'select' || args.action === 'close') && args.pageIdx !== undefined) {
+      const listed = knownPageIds[args.pageIdx]
+      const current = states[args.pageIdx]
+      if (listed && current && listed !== current.id && (listed.startsWith('popup-') || 'requestClose' in current)) {
+        console.warn('[AI Browser] Popup index changed; refused stale action', { action: args.action, index: args.pageIdx })
+        return textResult('The page at this index changed. List pages again before selecting or closing one.', true)
+      }
+    }
 
     switch (args.action) {
       case 'list': {
+        knownPageIds = states.map(state => state.id)
         if (states.length === 0) {
           return textResult('No browser pages are currently open.')
         }
         const lines = ['Open browser pages:']
         states.forEach((state, index) => {
-          lines.push(`[${index}] ${state.title || 'Untitled'} - ${state.url || 'about:blank'}`)
+          const kind = 'requestClose' in state ? 'Popup: ' : ''
+          lines.push(`[${index}] ${kind}${state.title || 'Untitled'} - ${state.url || 'about:blank'}`)
         })
         return textResult(lines.join('\n'))
       }
@@ -104,6 +117,7 @@ The last remaining tab cannot be closed.`,
         }
         const state = states[args.pageIdx]
         ctx.setActiveViewId(state.id)
+        knownPageIds[args.pageIdx] = state.id
         log(`select page [${args.pageIdx}]: ${state.id}`)
         return textResult(
           `Selected page [${args.pageIdx}]: ${state.title || 'Untitled'} - ${state.url}`
@@ -117,10 +131,14 @@ The last remaining tab cannot be closed.`,
         if (args.pageIdx < 0 || args.pageIdx >= states.length) {
           return textResult(`Invalid page index: ${args.pageIdx}`, true)
         }
-        if (states.length === 1) {
+        const closedState = states[args.pageIdx]
+        if ('requestClose' in closedState) {
+          closedState.requestClose()
+          return textResult(`Requested closure of popup [${args.pageIdx}]. It may stay open for unsaved work. List pages to check before continuing.`)
+        }
+        if (tabs.length === 1) {
           return textResult('The last open page cannot be closed.', true)
         }
-        const closedState = states[args.pageIdx]
         const wasActive = ctx.getActiveViewId() === closedState.id
         browserViewManager.destroy(closedState.id)
         log(`close page [${args.pageIdx}]: ${closedState.id}, wasActive=${wasActive}`)

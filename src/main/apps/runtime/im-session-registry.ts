@@ -508,6 +508,16 @@ export class ImSessionRegistry {
     return session.contextId
   }
 
+  /** One pass over the registry, without copying unrelated sessions or message previews. */
+  *nativeActivity(appIds: ReadonlySet<string>) {
+    if (!appIds.size) return
+    for (const { appId, channel, chatId, source, lastActiveAt } of this.sessions.values()) {
+      if (appIds.has(appId) && (source === 'native' || source === 'local')) {
+        yield { appId, channel, chatId, lastActiveAt }
+      }
+    }
+  }
+
   /**
    * Get all known sessions for a given app.
    * Used by the settings UI to display the session list.

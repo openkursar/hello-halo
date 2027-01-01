@@ -41,6 +41,7 @@ import { resolveModelSelection } from './model-selection'
 import type { ModelCapabilityOverride } from '../../../shared/types/model-capabilities'
 import { useModelListFetch } from '../../hooks/useModelListFetch'
 import { describeConnectionFailure } from '../../utils/connection-test'
+import { createRequestGate } from '../../utils/request-gate'
 import { ProviderCatalogDropdown } from '../ai-config/ProviderCatalogDropdown'
 import { endpointIdentity } from '../../utils/endpoint-identity'
 import { ApiKeyField } from './ApiKeyField'
@@ -496,6 +497,11 @@ export function ProviderSelector({
     ? <ResultNotice valid={false} message={refusalAtActions} />
     : validationResult && <ResultNotice {...validationResult} />
 
+  const testGate = useRef(createRequestGate())
+  useEffect(() => {
+    testGate.current.invalidate()
+  }, [selectedProvider, enteredKey, apiUrl, finalModelId])
+
   // Handle test connection (optional validation)
   const handleTestConnection = async () => {
     if (!enteredKey) {
@@ -509,6 +515,10 @@ export function ProviderSelector({
       return
     }
 
+    const testApiType = editingSource && editingSource.provider !== selectedProvider
+      ? currentProvider?.apiType
+      : resolvedApiType
+    const token = testGate.current.begin()
     setIsValidating(true)
     setValidationResult(null)
 
@@ -516,10 +526,15 @@ export function ProviderSelector({
       const validationResponse = await api.validateApi(
         enteredKey,
         trimPastedValue(apiUrl),
-        (isAnthropicProvider(selectedProvider) || currentProvider?.apiType === 'anthropic_passthrough') ? 'anthropic' : 'openai',
+        (isAnthropicProvider(selectedProvider) || currentProvider?.apiType === 'anthropic_passthrough')
+          ? 'anthropic'
+          : testApiType === 'responses'
+            ? 'responses'
+            : 'openai',
         finalModel
       )
 
+      if (!testGate.current.isCurrent(token)) return
       if (!validationResponse.success || !validationResponse.data?.valid) {
         setValidationResult({ valid: false, ...describeConnectionFailure(validationResponse, t) })
       } else {
@@ -530,6 +545,7 @@ export function ProviderSelector({
         setValidationResult({ valid: true, message: t('Connection successful') })
       }
     } catch (error) {
+      if (!testGate.current.isCurrent(token)) return
       console.error('[ProviderSelector] Test failed:', error)
       setValidationResult({ valid: false, message: t('Connection failed') })
     } finally {

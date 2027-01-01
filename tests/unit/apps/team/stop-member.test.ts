@@ -104,6 +104,19 @@ describe('teamService.stopMember', () => {
     expect(ctx.stops).toEqual([{ appId: WORKER, teamId: TEAM, epochId: 'epoch-x' }])
   })
 
+  it('stops only the named member in the selected IM conversation without allowing a send', async () => {
+    const ctx = build(true)
+    dbManager = ctx.dbManager
+    seedTeam(ctx.store)
+    ctx.store.insertEpoch({ id: 'im-history', teamId: TEAM, startedAt: Date.now(), endedAt: null, endReason: null, summary: null, lifecycle: 'conversation', chatKey: 'bot:group:room' })
+    const target = { teamId: TEAM, appId: WORKER, epochId: 'im-history' }
+    await expect(ctx.service.stopMember(target)).resolves.toEqual({ ok: true, stopped: true })
+    await expect(ctx.service.sendToMember({ ...target, message: 'Follow up' })).rejects.toThrow(/read-only/)
+    expect(ctx.stops).toEqual([target])
+    expect(ctx.runtime.noteEpochTurn).not.toHaveBeenCalled()
+    expect(ctx.runtime.bus.send).not.toHaveBeenCalled()
+  })
+
   it('nothing running is reported as stopped:false, not as a failure', async () => {
     const ctx = build(false)
     dbManager = ctx.dbManager

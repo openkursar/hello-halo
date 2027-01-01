@@ -41,6 +41,19 @@ describe('ImSessionRegistry — channel source classification', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
+  it('projects only the requested digital humans’ local and default activity without previews', () => {
+    const reg = new ImSessionRegistry(file)
+    reg.createLocalSession('other', 'hidden')
+    reg.register('bot', 'http', 'external', 'direct', '')
+    reg.register('bot', 'wecom-bot', 'remote', 'direct', 'instance')
+    reg.register('bot', 'native', 'default', 'direct', '', { lastMessage: 'private' })
+    reg.createLocalSession('bot', 'local-chat')
+    expect([...reg.nativeActivity(new Set(['bot']))]).toEqual([
+      { appId: 'bot', channel: 'native', chatId: 'default', lastActiveAt: expect.any(Number) },
+      { appId: 'bot', channel: 'local', chatId: 'local-chat', lastActiveAt: expect.any(Number) }
+    ])
+  })
+
   it('marks IM channel registrations as source=im', () => {
     const reg = new ImSessionRegistry(file)
     reg.register('app1', 'wecom-bot', 'chat-1', 'direct', 'inst-1')
@@ -541,11 +554,12 @@ describe('ImSessionRegistry — pending relay cleanup', () => {
     expect(readFileSync(history, 'utf8')).toBe(JSON.stringify(accepted))
     expect(questionAction).toEqual({ kind: 'answer-question', appId: 'author', entryId: 'open-question' })
     reg.register('app1', 'wecom-bot', 'boss', 'direct', 'inst-1', { teamContext: { teamId: 'team-1', epochId: 'private-epoch' } })
-    await new Promise(resolve => setTimeout(resolve, 50))
-    const reloaded = new PendingRelayStore(join(dir, 'relays.json'))
-    expect(reloaded.peek(teamTarget)).toEqual([])
-    expect(reloaded.peek(ordinaryTarget)).toEqual([])
-    for (const target of kept) expect(reloaded.count(target)).toBe(1)
+    await vi.waitFor(() => {
+      const reloaded = new PendingRelayStore(join(dir, 'relays.json'))
+      expect(reloaded.peek(teamTarget)).toEqual([])
+      expect(reloaded.peek(ordinaryTarget)).toEqual([])
+      for (const target of kept) expect(reloaded.count(target)).toBe(1)
+    })
   })
 
   it('removes all registered app destinations without clearing another member or an unregistered conversation', () => {
@@ -616,13 +630,11 @@ describe('ImSessionRegistry — persistence', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  const settle = () => new Promise(resolve => setTimeout(resolve, 50))
-
   it('survives deleting a local chat: reset then removal persist in separate microtasks', async () => {
     const reg = new ImSessionRegistry(file)
     for (let i = 0; i < 30; i++) reg.register('app1', 'wecom-bot', `contact-${i}-${'x'.repeat(20)}`, 'direct', 'inst-1', { lastMessage: 'an earlier message' })
     reg.createLocalSession('app1', 'doomed')
-    await settle()
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(file, 'utf8'))).toHaveLength(31))
 
     // deleteNativeChatSession's order: the clear path resets activity, an await
     // later the record is removed — two structural writes back to back.
@@ -630,7 +642,7 @@ describe('ImSessionRegistry — persistence', () => {
     await Promise.resolve()
     await Promise.resolve()
     reg.removeSession('app1', 'local', 'doomed')
-    await settle()
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(file, 'utf8'))).toHaveLength(30))
 
     const reloaded = new ImSessionRegistry(file)
     expect(reloaded.getAllSessions('app1')).toHaveLength(30)
@@ -644,7 +656,11 @@ describe('ImSessionRegistry — persistence', () => {
     expect(reg.listAll()).toHaveLength(0)
 
     reg.createLocalSession('app1', 'fresh')
-    await settle()
+    await vi.waitFor(() => {
+      const sessions = JSON.parse(readFileSync(file, 'utf8'))
+      expect(sessions).toHaveLength(1)
+      expect(sessions[0].chatId).toBe('fresh')
+    })
 
     const aside = readdirSync(dir).filter(name => name.startsWith('sessions.json.unreadable-'))
     expect(aside).toHaveLength(1)
@@ -699,13 +715,15 @@ describe('ImSessionRegistry — a push to a chat', () => {
     teamContext.epochId = 'not-the-stored-context'
 
     expect(reg.findSession('app1', 'wecom-bot', 'boss')).toEqual({ ...before, teamContext: { teamId: 't1', epochId: 'current' } })
-    await new Promise(resolve => setTimeout(resolve, 50))
-    expect(new ImSessionRegistry(file).findSession('app1', 'wecom-bot', 'boss')?.teamContext).toEqual({ teamId: 't1', epochId: 'current' })
+    await vi.waitFor(() => expect(new ImSessionRegistry(file).findSession('app1', 'wecom-bot', 'boss')?.teamContext).toEqual({ teamId: 't1', epochId: 'current' }))
 
     reg.setTeamContext('app1', 'wecom-bot', 'boss', undefined)
     expect(reg.findSession('app1', 'wecom-bot', 'boss')).toEqual({ ...before, teamContext: undefined })
-    await new Promise(resolve => setTimeout(resolve, 50))
-    expect(new ImSessionRegistry(file).findSession('app1', 'wecom-bot', 'boss')?.teamContext).toBeUndefined()
+    await vi.waitFor(() => {
+      const restored = new ImSessionRegistry(file).findSession('app1', 'wecom-bot', 'boss')
+      expect(restored).toBeDefined()
+      expect(restored?.teamContext).toBeUndefined()
+    })
   })
 
   it('does not create a chat while refreshing a missing destination', () => {
@@ -744,7 +762,7 @@ describe('ImSessionRegistry — a Halo chat\'s title', () => {
     reg.register('app1', 'local', 'uuid-1', 'direct', '', { lastMessage: 'Now the budget', ownerTitle: () => 'Now the budget' })
 
     expect(reg.findSession('app1', 'local', 'uuid-1')).toMatchObject({ title: 'Plan the launch', lastMessage: 'Now the budget', messageCount: 2 })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(file, 'utf8'))[0]).toMatchObject({ title: 'Plan the launch', messageCount: 2 }))
     expect(new ImSessionRegistry(file).findSession('app1', 'local', 'uuid-1')?.title).toBe('Plan the launch')
   })
 
@@ -820,7 +838,7 @@ describe('ImSessionRegistry — a Halo chat\'s title', () => {
     reg.createLocalSession('app1', 'uuid-1')
     reg.register('app1', 'local', 'uuid-1', 'direct', '', { lastMessage: 'From a colleague AI' })
     expect(reg.findSession('app1', 'local', 'uuid-1')).toMatchObject({ title: '', lastMessage: 'From a colleague AI' })
-    await new Promise(resolve => setTimeout(resolve, 20))
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(file, 'utf8'))[0]).toMatchObject({ title: '', lastMessage: 'From a colleague AI' }))
 
     const reopened = new ImSessionRegistry(file)
     reopened.register('app1', 'local', 'uuid-1', 'direct', '', { lastMessage: 'My own question', ownerTitle: () => 'My own question' })

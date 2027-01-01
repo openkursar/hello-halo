@@ -70,6 +70,7 @@ import type {
 } from '../../../../shared/types/inbound-message'
 import type { ImageAttachment } from '../../../../shared/types/image-attachment'
 import { detectImageMediaType } from '../../../../shared/image-media-type'
+import { inboundImage } from './inbound-image'
 import {
   WECOM_MESSAGE_LIMIT,
   WecomStreamSession,
@@ -1625,13 +1626,11 @@ class WecomBotInstance implements ImChannelInstance {
         ...(mediaType ? { mimeType: mediaType } : {}),
       })
       if (mediaType) {
-        images.push({
+        images.push(await inboundImage(buffer, {
           id: `wecom_img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          type: 'image',
-          mediaType,
-          data: buffer.toString('base64'),
           name: staged.filename,
-        })
+          mediaType,
+        }, this.instanceId))
       } else {
         logEvent(this.instanceId, 'warn', 'image_format_unrecognized', { filename: staged.filename, bytes: buffer.length })
       }

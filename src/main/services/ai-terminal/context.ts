@@ -159,10 +159,11 @@ export class TerminalContext extends EventEmitter {
    * person typed (not a reply the terminal generated itself) is remembered so
    * the AI's next call on it can say so. What was typed is never kept.
    */
-  noteUserInput(id: string, data: string): void {
+  noteUserInput(id: string, data: string): boolean {
     const session = this.sessions.get(id)
-    if (!session?.info.aiTouched || !isPersonInput(data)) return
+    if (!session || (!session.info.aiTouched && !this.operating.isActive(id)) || !isPersonInput(data)) return false
     this.typedSinceAi.add(id)
+    return true
   }
 
   /** Whether a person typed in the session since the AI's last call on it; asking clears it. */

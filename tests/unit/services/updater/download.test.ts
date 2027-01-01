@@ -49,12 +49,11 @@ afterEach(() => {
 
 /** Wait until the download under test has issued its nth request. */
 async function nthRequest(n: number): Promise<FakeRequest> {
-  for (let i = 0; i < 200 && requests.length < n; i++) {
-    await vi.advanceTimersByTimeAsync(50)
-  }
-  const request = requests[n - 1]
-  if (!request) throw new Error(`request ${n} was never issued`)
-  return request
+  // The first request follows a real mkdir; advancing the fake clock cannot complete it.
+  if (n === 1) await vi.waitFor(() => expect(requests).toHaveLength(1))
+  else await vi.advanceTimersByTimeAsync(2_000 * (n - 1))
+  expect(requests).toHaveLength(n)
+  return requests[n - 1]
 }
 
 function respond(request: FakeRequest): FakeResponse {
@@ -65,7 +64,7 @@ function respond(request: FakeRequest): FakeResponse {
 
 describe('staged package download', () => {
   it('gives up on a connection that stops sending', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.useFakeTimers()
     const destination = join(dir, 'pkg.tar.zst')
     const done = downloadPackage('http://feed/pkg', destination, 10, () => undefined, new AbortController().signal)
     const outcome = expect(done).rejects.toThrow(/stalled/)
@@ -82,7 +81,7 @@ describe('staged package download', () => {
   })
 
   it('stops as soon as the body outgrows the signed size', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.useFakeTimers()
     const destination = join(dir, 'pkg.tar.zst')
     const controller = new AbortController()
     const done = downloadPackage('http://feed/pkg', destination, 4, () => undefined, controller.signal)
