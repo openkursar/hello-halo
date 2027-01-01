@@ -88,7 +88,10 @@ export function createBoardDigest(deps: BoardDigestDeps): BoardDigest {
             ? `${actor} did not receive your message:${quoted}`
             : `${actor} did not receive a message from ${target ?? 'someone'}`
         }
-        return toYou ? `${actor} answered you:${quoted}` : `${actor} answered ${target}`
+        if (act.status === 'error') return `${actor}'s turn failed:${quoted}`
+        if (act.status === 'timeout') return `No reply arrived from ${actor} in time:${quoted}`
+        if (act.status === 'escalation') return `${actor} is waiting for a decision:${quoted}`
+        return `${actor}'s turn ended:${quoted}`
       case 'task_post':
         return `${actor} assigned${quoted} to ${target ?? 'someone'}`
       case 'task_update': {

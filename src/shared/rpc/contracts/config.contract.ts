@@ -31,12 +31,20 @@ export const CONFIG_UNREADABLE_CODE = 'CONFIG_UNREADABLE'
  */
 export const CONFIG_RELOAD_REQUIRED_CODE = 'CONFIG_RELOAD_REQUIRED'
 
+/** Wire protocol used by the connection test. */
+export type ApiValidationProtocol = 'anthropic' | 'openai' | 'responses'
+
 export const configRpc = {
   getConfig: rawRpcMethod<[], RpcResponse & ConfigReadMetadata>('config:get'),
   setConfig: rawRpcMethod('config:set'),
   getCredentialFailures: rawRpcMethod('config:get-credential-failures'),
   getConfigReadFailure: rawRpcMethod('config:get-read-failure'),
-  validateApi: rawRpcMethod('config:validate-api'),
+  validateApi: rawRpcMethod<[
+    apiKey: string,
+    apiUrl: string,
+    protocol: ApiValidationProtocol,
+    model?: string,
+  ], RpcResponse>('config:validate-api'),
   fetchModels: rawRpcMethod<[apiKey: string, apiUrl: string, modelsPath?: string]>('config:fetch-models'),
   refreshAISourcesConfig: rawRpcMethod('config:refresh-ai-sources'),
   /** Returns at once; changed lists arrive as `ai-sources:catalog-changed`. */

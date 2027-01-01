@@ -85,14 +85,10 @@ async function signOutFromCard(page: Page) {
   await dialog.getByRole('button', { name: 'Sign out', exact: true }).click()
 }
 
-/**
- * Move off the trigger before hovering again: after Escape the pointer may still be on it.
- */
 async function openTools(page: Page) {
   await page.keyboard.press('Escape')
   await expect(toolsCard(page)).toHaveCount(0)
-  await page.mouse.move(0, 0)
-  await indicator(page).getByRole('button').hover()
+  await indicator(page).getByRole('button').click()
   await expect(toolsCard(page)).toBeVisible()
   return toolsCard(page)
 }
@@ -334,6 +330,8 @@ test.describe('configured organization', () => {
     const knowledge = window.getByRole('button', { name: 'Load knowledge bases into this conversation' })
     await knowledge.press('Tab')
     await expect(trigger).toBeFocused()
+    await expect(toolsCard(window)).toHaveCount(0)
+    await trigger.press('Space')
     await expect(toolsCard(window)).toBeVisible()
     await window.keyboard.press('Tab')
     await expect(toolsCard(window).getByTestId('org-sign-in-action')).toBeFocused()
@@ -349,10 +347,18 @@ test.describe('configured organization', () => {
     await expect(window.locator('.message-assistant').last()).toContainText(reply)
     await expect(indicator(window)).toHaveAttribute('data-tone', 'attention')
     await screenshotSizes(window, 'composer-tools-signed-out', indicator(window), info)
-    const card = await openTools(window)
-    await card.hover()
+    const card = toolsCard(window)
+    await trigger.hover()
+    await expect(card).toHaveCount(0)
+    await trigger.click()
     await expect(card.getByTestId('org-sign-in-action')).toBeVisible()
     await window.mouse.move(0, 0)
+    await expect(card).toBeVisible()
+    await trigger.click()
+    await expect(card).toHaveCount(0)
+    await trigger.click()
+    await expect(card).toBeVisible()
+    await knowledge.click()
     await expect(card).toHaveCount(0)
     await openTools(window)
     // What the sign-in brings comes from the build's capabilities, listed without a status while signed out.

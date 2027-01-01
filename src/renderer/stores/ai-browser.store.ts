@@ -55,7 +55,7 @@ interface AIBrowserState {
   credentialRequests: Record<string, AIBrowserCredentialRequest>
 
   applyActiveView: (event: AIBrowserActiveView) => void
-  applyOwnedPage: (event: AIBrowserActiveView) => void
+  applyOwnedPage: (event: AIBrowserActiveView & { viewId: string }) => void
   /** Refresh known page metadata without selecting, revealing or reordering it. */
   applyPageMetadata: (viewId: string, metadata: Partial<Pick<AIBrowserView, 'url' | 'title'>>) => void
   applySnapshot: (pages: AIBrowserLivePage[], changed?: ReadonlySet<string>) => void
@@ -93,6 +93,14 @@ export const useAIBrowserStore = create<AIBrowserState>()((set, get) => ({
   applyActiveView: ({ conversationId, spaceId, viewId, owned, url, title }) => {
     // The user's own singleton browser has no conversation and no live-view entry.
     if (!conversationId) return
+    if (viewId === null) {
+      set(state => {
+        const views = { ...state.views }
+        delete views[conversationId]
+        return { views }
+      })
+      return
+    }
     const now = Date.now()
     set(state => {
       // Re-announcing the same page refreshes what it shows, not when it was picked.
@@ -319,7 +327,7 @@ export function initAIBrowserStoreListeners(): () => void {
   let snapshot: ReturnType<typeof followLiveSnapshot<AIBrowserLivePage[], string>> | undefined
   const unsubActive = api.onAIBrowserActiveViewChanged(data => {
     if (data.conversationId) snapshot?.changed(selectionChange(data.conversationId))
-    if (data.owned) snapshot?.changed(pageChange(data.viewId))
+    if (data.owned && data.viewId) snapshot?.changed(pageChange(data.viewId))
     useAIBrowserStore.getState().applyActiveView(data)
   })
   const unsubOpened = api.onAIBrowserPageOpened(data => {

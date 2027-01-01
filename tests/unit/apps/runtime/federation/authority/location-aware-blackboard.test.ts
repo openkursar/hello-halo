@@ -80,9 +80,12 @@ function makeBaseFake() {
       calls.postFinding.push(input)
       return { findingId: 'base-finding-id' }
     },
-    readBoard: () => {
+    resolveTaskId: (_teamId, _epochId, id) => id,
+    postActivity: () => ({ activityId: 'base-activity-id' }),
+    findPublishedRefConflict: () => null,
+    readBoard: (): BlackboardSnapshot => {
       calls.readBoard += 1
-      return { tasks: [], findings: [], roster: [] } as BlackboardSnapshot
+      return { tasks: [], findings: [], roster: [], checks: [], activities: [] }
     },
   }
   return { base, calls }
@@ -114,6 +117,19 @@ describe('location-aware blackboard', () => {
       onWriteDiscarded,
     })
   }
+
+  it('keeps the failure visible until the authority replicates a dismissal and reports rejection', () => {
+    const discarded = vi.fn()
+    const board = build(makeBaseFake().base, discarded)
+    const insert = vi.spyOn(store, 'insertActivity')
+    const { activityId } = board.postActivity({ teamId: SHADOW, epochId: 'e1', actorAppId: 'other',
+      kind: 'decision', subject: 'Ignored a failure alert', refId: 'failed', correlationId: 'failure-ignored:failed' })
+    expect(outbound[0].write.payload.id).toBe(activityId)
+    expect(insert).not.toHaveBeenCalled()
+    const fid = outbound[0].write.fid
+    for (let i = 0; i < 3; i++) handleShadowWriteReject(fid, true)
+    expect(discarded).toHaveBeenCalledWith(SHADOW)
+  })
 
   it('owned office: postTask/updateTask/postFinding delegate straight to base', () => {
     const { base, calls } = makeBaseFake()

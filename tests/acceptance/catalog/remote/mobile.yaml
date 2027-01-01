@@ -54,6 +54,33 @@ scenarios:
       client:
         - android
         - ios
+  - id: remote.mobile.add-while-connected
+    title:
+      en: Add a second device without sending additions to the previous host
+      zh: 已连接时添加第二台设备，追加消息只发给新设备
+    verifies: [device, resume]
+    platforms: *a1
+    profiles: [external]
+    evidence: external
+    mode: none
+    automation: planned
+    requirements: [mobile-device]
+    variants:
+      client: [android, ios]
+      login: [manual, qr]
+    preconditions:
+      - en: A native client is connected to test desktop A. A and B support live images. A third desktop runs an older version without that support.
+        zh: 原生客户端已连接测试电脑 A。A、B 均支持追加图片，第三台电脑使用不支持追加图片的旧版本。
+    steps:
+      - en: In My Devices, try a wrong code for B, cancel an attempt before it finishes, then add B successfully. Open a running space chat and a running digital-human chat on B. Add text and an image before and after the real-time connection is authenticated.
+        zh: 在“我的设备”中对 B 输入错误访问码，另一次在完成前取消，然后成功添加 B。分别打开 B 上正在回复的空间和数字人对话，在实时连接认证前后追加图文。
+      - en: Return to B with the same credentials, then select the older desktop. Try an image with text and then text alone.
+        zh: 用相同凭据再次选择 B，再切到旧电脑。先追加图文，再单独追加文字。
+    expected:
+      - en: Failure and cancellation keep A connected. Only B receives the successful additions, exactly once and with their images, after its own capability confirmation. While disconnected the message refers to the server, not a Git repository.
+        zh: 失败、取消均保留 A 的连接。B 确认自身能力后，仅 B 各收到一次完整图文。连接未建立时提示指向服务器，不提 Git 仓库。
+      - en: Re-selecting B does not reconnect unnecessarily. The older desktop receives no part of the image addition, but still receives plain text.
+        zh: 再选 B 不重复重连。旧电脑不会收到图文追加的任何部分，仍可收到单独追加的文字。
   - id: remote.mobile.camera
     title:
       en: Decline camera access and connect manually

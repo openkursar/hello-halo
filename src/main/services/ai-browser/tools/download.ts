@@ -64,6 +64,11 @@ Returns the local file path, file size, MIME type, and download status on comple
           return textResult(`Download blocked by browser policy: ${args.url}`, true)
         }
 
+        if (viewId.startsWith('popup-')) {
+          console.warn('[AI Browser] Direct download unavailable in a native popup', { viewId })
+          return textResult('No download started. Website popups use the system save dialog. Select an AI browser tab for a direct download.', true)
+        }
+
         // Direct download mode: use webContents.downloadURL to trigger will-download
         const wc = ctx.getWebContents()
         if (!wc) {

@@ -15,10 +15,12 @@ import type { ReasoningEffortLevel } from '../../../shared/constants/reasoning-e
 import { canvasLifecycle } from '../../services/canvas-lifecycle'
 import type { StoreApi } from 'zustand'
 import type { GoalInput } from '../../../shared/types/goal'
+import type { CategoryState } from '../conversation-categories.store'
 import type { ApiRetryEvent } from '../../../shared/types/api-retry'
 import type { ContentReference } from '../../../shared/types/content-reference'
 import type { AgentInputArrivedEvent, AgentInputStoppedEvent } from '../../../shared/types/agent-input'
 import type { LiveInput } from '../../types/live-input'
+import type { QueuedMessage } from '../../types'
 
 // Conversation cache bounds (backend/cache.ts): entries, and estimated heap
 // (one conversation can hold megabytes of inline images or v1 thoughts).
@@ -37,6 +39,18 @@ export interface SendMessageOptions {
   references?: ContentReference[]
 }
 
+export interface TeamChatTarget {
+  teamId: string
+  epochId: string | null
+  appId?: string
+  entryId?: string
+  decision?: boolean
+  /** Bumped on every request to reach `entryId`, so asking again for the one already shown still scrolls to it and marks it. */
+  revealSeq?: number
+  label?: string
+  teamName?: string
+}
+
 export interface SpaceState {
   conversations: ConversationMeta[]  // Lightweight metadata, no messages
   currentConversationId: string | null
@@ -51,6 +65,7 @@ export interface SpaceState {
    * same as null.
    */
   selectedAppChat?: { appId: string; conversationId: string } | null
+  selectedTeamChat?: TeamChatTarget | null
 }
 
 // Per-session runtime state (isolated per conversation, persists across space switches)
@@ -77,12 +92,15 @@ export interface SessionState {
   // Pending question from AskUserQuestion tool
   pendingQuestion: PendingQuestion | null
   // Messages queued for mid-turn injection (shown below StreamingBubble during generation)
-  queuedMessages: string[]
+  queuedMessages: QueuedMessage[]
   /** Accepted input placement within this turn; canonical records remain in the transcript. */
   liveInputs?: LiveInput[]
   // Monotonically increasing turn counter — used to detect stale handleAgentComplete callbacks.
   // Incremented by sendMessage() and handleAgentTurnStart(); checked by handleAgentComplete().
   turnId: number
+  /** Null until the space host starts the reply. Older hosts omit the id at start. */
+  inputTurnId?: string | null
+  stopRequested?: boolean
   // Wall-clock start of the current turn, set by sendMessage()/handleAgentTurnStart().
   // Task panel elapsed-time display reads this instead of approximating from
   // conversation metadata (which only updates once the turn completes).
@@ -198,6 +216,7 @@ export interface ChatState {
   // Digital-human selection for the main conversation board's input.
   // See SpaceState.selectedAppChat for the field this manages.
   selectAppChatConversation: (spaceId: string, appId: string, conversationId: string) => void
+  selectTeamConversation: (spaceId: string, target: TeamChatTarget) => void
   /**
    * Switch back to the normal (Halo) link. Lands on the space's last active
    * regular conversation (`currentConversationId`, untouched by selection —
@@ -229,7 +248,7 @@ export interface ChatState {
   selectConversation: (conversationId: string) => void
   deleteConversation: (spaceId: string, conversationId: string) => Promise<boolean>
   renameConversation: (spaceId: string, conversationId: string, newTitle: string) => Promise<boolean>
-  toggleStarConversation: (spaceId: string, conversationId: string, starred: boolean) => Promise<boolean>
+  toggleStarConversation: (spaceId: string, conversationId: string, starred: boolean, view: CategoryState | { context: string; revision: string } | undefined) => Promise<boolean>
   setConversationModel: (spaceId: string, conversationId: string, modelSourceId: string, modelId: string) => Promise<boolean>
   setConversationReasoningEffort: (spaceId: string, conversationId: string, level: ReasoningEffortLevel) => Promise<boolean>
   attachKnowledgeBase: (spaceId: string, conversationId: string, kbId: string) => Promise<void>
@@ -243,12 +262,12 @@ export interface ChatState {
   sendMessage: (content: string, images?: ImageAttachment[], thinkingEnabled?: boolean, options?: SendMessageOptions) => Promise<boolean>
   stopGeneration: (conversationId?: string) => Promise<void>
   /**
-   * Add to the running turn; references may carry the message alone. Resolves
-   * false when nothing went out, so the caller can restore the draft.
+   * False asks the composer to return the draft. The addition may have
+   * reached the host if the acknowledgement was lost.
    */
-  injectMessage: (conversationId: string, message: string, references?: ContentReference[]) => Promise<boolean>
+  injectMessage: (conversationId: string, message: string, references?: ContentReference[], images?: ImageAttachment[]) => Promise<boolean>
   /** Drop a message from the "queued for the running turn" list. */
-  dequeueMessage: (conversationId: string, message: string) => void
+  dequeueMessage: (conversationId: string, message: QueuedMessage) => void
   /** Empty a conversation's history in place (digital-human default sessions). */
   clearConversation: (conversationId: string) => Promise<boolean>
   /** Delete a local digital-human session and everything held for it. */
@@ -265,13 +284,8 @@ export interface ChatState {
   ensureMessageLoaded: (conversationId: string, messageId: string) => Promise<void>
   /** Re-read a conversation after events may have been missed (reconnect). */
   refreshConversation: (conversationId: string) => Promise<void>
-  /**
-   * Pick up a turn already running when a view that keeps its own transcript
-   * (IM, team member) opens it: the steps so far, an unanswered question, a
-   * retry the engine is waiting on. Reads only while this window holds the
-   * conversation as running.
-   */
-  recoverRunningTurn: (conversationId: string) => Promise<void>
+  /** Resume also settles work that finished while disconnected. A null space has no chat transcript. */
+  recoverRunningTurn: (conversationId: string, resume?: { spaceId: string | null }) => Promise<void>
 
   // Tool approval
   approveTool: (conversationId: string) => Promise<void>
@@ -304,7 +318,7 @@ export interface ChatState {
   handleAgentCompact: (data: AgentEventBase & { trigger: 'manual' | 'auto'; preTokens: number }) => void
   handleAgentApiRetry: (data: ApiRetryEvent) => void
   handleAgentSessionInfo: (data: AgentEventBase & SessionInitInfo) => void
-  handleAgentTurnStart: (data: AgentEventBase & { autonomous?: boolean }) => void
+  handleAgentTurnStart: (data: AgentEventBase & { autonomous?: boolean; inputTurnId?: string }) => void
 
   // AskUserQuestion handlers
   handleAskQuestion: (data: AgentEventBase & { id: string; questions: Question[] }) => void

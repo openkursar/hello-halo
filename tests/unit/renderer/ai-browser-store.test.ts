@@ -99,6 +99,21 @@ describe('ai browser store', () => {
     expect(views['conv-2'].viewId).toBe('v2')
   })
 
+  it('stops marking a borrowed tab in use when the borrower selects a native popup', () => {
+    const { applyActiveView, setOperating } = useAIBrowserStore.getState()
+    applyActiveView(view('owner', 'shared'))
+    applyActiveView(view('borrower', 'detail'))
+    applyActiveView(view('borrower', 'shared', undefined, false))
+    setOperating('borrower', true)
+    expect(isPageInUseByOthers(useAIBrowserStore.getState(), 'shared')).toBe(true)
+    applyActiveView({ conversationId: 'borrower', spaceId: 'space-1', viewId: null, owned: false, title: null, url: null })
+    const state = useAIBrowserStore.getState()
+    expect(isPageInUseByOthers(state, 'shared')).toBe(false)
+    expect(selectPageOperating(state, 'shared')).toBe(false)
+    expect(state.views.owner.viewId).toBe('shared')
+    expect(state.pages.detail.conversationId).toBe('borrower')
+  })
+
   it('replaces a conversation’s page when it selects another', () => {
     const { applyActiveView } = useAIBrowserStore.getState()
     applyActiveView(view('app-chat:dh1', 'v1'))

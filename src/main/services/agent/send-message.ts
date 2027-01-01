@@ -128,6 +128,10 @@ async function sendMessageInner(
     task
   } = request
   const resident = v2Sessions.get(conversationId)
+  if (request.expectedTurnId && (resident?.inputTurnId !== request.expectedTurnId || resident.spaceId !== spaceId || hasDispatchedTurn(conversationId))) {
+    console.warn(`[Agent][${conversationId}] Late addition refused: original turn stopped or replaced`)
+    throw new Error('The original reply was stopped or replaced. Your message has not been sent.')
+  }
   if (requester !== 'desktop-owner' && resident && getProjectMcpMount(resident.session) && hasDispatchedTurn(conversationId)) {
     console.warn(`[Agent][${conversationId}] Separate send refused while a project-tools turn owns the conversation`)
     throw new Error('This conversation is still working. Add to the current reply or send again when it finishes.')

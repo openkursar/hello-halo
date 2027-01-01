@@ -405,6 +405,33 @@ interface SettingsTabProps {
   restartedAt: number | null
 }
 
+function ProgressRepliesSetting({ app }: { app: InstalledApp }) {
+  const { t } = useTranslation()
+  const updateAppOverrides = useAppsStore(state => state.updateAppOverrides)
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'failed'>('idle')
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0 space-y-1">
+        <span className="text-sm text-foreground">{t('Reply while working')}</span>
+        <p className="text-xs text-muted-foreground">
+          {t('In direct chats in Halo and on the web, ask this digital human to speak up before longer tasks and respond to changes as it works. Applies from the next turn.')}
+        </p>
+        {saveState === 'failed' && <p role="alert" className="text-xs text-destructive">{t('Failed to save. Please try again.')}</p>}
+      </div>
+      <Switch
+        ariaLabel={t('Reply while working')}
+        checked={app.userOverrides.chatProgressReplies === true}
+        disabled={saveState === 'saving'}
+        onCheckedChange={async checked => {
+          setSaveState('saving')
+          const saved = await updateAppOverrides(app.id, { chatProgressReplies: checked })
+          setSaveState(saved ? 'idle' : 'failed')
+        }}
+      />
+    </div>
+  )
+}
+
 function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireRestart, onRestartAgent, restarting, restartedAt }: SettingsTabProps) {
   const { updateAppConfig, updateAppSpec, updateAppOverrides, uninstallApp } = useAppsStore()
   const [showUninstallConfirm, setShowUninstallConfirm] = useState(false)
@@ -1007,6 +1034,8 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
           : (app.userOverrides.notificationLevel ?? 'important') === 'none' ? t('None')
           : t('Important')}
       >
+        {isAutomation && <ProgressRepliesSetting key={appId} app={app} />}
+
         {/* System notification level */}
         <div className="space-y-2">
           <span className="text-sm text-foreground flex items-center gap-1.5">

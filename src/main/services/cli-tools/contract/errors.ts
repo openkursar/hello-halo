@@ -16,7 +16,7 @@ export type CliToolErrorCode =
   | 'PLATFORM_UNSUPPORTED'
   /** The payload contains native code, an install script or a platform-specific package. */
   | 'NATIVE_NOT_ALLOWED'
-  /** `runtime.kind` is reserved but not supported by this build (e.g. `binary`). */
+  /** `runtime.kind` is not supported by this import path. */
   | 'RUNTIME_KIND_UNSUPPORTED'
   /** The bundled runtime is older than the package's `runtime.minNode`. */
   | 'RUNTIME_VERSION_UNSUPPORTED'

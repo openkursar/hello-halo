@@ -8,13 +8,42 @@
  * reference chips included (an older message's `<attached_paths>` block shows
  * as file chips too, never as raw text).
  *
- * Styled consistently with QueuedMessagesPanel (streaming-time equivalent).
+ * Drawn with the same card and rows as QueuedMessagesPanel (the streaming-time
+ * equivalent), so a message going from Queued to Appended changes only its
+ * heading. The card spans the reply's width, like the reply above it; each row
+ * is one 20px line (compact chips included), so the arrow lines up with text
+ * and chips alike.
  */
 
+import type { ReactNode } from 'react'
 import { useTranslation } from '../../i18n'
 import type { Message } from '../../types'
 import { messageReferences } from '../../../shared/content-reference'
 import { MessageReferenceChips } from '../references'
+import { MessageImages } from './ImageAttachmentPreview'
+
+/** The card shared by the Queued and Appended notes. */
+export function AdditionsCard({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="mt-1.5 w-full rounded-lg bg-muted/50 py-2 pl-2.5 pr-3">
+      <div className="mb-1 ml-0.5 select-none text-[11px] leading-4 text-faint-foreground">{label}</div>
+      <div className="space-y-1">{children}</div>
+    </div>
+  )
+}
+
+/** One message in that card: an arrow, then its chips and text on 20px lines. */
+export function AdditionRow({ children, note }: { children: ReactNode; note?: ReactNode }) {
+  return (
+    <div className="flex items-start gap-1.5 text-xs leading-5 text-muted-foreground">
+      <span className="ml-1 shrink-0 select-none text-faint-foreground" aria-hidden>↳</span>
+      <div className="flex min-w-0 flex-col gap-0.5 break-words">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">{children}</div>
+        {note}
+      </div>
+    </div>
+  )
+}
 
 interface InjectionAnnotationProps {
   messages: Message[]
@@ -26,27 +55,22 @@ export function InjectionAnnotation({ messages }: InjectionAnnotationProps) {
   if (messages.length === 0) return null
 
   return (
-    <div className="mt-1.5 rounded-lg border border-border/20 bg-muted/10 px-3 py-1.5">
-      <div className="flex items-center gap-1.5 mb-0.5 text-[10px] text-muted-foreground/50 select-none uppercase tracking-wide">
-        <span>{t('Appended')}</span>
-      </div>
-      <div className="space-y-0.5">
-        {messages.map((msg) => {
-          const { text, references } = messageReferences(msg.content ?? '', msg.metadata?.references)
-          return (
-            <div key={msg.id} className="flex items-start gap-1.5 text-xs text-muted-foreground/60">
-              <span className="mt-px shrink-0 select-none">↳</span>
-              <span className="flex min-w-0 flex-col gap-1 break-words">
-                {text.trim() && <span className="whitespace-pre-wrap">{text.trimEnd()}</span>}
-                <MessageReferenceChips references={references} />
-                {msg.metadata?.inputOutcome === 'stopped' && (
-                  <span className="text-[11px] leading-4 text-muted-foreground">{t('Stopped, not handled')}</span>
-                )}
-              </span>
-            </div>
-          )
-        })}
-      </div>
-    </div>
+    <AdditionsCard label={t('Appended')}>
+      {messages.map((msg) => {
+        const { text, references } = messageReferences(msg.content ?? '', msg.metadata?.references)
+        return (
+          <AdditionRow
+            key={msg.id}
+            note={msg.metadata?.inputOutcome === 'stopped' && (
+              <span className="text-[11px] leading-4 text-subtle-foreground">{t('Stopped, not handled')}</span>
+            )}
+          >
+            <MessageReferenceChips references={references} compact className="contents" />
+            {!!msg.images?.length && <MessageImages images={msg.images} presentation="chips" />}
+            {text.trim() && <span className="min-w-0 whitespace-pre-wrap">{text.trimEnd()}</span>}
+          </AdditionRow>
+        )
+      })}
+    </AdditionsCard>
   )
 }

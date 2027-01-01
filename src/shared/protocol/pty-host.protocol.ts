@@ -48,7 +48,8 @@ export type PtyHostRequest =
 
 /** Fire-and-forget messages (no response; latency-sensitive or terminal). */
 export type PtyHostNotification =
-  | { type: 'input'; sessionId: string; data: string }
+  | { type: 'input'; sessionId: string; data: string; person: boolean }
+  | { type: 'cancel-wait'; sessionId: string; waitId: string; reason: 'live-input' | 'cancelled' }
   | { type: 'resize'; sessionId: string; cols: number; rows: number }
   | { type: 'kill'; sessionId: string }
   /** Flow control (decided in main from viewer acks): pause/resume the pty. */
@@ -70,8 +71,10 @@ export interface PtyHostResponsePayloads {
   search: TerminalSearchResult
   'wait-for': {
     outcome: TerminalWaitOutcome
-    /** Context for the tool reply: screen (found) or recent output (otherwise). */
     content: string
+    ended?: 'exited' | 'command-complete'
+    exitCode?: number | null
+    userTyped?: boolean
   }
   replay: { info: TerminalInfo; data: string }
   'mark-ai-touched': { flipped: boolean; info: TerminalInfo }

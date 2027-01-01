@@ -12,6 +12,9 @@ async function readCatalogs(directory) {
     if (entry.isDirectory()) await readCatalogs(path);
     else if (entry.name.endsWith('.json')) for (const [id, template] of Object.entries(JSON.parse(await readFile(path, 'utf8')))) {
       if (catalog.has(id)) throw new Error(`Duplicate Harness text identifier: ${id}`);
+      if (Array.isArray(template.text)) {
+        template.text = template.text.map(part => typeof part === 'string' ? part : part.default).join('\n\n');
+      }
       catalog.set(id, template);
     }
   }

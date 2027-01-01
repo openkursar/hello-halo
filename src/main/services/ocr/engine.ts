@@ -38,26 +38,54 @@ function tessdataDir(): string {
   return candidates[candidates.length - 1]
 }
 
-async function getWorker(): Promise<Worker | null> {
-  if (!workerPromise) {
-    workerPromise = (async () => {
-      const { createWorker } = await import('tesseract.js')
-      // Under Electron the worker reports its env as 'electron', not 'node', so
-      // tesseract treats langPath as a URL and fetch()es it — which throws on a
-      // local file path. Point it at the bundled language data as a read-only
-      // cache instead: cache reads go through fs and skip fetch entirely.
-      return createWorker('eng+chi_sim', 1, {
-        cachePath: tessdataDir(),
-        cacheMethod: 'readOnly',
-        logger: () => {},
-      })
-    })().catch(err => {
-      console.error('[OCR] Engine failed to initialize; images will be skipped:', err)
-      workerPromise = null
-      return null
-    })
+async function initializeWorker(): Promise<Worker> {
+  const { createWorker } = await import('tesseract.js')
+  const { AsyncLocalStorage } = await import('node:async_hooks')
+  const { default: node } = await import('node:process')
+  const directory = tessdataDir()
+  // Tesseract 5 spawns synchronously but exposes no handle if language loading
+  // fails. Only capture the thread created in this factory's async context.
+  const scope = new AsyncLocalStorage<boolean>()
+  let thread: import('node:worker_threads').Worker | undefined
+  let fail!: (error: unknown) => void
+  const failure = new Promise<never>((_, reject) => { fail = reject })
+  const exited = (code: number) => fail(new Error(`OCR thread exited during initialization (${code})`))
+  const capture = (worker: import('node:worker_threads').Worker) => {
+    if (!scope.getStore() || thread) return
+    thread = worker
+    worker.once('error', fail)
+    worker.once('exit', exited)
   }
-  return workerPromise
+  node.on('worker', capture)
+  try {
+    const pending = scope.run(true, () => createWorker('eng+chi_sim', 1, {
+      // Electron reads the cache via fs. Never fall back to the default CDN.
+      cachePath: directory,
+      langPath: directory,
+      cacheMethod: 'readOnly',
+      errorHandler: fail,
+    }))
+    return await Promise.race([pending, failure])
+  } catch (error) {
+    await thread?.terminate().catch(cause => console.error('[OCR] Failed to stop initializing thread:', cause))
+    throw error
+  } finally {
+    node.off('worker', capture)
+    scope.disable()
+    thread?.off('error', fail)
+    thread?.off('exit', exited)
+  }
+}
+
+function getWorker(): Promise<Worker | null> {
+  if (workerPromise) return workerPromise
+  const pending = initializeWorker().catch(error => {
+    console.error('[OCR] Engine initialization failed:', error)
+    if (workerPromise === pending) workerPromise = null
+    return null
+  })
+  workerPromise = pending
+  return pending
 }
 
 /**

@@ -23,6 +23,7 @@ interface PopupOptions {
   openTab?: (request: BrowserTabRequest) => Promise<void>
   canOpenTab?: () => boolean
   onBlocked?: (target: string) => void
+  onPopup?: (child: BrowserWindow, opener: WebContents) => void
 }
 
 interface PopupBudget {
@@ -223,7 +224,8 @@ function attachPopups(opener: WebContents, options: PopupOptions, budget: PopupB
       if (visible) guardPopupClose(child, contents)
       contents.on('will-navigate', guard)
       contents.on('will-redirect', guard)
-      attachPopups(contents, { visible, onBlocked: options.onBlocked }, budget)
+      attachPopups(contents, { visible, onBlocked: options.onBlocked, onPopup: options.onPopup }, budget)
+      options.onPopup?.(child, opener)
     } catch (error) {
       if (!child.isDestroyed()) child.destroy()
       console.error('[Browser] Popup setup failed', { openerId: opener.id, errorType: error instanceof Error ? error.name : typeof error })

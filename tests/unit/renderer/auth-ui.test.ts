@@ -32,6 +32,7 @@ import { AISourcesSection } from '../../../src/renderer/components/settings/AISo
 import { AISourceCard } from '../../../src/renderer/components/settings/AISourceCard'
 import { AISourceInlinePanel } from '../../../src/renderer/components/settings/AISourceInlinePanel'
 import { OAuthAccountEditor } from '../../../src/renderer/components/settings/OAuthAccountEditor'
+import { AccountSelect } from '../../../src/renderer/components/settings/AccountForm'
 import { ProviderSelector } from '../../../src/renderer/components/settings/ProviderSelector'
 import { ModelConfigPanel } from '../../../src/renderer/components/settings/ModelConfigPanel'
 import { SetupPage } from '../../../src/renderer/pages/SetupPage'
@@ -72,7 +73,7 @@ class ComponentRunner {
   unmount() { for (const effect of this.effects.values()) effect.cleanup?.() }
 }
 /** Hook-free child components render inline so their markup is part of the tree. */
-const INLINE_COMPONENTS = new Set<unknown>([OAuthRedirectLogin, AISourceCard, AISourceInlinePanel])
+const INLINE_COMPONENTS = new Set<unknown>([OAuthRedirectLogin, AISourceCard, AISourceInlinePanel, AccountSelect])
 function children(tree: any): any[] {
   if (INLINE_COMPONENTS.has(tree.type)) return [tree.type(tree.props)]
   return [tree.props?.children, tree.props?.editor].flat(Infinity)
@@ -363,7 +364,7 @@ describe('OAuth account editor', () => {
   it('edits the chosen model with its catalog values and saves only name and overrides', async () => {
     const { render, onSaved } = editor()
     expect(panel(render()).props).toMatchObject({ modelId: 'model-1', catalogCapability: { contextWindow: 272000 } })
-    nodes(render()).find(node => node.type === 'select').props.onChange({ target: { value: 'model-2' } })
+    nodes(render()).find(node => node.props?.id === 'oauthAccountModel').props.onChange({ target: { value: 'model-2' } })
     expect(panel(render()).props).toMatchObject({ modelId: 'model-2', catalogCapability: { contextWindow: 400000 }, catalogSupportsVision: true })
     panel(render()).props.onChange({ 'model-2': { contextWindow: 817000 } })
     nodes(render()).find(node => node.type === 'input').props.onChange({ target: { value: ' Work account ' } })

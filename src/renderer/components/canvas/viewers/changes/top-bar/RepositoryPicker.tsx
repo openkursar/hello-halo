@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { BookMarked, ChevronDown, FolderOpen } from 'lucide-react'
+import { BookMarked, ChevronDown, FolderOpen, X } from 'lucide-react'
 import type { GitRepository, GitRepositoryEntry, GitRepositoryPath } from '../../../../../../shared/types/git'
 import { api } from '../../../../../api'
 import { useTranslation } from '../../../../../i18n'
@@ -16,11 +16,12 @@ export interface RepositoryPickerProps {
   disabled: boolean
   onSelectRepository: (root: string) => void
   onOpenRepository: (root: string) => Promise<GitFailure | null>
+  onRemoveRepository: (root: string) => Promise<GitFailure | null>
   compact?: boolean
   touch?: boolean
 }
 
-export function RepositoryPicker({ repositories, unavailableRoots, selectedRepository, repo, disabled, onSelectRepository, onOpenRepository, compact, touch }: RepositoryPickerProps) {
+export function RepositoryPicker({ repositories, unavailableRoots, selectedRepository, repo, disabled, onSelectRepository, onOpenRepository, onRemoveRepository, compact, touch }: RepositoryPickerProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [pathDialog, setPathDialog] = useState(false)
@@ -39,6 +40,20 @@ export function RepositoryPicker({ repositories, unavailableRoots, selectedRepos
     request.current++
     setOpen(false)
     setError(null)
+  }
+  const remove = async (item: GitRepositoryEntry) => {
+    if (busy) return
+    const mine = ++request.current
+    setPending(true)
+    setError(null)
+    try {
+      const failure = await onRemoveRepository(item.root)
+      if (!alive.current || mine !== request.current) return
+      if (failure) setError(t('Could not remove {{name}} from the list. Try again.', { name: item.name }))
+      else close()
+    } finally {
+      if (alive.current) setPending(false)
+    }
   }
   const openFolder = async () => {
     if (busy) return
@@ -93,13 +108,27 @@ export function RepositoryPicker({ repositories, unavailableRoots, selectedRepos
       <Menu open={open} onClose={close} anchorRef={anchorRef} label={t('Repositories in this space')} className="[&_[role^=menuitem]]:min-h-10 [&_[role^=menuitem]]:sm:min-h-8">
         <MenuLabel>{t('Repositories in this space')}</MenuLabel>
         {repositories.map((item) => (
-          <div key={item.root} role="group" aria-label={item.root}>
+          <div key={item.root} role="group" aria-label={item.root} className="flex items-center gap-1 [&>[role=menuitemradio]]:min-w-0">
             <MenuItem
               checked={item.root === selectedRepository?.root}
               disabled={busy}
               description={<span className="break-all">{item.root}{unavailableRoots.has(item.root) && <span className="ml-2 text-halo-warning">{t('Unavailable')}</span>}</span>}
               onSelect={() => { close(); onSelectRepository(item.root) }}
             >{item.name}</MenuItem>
+            {item.removable && item.relativePath && item.relativePath !== '.' && (
+              <button
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                aria-disabled={busy || undefined}
+                aria-label={t('Remove {{name}} from list', { name: item.name })}
+                title={t('Remove from list')}
+                onClick={() => void remove(item)}
+                className="flex size-10 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground focus-visible:bg-secondary focus-visible:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60 aria-disabled:opacity-50 sm:size-8"
+              >
+                <X size={15} aria-hidden />
+              </button>
+            )}
           </div>
         ))}
         {repositories.length > 0 && <MenuSeparator />}

@@ -63,6 +63,21 @@ test('the Electron fixture can rewrite identical product configuration without i
   await assert.rejects(verifyBuild(root), /build output changed/)
 })
 
+test('the organization sign-in provider still resolves to the same file after relocating product configuration', async context => {
+  const { root, write } = await fixture(context)
+  const provider = './providers/identity.mjs'
+  await write('providers/identity.mjs', 'export {}')
+  await write('product.json', JSON.stringify({ enterpriseIdentity: { provider } }))
+
+  await buildApplication(root)
+
+  const directory = path.join(root, 'out/main')
+  const product = JSON.parse(await fs.readFile(path.join(directory, 'product.json'), 'utf8'))
+  assert.equal(path.resolve(directory, product.enterpriseIdentity.provider), path.resolve(root, provider))
+  await fs.access(path.resolve(directory, product.enterpriseIdentity.provider))
+  await verifyBuild(root)
+})
+
 test('failed builds and source changes during compilation leave no valid stamp', async context => {
   const { root, write, build } = await fixture(context)
   await buildApplication(root)

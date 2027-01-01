@@ -46,6 +46,19 @@ async function reloadAndOpen(page: Page, name: string) {
   await expect(page.getByRole('heading', { name, exact: true, level: 2 })).toBeVisible()
 }
 
+/** The full list has no fold button: it folds when its edge is dragged narrow. */
+async function foldByDrag(page: Page, sidebar: Locator) {
+  await expect(sidebar.getByRole('button', { name: 'Collapse', exact: true })).toHaveCount(0)
+  const bounds = await sidebar.boundingBox()
+  const handle = await sidebar.getByTitle('Drag to resize width', { exact: true }).boundingBox()
+  expect(bounds).not.toBeNull()
+  expect(handle).not.toBeNull()
+  await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + 40)
+  await page.mouse.down()
+  await page.mouse.move(bounds!.x + 60, handle!.y + 40, { steps: 5 })
+  await page.mouse.up()
+}
+
 async function replaceInstructions(page: Page, content: string) {
   const editor = page.locator('.cm-content[contenteditable="true"]')
   await expect(editor).toBeVisible()
@@ -121,7 +134,7 @@ test('skill details retain sibling search, saved instructions, hover cards and p
   })
 
   await test.step('Fold to icons, inspect the hover card and expand before dragging the existing resize edge', async () => {
-    await sidebar.getByRole('button', { name: 'Collapse', exact: true }).click()
+    await foldByDrag(page, sidebar)
     await expect(sidebar.getByRole('button', { name: 'Expand', exact: true })).toBeVisible()
     await expect(sidebar.getByRole('textbox', { name: 'Search skills', exact: true })).toHaveCount(0)
     const icon = sidebar.getByRole('button', { name: names[2], exact: true })
@@ -150,7 +163,7 @@ test('skill details retain sibling search, saved instructions, hover cards and p
   await test.step('Reload and reopen to prove persisted width and folded state through the real preference store', async () => {
     await reloadAndOpen(page, names[0])
     await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(280)
-    await sidebar.getByRole('button', { name: 'Collapse', exact: true }).click()
+    await foldByDrag(page, sidebar)
     await reloadAndOpen(page, names[0])
     await expect(sidebar.getByRole('button', { name: 'Expand', exact: true })).toBeVisible()
     await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBe(56)

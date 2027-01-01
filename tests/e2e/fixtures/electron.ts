@@ -15,10 +15,12 @@
 import { test as base, ElectronApplication, Page } from '@playwright/test'
 import { _electron as electron } from 'playwright'
 import path from 'path'
+import { tmpdir } from 'node:os'
 import fs from 'fs'
 import crypto from 'crypto'
 import { fileURLToPath, pathToFileURL } from 'url'
 import type { RegistrySource } from '../../../src/shared/store/store-types'
+import { packagedCommandEnvironment, type HostCommandPolicy } from './packaged-command-environment'
 
 // ESM compatibility: __dirname is not available in ES modules
 const __filename = fileURLToPath(import.meta.url)
@@ -147,17 +149,13 @@ function ensureProductJson(projectRoot: string, destDir = path.join(projectRoot,
  */
 export function createTestConfigDir(appPath: string, registries?: RegistrySource[], options: { sdkEngine?: TestSdkEngine } = {}): string {
   const sdkEngine = options.sdkEngine ?? TEST_SDK_ENGINE
-  const testDir = path.join(
-    process.env.TMPDIR || '/tmp',
-    `halo-e2e-test-${Date.now()}`
-  )
+  const testDir = fs.mkdtempSync(path.join(tmpdir(), 'halo-e2e-test-'))
 
   // Create directory structure
   const haloDir = path.join(testDir, '.halo')
   const tempDir = path.join(haloDir, 'temp')
   const spacesDir = path.join(haloDir, 'spaces')
 
-  fs.mkdirSync(testDir, { recursive: true })
   fs.mkdirSync(haloDir, { recursive: true })
   fs.mkdirSync(tempDir, { recursive: true })
   fs.mkdirSync(spacesDir, { recursive: true })
@@ -292,7 +290,7 @@ export function cleanupTestConfigDir(testDir: string): void {
  * `createTestConfigDir()` and this call, then reuse the exact same launch
  * behavior (env vars, GPU/accel flags) instead of duplicating it.
  */
-export async function launchElectronApp(appEntryPath: string, testConfigDir: string, options: { bootstrapDirectory?: string; env?: Record<string, string>; bootstrapObserver?: string; productConfigPath?: string; cliPresetDirectory?: string } = {}): Promise<ElectronApplication> {
+export async function launchElectronApp(appEntryPath: string, testConfigDir: string, options: { bootstrapDirectory?: string; env?: Record<string, string>; bootstrapObserver?: string; productConfigPath?: string; cliPresetDirectory?: string; packagedCommandPolicy?: HostCommandPolicy } = {}): Promise<ElectronApplication> {
   console.log(`[E2E] App entry: ${appEntryPath}`)
   console.log(`[E2E] Test config dir: ${testConfigDir}`)
 
@@ -310,7 +308,7 @@ export async function launchElectronApp(appEntryPath: string, testConfigDir: str
     return electron.launch({
       executablePath: appEntryPath,
       args: ['--lang=en-US', ...(process.env.HALO_E2E_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])],
-      env: { ...cleanEnv, ...options.env, HOME: testConfigDir, USERPROFILE: testConfigDir, HALO_DATA_DIR: path.join(testConfigDir, '.halo'), HALO_E2E_TEST: '1', ELECTRON_DISABLE_GPU: '1' },
+      env: { ...packagedCommandEnvironment(cleanEnv, options.packagedCommandPolicy ?? 'inherit'), ...options.env, HOME: testConfigDir, USERPROFILE: testConfigDir, HALO_DATA_DIR: path.join(testConfigDir, '.halo'), HALO_E2E_TEST: '1', ELECTRON_DISABLE_GPU: '1' },
     })
   }
 

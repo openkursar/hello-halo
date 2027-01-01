@@ -1,26 +1,38 @@
-/**
- * The task panel's team entry: a team blocked on the user is a task like any
- * other, and clicking it must land on that team's workbench — not on a person.
- */
-
 import { test, expect } from '../fixtures/people'
 import { waitForHomePage } from '../fixtures/helpers'
 
 test.setTimeout(60000)
-test.use({ peopleCount: 2 })
+const taskTitle = 'Confirm launch date'
+test.use({ peopleCount: 2, waitingTeamTask: taskTitle })
 
-test('a team waiting for the user appears in the task panel and opens its workbench', { annotation: { type: 'acceptance', description: '{"caseId":"notifications.attention.team","evidence":"app-e2e","mode":"none","variant":{}}' } }, async ({ window }) => {
+test('Tasks opens the team conversation at the member’s pending decision', { annotation: { type: 'acceptance', description: '{"caseId":"notifications.attention.team","evidence":"app-e2e","mode":"none","variant":{}}' } }, async ({ window }) => {
   await waitForHomePage(window)
+  const homeEntry = () => window.evaluate(async () => {
+    const result = await globalThis.window.halo.teamListNativeTasks({ spaceId: 'halo-temp', epochIds: ['launch-decision'] })
+    return result.data?.items
+  })
+  expect(await homeEntry()).toEqual([])
   await window.getByRole('button', { name: /^Tasks/ }).click()
 
-  const row = window.getByText('Decision team', { exact: true })
-  await expect(row).toBeVisible()
+  const panel = window.getByRole('button', { name: 'Close', exact: true }).locator('../..').filter({ has: window.getByText('Tasks', { exact: true }) })
+  const title = panel.getByRole('paragraph').and(window.getByText(taskTitle, { exact: true }))
+  await expect(title).toBeVisible()
+  await expect(title.locator('../..').getByText('Decision team · Needs your reply', { exact: true })).toBeVisible()
 
-  await row.click()
-  await expect(window.getByRole('heading', { name: 'Decision team', exact: true })).toBeVisible()
-  const back = window.getByRole('button', { name: 'Back to teams', exact: true })
-  await expect(back).toBeVisible()
-  await back.click()
-  await expect(window.getByRole('button', { name: /^Teams(?: \d+)?$/ })).toBeVisible()
-  await expect(window.getByRole('heading', { name: 'Decision team', exact: true, level: 1 })).toHaveCount(0)
+  await title.click()
+  await expect(window.getByRole('banner').getByText(taskTitle, { exact: true })).toBeVisible()
+  const conversation = window.getByRole('region', { name: 'Conversation', exact: true })
+  const members = conversation.getByRole('group', { name: 'Team members', exact: true })
+  await expect(members.getByRole('button', { pressed: true })).toHaveAccessibleName(/^person-000 · .*Waiting for you/)
+  const answer = conversation.getByRole('textbox', { name: 'Approve the launch date?', exact: true })
+  await expect(answer).toBeEditable()
+  await expect(answer).toBeFocused()
+  await answer.fill('Yes, please proceed.')
+  await conversation.getByRole('button', { name: 'Submit and continue this work', exact: true }).click()
+  await expect(conversation.getByText('Your response: Yes, please proceed.', { exact: true })).toBeVisible()
+  await expect(answer).toHaveCount(0)
+  if (!await panel.isVisible()) await window.getByRole('button', { name: /^Tasks/ }).click()
+  await expect(panel).toBeVisible()
+  await expect(title).toHaveCount(0, { timeout: 10000 })
+  expect(await homeEntry()).toEqual([])
 })

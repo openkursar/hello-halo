@@ -4,7 +4,33 @@
  * cannot disagree about what "generating" or "finished" looks like.
  */
 import { createEmptySessionState } from '../internal'
-import type { ChatSet, SessionState } from '../internal'
+import type { ChatGet, SessionState } from '../internal'
+import { selectActiveConversationId } from '../active'
+import { useNotificationStore } from '../../notification.store'
+import i18n from '../../../i18n'
+
+export function reportAdditionFailure(response: { code?: string; error?: string } | undefined): void {
+  const unconfirmed = !response || response.code === 'RESPONSE_UNCONFIRMED'
+  useNotificationStore.getState().show({
+    title: unconfirmed ? i18n.t('Delivery unconfirmed. Check the conversation before sending again.') : i18n.t('Failed to add message'),
+    body: unconfirmed ? undefined : response.error,
+    variant: 'warning', duration: 8000, placement: 'top',
+  })
+}
+
+/** Natural completion keeps the turn number; stopping or switching destinations vetoes fallback. */
+export function captureAdditionTarget(get: ChatGet, conversationId: string): () => boolean {
+  const currentSpaceId = get().currentSpaceId
+  const turnId = get().sessions.get(conversationId)?.turnId
+  return () => {
+    const state = get()
+    const session = state.sessions.get(conversationId)
+    if (session && session.turnId === turnId && !session.stopRequested && session.errorType !== 'interrupted'
+      && currentSpaceId === state.currentSpaceId && selectActiveConversationId(state) === conversationId) return true
+    console.warn('[ChatStore] Late addition returned: turn stopped or destination changed', { conversationId })
+    return false
+  }
+}
 
 /** State of a session whose turn is starting (a send or an autonomous turn). */
 export function startedTurnState(previous: SessionState | undefined): SessionState {
@@ -15,14 +41,6 @@ export function startedTurnState(previous: SessionState | undefined): SessionSta
     turnId: (previous?.turnId ?? 0) + 1,
     turnStartedAt: Date.now(),
   }
-}
-
-export function beginTurn(set: ChatSet, conversationId: string): void {
-  set((state) => {
-    const sessions = new Map(state.sessions)
-    sessions.set(conversationId, startedTurnState(sessions.get(conversationId)))
-    return { sessions }
-  })
 }
 
 /** A message no agent event will ever answer: end "generating" and show why. */

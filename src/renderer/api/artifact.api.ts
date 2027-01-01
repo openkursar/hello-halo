@@ -130,14 +130,18 @@ export const artifactApi = {
 
   // Download artifact: the desktop opens the file; elsewhere the browser or the
   // phone saves it from a link that carries a short-lived ticket, never the token.
-  downloadArtifact: async (filePath: string): Promise<ApiResponse> => {
-    if (isElectron()) {
-      void window.halo.openArtifact(filePath)
+  downloadArtifact: async (target: string | { teamId: string; epochId: string; ref: string; name: string }): Promise<ApiResponse> => {
+    if (isElectron() && typeof target === 'string') {
+      void window.halo.openArtifact(target)
       return { success: true }
     }
     // Asked for first, so a missing file is reported here instead of a link
     // opening onto an error page.
-    const issued = await httpRequest<{ ticket: string }>('POST', '/api/artifacts/download-ticket', { path: filePath })
+    const issued = typeof target === 'string'
+      ? await httpRequest<{ ticket: string }>('POST', '/api/artifacts/download-ticket', { path: target })
+      : await httpRequest<{ ticket: string }>('POST', `/api/teams/${encodeURIComponent(target.teamId)}/artifacts/download-ticket`, {
+          epochId: target.epochId, ref: target.ref,
+        })
     if (!issued.success || !issued.data?.ticket) {
       return { success: false, error: issued.error || 'Download failed' }
     }
@@ -152,7 +156,7 @@ export const artifactApi = {
     }
     const link = document.createElement('a')
     link.href = url
-    link.download = filePath.split('/').pop() || 'download'
+    link.download = (typeof target === 'string' ? target.split('/').pop() : target.name) || 'download'
     document.body.appendChild(link)
     link.click()
     document.body.removeChild(link)

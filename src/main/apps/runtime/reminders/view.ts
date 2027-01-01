@@ -3,7 +3,7 @@
  * conversation it returns to, named the way the conversation list names it.
  */
 
-import type { ConversationReminderView, ReminderConversation } from '../../../../shared/apps/conversation-reminders'
+import { REMINDER_COUNT_BATCH, type ConversationReminderView, type ReminderConversation, type ReminderCounts } from '../../../../shared/apps/conversation-reminders'
 import { parseAppChatKey, parseNativeChatKey } from '../../../../shared/apps/im-keys'
 import { classifySessionSource, getImSessionDisplayName } from '../../../../shared/types/im-channel'
 import { getImSessionRegistry } from '../im-session-registry'
@@ -18,6 +18,15 @@ function conversationOf(appId: string, conversationId: string): ReminderConversa
   const source = parsed ? classifySessionSource(parsed.channel) : 'http'
   const kind: ReminderConversation['kind'] = source === 'local' ? 'local' : source === 'im' ? 'im' : 'http'
   return name ? { kind, name } : { kind }
+}
+
+/** Counts follow the requested digital humans in order, without resolving session names. */
+export function countAppReminders(ids: unknown): ReminderCounts[] {
+  if (!Array.isArray(ids) || ids.length > REMINDER_COUNT_BATCH || ids.some(id => typeof id !== 'string')) {
+    throw new Error('Invalid reminder count request')
+  }
+  if (!ids.length) return []
+  return getConversationReminders()?.counts(ids) ?? ids.map(() => ({}))
 }
 
 export function listAppReminders(appId: string): ConversationReminderView[] {

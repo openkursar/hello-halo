@@ -97,7 +97,8 @@ describe('SDK build lock', () => {
       import { join } from 'node:path';
       process.once('message', async () => {
         try {
-          const lock = await acquireBuildLock(process.argv[1], { timeoutMs: 10000, pollMs: 1 });
+          // Millisecond polling by every contender can starve the owner's filesystem cleanup.
+          const lock = await acquireBuildLock(process.argv[1], { timeoutMs: 10000 });
           const critical = join(process.argv[1], 'critical');
           await mkdir(critical);
           await new Promise(resolve => setTimeout(resolve, 20));
