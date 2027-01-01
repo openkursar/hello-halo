@@ -245,6 +245,24 @@ test('an unsaved edit marks its group in the nav and clears when saved', { annot
     const result = await (globalThis.window as unknown as { halo: HaloAPI }).halo.appGet('person-000')
     return (result.data as { spec?: { name?: string } } | undefined)?.spec?.name
   })).toBe('Analyst 000 renamed')
+
+  const identity = window.locator('#settings-group-identity')
+  const save = identity.getByRole('button', { name: 'Save', exact: true })
+  const description = identity.locator('input[type="text"]').nth(1)
+  const prompt = identity.locator('textarea')
+  const originalDescription = await description.inputValue()
+  const originalPrompt = await prompt.inputValue()
+  await name.fill('Analyst 000 renamed ')
+  await description.fill(` ${originalDescription}`)
+  await prompt.fill(`${originalPrompt}\n`)
+  await expect(dirtyMark).toHaveCount(1)
+  await save.click()
+  await expect(name).toHaveValue('Analyst 000 renamed')
+  await expect(description).toHaveValue(originalDescription)
+  await expect(prompt).toHaveValue(originalPrompt)
+  await expect(dirtyMark).toHaveCount(0)
+  await expect(save).toBeDisabled()
+  await expect(identity.getByRole('button', { name: 'Reset', exact: true })).toHaveCount(0)
 })
 
 test('the messages group hosts the bound-bot card that opens a bot’s session browser', async ({ window }) => {

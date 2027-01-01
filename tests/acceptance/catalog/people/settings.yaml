@@ -392,9 +392,13 @@ scenarios:
     steps:
       - en: Change the person name, inspect its dirty marker and save the identity group.
         zh: 修改名称，查看未保存标识并保存身份分组。
+      - en: Add only surrounding whitespace to the name, description and instructions, then save again.
+        zh: 仅在名称、描述和指令的首尾添加空白，再次保存。
     expected:
       - en: The marker clears and the application API reads the saved name.
         zh: 标识清除，应用 API 读到已保存名称。
+      - en: The fields show the trimmed values. Save is disabled and neither Reset nor the unsaved marker remains.
+        zh: 字段显示去除首尾空白后的值，保存按钮不可用，重置按钮和未保存标识消失。
   - id: people.settings.group-navigation
     title:
       en: Navigate to the intended settings group

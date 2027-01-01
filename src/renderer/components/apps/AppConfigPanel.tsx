@@ -555,7 +555,15 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
 
     const ok = await updateAppSpec(appId, patch)
     setSpecSaving(false)
+    if (useAppsPageStore.getState().selectedAppId !== appId) return
     if (ok) {
+      // Trimming back to the stored value won't trigger the sync effect. Keep any newer edits.
+      const normalize = (submitted: string, stored: string) => (current: string) =>
+        current === submitted && submitted.trim() === stored ? stored : current
+      setSpecName(normalize(specName, displayNameOf(app.spec)))
+      if (isSkill) setSpecCommandName(normalize(specCommandName, app.spec.name))
+      setSpecDescription(normalize(specDescription, app.spec.description))
+      if (promptChanged) setSpecSystemPrompt(normalize(specSystemPrompt, specSystemPromptValue))
       setSpecSaveSuccess(true)
       setTimeout(() => setSpecSaveSuccess(false), 2000)
       // system_prompt is loaded at session creation; the backend auto-restarts
