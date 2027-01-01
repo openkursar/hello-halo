@@ -91,6 +91,7 @@ export interface FileSourceConfig {
 export interface WebhookSourceConfig {
   path?: string
   secret?: string
+  unique_key?: string
 }
 
 export interface WebpageSourceConfig {

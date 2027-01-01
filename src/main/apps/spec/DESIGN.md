@@ -22,13 +22,13 @@ API dependencies in the type layer. Two consumers:
 ### 2.1 Zod-first: `z.infer<>` derives types
 
 **Decision**: Define Zod schemas as the single source of truth. TypeScript types are
-derived via `z.infer<typeof schema>`. The shared types file re-exports the inferred types.
+derived via `z.infer<typeof schema>`. The renderer-safe declarations in `src/shared/apps/spec-types.ts` are maintained separately; mirror public fields there.
 
 **Rationale**:
 - Eliminates type/validation drift -- impossible for the TS type and the runtime check
   to disagree.
 - Zod provides excellent error messages out of the box with `.parse()`.
-- Adding new fields is a single edit in the Zod schema; the TS type updates automatically.
+- The main-process type updates with the schema.
 
 ### 2.2 `requires` object vs flat `required_mcps` / `required_skills`
 

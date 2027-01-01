@@ -125,15 +125,14 @@ export function createEventRouter(dedupConfig?: Partial<DedupConfig>): EventRout
         ...partial
       }
 
-      // Deduplication check
-      if (event.dedupKey && dedup.isDuplicate(event.dedupKey)) {
-        return
-      }
+      // A second subscription's signature must neither reach legacy listeners nor consume their TTL key.
+      const legacy = event.webhook?.legacy !== false && !(event.dedupKey && dedup.isDuplicate(event.dedupKey))
+      if (!legacy && !event.webhook) return
 
       // Dispatch to matching subscribers (sequential, error-isolated)
       // We use void Promise to avoid unhandled rejections while keeping
       // the emit() signature synchronous (fire-and-forget for sources).
-      void dispatchEvent(event)
+      void dispatchEvent(event, legacy)
     },
 
     on(filter, handler) {
@@ -253,8 +252,9 @@ export function createEventRouter(dedupConfig?: Partial<DedupConfig>): EventRout
    * Handlers are invoked sequentially. If a handler throws or rejects,
    * the error is logged and the next handler is still called (error isolation).
    */
-  async function dispatchEvent(event: AutomationEvent): Promise<void> {
+  async function dispatchEvent(event: AutomationEvent, legacy: boolean): Promise<void> {
     for (const sub of Array.from(subscriptions.values())) {
+      if (!legacy && !sub.filter.correlatedWebhook) continue
       if (!matchesFilter(event, sub.filter)) continue
 
       try {

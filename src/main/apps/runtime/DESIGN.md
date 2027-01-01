@@ -1803,8 +1803,18 @@ grants waits for fresh session assembly instead of extending the old permission
 set. Original messages keep their own transcript rows and provenance even when
 the model receives one ordered batch.
 
-File and event automation arrivals use owner-authority mailboxes and join the
-active run. Startup arrivals flush after its initial SDK send. Scheduled ticks
+File and ordinary event arrivals use owner-authority mailboxes and join an
+unscoped active run. A signed webhook's optional `unique_key` partitions the
+same mailbox by person, subscription and the complete upstream identifier.
+The previous experimental `correlation_key` requires an explicit replacement;
+its scoped identifiers cannot be safely interpreted as subscription-wide IDs.
+The ingress proof never enters the payload. Only matching updates with unchanged
+permissions join an automatic turn. After a resource wait the runtime checks the
+subscription again and looks up a successful run by index. It resumes as an
+event with current tools, not an interactive follow-up. Reports are optional;
+completion notifications depend only on the current attempt.
+Human input detaches the association. Delivery receipts are recorded on engine
+acceptance, survive detachment, and expire with the run by foreign key. Startup arrivals flush after its initial SDK send. Scheduled ticks
 and manual restarts retain their existing admission rules. A decision answer
 joins only its original live run and settles with that execution; a different
 active run leaves its durable continuation pending. A run-detail follow-up joins

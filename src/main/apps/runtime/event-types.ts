@@ -47,6 +47,8 @@ export interface AutomationEvent {
    * deliveries, file-watcher burst events, etc.
    */
   dedupKey?: string
+  /** Ingress proof stays outside the payload, transcript and model input. */
+  webhook?: { verifiedFor: (secret: string) => boolean; legacy: boolean }
 }
 
 /**
@@ -64,6 +66,8 @@ export type AutomationEventInput = Omit<AutomationEvent, 'id' | 'timestamp'>
  * Omitted fields are treated as "match any".
  */
 export interface EventFilter {
+  /** The subscriber deduplicates after authentication and execution admission. */
+  correlatedWebhook?: boolean
   /**
    * Event types to match. Supports simple glob:
    * - `"file.changed"` -- exact match

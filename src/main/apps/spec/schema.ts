@@ -157,7 +157,13 @@ export const WebhookSourceConfigSchema = z.object({
   /** Webhook path (under /hooks/), e.g. "github" */
   path: z.string().optional(),
   /** Secret for HMAC verification */
-  secret: z.string().optional()
+  secret: z.string().optional(),
+  unique_key: z.string().regex(/^body(?:\.[^.\s]+)+$/, 'Use a field such as body.ticket_id').optional(),
+  correlation_key: z.string().optional()
+}).refine(config => config.correlation_key === undefined, {
+  message: 'Replace correlation_key with unique_key and choose an ID unique across the entire subscription'
+}).refine(config => !config.unique_key || (!!config.path?.replaceAll('/', '').trim() && !!config.secret?.trim()), {
+  message: 'Webhook correlation requires a path and a signing secret'
 })
 
 export const WebpageSourceConfigSchema = z.object({

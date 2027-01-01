@@ -166,6 +166,7 @@ vi.mock('../../../../src/main/services/agent', async () => ({
   ...(await import('../../../../src/main/services/agent/execution')),
   ...(await vi.importActual('../../../../src/main/services/agent/working-dir')),
   ...(await vi.importActual('../../../../src/main/services/agent/model-call-telemetry')),
+  mountedMcpAppId: (server: { appId?: string }) => server.appId,
   waitForSessionCleanup: vi.fn((await vi.importActual<typeof import('../../../../src/main/services/agent/space-maintenance')>(
     '../../../../src/main/services/agent/space-maintenance',
   )).waitForSessionCleanup),
@@ -286,7 +287,8 @@ vi.mock('../../../../src/main/apps/runtime/prompt', () => ({
 
 import { autoSyncRunResult } from '../../../../src/main/apps/runtime/im-auto-sync'
 import { executeRun } from '../../../../src/main/apps/runtime/execute'
-import { registerAppBridge } from '../../../../src/main/services/app-bridge'
+import { registerAppBridge, type McpAppsChangeHandler } from '../../../../src/main/services/app-bridge'
+import { onAgentConfigChange } from '../../../../src/main/foundation/config.service'
 import type { ExecutionWorkHost } from '../../../../src/main/services/agent'
 import { ENGINE_STOP_GRACE_MS } from '../../../../src/main/services/agent/execution'
 import { finalizeMemoryAfterTurn, prepareMemoryForTurn, loadSpaceTopicsForTurn, appMemorySettings } from '../../../../src/main/apps/runtime/turn/memory-lifecycle'
@@ -548,7 +550,7 @@ describe('executeRun — environment preparation', () => {
     expect(openSessionWriter).not.toHaveBeenCalled()
   })
 
-  it.each(['continue_followup', 'escalation_followup'] as const)('%s recovers through the current installed person while retaining the original run and native session', async type => {
+  it.each(['continue_followup', 'escalation_followup', 'event'] as const)('%s recovers through the current installed person while retaining the original run and native session', async type => {
     const current = makeApp({ spaceId: 'current-space' })
     const manager = { getApp: vi.fn(() => current), getAppWorkDir: vi.fn(() => '/current-memory') }
     vi.mocked(getAppManager).mockReturnValueOnce(manager as never)
@@ -563,7 +565,8 @@ describe('executeRun — environment preparation', () => {
     vi.mocked(acquireV2Session).mockResolvedValueOnce(managedLease(nextSession))
     const store = makeStore()
     store.getRun.mockReturnValue({ environment: previous, sessionId: 'original-native' })
-    const trigger = type === 'continue_followup'
+    const trigger = type === 'event' ? { type, description: 'External update', eventPayload: { body: { ticket_id: 1 } } }
+      : type === 'continue_followup'
       ? { type, description: 'Continue', continue: { sessionId: 'original-native' } }
       : { type, description: 'Answer', escalation: { sessionId: 'original-native', originalQuestion: 'Proceed?', userResponse: { ts: 1, text: 'yes' } } }
     const result = await executeRun({ app: makeApp({ spaceId: 'stale-default-space' }), trigger, store, memory: makeMemory(), existingRunId: 'original-run', existingSessionKey: 'original-thread' })
@@ -1383,6 +1386,38 @@ describe('executeRun — MCP wiring', () => {
     // File-wide default (see the sdk-config mock above); reasserted here so
     // this block's own override in the first test cannot leak into others.
     vi.mocked(getMcpServersForRequires).mockReturnValue({})
+  })
+
+  it('stops live webhook additions when global or mounted tool permissions change and releases both watchers', async () => {
+    const stopAgent = vi.fn()
+    const stopMcp = vi.fn()
+    const invalidateTools = vi.fn()
+    let unrelatedChanges = -1
+    let changed!: McpAppsChangeHandler
+    vi.mocked(onAgentConfigChange).mockReturnValueOnce(stopAgent)
+    registerAppBridge({ getAppManager: () => null, createHaloAppsMcpServer: () => null,
+      onMcpAppsChange: listener => { changed = listener; return stopMcp } })
+    vi.mocked(getMcpServersForRequires).mockReturnValueOnce({ weather: { appId: 'mounted' } })
+    nextSession = new FakeSession({ script: [assistantReport()] })
+    try {
+      await executeRun({ app: makeApp(), trigger: { type: 'event', description: 'Update' }, store: makeStore(), memory: makeMemory(),
+        webhook: { canSend: () => true, invalidateTools, accepted: () => {
+          const settings = vi.mocked(onAgentConfigChange).mock.calls.at(-1)![0]
+          settings({ maxTurns: 30 })
+          changed(null, { action: 'tools', appId: 'other', specId: 'weather' })
+          changed(null, { action: 'paused', appId: 'other', specId: 'weather' })
+          changed('space-1', { action: 'context', appId: 'mounted', specId: 'weather' })
+          unrelatedChanges = invalidateTools.mock.calls.length
+          settings({ maxTurns: 30, disabledTools: ['Task', 'spawn_agent'] })
+          changed('space-1', { action: 'tools', appId: 'mounted', specId: 'weather' })
+          changed(null, { action: 'paused', appId: 'mounted', specId: 'weather' })
+          changed('space-1', { action: 'installed', appId: 'override', specId: 'weather' })
+        } } })
+      expect(unrelatedChanges).toBe(0)
+      expect(invalidateTools).toHaveBeenCalledTimes(4)
+      expect(stopAgent).toHaveBeenCalledOnce()
+      expect(stopMcp).toHaveBeenCalledOnce()
+    } finally { useWorkHost(undefined) }
   })
 
   it('passes an app-declared MCP dependency through to the SDK session', async () => {
