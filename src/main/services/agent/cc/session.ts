@@ -48,6 +48,7 @@ export class CcSession {
   private readonly exitListeners = new Set<(error?: Error) => void>()
   private skillPolicy?: ReturnType<typeof createNativeSkillPolicy>
   private initialization: Promise<any>
+  private currentCommands?: string[]
   private exitPromise: Promise<void> = Promise.resolve()
   private bridgeClosing?: Promise<void>
   readonly query: {
@@ -69,7 +70,12 @@ export class CcSession {
           return () => { this.exitListeners.delete(listener) }
         },
       },
-      supportedCommands: async () => (await this.initialization).commands ?? [],
+      supportedCommands: async () => {
+        const initial = (await this.initialization).commands ?? []
+        if (!this.currentCommands) return initial
+        const byName = new Map(initial.map((command: { name: string }) => [command.name, command]))
+        return this.skillPolicy!.filterCommands(this.currentCommands).map(name => byName.get(name) ?? { name })
+      },
       supportedModels: async () => (await this.initialization).models ?? [],
       initializationResult: () => this.initialization,
       cancelAsyncMessage: async uuid => (await this.request({ subtype: 'cancel_async_message', message_uuid: uuid })).cancelled === true,
@@ -133,7 +139,7 @@ export class CcSession {
     }, 120_000)
     this.heartbeat.unref()
     const hooks: Record<string, unknown[]> = {}
-    this.skillPolicy = createNativeSkillPolicy(this.options)
+    this.skillPolicy = createNativeSkillPolicy({ ...this.options, env })
     const configuredHooks = { ...this.options.hooks, PreToolUse: [...(this.options.hooks?.PreToolUse ?? []), this.skillPolicy.hook] }
     let callbackId = 0
     for (const [event, matchers] of Object.entries(configuredHooks) as Array<[string, any[]]>) {
@@ -315,8 +321,8 @@ export class CcSession {
       frame ??= JSON.parse(line)
       if (frame.type === 'system' && frame.subtype === 'init') {
         delete frame.agents
-        if (Array.isArray(frame.slash_commands)) frame.slash_commands = this.skillPolicy!.filterCommands(frame.slash_commands)
-        if (Array.isArray(frame.skills)) frame.skills = this.skillPolicy!.filterCommands(frame.skills)
+        this.currentCommands = Array.isArray(frame.slash_commands) ? frame.slash_commands : undefined
+        this.skillPolicy!.filterInit(frame)
       }
       this.frameCount++
       if (frame.type === 'control_response') {
