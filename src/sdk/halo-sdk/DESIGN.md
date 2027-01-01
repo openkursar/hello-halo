@@ -32,10 +32,12 @@ the Worker runtime's preparation order. An explicit configuration overrides the
 legacy Anthropic credential path; an incomplete configuration fails before
 session creation instead of selecting ambient credentials.
 
-Providers preserve the caller's image payload without an SDK-wide image-count,
-aggregate base64 or serialized request-body budget. Hosts own image pruning and
-compression; endpoint responses establish the provider's actual limits. Image
-format validation and bounded tool-result ingestion remain separate concerns.
+Providers preserve the caller's image payload by default. Hosts own compression
+and can opt into `anthropicMaxRequestBytes` on sessions using the built-in
+Anthropic transport. Only the outbound copy is reduced, at the serialized JSON
+boundary, including on bounded pre-output HTTP 413 recovery. History and other
+providers are unaffected. Image format validation and bounded tool-result
+ingestion remain separate concerns.
 
 The JavaScript facade owns JavaScript callbacks and public iterator objects.
 Pure redaction helpers use an explicit versioned wire document into `JsValue` and
@@ -178,6 +180,10 @@ source data and pending errors retain their provenance rather than another model
 rendered feedback. Build-generated JavaScript baseline assets serve synchronous
 constants and error classes without loading a native library or maintaining a
 second authored text source. Native model execution uses the resolved Rust catalog.
+Catalog paragraphs may supply exact-model wording. The build assembles these
+variants from shared paragraphs, so changes to shared guidance reach every model.
+Caller overrides take precedence over both model-specific and generic SDK defaults.
+The public text catalog continues to expose the generic wording.
 Skill invocation and recovery envelopes, and MCP wire feedback, use fixed
 protocol resources borrowed from the immutable baseline. Model wording overrides
 cannot change those parsed structures; wrappers consumed only by the model remain

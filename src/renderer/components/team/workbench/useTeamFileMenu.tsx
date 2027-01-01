@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { AppWindow, FolderOpen } from 'lucide-react'
 import type { TeamFileReference, TeamFileRequest } from '../../../../shared/apps/team-types'
+import type { ArtifactEntry } from '../TeamArtifacts'
 import { api } from '../../../api'
 import { detectFileMention } from '../../references'
 import { useTranslation } from '../../../i18n'
@@ -81,7 +82,11 @@ export function useTeamFileMenu(teamId: string, epochId: string | null, member?:
   }
 
   const button = 'flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm text-foreground hover:bg-secondary/60'
-  return { show, reply, menu: menu && createPortal(
+  function output(event: MouseEvent, entry: ArtifactEntry) {
+    if (entry.epochId === epochId && entry.appId) void show(event, entry.ref, entry.appId)
+  }
+
+  return { output, reply, menu: menu && createPortal(
     <div ref={panel} className="fixed z-[60] w-52 rounded-md border border-border bg-popover p-1 shadow-lg"
       style={{ left: Math.max(4, Math.min(menu.x, innerWidth - 216)), top: Math.max(4, Math.min(menu.y, innerHeight - (menu.canChoose ? 88 : 54))) }}>
       <button className={button} onClick={() => void run('reveal')}><FolderOpen size={15} />{t('Show in folder')}</button>

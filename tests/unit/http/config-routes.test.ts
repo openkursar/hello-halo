@@ -6,12 +6,13 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const { getConfig, setConfig } = vi.hoisted(() => ({
+const { getConfig, setConfig, validateApi } = vi.hoisted(() => ({
   getConfig: vi.fn(),
   setConfig: vi.fn((_updates: unknown, _snapshotEpoch?: number) => ({ success: true })),
+  validateApi: vi.fn(),
 }))
 vi.mock('../../../src/main/http/routes/_shared', () => ({
-  configController: { getConfig, setConfig },
+  configController: { getConfig, setConfig, validateApi },
   configTouchesMcp: () => false,
   getAISourceManager: vi.fn(),
   getPublicSecurityPolicy: vi.fn(),
@@ -70,5 +71,33 @@ describe('POST /api/config', () => {
     await postConfig({ snapshotEpoch: ['1', '2'] })
 
     for (const call of setConfig.mock.calls) expect(call[1]).toBeUndefined()
+  })
+})
+
+describe('POST /api/config/validate', () => {
+  it('preserves the selected Responses protocol on the remote path', async () => {
+    const answer = { success: true, data: { normalizedUrl: 'https://gateway.example/v1/responses' } }
+    validateApi.mockResolvedValue(answer)
+    const routes = new Map<string, (req: unknown, res: unknown) => Promise<void>>()
+    const app = Object.fromEntries(['get', 'post'].map(verb => [verb, (url: string, handler: never) => routes.set(`${verb} ${url}`, handler)]))
+    registerConfigRoutes(app as never)
+    const res = { json: vi.fn() }
+
+    await routes.get('post /api/config/validate')!({
+      body: {
+        apiKey: 'sk-test-placeholder',
+        apiUrl: 'https://gateway.example/v1',
+        provider: 'responses',
+        model: 'm1',
+      }
+    }, res)
+
+    expect(validateApi).toHaveBeenCalledWith(
+      'sk-test-placeholder',
+      'https://gateway.example/v1',
+      'responses',
+      'm1'
+    )
+    expect(res.json).toHaveBeenCalledWith(answer)
   })
 })

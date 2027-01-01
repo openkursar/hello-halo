@@ -8,7 +8,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { copyFileSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs'
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { SkillCatalogEntry } from '../../../shared/types/skills'
 import { validateSkillName } from '../skills'
@@ -16,6 +16,10 @@ import { validateSkillName } from '../skills'
 const STALE_VIEW_MS = 14 * 24 * 60 * 60 * 1000
 const BUILDING_PREFIX = '.building-'
 const prunedRoots = new Set<string>()
+const RETAINED_PREFIX = '.retained-'
+const pendingChecks = new Set<string>()
+
+class UnexpectedLayout extends Error {}
 
 interface SkillLink {
   /** Path of the link inside the view, relative to its root */
@@ -57,6 +61,62 @@ function createLink(link: SkillLink, view: string): void {
   else symlinkSync(link.target, path, 'file')
 }
 
+function isOriginalName(name: string): boolean {
+  try { return validateSkillName(name) === name }
+  catch { return false }
+}
+
+// A restore can turn a junction into an independent, outdated copy. Only check
+// expected slots in a rejected stale view, never enter a redirected container.
+function hasRestoredSkill(view: string, links: SkillLink[]): boolean {
+  const skills = join(view, '.claude', 'skills')
+  for (const path of [dirname(view), view, dirname(skills), skills]) {
+    const entry = lstatSync(path, { throwIfNoEntry: false })
+    if (!entry) return false
+    if (!entry.isDirectory()) throw new Error('Cannot verify retained skill view container')
+  }
+  return links.some(link => link.directory && lstatSync(join(view, link.relative), { throwIfNoEntry: false })?.isDirectory())
+}
+
+// Recursive removal can descend into Windows junctions. Inspect only the fixed view layout,
+// then unlink leaves and remove empty containers. Never enumerate a skill's contents.
+function discardView(view: string): void {
+  const leaves: string[] = []
+  const containers: string[] = []
+  function inspect(relative: string): void {
+    const directory = join(view, relative)
+    if (!lstatSync(directory).isDirectory()) throw new UnexpectedLayout('Unexpected skill view container')
+    for (const name of readdirSync(directory)) {
+      const child = join(relative, name)
+      if (child === '.claude' || child === join('.claude', 'skills') || child === join('.claude', 'commands')) {
+        inspect(child)
+        continue
+      }
+      const skill = relative === join('.claude', 'skills')
+      const command = relative === join('.claude', 'commands') && name.endsWith('.md')
+      if (!skill && !command) throw new UnexpectedLayout('Unexpected skill view entry')
+      const skillName = command ? name.slice(0, -3) : name
+      if (!isOriginalName(skillName)) throw new UnexpectedLayout('Unexpected skill view name')
+      const path = join(view, child)
+      const entry = lstatSync(path)
+      if (!entry.isSymbolicLink() && !(command && copiesFiles() && entry.isFile())) {
+        throw new UnexpectedLayout('Unexpected file in skill link directory')
+      }
+      leaves.push(child)
+    }
+    containers.push(relative)
+  }
+  inspect('')
+  // A partial cleanup must never be reused as a complete view.
+  if (!basename(view).startsWith(BUILDING_PREFIX)) {
+    const retired = join(dirname(view), `${BUILDING_PREFIX}${randomUUID()}`)
+    renameSync(view, retired)
+    view = retired
+  }
+  for (const leaf of leaves) unlinkSync(join(view, leaf))
+  for (const container of containers) rmdirSync(join(view, container))
+}
+
 /**
  * Removes views no session has used for two weeks, once per run and before this run hands any out:
  * a view in use by a live session is never older than the run, so long sessions keep their skills.
@@ -66,15 +126,24 @@ function pruneStaleViews(root: string): void {
   prunedRoots.add(root)
   const cutoff = Date.now() - STALE_VIEW_MS
   let names: string[]
-  try { names = readdirSync(root) }
+  try {
+    if (!lstatSync(root).isDirectory()) throw new Error('Unexpected skill link root')
+    names = readdirSync(root)
+  }
   catch (error) {
     if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) console.warn('[Agent] Skill link directories could not be listed', { reason: (error as Error).message })
     return
   }
   for (const name of names) {
+    if (name.startsWith(RETAINED_PREFIX)) continue
     try {
-      if (statSync(join(root, name)).mtimeMs < cutoff) rmSync(join(root, name), { recursive: true, force: true })
+      if (!/^(?:[a-f0-9]{24}|\.building-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.test(name)) {
+        throw new Error('Unrecognized skill view name')
+      }
+      const view = join(root, name)
+      if (lstatSync(view).mtimeMs < cutoff) discardView(view)
     } catch (error) {
+      if (error instanceof UnexpectedLayout && !name.startsWith(BUILDING_PREFIX)) pendingChecks.add(join(root, name))
       console.warn('[Agent] A stale skill link directory could not be removed', { name, reason: (error as Error).message })
     }
   }
@@ -92,29 +161,44 @@ export function linkSkillsForClaudeCode(entries: readonly SkillCatalogEntry[], r
   let building: string | undefined
   try {
     const view = join(root, viewKey(links))
-    const now = new Date()
-    try {
-      utimesSync(view, now, now)
-      return view
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    const recovering = pendingChecks.has(view)
+    if (recovering && hasRestoredSkill(view, links)) {
+      const retained = `${RETAINED_PREFIX}${randomUUID()}`
+      renameSync(view, join(root, retained))
+      console.warn('[Agent] Preserved stale view containing restored skill directories', { name: basename(view), retained })
+    } else {
+      const now = new Date()
+      try {
+        utimesSync(view, now, now)
+        pendingChecks.delete(view)
+        return view
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
     }
     mkdirSync(root, { recursive: true })
-    building = join(root, `${BUILDING_PREFIX}${randomUUID()}`)
-    mkdirSync(building)
+    const staging = join(root, `${BUILDING_PREFIX}${randomUUID()}`)
+    mkdirSync(staging)
+    building = staging
     for (const link of links) createLink(link, building)
     try {
       renameSync(building, view)
       building = undefined
     } catch (error) {
       // A concurrent session built the same view first; its copy is identical.
-      if (!['EEXIST', 'ENOTEMPTY', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+      if (recovering || !['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
     }
+    pendingChecks.delete(view)
     return view
   } catch (error) {
     console.warn('[Agent] Skills could not be linked for Claude Code; this session runs without them', { reason: (error as Error).message })
     return undefined
   } finally {
-    if (building) rmSync(building, { recursive: true, force: true })
+    if (building) {
+      try { discardView(building) }
+      catch (error) {
+        console.warn('[Agent] Incomplete skill link directory retained', { name: basename(building), reason: (error as Error).message })
+      }
+    }
   }
 }

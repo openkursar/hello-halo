@@ -48,6 +48,51 @@ scenarios:
     expected:
       - en: The normalized message has usable content of the expected type.
         zh: 标准化消息包含预期类型的可用内容。
+      - en: For large static screenshots and photos received through WeCom or Feishu, the model gets a smaller usable image with the correct media type while the original attachment remains intact. No manual resizing or confirmation is required.
+        zh: 通过企微或飞书收到大幅静态截图和照片时，模型收到格式正确、可用的压缩图，原始附件保持不变，用户无需手动缩图或确认。
+  - id: channels.media.wecom-mixed-image
+    title:
+      en: Keep the original WeCom PNG and send a smaller copy with its caption to the model
+      zh: 企微图文消息保留原始 PNG，将较小的图片副本和文字一起发给模型
+    verifies: [media]
+    platforms: *a1
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    preconditions:
+      - en: An isolated digital human uses a local WeCom peer and a scripted vision model. The peer hosts an encrypted, opaque 768 by 640 PNG larger than 1 MiB.
+        zh: 隔离的数字人连接本机模拟企微和脚本视觉模型。模拟企微提供加密的 768×640 不透明 PNG，大小超过 1 MiB。
+    steps:
+      - en: As the owner, send one direct message with text and the image together. Wait for the reply without resizing the image or confirming another action. Age the temporary download and restart the application.
+        zh: 主人在单聊中发一条图文混合消息，等待回复，无需自行缩图或再确认。使临时下载过期后重启应用。
+    expected:
+      - en: The model receives the text and one smaller, decodable 768 by 640 JPEG labeled image/jpeg. The file referenced in the request and saved chat is byte-for-byte identical to the original PNG.
+        zh: 模型收到文字和一张体积更小、可解码的 768×640 JPEG，格式标记为 image/jpeg。请求和聊天记录中引用的文件与原始 PNG 逐字节一致。
+      - en: After startup removes the temporary download, the saved conversation and its message bubble still show the original PNG bytes, not the model copy.
+        zh: 启动时清理临时下载后，重开的聊天记录和气泡图片仍是原始 PNG，不是发给模型的副本。
+      - en: The owner receives one completed reply in that chat, and the conversation records the exchange without an error.
+        zh: 主人在原单聊中收到一次完整回复，对话记录保留这轮问答且无报错。
+    notes:
+      en: This covers the application’s WeCom download, decryption and image processing with local endpoints, not the live platform, other channels or image interpretation quality.
+      zh: 使用本机端点验证应用的企微下载、解密和图片处理，不代表已验证真实平台、其他渠道或模型看图质量。
+  - id: channels.media.wecom-ocr-original
+    title:
+      en: Keep original screenshots available for OCR on a non-vision model
+      zh: 无视觉能力的模型使用原始截图作为 OCR 材料
+    verifies: [media]
+    platforms: *a1
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Send one large PNG and a caption to an isolated digital human via a local WeCom peer using a scripted non-vision model.
+    expected:
+      - The request includes no image blocks. The OCR file identified in the attachment instructions and the saved incoming message both retain the original PNG bytes.
+    notes: Verifies the input supplied for OCR, not recognition accuracy or live WeCom delivery.
   - id: channels.media.export
     title:
       en: Send only an authorized generated file

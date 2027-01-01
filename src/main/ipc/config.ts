@@ -19,7 +19,7 @@ import {
 } from '../controllers/config.controller'
 import { runConfigProbe, emitConfigChange } from '../services/health'
 import { isSelected, type AISourcesConfig, type AISource } from '../../shared/types'
-import { configRpc } from '../../shared/rpc/contracts/config.contract'
+import { configRpc, type ApiValidationProtocol } from '../../shared/rpc/contracts/config.contract'
 import { logHost } from '../../shared/log-fields'
 import { registerRawRpcHandlers } from './rpc'
 
@@ -130,13 +130,13 @@ export function registerConfigHandlers(): void {
     },
 
     // Validate API connection via SDK
-    validateApi: async (apiKey: string, apiUrl: string, provider: string, model?: string) => {
+    validateApi: async (apiKey: string, apiUrl: string, provider: ApiValidationProtocol, model?: string) => {
       console.log('[Settings] config:validate-api - Validating:', provider, apiUrl ? `(host: ${logHost(apiUrl)})` : '(default url)', model ? `(model: ${model})` : '(no model)')
       try {
         const result = await validateApiConnection({
           apiKey,
           apiUrl,
-          provider: provider as 'anthropic' | 'openai',
+          provider,
           model
         })
         console.log('[Settings] config:validate-api - Result:', result.valid ? 'valid' : 'invalid')

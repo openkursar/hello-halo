@@ -31,6 +31,9 @@ import type {
   TeamCheck,
   TeamActivity,
   TeamToolAudit,
+  TeamOutputFilter,
+  TeamListNativeTasksInput,
+  TeamTaskSourceSummary,
 } from '../../../shared/apps/team-types'
 import type { TeamParticipants } from './participants'
 import type { CollaborationRequests } from './collaboration-requests'
@@ -182,6 +185,7 @@ export interface BlackboardFindingRow {
 
 /** Row shape from the `team_activity` table (migration v12). */
 export interface TeamActivityRow {
+  failure_ignored?: number
   id: string
   team_id: string
   epoch_id: string
@@ -231,6 +235,11 @@ export interface TeamEpochRow {
   outcome?: string | null
   /** Last turn into this epoch; added in migration v11 (null → started_at). */
   last_activity_at?: number | null
+  /** First person-written turn into a run; added in migration v27 (null → never). */
+  first_human_turn_at?: number | null
+  task_status?: NonNullable<TeamEpoch['workItem']>['status'] | null
+  task_updated_at?: number | null
+  task_created_by?: string | null
 }
 
 /** Row shape from the `team_triggers` table. */
@@ -275,7 +284,41 @@ export interface TaskPatch {
   note?: string | null
 }
 
+/** Narrows a native task listing to the work that concerns one viewer. */
+export interface NativeTaskScope {
+  sidebarCandidates?: true
+  /** Viewer identity stamped on `task_created_by`; null when unknown. */
+  viewer: string | null
+  /** Tasks the viewer only took part in count when active at or after this time (ms). */
+  involvedSince: number
+  /** Tasks a decision is waiting on the viewer for. */
+  attentionEpochIds: string[]
+  attentionSince?: number
+  attentionTeamId?: string
+  busyEpochIds?: (teamId: string) => string[]
+  /**
+   * Every digital human of the viewer on this computer, whatever space it is in:
+   * a task one of them took part in is the viewer's in every space that lists its
+   * team. Which teams a space lists still follows that space's own members.
+   */
+  involvedAppIds: string[]
+}
+
+/** One of the viewer's digital humans that took part in a task, and when it last did. */
+export interface NativeTaskParticipation {
+  epochId: string
+  appId: string
+  lastAt: number
+}
+
 // ── TeamStore Interface ──
+
+export interface SubtaskStats {
+  /** Board subtasks per epoch that has any: how many are done and how many are still open. */
+  subtasks: Map<string, { done: number; open: number }>
+  /** Epochs where the lead messaged another member or heard back from one. */
+  teamwork: Set<string>
+}
 
 /**
  * Persistence contract for the Digital Team data layer.
@@ -299,7 +342,7 @@ export interface TeamStore {
   getTeamByName(spaceId: string, name: string, ephemeral?: boolean): Team | null
   listTeams(): Team[]
   listTeamsBySpace(spaceId: string): Team[]
-  listStandingTeams(spaceId?: string): Team[]
+  listStandingTeams(spaceId?: string, localAppIds?: readonly string[]): Array<Team & { hasTaskHistory?: boolean }>
   updateTeamFields(teamId: string, fields: TeamFieldUpdate): void
   updateTeamStatus(teamId: string, status: TeamStatus): void
   updateTeamLeadAppId(teamId: string, leadAppId: string | null): void
@@ -353,14 +396,15 @@ export interface TeamStore {
    * members of this node that rejoined and took back a duty retained when they
    * left, which the office does not have yet. `departed`: members of this node
    * that left the office since it was joined; a roster still listing one is
-   * behind, so it neither takes that duty back nor uses it up.
+   * behind, so it neither takes that duty back nor uses it up. `rosterChanged`
+   * distinguishes membership and display changes from run-state refreshes.
    */
   materializeJoinedOffice(input: {
     hostNodeId: string
     selfNodeId: string
     snapshot: JoinedOfficeSnapshot
     departed?: ReadonlySet<string>
-  }): { dutiesRestored: string[] }
+  }): { dutiesRestored: string[]; rosterChanged: boolean }
   /**
    * The transient per-member runtime status (appId → working/idle/...) captured
    * from the last materialized roster snapshot of a joined office. Run-state is a
@@ -398,6 +442,8 @@ export interface TeamStore {
   // ── blackboard_tasks ──────────────────────────
   insertTask(task: BlackboardTask): void
   getTaskById(taskId: string): BlackboardTask | null
+  /** At most two IDs: enough to distinguish a unique UUID prefix from a collision. */
+  findTaskIdsByPrefix(teamId: string, epochId: string, prefix: string): string[]
   updateTask(taskId: string, patch: TaskPatch, updatedAt: number): void
   /** Remove one task by id (no-op if absent). Used to roll back a rejected
    *  optimistic write and to reconcile a replica against an authority snapshot. */
@@ -426,16 +472,42 @@ export interface TeamStore {
   insertActivity(activity: TeamActivity): void
   /** Remove one act by id (no-op if absent). Rollback of a rejected shadow write. */
   deleteActivity(activityId: string): void
+  getOpenExecutionFailure(teamId: string, epochId: string, appId: string): string | undefined
+  getFailureMember(teamId: string, epochId: string, activityId: string, action?: 'dismiss' | 'recover'): string | null
+  /** Latest ignored failure and its decision per member, including outside the recent window. */
+  listFailureIgnores(teamId: string, epochId: string): TeamActivity[]
   listActivityByEpoch(teamId: string, epochId: string): TeamActivity[]
   listRecentActivityByEpoch(teamId: string, epochId: string, limit: number): TeamActivity[]
   /** Acts of an epoch created strictly after `sinceCreatedAt`, oldest first. */
   listActivityByEpochSince(teamId: string, epochId: string, sinceCreatedAt: number): TeamActivity[]
-  /** Every act of a team, across epochs — the replication snapshot's source. */
-  getConversationStats(teamId: string, ownAppIds: string[]): {
+  /** Unanswered requests on the shared record, grouped by open task. */
+  listUnansweredDecisionMembers(teamId: string, epochIds?: string[]): Map<string, string[]>
+  listActivityOfFailedEpochs(teamId: string, epochIds: string[]): Array<TeamActivity & { localParticipant?: boolean }>
+  /** Exact sidebar access and local decisions, independent of recent participation and work status. */
+  inspectNativeTasks(spaceId: string, localAppIds: string[], tasks: { teamId: string; epochId: string }[],
+    pending: { teamId: string; epochId: string; appId: string }[]): { teamId: string; epochId: string; waitingForMe: number }[]
+  /** Conversations people started here, and runs a person has since written into. */
+  listNativeTaskEpochs(spaceId: string, localAppIds: string[], limit: number, cursor?: { at: number; id: string }, epochIds?: string[], scope?: NativeTaskScope, sidebar?: boolean): TeamEpoch[]
+  listTaskSources(input: TeamListNativeTasksInput, localAppIds: string[], scope: NativeTaskScope | undefined,
+    live: (teamId: string) => { active: string[]; stuck: string[]; waiting: string[]; others: string[] },
+    limit: number, cursor?: { at: number; id: string; rank?: number }, organizationOwner?: string): {
+      sources: TeamTaskSourceSummary[]; epochs: TeamEpoch[]; lastRank?: number
+    }
+  /** Which of the given digital humans took part in each given task (activity either way, board work created or taken). */
+  listNativeTaskParticipation(teamId: string, epochIds: string[], appIds: string[]): NativeTaskParticipation[]
+  /** `detailed` adds output counts. */
+  getConversationStats(teamId: string, ownAppIds: string[], epochIds?: string[], detailed?: boolean): SubtaskStats & {
     involved: Set<string>
     outputCounts: Map<string, number>
     unansweredDecisionMembers: Map<string, string[]>
   }
+  getSubtaskStats(teamId: string, epochIds?: string[]): SubtaskStats
+  /** Declared files across the team's runs, newest first; `producers` keeps only those members' declarations. */
+  listOutputRefs(teamId: string, page: { offset: number; limit: number; producers?: string[] } & TeamOutputFilter): {
+    rows: Array<{ epochId: string; appId: string; ref: string; at: number }>
+    total: number
+  }
+  /** Every act of a team, across epochs — the replication snapshot's source. */
   listActivityByTeam(teamId: string): TeamActivity[]
   /**
    * How many acts an epoch holds, without loading them. Lets a bounded reader
@@ -456,7 +528,7 @@ export interface TeamStore {
   pruneToolAudit(olderThan: number): number
 
   // ── team_epochs ───────────────────────────────
-  updateWorkItem(epochId: string, patch: Partial<Pick<import('../../../shared/apps/team-types').TeamWorkItem, 'title' | 'status' | 'createdBy' | 'entryAppId'>>): void
+  updateWorkItem(epochId: string, patch: Partial<Pick<import('../../../shared/apps/team-types').TeamWorkItem, 'title' | 'status' | 'createdBy' | 'entryAppId' | 'endedBy'>>): void
   purgeJoinedOffice(officeId: string): boolean
   beginDisposal(teamId: string): () => void
   insertEpoch(epoch: TeamEpoch, triggerType?: TeamRunTriggerType): void
@@ -472,6 +544,8 @@ export interface TeamStore {
   reopenEpoch(epochId: string): void
   /** Stamp a turn entering this epoch (monotonic; never moves backwards). */
   touchEpoch(epochId: string, at: number): void
+  /** Record the first time a person wrote into a run; true only for that first write. */
+  markRunHumanTurn(epochId: string, at: number): boolean
   /** Set a conversation epoch's user-facing title (rename). */
   renameEpoch(epochId: string, title: string | null): void
   /**
@@ -482,6 +556,8 @@ export interface TeamStore {
   upsertEpoch(epoch: TeamEpoch, triggerType?: TeamRunTriggerType): void
   getEpochSummaryStats(teamId: string): Map<string, { taskCount: number; doneCount: number; lastActivityAt: number }>
   getLatestEpochForTeam(teamId: string): TeamEpoch | null
+  listEpochsById(teamId: string, epochIds: string[]): TeamEpoch[]
+  listEpochPage(teamId: string, limit: number, before?: { at: number; id: string }): TeamEpoch[]
   listEpochsByTeam(teamId: string): TeamEpoch[]
   getCurrentEpochForTeam(teamId: string): TeamEpoch | null
   /** The open (not sealed) 'conversation' epoch for a (team, chat), or null. */
@@ -498,6 +574,7 @@ export interface TeamStore {
   getCheckById(checkId: string): TeamCheck | null
   deleteCheck(checkId: string): boolean
   listChecksByEpoch(teamId: string, epochId: string): TeamCheck[]
+  countChecksByEpochs(teamId: string, epochIds: string[]): Map<string, number>
   listChecksByTeam(teamId: string): TeamCheck[]
   /** Used at boot to re-arm the alarms this machine owns. */
   listAllChecks(): TeamCheck[]

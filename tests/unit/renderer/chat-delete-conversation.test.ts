@@ -125,6 +125,17 @@ describe('deleteConversation — last-conversation deletion (#294)', () => {
     expect(useStore.getState().getCurrentConversation()?.id).toBe('fresh')
   })
 
+  it.each([true, false])('keeps the selected team when deleting a regular conversation (last: %s)', async last => {
+    apiMock.deleteConversation.mockResolvedValue({ success: true })
+    const store = buildStore(last ? [makeConversation('current')] : [makeConversation('current'), makeConversation('other')], 'current')
+    const space = store.getState().spaceStates.get('space-1')!
+    const selectedTeamChat = { teamId: 'team', epochId: 'task', appId: 'member' }
+    store.setState({ spaceStates: new Map([['space-1', { ...space, selectedTeamChat }]]) })
+    expect(await store.getState().deleteConversation('space-1', last ? 'current' : 'other')).toBe(true)
+    expect(store.getState().spaceStates.get('space-1')).toMatchObject({ selectedTeamChat, currentConversationId: last ? null : 'current' })
+    expect(apiMock.createConversation).not.toHaveBeenCalled()
+  })
+
   it('keeps the pointer on the remaining conversation when a non-current one is deleted', async () => {
     const current = makeConversation('current')
     const other = makeConversation('other')

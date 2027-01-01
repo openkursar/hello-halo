@@ -146,7 +146,9 @@ Bootstrap owns cross-module subscriptions and disposes them before their stores.
   app ids behind names that every tool takes instead. Two rules keep the
   compression honest: nothing is truncated (long text is reflowed onto one line,
   a table cell holding no newline), and only unusable identifiers are dropped (a
-  task id stays — `team_update_task` needs it verbatim; activity/finding row ids
+  task id stays — `team_update_task` prefers it in full and resolves an eight-hex
+  UUID prefix only when unique on the current board, before validating any ref;
+  activity/finding row ids
   and app ids go). An empty section still prints with "None.", because a missing
   heading reads as "not included here", which is a different claim from "there is
   none". `renderActivityTable` is shared with the archive so a live row and an
@@ -227,6 +229,11 @@ Bootstrap owns cross-module subscriptions and disposes them before their stores.
   and an older build runs each notice as a turn of its own. Completed tasks are
   checked before handoff and again before a deferred turn starts. Only failed
   handoffs have retry timers.
+- `task-end-notice.ts` coalesces turns on the hosting machine before notifying
+  the viewer of an actual reply or execution failure. No reply, no reply notice:
+  a quiet task, an old summary and a member's internal report are not completion
+  events. The viewer's settings, pending decisions and repeat window still apply.
+  Turn-end reports to the lead are independent of these desktop notifications.
   An ending carries the origin of the turn it describes, and only a guest's
   travels on: a notice reporting what a guest's request produced wakes the lead
   as the guest's, for that one wake. A colleague's result is the lead's to weigh
@@ -394,8 +401,10 @@ Bootstrap owns cross-module subscriptions and disposes them before their stores.
   the OS would execute — the renderer then shows it in its folder instead of
   opening it. Failures cross as a code (`TeamArtifactOpenFailure`) because the
   renderer writes the sentence. Stale copies are pruned by an idle startup task
-  (`pruneSharedFileCopies`). Desktop only: the result is a local path, so remote
-  clients download through the artifact route instead.
+  (`pruneSharedFileCopies`). Remote owners request a download ticket by team,
+  epoch and published ref. The server uses the same opener, checks local files
+  against the usual read roots and binds a fetched copy to its file identity.
+  A ticket never grants access to the surrounding temporary directory.
 
   `team:local-file` is the desktop context menu, not the opener. It checks the
   exact publisher and ref in the task without fetching a copy. An unpublished
@@ -546,7 +555,12 @@ the same. Nowhere did "who contacted whom" exist as a fact.
   themselves; a person's words are never on it. The bus keys this on
   `fromAppId === null` (see below), and `PostActivityInput.actorAppId` is
   non-nullable so the rule cannot be broken by accident: there is no way to
-  file an act with no actor.
+  file an act with no actor. A shared failure dismissal uses the same storage and
+  replication as an act but is not part of a member's report or board digest:
+  its actor is the affected member and its reference is the exact failure.
+  A team session captures the prior execution failure before dispatch. Only a
+  clean engine result can retire it, never a stop, a partial reply, a pending
+  question or a delivery receipt. Recovery is neither a reply nor task completion.
 - **Content, not sentences.** A row stores the task title / message first line in
   `subject` plus the kind; the renderer composes the localized sentence and the
   digest composes an agent-facing one. Full message text is kept in `body` and is

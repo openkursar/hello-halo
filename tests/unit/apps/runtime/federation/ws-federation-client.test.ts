@@ -113,6 +113,65 @@ describe('WsFederationClient — reconnect rejoin trigger (F-4)', () => {
   })
 })
 
+describe('WsFederationClient — stalled reconnect', () => {
+  it.each(['handshake', 'auth'])('rejoins once after a silent %s without a peer close', async (phase) => {
+    const server = http.createServer()
+    const wss = new WebSocketServer({ noServer: true })
+    const rejoined = vi.fn()
+    let attempts = 0
+    let stalled = false
+    let pending: net.Socket | undefined
+    server.on('upgrade', (request, socket, head) => {
+      const stall = ++attempts === 2
+      if (stall && phase === 'handshake') {
+        pending = request.socket
+        stalled = true
+        return
+      }
+      wss.handleUpgrade(request, socket, head, (peer) => {
+        peer.once('message', () => {
+          if (stall) {
+            stalled = true
+            return
+          }
+          peer.send(JSON.stringify({ type: 'auth:success' }))
+        })
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as net.AddressInfo
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const client = new WsFederationClient({
+      serverUrl: `http://127.0.0.1:${port}`,
+      credentialToken: 'tok',
+      onFrame: () => {},
+      onReauth: rejoined,
+    })
+    try {
+      await vi.waitFor(() => expect(client.getHealth().connected).toBe(true))
+      for (const peer of wss.clients) peer.terminate()
+      await vi.waitFor(() => expect(client.getHealth().failedAttempts).toBe(1))
+      await vi.advanceTimersByTimeAsync(1000)
+      await vi.waitFor(() => expect(stalled).toBe(true))
+      await vi.advanceTimersByTimeAsync(15_000)
+      await vi.waitFor(() => expect(client.getHealth().failedAttempts).toBe(2))
+      expect(attempts).toBe(2)
+      await vi.advanceTimersByTimeAsync(2000)
+      await vi.waitFor(() => expect(rejoined).toHaveBeenCalledTimes(1))
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(client.getHealth().connected).toBe(true)
+      expect(attempts).toBe(3)
+    } finally {
+      client.close()
+      vi.useRealTimers()
+      pending?.destroy()
+      for (const peer of wss.clients) peer.terminate()
+      wss.close()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+})
+
 /**
  * A session the consumer marks refused (a join refused for another protocol
  * version). A relay ends such a session at once, and the next connect must wait

@@ -56,7 +56,7 @@ export const API_REF_GROUPS: Record<ApiRefGroupId, ApiRefGroupDescription> = {
   conversation: {
     title: 'conversation — chat threads between the user and the Halo assistant, held by a space',
     covers:
-      'start a new turn of work, stop or cancel whatever is currently running, see what is still running, list and read conversations and the reasoning behind a message, rename, star and delete them, see which toolsets a conversation has open. Chats with a digital human are not here — see digital-human.',
+      'start a new turn of work, stop or cancel whatever is currently running, see what is still running, list and read conversations and the reasoning behind a message, rename, star and delete them, see which toolsets a conversation has open. Organize sidebar categories and pins across chats, digital-human chats and team tasks; hide or restore team tasks. For digital-human chat content see digital-human.',
   },
   workspace: {
     title: 'workspace — spaces and the files they hold',

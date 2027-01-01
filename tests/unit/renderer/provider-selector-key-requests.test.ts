@@ -103,6 +103,8 @@ function open(editing?: AISource) {
   const urlInput = () => elements(view()).find(node => node.type === 'input' && node.props.onPaste && node.props.onBlur)!.props
   const form = {
     onSave,
+    button,
+    urlInput,
     /** Pastes into the key field and leaves it, the way a person enters a key. */
     async enterKey(value: string) {
       const key = elements(view()).find(node => node.type === ApiKeyField)!.props
@@ -196,5 +198,46 @@ describe('a key pasted with invisible padding', () => {
     await form.enterKey(KEY)
     await form.enterKey(PADDED_KEY)
     expect(env.fetchModels).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('testing a saved Responses account', () => {
+  const chat = `${GATEWAY}/chat/completions`
+  const saved: AISource = {
+    id: 'saved', name: 'Saved', provider: 'openai', authType: 'api-key', apiType: 'responses',
+    apiUrl: chat, apiKey: KEY, model: 'listed-model', availableModels: [{ id: 'listed-model', name: 'listed-model' }],
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  }
+
+  it('honors the saved protocol only while testing the same provider', async () => {
+    const form = open(saved)
+    env.validateApi.mockResolvedValueOnce({ success: true, data: { valid: true, normalizedUrl: `${GATEWAY}/responses` } })
+    await form.press('Test connection')
+    expect(env.validateApi).toHaveBeenLastCalledWith(KEY, chat, 'responses', 'listed-model')
+    expect(form.urlInput().value).toBe(`${GATEWAY}/responses`)
+
+    form.chooseProvider('deepseek')
+    await form.enterUrl(chat)
+    await form.enterKey('new-key')
+    await form.press('Test connection')
+    expect(env.validateApi).toHaveBeenLastCalledWith('new-key', chat, 'openai', 'listed-model')
+    expect(form.onSave).not.toHaveBeenCalled()
+  })
+
+  it('keeps an address edited while a successful connection test was pending', async () => {
+    let finish!: () => void
+    env.validateApi.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ success: true, data: { valid: true, normalizedUrl: `${GATEWAY}/responses` } })
+    }))
+    const form = open(saved)
+    await form.press('Test connection')
+    expect(env.validateApi).toHaveBeenCalledWith(KEY, chat, 'responses', 'listed-model')
+    expect(form.urlInput().disabled).not.toBe(true)
+    const newer = `${GATEWAY}/other`
+    await form.enterUrl(newer)
+    finish()
+    await settle()
+    expect(form.urlInput().value).toBe(newer)
+    expect(form.button('Test connection').disabled).toBe(false)
   })
 })

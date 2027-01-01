@@ -27,9 +27,6 @@ vi.mock('../../../src/renderer/stores/app-chat-sessions', async original => ({
 vi.mock('../../../src/renderer/hooks/useSpaceDigitalHumans', () => ({
   useSpaceDigitalHumans: () => [{ id: 'concierge', spaceId: 'space-1', status: 'active', installedAt: 1, spec: { type: 'automation', name: 'Concierge' } }],
 }))
-vi.mock('../../../src/renderer/stores/app-chat-pins.store', () => ({
-  useAppChatPinsStore: (select: (state: unknown) => unknown) => select({ pinned: {} }),
-}))
 vi.mock('../../../src/renderer/i18n', () => ({ getCurrentLanguage: () => 'en' }))
 vi.mock('../../../src/renderer/utils/spec-i18n', () => ({ resolveSpecI18n: (spec: unknown) => spec }))
 
@@ -42,6 +39,16 @@ const record = (channel: string, source: string, chatId: string) => ({
 })
 
 describe('digital-human rows on the conversation board', () => {
+  it('keeps the default and each local chat independently pinned by the displayed snapshot', () => {
+    env.records = [record('native', 'native', 'default'), record('local', 'local', 'one'), record('local', 'local', 'two')]
+    const conversationId = 'app-chat:concierge:local:direct:one'
+    const ref = { kind: 'app' as const, appId: 'concierge', conversationId }
+    const states = { [conversationId]: { ref, pinned: true, hidden: false } }
+    const rows = useAppChatConversationRows('space-1', { states })
+    expect(rows.filter(row => row.starred).map(row => row.id)).toEqual([conversationId])
+    expect(useAppChatConversationRows('space-1', { states: {} }).some(row => row.starred)).toBe(false)
+  })
+
   it('lists the default and local chats, and no remote call or IM chat', () => {
     env.records = [
       record('native', 'native', 'default'),

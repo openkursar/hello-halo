@@ -13,16 +13,13 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 type RecognizeResult = { data: { text: string } }
 
-let createWorkerImpl: () => Promise<{
+let createWorkerImpl: (options: { errorHandler(error: unknown): void }) => Promise<{
   recognize: (buf: Buffer) => Promise<RecognizeResult>
   terminate?: () => Promise<void>
 }>
 
 vi.mock('tesseract.js', () => ({
-  createWorker: (...args: unknown[]) => {
-    void args
-    return createWorkerImpl()
-  },
+  createWorker: (_languages: string, _mode: number, options: Parameters<typeof createWorkerImpl>[0]) => createWorkerImpl(options),
 }))
 
 async function importOcr() {
@@ -91,6 +88,26 @@ describe('OCR engine', () => {
     // Failed init clears the cached promise so a later image retries.
     expect(await ocrImage(Buffer.from('img'))).toBe('')
     expect(factory).toHaveBeenCalledTimes(2)
+  })
+
+  it('ends shared waits and releases the thread when language loading only calls the error handler', async () => {
+    const { Worker } = await import('node:worker_threads')
+    const { ocrImage, shutdownOcr } = await importOcr()
+    let thread!: InstanceType<typeof Worker>
+    createWorkerImpl = ({ errorHandler }) => new Promise(() => {
+      thread = new Worker('setInterval(() => {}, 1000)', { eval: true })
+      thread.once('online', () => errorHandler(new Error('language unavailable')))
+    })
+    const image = Buffer.from('img')
+    try {
+      expect(await Promise.all([ocrImage(image), ocrImage(image)])).toEqual(['', ''])
+      expect(thread.threadId).toBe(-1)
+      createWorkerImpl = async () => ({ recognize: async () => ({ data: { text: 'retry' } }), terminate: async () => {} })
+      expect(await ocrImage(image)).toBe('retry')
+      await shutdownOcr()
+    } finally {
+      await thread?.terminate()
+    }
   })
 
   it('shutdownOcr terminates the cached worker and a later image re-creates it', async () => {

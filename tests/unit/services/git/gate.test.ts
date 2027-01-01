@@ -10,7 +10,7 @@ import { join } from 'path'
 import * as cli from '../../../../src/main/services/git/cli'
 import { Gate } from '../../../../src/main/services/git/gate'
 import { getChangeList, readFileContents } from '../../../../src/main/services/git'
-import { initRepo, isolateGit, makeTempDir } from './_repo'
+import { initRepo, isolateGit, makeTempDir, openRepo } from './_repo'
 
 const { spaces } = vi.hoisted(() => ({ spaces: new Map<string, string>() }))
 vi.mock('../../../../src/main/services/space.service', () => ({
@@ -144,7 +144,16 @@ describe('readFileContents under a burst', () => {
     repo.write('file.txt', 'content\n')
     repo.commitAll('base')
     repo.git('worktree', 'add', '-q', '-b', 'linked', linked)
+    const baseline = await getChangeList('s', linked, { kind: 'uncommitted' })
+    expect(await readFileContents('s', linked, {
+      scope: baseline.scope, beforeRevision: baseline.beforeRevision, path: 'file.txt',
+    })).toMatchObject({ before: 'content\n', after: 'content\n' })
+
+    // An unborn branch exercises both real identity probes without repeatedly spawning Git for a HEAD blob.
+    openRepo(linked).git('checkout', '-q', '--orphan', 'unborn')
     const list = await getChangeList('s', linked, { kind: 'uncommitted' })
+    expect(list.beforeRevision).toBeNull()
+
     const run = cli.runGit
     let running = 0
     let peak = 0
@@ -157,7 +166,12 @@ describe('readFileContents under a burst', () => {
       const results = await Promise.allSettled(Array.from({ length: 60 }, () => readFileContents('s', linked, {
         scope: list.scope, beforeRevision: list.beforeRevision, path: 'file.txt',
       })))
-      expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(35)
+      const answered = results.filter(result => result.status === 'fulfilled')
+      expect(answered).toHaveLength(35)
+      for (const result of answered) expect(result.value).toMatchObject({ before: null, after: 'content\n' })
+      for (const result of results) {
+        if (result.status === 'rejected') expect(result.reason).toMatchObject({ code: 'GIT_BUSY' })
+      }
       expect(peak).toBeLessThanOrEqual(6)
       expect(spy.mock.calls.filter(([, args]) => args.includes('--absolute-git-dir'))).toHaveLength(35)
     } finally {

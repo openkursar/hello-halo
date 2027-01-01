@@ -5,6 +5,7 @@
  */
 
 import { trimPastedValue } from '../../../shared/pasted-value'
+import { isResponsesApiModelById } from '../../../shared/constants/model-capabilities'
 
 /**
  * Extract base URL (protocol + host) from endpoint URL
@@ -42,6 +43,71 @@ export function isNativeAnthropicHost(url: string): boolean {
   }
 }
 
+/** OpenAI's first-party API host. */
+const NATIVE_OPENAI_HOSTS = new Set<string>([
+  'api.openai.com'
+])
+
+/**
+ * Whether an upstream URL points at OpenAI's own API rather than a
+ * proxy/gateway that happens to speak the OpenAI wire format.
+ *
+ * The distinction matters in two places:
+ * - endpoint selection: only the native host is guaranteed to expose
+ *   `/v1/responses` for the GPT-5/GPT-6 families; a gateway may implement
+ *   Chat Completions only, so its configured endpoint is left alone.
+ * - request shaping: the native `/responses` endpoint rejects the
+ *   `stream_options` parameter that Chat Completions (and usage-reporting
+ *   gateways) accept.
+ *
+ * Unparseable URLs are treated as non-native (safe default).
+ */
+export function isNativeOpenAIHost(url: string): boolean {
+  try {
+    return NATIVE_OPENAI_HOSTS.has(new URL(url).host)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Pick the wire endpoint for an already-normalized OpenAI-compatible URL.
+ *
+ * GPT-5.x / GPT-6.x (and `chat-latest`) are Responses-first on OpenAI's own
+ * API. Users commonly configure only the base URL (`https://api.openai.com/v1`)
+ * or the very common `.../v1/chat/completions`, so for those models on the
+ * native host this rewrites the endpoint to `/v1/responses`. GPT-4.x and
+ * older are intentionally not touched.
+ *
+ * Third-party gateways keep their configured endpoint: they may expose only
+ * Chat Completions, and a same-named model there is not necessarily OpenAI's.
+ * Anthropic passthrough and Kiro sources are never rewritten.
+ *
+ * When the endpoint is switched, `apiType` is returned as `'responses'` so an
+ * explicitly stored `chat_completions` cannot override the URL suffix at
+ * dispatch time.
+ */
+export function resolveOpenAIWireEndpoint(
+  url: string,
+  model: string | undefined | null,
+  apiType?: string
+): { url: string; apiType?: 'responses'; autoResponses?: true } {
+  if (apiType === 'anthropic_passthrough' || apiType === 'kiro') return { url }
+  if (!isNativeOpenAIHost(url) || !isResponsesApiModelById(model)) return { url }
+
+  const rewritten = url
+    .replace(/\/chat\/completions$/, '/responses')
+    .replace(/\/chat_completions$/, '/responses')
+  if (rewritten === url && /\/responses$/.test(url)) return { url, apiType: 'responses' }
+  if (rewritten === url) {
+    // Not an endpoint we recognise (e.g. only `/v1`): point at the Responses API.
+    return { url: `${url.replace(/\/+$/, '')}/responses`, apiType: 'responses' }
+  }
+  return apiType === 'responses'
+    ? { url: rewritten, apiType: 'responses' }
+    : { url: rewritten, apiType: 'responses', autoResponses: true }
+}
+
 /**
  * Normalize API URL based on wire format
  *
@@ -49,6 +115,7 @@ export function isNativeAnthropicHost(url: string): boolean {
  * - 'anthropic'              — base URL only (Claude Agent SDK appends /v1/messages natively)
  * - 'anthropic_passthrough'  — full URL with /v1/messages suffix (router POSTs as-is)
  * - 'openai'                 — full URL with /chat/completions suffix
+ * - 'responses'              — full URL with /responses suffix
  *
  * For `anthropic_passthrough` the router's handleAnthropicPassthrough sends
  * the body to backendUrl verbatim, so callers must supply the complete
@@ -61,9 +128,19 @@ export function isNativeAnthropicHost(url: string): boolean {
  */
 export function normalizeApiUrl(
   apiUrl: string,
-  provider: 'anthropic' | 'anthropic_passthrough' | 'openai'
+  provider: 'anthropic' | 'anthropic_passthrough' | 'openai' | 'responses'
 ): string {
-  let normalized = trimPastedValue(apiUrl).replace(/\s/g, '').replace(/\/+$/, '')
+  const cleaned = trimPastedValue(apiUrl).replace(/\s/g, '')
+  let normalized = cleaned.replace(/\/+$/, '')
+  if (provider === 'responses') {
+    const url = new URL(cleaned)
+    // Keep complete query-routed URLs just as the inferred OpenAI path does.
+    if (url.search && !url.hash && normalized.endsWith('/responses')) return normalized
+    const path = url.pathname.replace(/\/+$/, '')
+    const base = path.replace(/\/chat(?:\/completions)?$/, '')
+    url.pathname = path.endsWith('/responses') ? path : `${base || '/v1'}/responses`
+    return url.href
+  }
 
   if (provider === 'anthropic') {
     // Anthropic: just trim trailing slashes

@@ -9,8 +9,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Loader2, MoreHorizontal, Power, PowerOff, Trash2 } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { useCliToolActions } from '../../hooks/useCliToolActions'
-import { useCliToolInstall } from '../../hooks/useCliToolInstall'
-import { useCliToolsStore } from '../../stores/cli-tools.store'
+import { useCliToolActivity } from '../../hooks/useCliToolInstall'
 import {
   isBuiltInTool, PROBLEM_TONE_CLASS, toolDescription, toolProblem, toolSourceLabel, toolVersionLabel,
 } from '../../services/cli-tools-labels'
@@ -28,8 +27,7 @@ interface CliToolCardProps {
 export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) {
   const { t } = useTranslation()
   const actions = useCliToolActions(tool)
-  const load = useCliToolsStore(state => state.load)
-  const { busy, step, result, install } = useCliToolInstall(tool.id)
+  const { busy, step } = useCliToolActivity(tool.id)
   const [menu, setMenu] = useState(false)
   const menuRef = useRef<HTMLDivElement>(null)
   const menuTrigger = useRef<HTMLButtonElement>(null)
@@ -50,11 +48,7 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
   const problem = toolProblem(t, tool)
   const description = toolDescription(tool)
   const version = toolVersionLabel(tool)
-  const failure = actions.error ?? (result && !result.ok ? result.text : null)
   const iconButton = 'rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40'
-  const update = async (target: string) => {
-    if (await install({ id: tool.id, name: tool.name }, target)) await load()
-  }
 
   return <div role="button" tabIndex={0} onClick={onOpen} data-testid={`cli-tool-${tool.id}`}
     onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpen() } }}
@@ -85,8 +79,7 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
       </div>
     </div>
     {description && <p className="mt-2.5 line-clamp-2 text-xs text-muted-foreground">{description}</p>}
-    {failure && <p role="alert" className="mt-2 text-xs text-halo-error">{failure}</p>}
-    {result?.ok && <p role="status" className="mt-2 text-xs text-halo-success">{result.text}</p>}
+    {actions.error && <p role="alert" className="mt-2 text-xs text-halo-error">{actions.error}</p>}
     <div className="mt-auto flex min-w-0 items-center gap-1.5 pt-2.5 text-[11px] text-muted-foreground">
       <span className="truncate">{toolSourceLabel(t, tool)}</span>
       {tool.disabled && <span className="shrink-0 rounded bg-secondary px-1.5 py-0.5">{t('Disabled')}</span>}
@@ -95,12 +88,7 @@ export function CliToolCard({ tool, deliveryFailed, onOpen }: CliToolCardProps) 
         : deliveryFailed && <span className="shrink-0 text-halo-warning">{t('Needs attention')}</span>}
       <span className="ml-auto flex shrink-0 items-center gap-1.5">
         {version && <span className="font-mono">v{version}</span>}
-        {step ? <PreparationBadge step={step} /> : tool.catalogUpdate && !tool.revoked && (
-          <button type="button" disabled={busy} onClick={event => { event.stopPropagation(); void update(tool.catalogUpdate!) }}
-            className="inline-flex items-center gap-1 rounded-full border border-halo-success/30 bg-halo-success/10 px-1.5 py-0.5 text-halo-success hover:bg-halo-success/20 disabled:opacity-60">
-            {t('Update to v{{version}}', { version: tool.catalogUpdate })}
-          </button>
-        )}
+        {step && <PreparationBadge step={step} />}
       </span>
     </div>
     <div onClick={event => event.stopPropagation()}>{actions.DialogComponent}</div>

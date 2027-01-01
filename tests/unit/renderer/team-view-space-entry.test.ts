@@ -1,7 +1,8 @@
 /**
- * From the space conversation that coordinates it, a collaboration shows as
- * that conversation's single room — before and after it is kept as a team.
- * The Teams page shows a kept team's full workbench.
+ * A temporary collaboration opened on its own shows its one task's team progress
+ * (keep-as-team included); its members are talked to in the conversation that
+ * leads it. Every other team shows its team page, wherever it is opened from;
+ * only a legacy-coordinated team, waiting to be repaired, keeps the old workbench.
  */
 
 import { describe, expect, it, vi } from 'vitest'
@@ -53,6 +54,15 @@ vi.mock('../../../src/renderer/components/team/workbench/MemberRail', async () =
   const { createElement } = await import('react')
   return { MemberRail: () => createElement('aside', { 'data-member-rail': true }) }
 })
+vi.mock('../../../src/renderer/components/team/detail/TeamDetailPage', async () => {
+  const { createElement } = await import('react')
+  return { TeamDetailPage: () => createElement('section', { 'data-team-page': true }) }
+})
+vi.mock('../../../src/renderer/utils/people-navigation', () => ({ openPersonTeam: () => {} }))
+vi.mock('../../../src/renderer/components/team/TeamTaskProgress', async () => {
+  const { createElement } = await import('react')
+  return { TeamTaskProgress: (props: { epochId: string }) => createElement('section', { 'data-progress': props.epochId }) }
+})
 vi.mock('../../../src/renderer/components/team/workbench/TeamActivityDrawer', () => ({ TeamActivityDrawer: () => null }))
 vi.mock('../../../src/renderer/components/team/workbench/WorkbenchDrawer', () => ({ WorkbenchDrawer: () => null }))
 vi.mock('../../../src/renderer/components/team/workbench/useTaskBoard', () => ({ useTaskBoard: () => ({ board: view.board, activities: [], failed: false, retry: () => {} }) }))
@@ -63,42 +73,60 @@ vi.mock('../../../src/renderer/components/team/workbench/model', () => ({
 
 const { TeamView } = await import('../../../src/renderer/components/team/TeamView')
 
-const detail = (team: { ephemeral?: boolean; coordinatorConversationId?: string | null; savedTeamId?: string }) => ({
+const detail = (team: { ephemeral?: boolean; coordinatorConversationId?: string | null; savedTeamId?: string }, legacyCoordinator = false) => ({
   team: { id: 'team', name: 'Crew', goal: '', hostNodeId: null, ...team },
-  members: [], roster: [], pendingEscalations: [],
+  members: [], roster: [], pendingEscalations: [], ...(legacyCoordinator ? { legacyCoordinator: true } : {}),
 }) as never
 
-const render = (team: Parameters<typeof detail>[0], spaceEntry: boolean) =>
-  renderToStaticMarkup(createElement(TeamView, { detail: detail(team), spaceEntry }))
+const render = (team: Parameters<typeof detail>[0], spaceEntry: boolean, legacyCoordinator = false) =>
+  renderToStaticMarkup(createElement(TeamView, { detail: detail(team, legacyCoordinator), spaceEntry }))
+
+// The team page and a temporary team's progress load on first use: render to start
+// each, and wait until it is in. A busy run can take more than one tick, so this waits
+// for the page, not for a tick.
+for (const [team, marker] of [[{ ephemeral: false, coordinatorConversationId: null }, 'data-team-page'], [{ ephemeral: true, coordinatorConversationId: 'conv' }, 'data-progress']] as const) {
+  for (let waited = 0; !render(team, false).includes(marker) && waited < 2000; waited += 10) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
 
 describe('team view opened from a space conversation', () => {
-  it('shows a temporary collaboration as its single room', () => {
-    const html = render({ ephemeral: true, coordinatorConversationId: 'conv' }, true)
-    expect(html).toContain('data-room="room"')
-    expect(html).not.toContain('data-task-sidebar')
-    expect(html).toContain('Keep this team')
-    expect(html).not.toContain('Team settings')
+  it('shows a temporary collaboration as its task progress, never the old room', () => {
+    for (const spaceEntry of [true, false]) {
+      for (const savedTeamId of [undefined, 'saved']) {
+        const html = render({ ephemeral: true, coordinatorConversationId: 'conv', savedTeamId }, spaceEntry)
+        expect(html).toContain('data-progress="room"')
+        expect(html).not.toContain('data-room=')
+        expect(html).not.toContain('data-team-page')
+      }
+    }
+    // On the Teams page it can go back to the list; in the canvas the tab closes instead.
+    expect(render({ ephemeral: true, coordinatorConversationId: 'conv' }, false)).toContain('Back to teams')
+    expect(render({ ephemeral: true, coordinatorConversationId: 'conv' }, true)).not.toContain('Back to teams')
   })
 
-  it('keeps showing a kept collaboration as its single room, without team settings', () => {
-    const html = render({ ephemeral: true, coordinatorConversationId: 'conv', savedTeamId: 'saved' }, true)
-    expect(html).toContain('data-room="room"')
-    expect(html).not.toContain('data-task-sidebar')
-    expect(html).not.toContain('Keep this team')
-    expect(html).toContain('Open saved team')
-    expect(html).not.toContain('Team settings')
-    expect(html).toContain('data-member-rail')
+  it('shows a kept team still bound to its conversation as its team page, from the canvas too', () => {
+    const html = render({ ephemeral: false, coordinatorConversationId: 'conv' }, true)
+    expect(html).toContain('data-team-page')
+    expect(html).not.toContain('data-room=')
   })
 
-  it('shows a team that no space conversation coordinates as the full workbench', () => {
+  it('shows a team that no space conversation coordinates as its team page', () => {
     const html = render({ ephemeral: false, coordinatorConversationId: null }, true)
-    expect(html).toContain('data-room="standalone"')
-    expect(html).toContain('data-task-sidebar')
-    expect(html).toContain('Team settings')
+    expect(html).toContain('data-team-page')
+    expect(html).not.toContain('data-room=')
+    expect(html).not.toContain('data-task-sidebar')
   })
 
-  it('shows a kept collaboration as the full workbench on the Teams page', () => {
+  it('shows a kept collaboration as its team page on the Teams page', () => {
     const html = render({ ephemeral: false, coordinatorConversationId: 'conv' }, false)
+    expect(html).toContain('data-team-page')
+    expect(html).not.toContain('data-room=')
+  })
+
+  it('keeps the full workbench for a team still run by a legacy coordinator', () => {
+    const html = render({ ephemeral: false, coordinatorConversationId: null }, false, true)
+    expect(html).not.toContain('data-team-page')
     expect(html).toContain('data-room="standalone"')
     expect(html).toContain('data-task-sidebar')
     expect(html).toContain('Team settings')
@@ -112,7 +140,7 @@ it('projects the selected work participants into the room on desktop and narrow 
   try {
     for (const width of [1600, 375]) {
       vi.stubGlobal('window', { innerWidth: width, addEventListener: () => {}, removeEventListener: () => {} })
-      const html = render({ ephemeral: false }, false)
+      const html = render({ ephemeral: false }, false, true)
       expect(html).toContain('data-participants="temporary"')
       expect(html).toContain('data-selected="temporary"')
       expect(html).not.toContain('View team goal')

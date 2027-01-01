@@ -47,7 +47,9 @@ sections behind `AppSettingsNav`, whose entries double as a status board (dirty
 edits, empty required config, trigger interval) — a group id is the anchor a deep
 link (`openAppConfigAt`) scrolls to. `RunsSummaryBand` at the top of
 `ActivityThread` is the only run-history summary; the thread itself remains the
-full record.
+full record. The band and timeline share one paged run query. Successful runs
+without an activity entry appear inline as execution facts, never as reports or
+notifications. A cleared transcript keeps its row without a link.
 
 `PeopleDirectory` renders server-filtered bounded pages from `appListPeople`.
 Removed people are a collapsed section below the pages, fetched in pages of their
@@ -139,10 +141,13 @@ management overview (`stores/cli-tools.store`), so opening a tool reads only
 its guide. The overview and the store's catalog belong to the device shown: a
 phone or remote client switching computers drops them, their reads in flight
 and the tool picked in the store, and ignores what the previous computer still
-answers. A tool shipped with Halo or delivered by the administrator reads as
-"Built-in" and offers no version choice; normal state carries no badge, only a
-problem the user may act on. The store's command-line tools tab draws the
-store's card and opens `StoreCliToolDetail` to install from.
+answers. The library manages whole tools, never individual versions. A tool
+shipped with Halo or delivered by the administrator reads as "Built-in" and
+can be disabled but not removed. Older mixed installations show the active import as imported. Their detail alone offers to restore the built-in copy, confirming the number of personal copies removed and the destination version without offering a version picker. A registered program shows its path and
+can be re-confirmed after a change; removing it leaves the file untouched.
+The store offers an initial install in `StoreCliToolDetail`; after that, the
+catalog controls upgrades and rollbacks. Both views show the installed copy,
+not an invitation to switch to a different one.
 
 An MCP connection's detail card exposes Halo SDK tool loading and a capability
 description through `McpContextSettings`, independently of connection health or

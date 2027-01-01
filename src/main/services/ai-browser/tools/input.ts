@@ -33,7 +33,7 @@ const browser_click = tool(
 After clicking, the page often changes — new content loads, navigation occurs, modals appear. Always take a fresh browser_snapshot after clicking to see the updated state and get new valid UIDs.
 
 If the click doesn't produce the expected result:
-1. Re-snapshot to verify the element is still present and visible.
+1. Before retrying, use browser_tab list to check for a new tab or popup. Select it rather than repeating a click that could create a duplicate.
 2. Check if the element is obscured by an overlay, modal, or cookie banner — close the obstruction first.
 3. Try browser_hover first to trigger any prerequisite hover state.
 4. Try browser_press_key with "Enter" after focusing the element.

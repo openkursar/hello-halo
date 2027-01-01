@@ -149,3 +149,14 @@ it('fails closed when scope inspection fails and leaves the draft editable', asy
   expect(props.onClose).not.toHaveBeenCalled()
   expect(button(render(), 'Install Skill').props.disabled).toBe(false)
 })
+it('installs where crypto.randomUUID is absent (plain-HTTP remote client)', async () => {
+  vi.stubGlobal('crypto', {})
+  try {
+    const { render, props } = setup()
+    await button(render(), 'Install Skill').props.onClick()
+    expect(env.api.skillsImport.mock.calls[0][0].requestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(props.onInstalled).toHaveBeenCalledWith('copy')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

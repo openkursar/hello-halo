@@ -26,7 +26,6 @@
  * so its completion belongs in the conversation.
  */
 
-import type { TeamTriggerContext } from '../../../shared/apps/team-types'
 import { TEAM_TURN_TIMEOUT_ERROR } from '../../../shared/apps/team-turn-timeout'
 import type { StreamResult } from '../../services/agent/stream-processor'
 import type { TurnSink } from '../../services/agent/turn-sink'
@@ -65,6 +64,8 @@ export type PrepareAppChatInput = (text: string, images?: ImageAttachment[]) => 
 
 /** Per-round callbacks supplied by whoever sent the message. */
 export interface AppChatRoundHooks {
+  /** An inbound chat still needs to close its stream when the model finishes without text. */
+  replyOnEmpty?: boolean
   readTeamTurnTimeoutMs?: () => number | undefined
   onProgress?(event: ProgressEvent): void
   onWorkProgress?(event: WorkProgressEvent): void
@@ -91,6 +92,8 @@ export interface AppChatRoundHandle {
   readonly settled: boolean
   /** Whether the turn that answered this round asked the user a question. */
   readonly askedUser: boolean
+  /** Only the owning round can attest to an uninterrupted engine result. */
+  readonly succeeded?: boolean
   /** Settles when the claimed turn finishes; rejects when it fails. */
   readonly done: Promise<void>
   /**
@@ -106,6 +109,7 @@ interface Round {
   resolve: () => void
   reject: (err: Error) => void
   settled: boolean
+  succeeded?: boolean
   askedUser: boolean
 }
 
@@ -296,6 +300,7 @@ class AppChatSink implements TurnSink {
       done,
       get settled() { return round.settled },
       get askedUser() { return round.askedUser },
+      get succeeded() { return round.succeeded },
       cancel: () => {
         if (round.settled) return
         round.settled = true
@@ -324,13 +329,15 @@ class AppChatSink implements TurnSink {
   writeUserMessage(
     text: string,
     images?: ImageAttachment[],
-    teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'>,
+    teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin,
     provenance?: TranscriptProvenance,
     references?: ContentReference[]
   ): TranscriptMessage {
     const written = this.getWriter()?.writeTrigger(text, images, teamOrigin, provenance, references)
     const metadata = {
       ...(teamOrigin ? { teamTriggerKind: teamOrigin.kind ?? 'human_message', correlationId: teamOrigin.correlationId } : {}),
+      ...(teamOrigin?.author ? { teamInputAuthor: teamOrigin.author } : {}),
+      ...(teamOrigin?.remote ? { remoteTeamInput: true as const } : {}),
       ...provenance?.metadata,
       ...(references?.length ? { references } : {}),
     }
@@ -372,7 +379,7 @@ class AppChatSink implements TurnSink {
     images?: ImageAttachment[],
     provenance?: TranscriptProvenance,
     references?: ContentReference[],
-    teamOrigin?: Pick<TeamTriggerContext, 'kind' | 'correlationId'>
+    teamOrigin?: import('../../../shared/types/transcript').TeamInputOrigin
   ): void {
     this.markInputsStopped([this.writeUserMessage(text, images, teamOrigin, provenance, references)])
   }
@@ -524,7 +531,10 @@ class AppChatSink implements TurnSink {
     const ending = turnEndingOf(result)
 
     const round = this.takeCurrentRound()
-    if (round) round.askedUser = this.turn.askedUser
+    if (round) {
+      round.askedUser = this.turn.askedUser
+      round.succeeded = !ending && !timeoutMs && !reported.wasAborted && !reported.hasErrorThought && !this.turn.askedUser
+    }
     const observers = hasPendingSessionInput(this.conversationId) ? [] : this.takeLiveRounds()
     console.log(
       `[AppChat][${this.appId}] Turn complete (${round ? 'solicited' : 'autonomous'}): ` +
@@ -555,11 +565,7 @@ class AppChatSink implements TurnSink {
   private settleReply(round: Round, replyContent: string, ending: AppChatTurnEnding | undefined, result: StreamResult): boolean {
     round.settled = true
 
-    // Fire onReply whenever content exists — including the whitespace-only
-    // empty-response placeholder — because the bridge's onReply is what
-    // terminates a streaming IM session. Whether the placeholder is shown or
-    // replaced with a notice is the bridge's decision, not ours.
-    if (replyContent) {
+    if (replyContent.trim() || (replyContent && !round.hooks.replyOnEmpty)) {
       return this.reply(round, replyContent, ending)
     }
 
@@ -575,6 +581,9 @@ class AppChatSink implements TurnSink {
     // The step limit came before any text: the reply is that it stopped.
     if (ending) {
       return this.reply(round, '', ending)
+    }
+    if (round.hooks.replyOnEmpty && !result.wasAborted && !result.endedQuietly && !this.turn.askedUser) {
+      return this.reply(round, '', undefined)
     }
     round.resolve()
     return false

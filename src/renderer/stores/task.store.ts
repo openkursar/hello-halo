@@ -8,16 +8,19 @@
  * place they are combined; task-panel UI should read from here rather than
  * reaching into a domain store directly.
  */
-import { useMemo } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import i18n, { getCurrentLanguage } from '../i18n'
-import { usePulseItems } from './chat.store'
+import { useChatStore, usePulseItems } from './chat.store'
+import { refreshStarIndex, starPatch, watchStarViews } from './chat/stars'
+import { getCategories, retainStarViews, useCategoryScope } from './conversation-categories.store'
+import { api } from '../api'
 import { useAppsStore, useAutomationTaskItems } from './apps.store'
 import { resolveSpecI18n } from '../utils/spec-i18n'
 import { useSpaceNameResolver } from './space.store'
-import { useTeamStore } from './team.store'
+import { useTeamTaskNeeds, type TeamTaskNeed } from './team-task-items.store'
+import { teamTaskKey } from './team-chat-pins.store'
 import type { PulseItem, TaskItem, TaskItemStatus } from '../types'
 import type { InstalledApp } from '../../shared/apps/app-types'
-import type { TeamListItem } from '../../shared/apps/team-types'
 
 function conversationToTaskItem(item: PulseItem, apps: InstalledApp[]): TaskItem {
   if (item.appId) return digitalHumanConversationToTaskItem(item, item.appId, apps)
@@ -65,29 +68,38 @@ function digitalHumanConversationToTaskItem(item: PulseItem, appId: string, apps
 }
 
 /**
- * A team that owes the user a decision. Teams are not space-scoped, so the
- * space name stays empty and the panel renders no workspace pill for them.
+ * One team task that needs the user, named by the task and placed in the space
+ * it opens in; its line says which team and why.
  */
-function teamToTaskItem(team: TeamListItem): TaskItem {
+export function teamTaskToTaskItem({ task, status, memberCount }: TeamTaskNeed): TaskItem {
+  const why = status === 'waiting' ? i18n.t('Needs your reply')
+    : status === 'error' ? (task.failure?.reason?.split('\n')[0] || i18n.t('Errored'))
+      : !task.endedManually ? i18n.t('Completed')
+        : task.endedBy ? i18n.t('Ended by {{name}}', { name: task.endedBy }) : i18n.t('Ended manually')
   return {
-    key: `team:${team.id}`,
+    key: teamTaskKey(task.teamId, task.epochId),
     source: 'team',
-    status: 'waiting',
-    title: team.name,
-    detail: i18n.t('Waiting for your decision'),
-    spaceId: null,
+    status,
+    title: task.label || i18n.t('New task'),
+    detail: `${task.teamName} · ${why}`,
+    spaceId: task.spaceId,
     spaceName: '',
-    updatedAt: team.updatedAt,
-    teamId: team.id,
+    updatedAt: Math.max(task.lastActivityAt, task.finishedAt ?? 0),
+    teamId: task.teamId,
+    teamMemberCount: memberCount,
+    epochId: task.epochId,
+    dismissibleFailure: status === 'error' && !task.readonly && task.canIgnoreFailure && task.failure?.activityId
+      ? { teamId: task.teamId, epochId: task.epochId, activityId: task.failure.activityId }
+      : undefined,
   }
 }
 
 // Urgency order within the flat list: things needing the user outrank
-// things merely running, and among those needing the user, an error or an
-// explicit wait outranks a completion the user hasn't looked at yet.
+// things merely running. Among those, an error (red) comes first, then an
+// explicit wait, then a completion the user hasn't looked at yet.
 const STATUS_PRIORITY: Record<TaskItemStatus, number> = {
-  waiting: 0,
-  error: 1,
+  error: 0,
+  waiting: 1,
   'completed-unseen': 2,
   running: 3,
   idle: 4,
@@ -102,7 +114,7 @@ export function useTaskItems(): TaskItem[] {
   const automationItems = useAutomationTaskItems()
   const apps = useAppsStore(state => state.apps)
   const hasFullAppList = useAppsStore(state => state.hasFullList)
-  const teams = useTeamStore(state => state.teams)
+  const teamNeeds = useTeamTaskNeeds()
   const spaceName = useSpaceNameResolver()
 
   return useMemo(() => {
@@ -124,14 +136,95 @@ export function useTaskItems(): TaskItem[] {
           return { ...task, spaceName: resolveSpaceName(task.spaceId) }
         }),
       ...automationItems.map(item => ({ ...item, spaceName: resolveSpaceName(item.spaceId) })),
-      ...teams.filter(team => !team.ephemeral && team.hasWaitingUser).map(teamToTaskItem),
+      ...teamNeeds.map(need => {
+        const task = teamTaskToTaskItem(need)
+        return { ...task, spaceName: resolveSpaceName(task.spaceId) }
+      }),
     ]
 
     return items.sort((a, b) => {
       const priorityDiff = STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status]
       return priorityDiff !== 0 ? priorityDiff : b.updatedAt - a.updatedAt
     })
-  }, [pulseItems, automationItems, apps, hasFullAppList, teams, spaceName])
+  }, [pulseItems, automationItems, apps, hasFullAppList, teamNeeds, spaceName])
+}
+
+type TaskPinView = { context: string; revision: string }
+
+/** Only an open task panel needs pin versions for conversations outside the current sidebar. */
+export function useTaskPins(items: TaskItem[]) {
+  const scope = useCategoryScope()
+  const [versions, setVersions] = useState(new Map<string, TaskPinView>())
+  const retained = useRef(new Map<string, TaskPinView>())
+  useEffect(() => { retained.current.clear() }, [scope])
+  const spaces = useMemo(() => JSON.stringify([...new Set(items.flatMap(item =>
+    item.source === 'conversation' && item.spaceId && !item.appId ? [item.spaceId] : []
+  ))].sort()), [items])
+  useEffect(() => {
+    const ids: string[] = JSON.parse(spaces)
+    const current = retained.current
+    for (const id of current.keys()) if (!ids.includes(id)) current.delete(id)
+    setVersions(new Map(current))
+    if (!scope || !ids.length) return
+    const release = retainStarViews(ids)
+    const loading = new Set<string>()
+    const pending = new Set<string>()
+    let active = true
+    const load = async (spaceId: string) => {
+      if (loading.has(spaceId)) { pending.add(spaceId); return }
+      loading.add(spaceId)
+      try {
+        const result = await api.getConversationCategories(spaceId, undefined, undefined, 'stars')
+        if (!active || pending.has(spaceId)) return
+        if (!result.success || !result.data || !('context' in result.data)) throw new Error('Missing pin revision')
+        const { context, revision } = result.data
+        current.set(spaceId, { context, revision })
+        setVersions(new Map(current))
+      } catch (error) {
+        console.warn('[Tasks] Pin version unavailable', { spaceId, error })
+      } finally {
+        loading.delete(spaceId)
+        if (active && pending.delete(spaceId)) void load(spaceId)
+      }
+    }
+    const sync = (spaceId: string | undefined, recover: boolean) => {
+      for (const id of ids) {
+        if (spaceId && id !== spaceId) continue
+        void load(id)
+        if (recover) void refreshStarIndex(useChatStore, id)
+      }
+    }
+    const unwatch = watchStarViews(sync)
+    const offEvents = api.onConversationCategoriesChanged(event => {
+      const { spaceId, context, delta, revision } = event
+      if (!ids.includes(spaceId) || getCategories(spaceId).revision) return
+      const seen = current.get(spaceId)
+      if (seen?.revision === revision) return
+      if (!context || !seen || context !== seen.context || seen.revision !== event.previousRevision || !delta || loading.has(spaceId)) {
+        sync(spaceId, true)
+        return
+      }
+      current.set(spaceId, { context, revision })
+      setVersions(new Map(current))
+      const action = delta.state
+      if (action?.type === 'pin' && action.ref.kind === 'chat') {
+        const { conversationId } = action.ref
+        useChatStore.setState(state => starPatch(state, spaceId, conversationId, action.pinned, delta.updatedAt))
+      }
+    })
+    for (const id of ids) {
+      if (current.has(id)) continue
+      void load(id)
+      if (!getCategories(id).revision) void refreshStarIndex(useChatStore, id)
+    }
+    return () => { active = false; offEvents(); unwatch(); release() }
+  }, [scope, spaces])
+
+  return useCallback(async (item: TaskItem) => {
+    if (!item.spaceId || !item.conversationId || item.appId) return
+    const view = versions.get(item.spaceId)
+    await useChatStore.getState().toggleStarConversation(item.spaceId, item.conversationId, !item.starred, view)
+  }, [versions])
 }
 
 export interface TaskItemCounts {

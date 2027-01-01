@@ -32,6 +32,9 @@ fn summary_text(
     empty: TextId,
     harness: &ResolvedHarness,
 ) -> Result<String> {
+    if matches!(response["stopReason"].as_str(), Some("refusal" | "content_filtered")) {
+        return Err(crate::core::loop_runtime::refusal_error(response.get("stopDetails")));
+    }
     if response["stopReason"] == "max_tokens"
         || response["usage"]["output_tokens"].as_f64().unwrap_or(0.0) > max_tokens
     {
@@ -144,7 +147,7 @@ struct Recovery<'a> {
     model: &'a str,
     instructions: Option<&'a str>,
     calls: usize,
-    last_request: Value,
+    last_request: Option<Value>,
     request: Value,
     prefix: Vec<Value>,
     prompt: String,
@@ -166,9 +169,10 @@ impl Recovery<'_> {
         let ceiling = ceiling
             .or(self.envelope_max)
             .unwrap_or_else(|| sent["maxTokens"].as_f64().unwrap_or(0.0));
-        self.last_request = sent.clone();
         let response = complete(self.provider, &mut sent, self.cancel).await;
-        self.last_request = sent.clone();
+        if let Some(last) = &mut self.last_request {
+            *last = sent.clone();
+        }
         let mut response = response?;
         self.callbacks.response(&mut response).await?;
         check_cancel(self.cancel)?;
@@ -206,9 +210,10 @@ impl Recovery<'_> {
                     .unwrap_or_else(|| self.prompt.clone());
                 messages.push(json!({"role":"user","content":self.harness.render(TextId::ContextCompactionRetryHandover,&[("prompt",&last)])}));
                 sent["messages"] = json!(messages);
-                self.last_request = sent.clone();
                 let response = complete(self.provider, &mut sent, self.cancel).await;
-                self.last_request = sent.clone();
+                if let Some(last) = &mut self.last_request {
+                    *last = sent.clone();
+                }
                 let mut response = response?;
                 self.callbacks.response(&mut response).await?;
                 check_cancel(self.cancel)?;
@@ -340,7 +345,7 @@ async fn candidate(
     snapshot: &[Value],
     summary: Value,
     attachments: &[Value],
-    retained_request: Option<usize>,
+    retained_inputs: &[usize],
     tail_start: usize,
     callbacks: &dyn CompactCallbacks,
 ) -> Result<(CompactCandidate, Vec<Value>)> {
@@ -354,7 +359,7 @@ async fn candidate(
     }
     let mut output = CompactCandidate::created(vec![summary]);
     output.extend_attachments(attachments);
-    if let Some(index) = retained_request {
+    for &index in retained_inputs {
         output.push(current[index].clone(), Some(MessageOrigin::History { index }));
     }
     for (index, message) in current.iter().enumerate().skip(tail_start) {
@@ -418,6 +423,23 @@ pub async fn full_compact_with_harness(
     callbacks: &dyn CompactCallbacks,
     cancel: &CancellationToken,
     harness: Arc<ResolvedHarness>,
+) -> Result<CompactResult> {
+    summarize_history(messages, provider, model, attachments, instructions, path, options,
+        callbacks, cancel, harness, None).await
+}
+
+pub(super) async fn summarize_history(
+    messages: &[Value],
+    provider: &dyn SummaryProvider,
+    model: &str,
+    attachments: &[Value],
+    instructions: Option<&str>,
+    path: Option<&str>,
+    options: &Value,
+    callbacks: &dyn CompactCallbacks,
+    cancel: &CancellationToken,
+    harness: Arc<ResolvedHarness>,
+    automatic: Option<&super::recovery::RecoveryPlan<'_>>,
 ) -> Result<CompactResult> {
     check_cancel(cancel)?;
     let total = messages.len();
@@ -504,7 +526,10 @@ pub async fn full_compact_with_harness(
     }
     let head = &snapshot[..split];
     let tail = &snapshot[split..];
-    let retained_request = latest.filter(|index| *index < split);
+    let retained_inputs = match automatic {
+        Some(plan) => plan.inputs_before(split),
+        None => latest.filter(|index| *index < split).into_iter().collect(),
+    };
     let original_tokens = estimate_message_tokens(head);
     let prompt = summary_instruction(options, model, None, instructions, max_tokens, &harness)?;
     let envelope = options.get("request").filter(|request| request.is_object());
@@ -577,7 +602,7 @@ pub async fn full_compact_with_harness(
         model,
         instructions,
         calls: 0,
-        last_request: request.clone(),
+        last_request: automatic.is_none().then_some(Value::Null),
         request: request.clone(),
         prefix,
         prompt,
@@ -604,13 +629,16 @@ pub async fn full_compact_with_harness(
         &snapshot,
         notice(&summary, head.len(), Some(original_tokens), path, &harness),
         attachments,
-        retained_request,
+        &retained_inputs,
         split,
         callbacks,
     )
     .await?;
     if targeted && !shrinks(&new_messages, &current, targeted, callbacks).await? {
-        let mut request = recovery.last_request.clone();
+        if let Some(plan) = automatic {
+            return plan.with_summary(&summary).await;
+        }
+        let mut request = recovery.last_request.take().unwrap_or_else(|| recovery.request.clone());
         let max = request["maxTokens"].as_f64().unwrap();
         let mut sent = request["messages"].as_array().cloned().unwrap_or_default();
         let last = sent
@@ -627,23 +655,26 @@ pub async fn full_compact_with_harness(
             &snapshot,
             notice(&summary, head.len(), Some(original_tokens), path, &harness),
             attachments,
-            retained_request,
+            &retained_inputs,
             split,
             callbacks,
         )
         .await?;
+        if !shrinks(&new_messages, &current, targeted, callbacks).await? {
+            return Err(compact_error_template(
+                "no_progress",
+                TextId::ContextCompactionNoProgress,
+                &[],
+            ));
+        }
     }
     let tokens_freed =
         (estimate_message_tokens(&current) - estimate_message_tokens(&new_messages.messages)).max(0.0);
-    if targeted && !shrinks(&new_messages, &current, targeted, callbacks).await? {
-        return Err(compact_error_template(
-            "no_progress",
-            TextId::ContextCompactionNoProgress,
-            &[],
-        ));
-    }
     if let Some(max) = options["maxInputTokens"].as_f64() {
         if callbacks.has_estimator() && callbacks.estimate_candidate(&new_messages).await? >= max {
+            if let Some(plan) = automatic {
+                return plan.with_summary(&summary).await;
+            }
             return Err(compact_error_template(
                 "capacity",
                 TextId::ContextCompactionFinalCapacity,

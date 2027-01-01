@@ -32,7 +32,12 @@ import { app, powerMonitor } from 'electron'
 import { dirname, join } from 'path'
 import { registerSecurityHandlers } from '../ipc/security'
 import { enableRemoteAccess, enableTunnel } from '../services/remote'
-import { applyAutoLaunchDefault, getConfig, getFederationGatewayUrl, migrateCredentialEncryption, setCredentialFailureNotifier, getTeamFolderRoot } from '../foundation/config.service'
+import { applyAutoLaunchDefault, areTaskCompletionNotificationsEnabled, getConfig, getFederationGatewayUrl, migrateCredentialEncryption, setCredentialFailureNotifier, getTeamFolderRoot } from '../foundation/config.service'
+import { ConversationCategoryStore } from '../services/conversation-category-store'
+import {
+  categoryViewActive, clearConversationCategory, conversationStarChanged, organizationSources,
+  setCategoryService, syncCategoryIdentity
+} from '../services/conversation-categories.service'
 import { getProductConfigPath, loadProductConfig } from '../foundation/product-config'
 import { isServerMode } from '../foundation/runtime-mode'
 import { registerBrowserHandlers } from '../ipc/browser'
@@ -47,7 +52,10 @@ import { registerPerfHandlers } from '../ipc/perf'
 import { registerGitBashHandlers, initializeGitBashOnStartup } from '../ipc/git-bash'
 import { cleanupAllCaches } from '../services/artifact-cache.service'
 import { flushSpaceActivity } from '../services/space.service'
-import { onConversationDeleted, isConversationGone, deleteEphemeralConversations } from '../services/conversation.service'
+import {
+  onConversationDeleted, isConversationGone, deleteEphemeralConversations, cachedConversationTitle, onConversationRenamed,
+  getOrganizationChatIndex, getOrganizationChats, onConversationIndexRebuilt, onConversationStarChanged, toggleStarConversation
+} from '../services/conversation.service'
 import { disposeSearchContext } from '../services/web-search'
 import {
   initConversationInterop,
@@ -63,11 +71,12 @@ import { setRequestCredentialResolver } from '../openai-compat-router'
 import { initSpaceMemoryConsolidation, disposeSpaceMemoryConsolidation } from '../services/memory-consolidation'
 import { markExtendedServicesReady } from './state'
 import { getMainWindow, sendToRenderer } from '../foundation/window.service'
+import { notifyAppEvent } from '../services/notification.service'
 import { initializeHealthSystem, setSessionCleanupFn } from '../services/health'
 import { closeAllV2Sessions, initializeSdkRuntime, closeSdkRuntime, requestSessionRebuild, getHeadlessElectronPath } from '../services/agent'
 import { initCliTools, onDidChangePreparation } from '../services/cli-tools'
 import { createCliToolSkillStartup } from './cli-tool-skills'
-import { getToolCredentialBindings, initEnterpriseIdentity, issueModelAccountCredential, peekEnterpriseIdentityState, restoreOrgBrowserCookies, shutdownEnterpriseIdentity } from '../services/enterprise-identity'
+import { currentOrganizationOwner, getToolCredentialBindings, initEnterpriseIdentity, issueModelAccountCredential, peekEnterpriseIdentityState, restoreOrgBrowserCookies, shutdownEnterpriseIdentity } from '../services/enterprise-identity'
 import { getBrowserSession, onBrowserDataCleared } from '../services/browser-view.service'
 import { ENTERPRISE_IDENTITY_CHANGED_EVENT } from '../../shared/rpc/contracts/enterprise-identity.contract'
 import { CLI_TOOLS_CHANGED_EVENT } from '../../shared/rpc/contracts/cli-tools.contract'
@@ -83,7 +92,13 @@ import { combinedDisposable } from '../platform/event'
 import { initMemory } from '../platform/memory'
 import { watchAppSignals } from '../platform/refresh'
 import { initAppManager, shutdownAppManager, getAppManager } from '../apps/manager'
-import { initAppRuntime, shutdownAppRuntime, getEventRouter, getActivityStore, getImSessionRegistry, isNativeChatGone, onNativeChatDeleted, createDigitalHumanConversationSource, createRunConversationSource, deliverRunCollaborationSource, releaseTeamEpochSessions, getAppRuntime, beginWorkspaceRecovery, setWorkspaceInitialization } from '../apps/runtime'
+import { createSavedModelCheck } from '../services/saved-model-check'
+import {
+  initAppRuntime, shutdownAppRuntime, getEventRouter, getActivityStore, getImSessionRegistry, isNativeChatGone,
+  onNativeChatDeleted, createDigitalHumanConversationSource, createRunConversationSource, deliverRunCollaborationSource,
+  releaseTeamEpochSessions, getAppRuntime, beginWorkspaceRecovery, setWorkspaceInitialization,
+  inspectOrganizationSources, pendingOrganizationTasks, watchOrganizationSources, getOrganizationAppChats, listOrganizationTaskWindows
+} from '../apps/runtime'
 import { initTeamStore, shutdownTeamStore, getTeamStore, initTeamService, shutdownTeamService, getTeamService, collabReportOwnership, releaseCollaboration, releaseCollaborationsOfApp } from '../apps/team'
 import { captureDissolvedTeamRoster, reportTeamRoster } from '../apps/team/roster-reporting'
 import type { TeamStore } from '../apps/team'
@@ -91,13 +106,13 @@ import { initFederationStore, shutdownFederationStore, getFederationStore, getAu
 import { recoverPersistedOffices } from './office-recovery'
 import { initIdentity, getLocalIdentity, getLocalPublicKeyPem, signWithLocalKey } from '../http/identity'
 import { verifyOfficeCredential } from '../http/auth'
-import { setFederationInbound, sendFederationFrameToClient, sendFederationFrameToClients, listOfficeClientIds, broadcastToAll, getSessionIdentity } from '../http/websocket'
+import { setFederationInbound, sendFederationFrameToClient, sendFederationFrameToClients, listOfficeClientIds, broadcastToAll, broadcastCategoryChange, getSessionIdentity } from '../http/websocket'
 import { createFederationManager, setFederationManager, getFederationManager, makeLocationAwareSessionDeps, resolveMemberOwnerNode, withOwnerResolvedSpace, withExternalOrigin, createRelayCapture, createLocationAwareBlackboard, WsFederationClient, classifyArtifactFetchFailure, projectReplicaApplied } from '../apps/runtime/federation'
 import { getRemoteAccessStatus } from '../services/remote'
 import type { OwnerStatus, MemberWriteRecord, ArtifactRef } from '../apps/runtime/federation'
-import { SELF_NODE_ID, TEAM_EVENTS, buildTeamSessionKey } from '../../shared/apps/team-types'
+import { SELF_NODE_ID, TEAM_EVENTS, buildTeamSessionKey, isLegacyActivity } from '../../shared/apps/team-types'
 import type { BlackboardTask, BlackboardFinding, TaskStatus, TeamActivity, TeamUpdatedEvent, TeamEpoch, TeamCheck, TeamOfficeStatusKind, TeamVersionMismatch } from '../../shared/apps/team-types'
-import { parseTeamSessionKey, parseTeamChatKey, nativeChatAppId, isSpaceConversationId } from '../../shared/apps/im-keys'
+import { parseTeamSessionKey, parseTeamChatKey, parseSpaceCollabChatKey, spaceCollabChatKey, nativeChatAppId, isSpaceConversationId } from '../../shared/apps/im-keys'
 import { bindConversationLifecycle } from '../services/agent'
 import { disposeJoinedOfficeWork, createTeamRuntime, setActiveTeamRuntime, getActiveTeamRuntime, releaseTeamMailOnTurnStart, createTeamTriggerScheduler, createDefaultSessionDeps, createTeamArtifactReader, createTeamMemberRecordReader, createTeamArtifactOpener, createLocalArtifactResolver, createLocalArtifactPathResolver, createLocalTeamFileResolver, createMemberWorkDirResolver, RemoteArtifactError, pruneSharedFileCopies, defaultSharedCopyRoot, teamFolderDir, deliverOwnedCollaborationSource, observeOwnedCollaborationSources, createConversationWorkHost } from '../apps/runtime/team'
 import { readTeamMemberMessages, isAppChatConversationGenerating, sendAppChatMessage } from '../apps/runtime/app-chat'
@@ -149,7 +164,6 @@ import { registerIdleTask, startIdleDrain } from './idle-queue'
 import { seedDefaultAppIfNeeded } from '../apps/manager/seed'
 import { loadBuiltinApps } from '../apps/manager/builtin-loader'
 import { seedBuiltinSkills } from '../apps/manager/builtin-skills'
-import { verifyOfficeRuntime } from '../services/office-runtime'
 import { backfillKnowledgeSeeds } from '../apps/manager/knowledge-backfill'
 
 /** Age past which a local copy of a teammate's shared file is removed at startup. */
@@ -166,6 +180,7 @@ let onSystemResume: (() => void) | null = null
 let stopReleasingTeamMail: (() => void) | null = null
 let stopConversationLifecycle: (() => void) | null = null
 let stopOwnedCollaborationSources: (() => void) | null = null
+let releaseCategoryListeners: (() => void) | undefined
 let taskStateService: Awaited<ReturnType<typeof initTaskState>> | null = null
 let stopModelCatalogFreshness: (() => void) | null = null
 let cliSkillStartup: ReturnType<typeof createCliToolSkillStartup> | undefined
@@ -180,6 +195,56 @@ function emitOfficeStatus(teamId: string, kind: TeamOfficeStatusKind, versionMis
   const payload = versionMismatch ? { teamId, kind, versionMismatch } : { teamId, kind }
   broadcastToAll('team:office-status', payload)
   sendToRenderer('team:office-status', payload)
+}
+
+function initConversationOrganization(db: DatabaseManager): void {
+  const listeners: Array<() => void> = []
+  try {
+    setCategoryService({
+      store: new ConversationCategoryStore(db),
+      spaceExists: id => !!getSpace(id),
+      owner: currentOrganizationOwner,
+      chatIndex: getOrganizationChatIndex,
+      appChats: getOrganizationAppChats,
+      taskWindows: listOrganizationTaskWindows,
+      inspect: (space, refs) => {
+        const access = inspectOrganizationSources(space, refs)
+        const ids = refs.flatMap(ref => ref.kind === 'chat' ? [ref.conversationId] : [])
+        if (ids.length) {
+          const chats = getOrganizationChats(space, ids)
+          for (const id of ids) access.set(id, chats.has(id) ? 'visible' : 'unavailable')
+        }
+        return access
+      },
+      star: toggleStarConversation,
+      notify: event => {
+        try {
+          if (event.reset || categoryViewActive(event.spaceId)) sendToRenderer('conversation:categories-changed', event)
+        } finally {
+          broadcastCategoryChange(event)
+        }
+      },
+    })
+    // The app manager may permanently remove expired installations during initialization.
+    listeners.push(watchOrganizationSources(organizationSources))
+    listeners.push(onConversationDeleted(clearConversationCategory), onConversationStarChanged(conversationStarChanged))
+    listeners.push(onConversationIndexRebuilt(organizationSources.chatIndexRebuilt))
+    releaseCategoryListeners = () => { for (const off of listeners) off() }
+  } catch (error) {
+    if (isSchemaAheadError(error)) throw error
+    setCategoryService(undefined)
+    for (const off of listeners) off()
+    console.error('[Bootstrap] Conversation organization unavailable:', (error as NodeJS.ErrnoException)?.code ?? 'initialization failed')
+  }
+}
+
+function restorePendingTasks(): void {
+  try {
+    if (!releaseCategoryListeners || !getTeamService() || !currentOrganizationOwner()) return
+    for (const ref of pendingOrganizationTasks()) organizationSources.waiting(ref)
+  } catch (error) {
+    console.warn('[Bootstrap] Could not restore hidden tasks awaiting a decision:', (error as NodeJS.ErrnoException)?.code ?? 'lookup failed')
+  }
 }
 
 function startModelCatalogFreshness(): void {
@@ -233,6 +298,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
   // Note: SDK is initialized earlier in index.ts (before essential services)
   const db = await initStore()
   platformDb = db
+  initConversationOrganization(db)
   taskStateService = await initTaskState({
     db,
     isConversationGone: (conversationId, spaceId) => isSpaceConversationId(conversationId)
@@ -441,6 +507,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       }
 
       const emitBlackboard = (payload: Record<string, unknown>) => {
+        if (payload.kind === 'activity' && isLegacyActivity(payload.activity as TeamActivity)) return
         broadcastToAll(TEAM_EVENTS.blackboard, payload)
         sendToRenderer(TEAM_EVENTS.blackboard, payload)
       }
@@ -478,7 +545,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
               awaitingDecision: p.awaitingDecision === true,
             })
             const team = teamStore.getTeamById(p.teamId)
-            const event: TeamUpdatedEvent = { teamId: p.teamId, ...(team ? { team } : {}), changed: ['members'] }
+            const event: TeamUpdatedEvent = { teamId: p.teamId, ...(team ? { team } : {}), changed: [p.memberName ? 'members' : 'work'] }
             broadcastToAll(TEAM_EVENTS.updated, event as unknown as Record<string, unknown>)
             sendToRenderer(TEAM_EVENTS.updated, event)
             return
@@ -493,6 +560,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       }
 
       const applyAuthorityMemberWrite = (record: MemberWriteRecord) => {
+        let replicatedPayload = record.payload
         try {
           if (record.op === 'post_task') {
             const task = record.payload as unknown as BlackboardTask
@@ -521,13 +589,21 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
             teamStore.insertActivity(activity)
             emitBlackboard({ teamId: record.teamId, epochId: activity.epochId, kind: 'activity', activity })
           } else if (record.op === 'epoch_upsert') {
-            // A joiner-created conversation/run epoch (P0-1): apply the shared row,
-            // then fall through to routeAuthorityWrite so it re-replicates to every
-            // node's session list. team:updated makes open detail views refresh.
-            const epoch = record.payload as unknown as TeamEpoch
-            teamStore.upsertEpoch(epoch)
-            applyClosedTaskLocally(record.teamId, epoch.id)
             const team = teamStore.getTeamById(record.teamId)
+            const epoch = record.payload as unknown as TeamEpoch
+            if (epoch.teamId !== record.teamId || epoch.id !== record.epochId) {
+              console.warn('[Bootstrap] Ignored inconsistent epoch write', { teamId: record.teamId, epochId: record.epochId })
+              return
+            }
+            teamStore.upsertEpoch(epoch)
+            // A delayed member snapshot can lose the merge. Publish the same row used for cleanup.
+            const merged = teamStore.getEpochById(epoch.id)
+            if (merged?.teamId !== record.teamId) {
+              console.warn('[Bootstrap] No matching epoch after member write', { teamId: record.teamId, epochId: record.epochId })
+              return
+            }
+            replicatedPayload = merged as unknown as Record<string, unknown>
+            applyClosedTaskLocally(record.teamId, merged)
             const payload: TeamUpdatedEvent = {
               teamId: record.teamId,
               ...(team ? { team } : {}),
@@ -551,7 +627,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           teamId: record.teamId,
           epochId: record.epochId,
           op: record.op,
-          payload: record.payload,
+          payload: replicatedPayload,
           ...(record.taskId ? { taskId: record.taskId } : {}),
         })
       }
@@ -581,7 +657,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       // Owner-side transcript serialization, shared by the pull path
       // (readMemberHistory) and the proactive session-feed replication
       // (readOwnedTranscript) so both surfaces always agree. seq is the 1-based
-      // ordinal in the append-only transcript — stable across reads, so viewers
+      // ordinal in the transcript, stable once a turn ends, so viewers
       // pull/replicate only the tail. Carries the thoughts/tool trace so a remote
       // viewer's backfill shows the same thinking the live relay did.
       const serializeTeamTranscript = (teamId: string, appId: string, epochId: string, sinceSeq?: number) => {
@@ -591,6 +667,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           seq: start + i + 1,
           role: m.role,
           content: m.content,
+          ...(m.role === 'user' && m.metadata?.teamInputAuthor ? { teamInputAuthor: m.metadata.teamInputAuthor } : {}),
           ...(m.thoughts ? { thoughts: m.thoughts } : {}),
           ...(m.thoughtsSummary ? { thoughtsSummary: m.thoughtsSummary } : {}),
           ...(m.timestamp ? { ts: Date.parse(m.timestamp) || undefined } : {}),
@@ -698,7 +775,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         // (which does not exist) and is silently never written — the cause of
         // "history-not-found" on a viewer and a member's reply flashing then
         // vanishing with no record on either side.
-        runLocalTurn: async (request) => {
+        runLocalTurn: async (request, inputAuthor) => {
           // This path runs a member's turn WITHOUT passing through the kernel's
           // wakeTarget, so none of its status pushes fire. The other side learns
           // through the roster round-trip; this machine — the one whose own
@@ -715,8 +792,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
                   teamId,
                   team,
                   liveStatus: getActiveTeamRuntime()?.getObservableStatus(teamId) ?? team.status,
-                  // A member's working state shows on the roster and on the task it serves.
-                  changed: ['members', 'conversations'],
+                  changed: ['work', 'conversations'],
                 }
               : { teamId }
             broadcastToAll(TEAM_EVENTS.updated, payload as unknown as Record<string, unknown>)
@@ -735,6 +811,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
                 withOwnerResolvedSpace(
                   withExternalOrigin(request, {
                     teamName: team?.name,
+                    inputAuthor,
                     fromMemberName: request.teamContext.fromAppId
                       ? teamStore.getMember(teamId, request.teamContext.fromAppId, request.teamContext.epochId)?.memberName ?? null
                       : null,
@@ -764,12 +841,10 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           broadcastToAll('team:presence', payload)
           sendToRenderer('team:presence', payload)
         },
-        // Roster changed (a member joined / the joiner materialized its shadow
-        // office) → refresh the relationship graph + member list on both ends by
-        // emitting team:updated, the event the renderer re-fetches the team on.
-        onRosterChanged: (officeId) => {
+        onRosterChanged: (officeId, change) => {
+          if (change === 'members') organizationSources.changed('team', officeId)
           const team = teamStore.getTeamById(officeId)
-          const payload: TeamUpdatedEvent = { teamId: officeId, ...(team ? { team } : {}), changed: ['members'] }
+          const payload: TeamUpdatedEvent = { teamId: officeId, ...(team ? { team } : {}), changed: [change] }
           broadcastToAll(TEAM_EVENTS.updated, payload as unknown as Record<string, unknown>)
           sendToRenderer(TEAM_EVENTS.updated, payload)
         },
@@ -866,7 +941,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           const projection = projectReplicaApplied(officeId, applied, (taskId) => teamStore.getTaskById(taskId))
           for (const epochId of projection.epochIds) {
             const epoch = teamStore.getEpochById(epochId)
-            if (epoch?.endReason === 'cleared' || epoch?.workItem?.status === 'completed') applyClosedTaskLocally(officeId, epochId)
+            if (epoch) applyClosedTaskLocally(officeId, epoch)
           }
           for (const event of projection.boardEvents) emitBlackboard(event as unknown as Record<string, unknown>)
           if (projection.refresh) {
@@ -886,6 +961,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         // memberKicked notice so the renderer tells the user (never silent). The
         // name is resolved before the roster converges past the removed row.
         onMemberRemovedRemote: (officeId, appId, ownMember) => {
+          organizationSources.changed('team', officeId)
           const team = teamStore.getTeamById(officeId)
           const kickedName = ownMember
             ? teamStore.listMembersByTeam(officeId).find((m) => m.appId === appId)?.memberName
@@ -902,6 +978,7 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         // Execution profiles and workspace leases must survive until local teardown succeeds.
         onOfficeDissolvedRemote: (officeId) => {
           void disposeJoinedOfficeWork(teamStore, getActiveTeamRuntime(), officeId).then(() => {
+            organizationSources.removed('team', officeId)
             const event: TeamUpdatedEvent = { teamId: officeId, removed: true, removedReason: 'dissolved-remote' }
             broadcastToAll(TEAM_EVENTS.updated, event as unknown as Record<string, unknown>)
             sendToRenderer(TEAM_EVENTS.updated, event)
@@ -1068,8 +1145,15 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
 
     // Human name for an IM chatKey ("{instanceId}:{chatType}:{chatId}"): resolve
     // the running IM instance + session so a conversation labels as the chat's
-    // real name, not a raw id. Null for native / member chatKeys.
+    // real name, not a raw id. A collaboration room names itself after its space
+    // conversation. Null for native / member chatKeys.
     const describeTeamChatKey = (teamId: string, chatKey: string): string | null => {
+      const collabConversationId = parseSpaceCollabChatKey(chatKey)
+      if (collabConversationId !== null) {
+        const spaceId = teamStore.getTeamById(teamId)?.owningSpaceId
+        if (!spaceId || !isSpaceConversationId(collabConversationId)) return null
+        return cachedConversationTitle(spaceId, collabConversationId)?.trim() || null
+      }
       const parsed = parseTeamChatKey(chatKey)
       if (!parsed) return null
       const lead = teamStore.getTeamById(teamId)?.leadAppId
@@ -1103,9 +1187,9 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
         }
       })
     }
-    function applyClosedTaskLocally(teamId: string, epochId: string): void {
-      const epoch = teamStore?.getEpochById(epochId)
-      if (epoch?.teamId !== teamId || (epoch.endReason !== 'cleared' && epoch.workItem?.status !== 'completed')) return
+    function applyClosedTaskLocally(teamId: string, epoch: TeamEpoch): void {
+      if (epoch.teamId !== teamId || (epoch.endReason !== 'cleared' && epoch.workItem?.status !== 'completed')) return
+      const epochId = epoch.id
       closeTaskDecisions(teamId, epochId)
       void getActiveTeamRuntime()?.applyClosedTask(teamId, epochId).catch(error => {
         console.error('[Team] Replicated task teardown failed', { teamId, epochId, error })
@@ -1135,6 +1219,10 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       createTeamRuntime({
         store: teamStore,
         session: teamSessionDeps,
+        localInputAuthor: () => {
+          const { id, displayName } = getLocalIdentity()
+          return { nodeId: id, displayName }
+        },
         readArtifact: readTeamArtifact,
         readMemberRecord: readTeamMemberRecord,
         turnTimeoutMs: getConfig().agent?.teamTurnTimeoutMs,
@@ -1175,6 +1263,14 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
           sendToRenderer(TEAM_EVENTS.updated, payload)
         },
         teamFolderRoot,
+        taskEndNotice: {
+          viewerIdentity: () => getLocalIdentity().id,
+          completionEnabled: areTaskCompletionNotificationsEnabled,
+          notify: (title, body, target) => {
+            if (appManager.getApp(target.appId)?.userOverrides?.notificationLevel === 'none') return false
+            notifyAppEvent(title, body, target)
+          },
+        },
         // A space coordinator's "inbox" is its space conversation: member
         // replies and turn-end notices land there through the conversation
         // delivery layer (join compatible work, otherwise start a separate turn). A full
@@ -1272,6 +1368,11 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       store: teamStore,
       isConversationBusy: isNativeConversationBusy,
       getViewerIdentity: () => getLocalIdentity().id,
+      getOrganizationOwner: () => releaseCategoryListeners ? currentOrganizationOwner() : undefined,
+      checkLocalModel: createSavedModelCheck(appId => {
+        const app = appManager.getApp(appId)
+        return app ? app.userOverrides : false
+      }),
       getConversationMember: (teamId, chatKey) => {
         const parsed = parseTeamChatKey(chatKey)
         if (!parsed) return undefined
@@ -1337,6 +1438,8 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
       onRunStateChanged: (teamId) => getFederationManager()?.broadcastRosterFor(teamId),
     })
 
+    restorePendingTasks()
+    organizationSources.ready()
     teamStore.setWorkRemovedHandler((teamId, epochId) => {
       const activityStore = getActivityStore()
       if (!activityStore) throw new Error('Activity storage is unavailable while removing collaboration actors.')
@@ -1399,6 +1502,12 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
     // one, so hidden member apps can never outlive the work they were made for.
     if (teamService) {
       const release = (conversationId: string): void => releaseCollaboration(teamStore, teamService, conversationId)
+      onConversationRenamed((spaceId, conversationId, title) => {
+        const team = teamStore.getCollabTeamByConversation(conversationId)
+        if (!team || team.owningSpaceId !== spaceId) return
+        const epoch = teamStore.getLatestConversationEpoch(team.id, spaceCollabChatKey(conversationId))
+        if (epoch && epoch.title !== title) teamStore.renameEpoch(epoch.id, title)
+      })
       onConversationDeleted((_spaceId, conversationId) => release(conversationId))
       onNativeChatDeleted(release)
       appManager.onAppUninstalled((app) => releaseCollaborationsOfApp(teamStore, teamService, app))
@@ -1505,7 +1614,6 @@ async function initializePlatformAndApps(onWorkspaceDataReady: () => void): Prom
   // removed from this machine some other way, or a dissolve cut short by a crash.
   registerIdleTask('prune-team-folders', () => getActiveTeamRuntime()?.teamFolders.prune())
   registerIdleTask('seed-builtin-skills', () => seedBuiltinSkills(appManager))
-  registerIdleTask('verify-office-runtime', () => verifyOfficeRuntime())
   registerIdleTask('prepare-cli-tools', async () => { await cliSkillStartup?.prepareInBackground() })
   // Applies the store's CLI catalog and installs the tools it delivers. Only a
   // store that declares command-line tools is read, and only then are focus,
@@ -1541,6 +1649,9 @@ export function initializeExtendedServices(): void {
     onDidChange: state => {
       sendToRenderer(ENTERPRISE_IDENTITY_CHANGED_EVENT, state)
       broadcastToAll(ENTERPRISE_IDENTITY_CHANGED_EVENT, { ...state })
+    },
+    onPrincipalChange: () => {
+      if (syncCategoryIdentity()) restorePendingTasks()
     },
     onDidChangeModelAccounts: followOrganizationSignIn,
   })
@@ -1830,6 +1941,9 @@ export async function cleanupExtendedServices(): Promise<void> {
   let cacheShutdown: Promise<void> | null = null
   // Withdraw tool credentials first: nothing may use them once quitting starts.
   shutdownEnterpriseIdentity()
+  releaseCategoryListeners?.()
+  releaseCategoryListeners = undefined
+  setCategoryService(undefined)
   const runtimeManagerShutdown = shutdownExternalRuntimes().catch(error => console.error('[Bootstrap] External runtime shutdown failed:', error))
   try {
     // Space: Flush any throttled activity timestamps to disk before teardown

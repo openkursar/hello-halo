@@ -115,15 +115,25 @@ export function ReferenceLayer({ conversationId, conversationTitle, composerVisi
         addOffered(current)
       }
     }
+    let frame = 0
     const onScroll = (event: Event) => {
       const target = event.target as Element | null
       if (target?.closest?.('[data-reference-layer]')) return
-      dismissOffer()
+      const current = useSelectionStore.getState().offered
+      if (!current?.measureAfterScroll) return dismissOffer()
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        if (useSelectionStore.getState().offered !== current) return
+        const rect = current.measureAfterScroll?.(target)
+        if (!rect) return dismissOffer()
+        useSelectionStore.setState({ offered: { ...current, rect } })
+      })
     }
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('scroll', onScroll, true)
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
+      cancelAnimationFrame(frame)
       window.removeEventListener('scroll', onScroll, true)
     }
   }, [active])

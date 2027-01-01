@@ -56,8 +56,12 @@ export interface EmailAccountSource {
   setupHint: string
 }
 
+export function addressKey(address: string): string {
+  return address.trim().toLowerCase()
+}
+
 export function sameAddress(a: string, b: string): boolean {
-  return a.trim().toLowerCase() === b.trim().toLowerCase()
+  return addressKey(a) === addressKey(b)
 }
 
 export function connectionRevision(connection: Omit<MailConnection, 'password'>, password: string): string {

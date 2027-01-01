@@ -126,6 +126,38 @@ describe('session-owned engine registry', () => {
     expect(state.modules.get('halo')![0].initialize).toHaveBeenCalledOnce()
   })
 
+  it('wakes only the accepting session, including input that beats the wait, and keeps cancellation local', async () => {
+    await sdk.initSdk()
+    const module = state.modules.get('halo')![0]
+    const servers = ['left', 'right'].map(name => sdk.createSdkMcpServer({ name }))
+    const [left, right] = await Promise.all(servers.map(server => sdk.createSession({ mcpServers: { 'ai-terminal': server } })))
+    const source = await module.createSession.mock.results[0].value
+    const send = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const pending = vi.fn(() => false)
+    Object.assign(source, { sendIntoLiveTurn: send, hasPendingInput: pending })
+    const local = new AbortController()
+    const first = sdk.toolWaitSignal(servers[0], { signal: local.signal })!
+    const second = sdk.toolWaitSignal(servers[0], {})!
+    const unrelated = sdk.toolWaitSignal(servers[1], {})!
+    local.abort()
+    expect(first.aborted).toBe(true)
+    expect(second.aborted).toBe(false)
+    expect(left.sendIntoLiveTurn('not admitted')).toBe(false)
+    expect(second.aborted).toBe(false)
+    expect(left.sendIntoLiveTurn('report progress')).toBe(true)
+    expect(second.reason).toBe('live-input')
+    expect(unrelated.aborted).toBe(false)
+    pending.mockReturnValueOnce(true)
+    expect(sdk.toolWaitSignal(servers[0], {})?.reason).toBe('live-input')
+    const resumed = sdk.toolWaitSignal(servers[0], {})!
+    expect(resumed.aborted).toBe(false)
+    left.close()
+    expect(resumed.aborted).toBe(true)
+    expect(unrelated.aborted).toBe(false)
+    right.close()
+    await Promise.all([left.flush(), right.flush()])
+  })
+
   it('routes concurrent sessions and queries by captured engine and model', async () => {
     await sdk.initSdk()
     const [halo, cc] = await Promise.all([

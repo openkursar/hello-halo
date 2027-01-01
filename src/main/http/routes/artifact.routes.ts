@@ -4,7 +4,8 @@
  */
 import type { Express, Request, Response } from 'express'
 import { randomUUID } from 'crypto'
-import { createWriteStream, mkdirSync, renameSync, unlink } from 'fs'
+import { constants, createWriteStream, mkdirSync, renameSync, unlink } from 'fs'
+import { open, type FileHandle } from 'fs/promises'
 import {
   basename,
   collectFiles,
@@ -68,13 +69,15 @@ function attachment(fileName: string): string {
  * Sends one file as a download. A file that cannot be opened gets an error
  * response; a read that fails after bytes went out can only drop the connection.
  */
-function sendFileAttachment(res: Response, filePath: string, size: number): void {
+function sendFileAttachment(res: Response, filePath: string, size: number, file?: FileHandle): void {
   const fileName = basename(filePath)
   const ext = fileName.split('.').pop()?.toLowerCase() || ''
   res.setHeader('Content-Type', DOWNLOAD_TYPES[ext] || 'application/octet-stream')
   res.setHeader('Content-Disposition', attachment(fileName))
   res.setHeader('Content-Length', size)
-  createReadStream(filePath)
+  const stream = file ? file.createReadStream() : createReadStream(filePath)
+  if (file) res.once('close', () => stream.destroy())
+  stream
     .on('error', (error: NodeJS.ErrnoException) => {
       console.error('[Download] Could not read the file:', error.message)
       if (res.headersSent) {
@@ -238,6 +241,24 @@ export function registerArtifactRoutes(app: Express): void {
       return
     }
     try {
+      if (typeof ticketPath !== 'string') {
+        const { filePath, dev, ino, ctimeMs } = ticketPath
+        const file = await open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+        let streaming = false
+        try {
+          const stats = await file.stat()
+          if (!stats.isFile() || stats.dev !== dev || stats.ino !== ino || stats.ctimeMs !== ctimeMs) {
+            console.warn('[Download] Team copy changed after ticket issue')
+            res.status(404).json({ success: false, error: 'File not found' })
+            return
+          }
+          sendFileAttachment(res, filePath, stats.size, file)
+          streaming = true
+        } finally {
+          if (!streaming) await file.close()
+        }
+        return
+      }
       const validatedPath = validateFilePath(res, ticketPath, 'read')
       if (!validatedPath) {
         return
@@ -249,7 +270,9 @@ export function registerArtifactRoutes(app: Express): void {
       }
       sendFileAttachment(res, validatedPath, stats.size)
     } catch (error) {
-      res.status(500).json({ success: false, error: (error as Error).message })
+      const code = (error as NodeJS.ErrnoException).code
+      console.warn('[Download] Ticket redemption failed:', code)
+      res.status(code === 'ENOENT' || code === 'ELOOP' ? 404 : 500).json({ success: false, error: 'Could not read the file' })
     }
   })
 

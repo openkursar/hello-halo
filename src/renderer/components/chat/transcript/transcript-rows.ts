@@ -10,7 +10,7 @@
  */
 
 import type { Message } from '../../../types'
-import { isTeamTranscriptMessage } from '../../../../shared/transcript'
+import { isCrossConversationTranscriptMessage, isTeamSystemNotice, isTeamTranscriptMessage } from '../../../../shared/transcript'
 import { messageRowKey, messageRowKeys } from '../../../utils/message-row-key'
 import { arrivedDuring } from './arrivals'
 
@@ -23,7 +23,8 @@ export interface TranscriptRows {
   readonly isGenerating: boolean
   /**
    * Messages drawn as rows. Injected messages are shown on the reply they
-   * follow, and a running turn's empty reply placeholder is not drawn.
+   * follow; a running turn's empty reply is drawn only if it carries injections
+   * not already rendered by the live stream.
    */
   readonly messages: readonly Message[]
   /** React identity of each row (`messageRowKeys`). */
@@ -40,6 +41,9 @@ export interface TranscriptRows {
   readonly liveOpeners: readonly Message[]
   /** Index in `source` of each row. */
   readonly sourceIndexes: readonly number[]
+  /** Absolute row numbers of standalone prompts, never copies of their text. */
+  readonly prompts: readonly number[]
+  readonly unchangedRows: number
   /** Source index of each reply owning injected messages, arrivals or openers. */
   readonly attachmentOwners: ReadonlyMap<string, number>
   /** Row index of each key at the last full build, covering the first `indexedRows` rows. */
@@ -84,8 +88,9 @@ function inputsFor(source: readonly Message[], index: number): ReplyInputs {
   let contiguous = true
   for (let at = index + 1; at < source.length && isProcessInput(source[at]); at++) {
     const message = source[at]
-    if (arrivedDuring(message, reply)) arrivals.push(message)
-    else if (contiguous && message.source === 'injection') injections.push(message)
+    if (arrivedDuring(message, reply)) {
+      if (!isTeamSystemNotice(message)) arrivals.push(message)
+    } else if (contiguous && message.source === 'injection') injections.push(message)
     else contiguous = false
   }
   return { injections, arrivals }
@@ -110,9 +115,9 @@ export function inputsByReply(messages: readonly Message[]): Map<string, ReplyIn
   return byReply
 }
 
-/** A teammate's delivery that opened a turn; the writer states it with `inputMode: 'turn'`. */
+/** A teammate's or another conversation's delivery that opened a turn; the writer states it with `inputMode: 'turn'`. */
 function isTurnOpener(message: Message): boolean {
-  return isTeamTranscriptMessage(message) && message.metadata?.inputMode === 'turn'
+  return message.metadata?.inputMode === 'turn' && (isTeamTranscriptMessage(message) || isCrossConversationTranscriptMessage(message))
 }
 
 function isOwnReply(message: Message | undefined): boolean {
@@ -123,7 +128,7 @@ function isOwnReply(message: Message | undefined): boolean {
 function openersFor(source: readonly Message[], index: number): Message[] {
   let at = index
   while (at > 0 && isTurnOpener(source[at - 1])) at--
-  return at === index ? [] : source.slice(at, index)
+  return at === index ? [] : source.slice(at, index).filter(message => !isTeamSystemNotice(message))
 }
 
 /**
@@ -157,6 +162,7 @@ function attachedArrivals(source: readonly Message[], from = 0): Set<Message> {
 
 function buildRows(source: readonly Message[], isGenerating: boolean): TranscriptRows {
   const messages: Message[] = []
+  const prompts: number[] = []
   const sourceIndexes: number[] = []
   const previousCosts: number[] = []
   const injections = new Map<string, Message[]>()
@@ -169,19 +175,23 @@ function buildRows(source: readonly Message[], isGenerating: boolean): Transcrip
   const attached = attachedArrivals(source)
   for (let i = 0; i < source.length; i++) {
     const message = source[i]
-    if (message.source === 'injection' || attached.has(message) || isAttachedOpener(source, i, isGenerating)) continue
+    if (attached.has(message) || isAttachedOpener(source, i, isGenerating) || isTeamSystemNotice(message)) continue
+    let hasInjections = false
     if (message.role === 'assistant') {
       const inputs = inputsFor(source, i)
+      for (const injection of inputs.injections) attached.add(injection)
+      hasInjections = inputs.injections.length > 0
       const opened = isOwnReply(message) ? openersFor(source, i) : []
       if (inputs.injections.length) injections.set(message.id, inputs.injections)
       if (inputs.arrivals.length) arrivals.set(message.id, inputs.arrivals)
       if (opened.length) openers.set(message.id, opened)
       if (inputs.injections.length || inputs.arrivals.length || opened.length) attachmentOwners.set(message.id, i)
     }
-    if (isHiddenPlaceholder(message, i, lastPlain, isGenerating)) {
+    if (isHiddenPlaceholder(message, i, lastPlain, isGenerating) && !hasInjections) {
       liveOpeners = openers.get(message.id) ?? liveOpeners
       continue
     }
+    if (message.role === 'user') prompts.push(messages.length)
     messages.push(message)
     sourceIndexes.push(i)
     previousCosts.push(lastCost)
@@ -190,6 +200,7 @@ function buildRows(source: readonly Message[], isGenerating: boolean): Transcrip
   const keys = messageRowKeys(messages)
   return {
     source, isGenerating, messages, keys, previousCosts, injections, arrivals, openers, liveOpeners, sourceIndexes, attachmentOwners,
+    prompts, unchangedRows: 0,
     keyRows: new Map(keys.map((key, row) => [key, row])),
     indexedRows: keys.length,
   }
@@ -226,6 +237,7 @@ export function nextTranscriptRows(prev: TranscriptRows | null, source: readonly
   const keepRows = rowsBefore(prev.sourceIndexes, from)
   const indexedRows = Math.min(prev.indexedRows, keepRows)
   const messages = prev.messages.slice(0, keepRows)
+  const prompts = prev.prompts.slice(0, rowsBefore(prev.prompts, keepRows))
   const sourceIndexes = prev.sourceIndexes.slice(0, keepRows)
   const previousCosts = prev.previousCosts.slice(0, keepRows)
   const keys = prev.keys.slice(0, keepRows)
@@ -255,9 +267,12 @@ export function nextTranscriptRows(prev: TranscriptRows | null, source: readonly
   const attached = attachedArrivals(source, from)
   for (let i = from; i < source.length; i++) {
     const message = source[i]
-    if (message.source === 'injection' || attached.has(message) || isAttachedOpener(source, i, isGenerating)) continue
+    if (attached.has(message) || isAttachedOpener(source, i, isGenerating) || isTeamSystemNotice(message)) continue
+    let hasInjections = false
     if (message.role === 'assistant') {
       const inputs = inputsFor(source, i)
+      for (const injection of inputs.injections) attached.add(injection)
+      hasInjections = inputs.injections.length > 0
       const opened = isOwnReply(message) ? openersFor(source, i) : []
       if (inputs.injections.length || inputs.arrivals.length || opened.length) {
         own()
@@ -267,7 +282,7 @@ export function nextTranscriptRows(prev: TranscriptRows | null, source: readonly
         attachmentOwners.set(message.id, i)
       }
     }
-    if (isHiddenPlaceholder(message, i, lastPlain, isGenerating)) {
+    if (isHiddenPlaceholder(message, i, lastPlain, isGenerating) && !hasInjections) {
       liveOpeners = openers.get(message.id) ?? liveOpeners
       continue
     }
@@ -277,6 +292,7 @@ export function nextTranscriptRows(prev: TranscriptRows | null, source: readonly
     if ((indexedAt !== undefined && indexedAt < indexedRows && keys[indexedAt] === key) || keys.indexOf(key, indexedRows) !== -1) {
       return buildRows(source, isGenerating)
     }
+    if (message.role === 'user') prompts.push(messages.length)
     messages.push(message)
     sourceIndexes.push(i)
     previousCosts.push(lastCost)
@@ -287,6 +303,7 @@ export function nextTranscriptRows(prev: TranscriptRows | null, source: readonly
 
   return {
     source, isGenerating, messages, keys, previousCosts, injections, arrivals, openers, liveOpeners, sourceIndexes, attachmentOwners,
+    prompts, unchangedRows: keepRows,
     keyRows: prev.keyRows,
     indexedRows,
   }

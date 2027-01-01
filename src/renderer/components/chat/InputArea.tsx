@@ -38,9 +38,12 @@ import { commitCommentEdits, ComposerReferenceChips, notifyReferenceLimit, useHa
 import { api } from '../../api'
 import { isElectron } from '../../api/transport'
 import { ImageAttachmentPreview } from './ImageAttachmentPreview'
+import { ReturnedAdditions } from './ReturnedAdditions'
+import { reserveAddition, settleAddition } from '../../stores/returned-inputs.store'
 import { KnowledgeBaseButton } from './KnowledgeBaseButton'
 import { processImage, isValidImageType, formatFileSize } from '../../utils/imageProcessor'
 import { continueDigitalHumanConversation } from '../../utils/conversation-navigation'
+import { preloadMarkdownPlugins } from '../../lib/streamdown-plugins'
 import { completeSlashCommand, prefillSkillCommand } from '../../utils/skill-command'
 import type { ImageAttachment } from '../../types'
 import type { FileQueryItem } from '../../../shared/types/artifact'
@@ -166,9 +169,12 @@ interface InputAreaProps {
   onSend: (content: string, images?: ImageAttachment[], thinkingEnabled?: boolean, options?: ComposerSendOptions) => void | Promise<void | boolean>
   /**
    * Called when user submits a message while generation is in progress (mid-turn inject).
-   * Resolving false means nothing was added: the text and cards come back.
+   * A synchronous refusal leaves the composer intact. A later false hands the draft back.
    */
-  onInject?: (content: string, references?: ContentReference[]) => Promise<void | boolean>
+  onInject?: (content: string, references?: ContentReference[], images?: ImageAttachment[]) => false | Promise<void | boolean>
+  supportsImageInjection?: boolean
+  /** Board chats own their drafts here; team chats have a separate receipt queue. */
+  recoverAdditions?: boolean
   /** Stop the current generation. Omit for inject-only inputs that cannot stop the
    *  underlying process (e.g. the automation run-detail supplement input); the Stop
    *  button is then hidden. */
@@ -177,6 +183,8 @@ interface InputAreaProps {
   placeholder?: string
   isCompact?: boolean
   toolbarSlot?: React.ReactNode
+  /** Right after the recipient: what stands in this conversation with it (its reminders), so the recipient never moves. */
+  leadingSlot?: React.ReactNode
   /** Controls placed just left of the send button (e.g. model and quota). */
   sendSlot?: React.ReactNode
   /** Available slash commands for the "/" quick-input autocomplete */
@@ -226,6 +234,11 @@ interface InputAreaProps {
    */
   draftKey?: string
   /**
+   * Where the reference cards live when that is not `draftKey`: the key the
+   * page's selection bar adds to, i.e. the conversation's id.
+   */
+  referenceKey?: string
+  /**
    * Conversation goal: the "+" menu row, goal mode, and the shelf above the
    * card. Only the space conversation board sets this, and only for engines
    * that keep goals.
@@ -240,11 +253,24 @@ interface InputAreaProps {
 }
 
 // Draft attachments stay in memory; image data must not fill browser storage.
-// The cards live in the composer-references store under the same key.
+// The cards live in the composer-references store under the reference key.
 interface InputDraft { content: string; images: ImageAttachment[] }
 const inputDrafts = new Map<string, InputDraft>()
+// A cleared editor is still occupied while its ordinary send may need to come back.
+const pendingSends = new Map<string, number>()
 // A failed send can settle after its original input has been replaced.
 const draftRecoverySubscribers = new Map<string, Set<(draft: InputDraft) => void>>()
+/** A queued message is independent of anything composed since. Restore the whole input or leave both untouched. */
+export function restoreUnsentInput(key: string, referenceKey: string, input: { content: string; images?: ImageAttachment[]; references?: ContentReference[] }): boolean {
+  const cards = useComposerReferencesStore.getState()
+  if (pendingSends.has(key) || inputDrafts.has(key) || cards.drafts.get(referenceKey)?.length) return false
+  const draft = { content: input.content, images: input.images ?? [] }
+  inputDrafts.set(key, draft)
+  cards.restore(referenceKey, input.references ?? [])
+  draftRecoverySubscribers.get(key)?.forEach(listener => listener(draft))
+  return true
+}
+
 // Cards of a composer with no draft key live under a key of its own, gone with it.
 let composerInstanceSeq = 0
 
@@ -271,7 +297,7 @@ interface ImageError {
 }
 
 // Memoized: the composer is large and its parent re-renders on every turn-state change.
-export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isGenerating, placeholder, isCompact = false, toolbarSlot, sendSlot, draftKey, slashCommands = [], mentionSpaceId, mentionConversations = [], hideToolsetControls = false, hideKnowledgeControls = false, standalone = false, digitalHumanSelector, goal, imagesViaOcr = false }: InputAreaProps) {
+export const InputArea = memo(function InputArea({ onSend, onInject, supportsImageInjection = true, recoverAdditions, onStop, isGenerating, placeholder, isCompact = false, toolbarSlot, leadingSlot, sendSlot, draftKey, referenceKey: referenceKeyProp, slashCommands = [], mentionSpaceId, mentionConversations = [], hideToolsetControls = false, hideKnowledgeControls = false, standalone = false, digitalHumanSelector, goal, imagesViaOcr = false }: InputAreaProps) {
   const { t } = useTranslation()
   const sendKeyMode = useAppStore(state => state.config?.chat?.sendKeyMode ?? 'enter')
   const currentDraftKey = useRef(draftKey)
@@ -280,18 +306,20 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
   const [isFocused, setIsFocused] = useState(false)
   const [images, setImages] = useState<ImageAttachment[]>(() => draftKey ? inputDrafts.get(draftKey)?.images ?? [] : [])
   const [instanceKey] = useState(() => `composer-${++composerInstanceSeq}`)
-  const referenceKey = draftKey ?? instanceKey
+  const referenceKey = referenceKeyProp ?? draftKey ?? instanceKey
+  const currentReferenceKey = useRef(referenceKey)
+  currentReferenceKey.current = referenceKey
   const references = useComposerReferences(referenceKey)
   const writingComment = useHasNewCommentText(referenceKey)
   useEffect(() => {
-    if (draftKey) return
+    if (referenceKey !== instanceKey) return
     return () => { useComposerReferencesStore.getState().take(instanceKey) }
-  }, [draftKey, instanceKey])
+  }, [referenceKey, instanceKey])
   useEffect(() => {
     if (!draftKey) return
     const restore = (draft: InputDraft) => {
       setContent(current => current || draft.content)
-      setImages(current => current.length ? current : draft.images)
+      setImages(current => [...new Map([...draft.images, ...current].map(image => [image.id, image])).values()])
     }
     const listeners = draftRecoverySubscribers.get(draftKey) ?? new Set<(draft: InputDraft) => void>()
     listeners.add(restore)
@@ -303,14 +331,9 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
       if (!listeners.size) draftRecoverySubscribers.delete(draftKey)
     }
   }, [draftKey])
-  useEffect(() => {
-    if (draftKey) {
-      if (content || images.length) inputDrafts.set(draftKey, { content, images })
-      else inputDrafts.delete(draftKey)
-    }
-  }, [draftKey, content, images])
   const [isDragOver, setIsDragOver] = useState(false)
-  const [isProcessingImages, setIsProcessingImages] = useState(false)
+  const [imageBatches, setImageBatches] = useState(0)
+  const isProcessingImages = imageBatches > 0
   // Files a remote client is still uploading into the space (see uploadFiles).
   // Their cards are not in the message yet, so no way of sending goes out until they land.
   const [uploadingCount, setUploadingCount] = useState(0)
@@ -337,6 +360,12 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
   const cardRef = useRef<HTMLDivElement>(null)
   const plusTriggerRef = useRef<HTMLButtonElement>(null)
   const goalMode = !!goal?.active
+  const composing = isProcessingImages || uploading || writingComment || goalMode
+  useEffect(() => {
+    if (!draftKey) return
+    if (content || images.length || composing) inputDrafts.set(draftKey, { content, images })
+    else inputDrafts.delete(draftKey)
+  }, [draftKey, content, images, composing])
   // A remote client's files are not on the host, so only uploaded images make sense there.
   const canAttachLocalPaths = isElectron()
 
@@ -501,7 +530,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
     const filesToProcess = files.slice(0, remainingSlots)
 
     // Show loading state during compression
-    setIsProcessingImages(true)
+    setImageBatches(count => count + 1)
 
     try {
       const newImages = await Promise.all(filesToProcess.map(processFileWithCompression))
@@ -511,7 +540,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
         setImages(prev => [...prev, ...validImages])
       }
     } finally {
-      setIsProcessingImages(false)
+      setImageBatches(count => count - 1)
     }
   }
 
@@ -1031,12 +1060,12 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
 
   // Handle send — routes to inject path when generation is in progress
   const handleSend = () => {
-    if (uploading) return
+    if (uploading || isProcessingImages || (isGenerating && !goalMode && !onInject)) return
     const textToSend = isOnboardingSendStep ? onboardingPrompt : content.trim()
     // Sending means the writing is done: comments still open in the content go in as written.
     commitCommentEdits(referenceKey)
     const referenceCount = useComposerReferencesStore.getState().drafts.get(referenceKey)?.length ?? 0
-    // Resolving false (or failing) means nothing went out: what was taken comes back, in order.
+    // Rejected and unconfirmed submissions both return the draft. Neither is replayed here.
     const handBackIfRefused = (result: unknown, sentImages: ImageAttachment[], sentReferences: ContentReference[], inject: boolean) => {
       if (!draftKey || !(result instanceof Promise)) return
       const key = draftKey
@@ -1044,28 +1073,56 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
         const recoveryKey = currentDraftKey.current ?? key
         const saved = inputDrafts.get(recoveryKey)
         const restored = {
-          content: saved?.content || textToSend,
-          images: saved?.images.length ? saved.images : sentImages,
+          content: saved?.content || content,
+          images: [...new Map([...sentImages, ...(saved?.images ?? [])].map(image => [image.id, image])).values()],
         }
         inputDrafts.set(recoveryKey, restored)
-        useComposerReferencesStore.getState().restore(recoveryKey, sentReferences)
+        useComposerReferencesStore.getState().restore(currentReferenceKey.current, sentReferences)
         draftRecoverySubscribers.get(recoveryKey)?.forEach(listener => listener(restored))
       }
-      void result.then(accepted => {
+      if (recoverAdditions) pendingSends.set(key, (pendingSends.get(key) ?? 0) + 1)
+      const finish = (accepted: unknown) => {
+        if (recoverAdditions) {
+          const count = pendingSends.get(key) ?? 0
+          if (count > 1) pendingSends.set(key, count - 1)
+          else pendingSends.delete(key)
+        }
         if (accepted === false) restoreDraft()
-      }).catch(error => {
+      }
+      void result.then(finish, error => {
         console.warn('[InputArea] Send failed', { draftKey: key, inject, error })
-        restoreDraft()
+        finish(false)
       })
     }
 
     if (isGenerating && !goalMode) {
-      // Mid-turn inject: text and cards (no images, no thinking toggle)
-      if ((textToSend || referenceCount > 0) && onInject) {
-        trackSend(textToSend, [], true)
+      const sentImages = supportsImageInjection ? images : []
+      if ((textToSend || referenceCount > 0 || sentImages.length > 0) && onInject) {
         const injected = useComposerReferencesStore.getState().take(referenceKey)
-        handBackIfRefused(onInject(textToSend, injected.length > 0 ? injected : undefined), [], injected, true)
+        const reservation = recoverAdditions && draftKey
+          ? reserveAddition(draftKey, { content, images: sentImages, references: injected }) : undefined
+        if (recoverAdditions && draftKey && !reservation) {
+          useComposerReferencesStore.getState().restore(referenceKey, injected)
+          showError(t('Too many messages are waiting. Try again after some have been handled.'))
+          return
+        }
+        const result = onInject(textToSend, injected.length > 0 ? injected : undefined, sentImages.length > 0 ? sentImages : undefined)
+        if (result === false) {
+          if (reservation) settleAddition(reservation)
+          useComposerReferencesStore.getState().restore(referenceKey, injected)
+          return
+        }
+        trackSend(textToSend, sentImages, true)
+        if (draftKey && supportsImageInjection) inputDrafts.delete(draftKey)
+        if (reservation) {
+          const restore = () => restoreUnsentInput(reservation.conversationId, referenceKey, reservation)
+          void result.then(accepted => settleAddition(reservation, accepted === false ? restore : undefined), error => {
+            console.warn('[InputArea] Addition failed', { draftKey, error })
+            settleAddition(reservation, restore)
+          })
+        } else handBackIfRefused(result, sentImages, injected, true)
         setContent('')
+        if (supportsImageInjection) setImages([])
         if (draftKey) useChatStore.getState().clearComposerDraft(draftKey)
         handleMentionClose()
         handleSlashClose()
@@ -1224,7 +1281,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
     (goalMode
       ? (goal!.canSubmit(content) && !isProcessingImages && !uploading)
       : isGenerating
-        ? ((content.trim().length > 0 || hasReferences) && !!onInject && !uploading)
+        ? ((content.trim().length > 0 || hasReferences || (supportsImageInjection && images.length > 0)) && !!onInject && !isProcessingImages && !uploading)
         : ((content.trim().length > 0 || images.length > 0 || hasReferences) && !isProcessingImages && !uploading)
     )
   const hasImages = images.length > 0
@@ -1316,6 +1373,11 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
       ${standalone ? '' : isCompact ? 'px-3 py-2' : 'pt-3 px-6 pb-[18px]'}
     `}>
       <div className={standalone ? '' : isCompact ? '' : 'max-w-chat mx-auto'}>
+        {recoverAdditions && draftKey && <ReturnedAdditions conversationId={draftKey} restore={item => {
+          if (composing || content || images.length || !restoreUnsentInput(draftKey, referenceKey, item)) return false
+          requestAnimationFrame(focusText)
+          return true
+        }} />}
         {/* Error toast notification */}
         {imageError && (
           <div className="mb-2 p-3 rounded-xl bg-destructive/10 border border-destructive/20
@@ -1507,6 +1569,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
               onChange={(e) => {
                 if (isOnboardingSendStep) return
                 const val = e.target.value
+                if (val) preloadMarkdownPlugins()
                 setContent(val)
                 if (!val) {
                   composerOriginRef.current = null
@@ -1592,6 +1655,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
             onStop={onStop}
             sendKeyMode={sendKeyMode}
             toolbarSlot={toolbarSlot}
+            leadingSlot={leadingSlot}
             sendSlot={sendSlot}
             hideKnowledgeControls={hideKnowledgeControls}
             digitalHumanSelector={digitalHumanSelector}
@@ -1610,6 +1674,7 @@ export const InputArea = memo(function InputArea({ onSend, onInject, onStop, isG
  */
 interface InputToolbarProps {
   toolbarSlot?: React.ReactNode
+  leadingSlot?: React.ReactNode
   sendSlot?: React.ReactNode
   isGenerating: boolean
   isOnboarding: boolean
@@ -1630,6 +1695,7 @@ interface InputToolbarProps {
 
 function InputToolbar({
   toolbarSlot,
+  leadingSlot,
   sendSlot,
   isGenerating,
   isOnboarding,
@@ -1659,6 +1725,7 @@ function InputToolbar({
         {digitalHumanSelector && !isOnboarding && (
           <DigitalHumanSelector {...digitalHumanSelector} />
         )}
+        {leadingSlot && !isOnboarding && <div className="shrink-0">{leadingSlot}</div>}
 
         {canOpenMenu && !isOnboarding && (
           <button
