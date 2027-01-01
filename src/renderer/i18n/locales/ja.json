@@ -1872,6 +1872,7 @@
   "Halo uses it as it is and will not change its files.": "Halo はそれをそのまま使用し、ファイルを変更しません。",
   "Halo will check this installation before using it.": "使用前に Halo がこのインストールを確認します。",
   "Halo will close and the installer will guide you through it": "Haloが終了し、インストーラが案内します",
+  "Halo will delete only data it can verify belongs to this workspace. Your project files and unverified data will stay in place.": "Halo は、このワークスペースのものと確認できたデータだけを削除します。プロジェクトのファイルと所属を確認できないデータは元の場所に残ります。",
   "Halo will see your changes at its next step.": "Halo は次のステップであなたの変更を確認します。",
   "Halo will see your changes with your next message.": "Halo は次のメッセージであなたの変更を確認します。",
   "Halo Workspace": "Halo Space",

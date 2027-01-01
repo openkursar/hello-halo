@@ -1872,6 +1872,7 @@
   "Halo uses it as it is and will not change its files.": "Halo verwendet es unverändert und nimmt keine Änderungen an den Dateien vor.",
   "Halo will check this installation before using it.": "Halo prüft diese Installation vor der Verwendung.",
   "Halo will close and the installer will guide you through it": "Halo wird geschlossen und das Installationsprogramm führt Sie durch den Vorgang",
+  "Halo will delete only data it can verify belongs to this workspace. Your project files and unverified data will stay in place.": "Halo löscht nur Daten, die eindeutig zu diesem Arbeitsbereich gehören. Ihre Projektdateien und nicht eindeutig zugeordnete Daten bleiben an ihrem Speicherort.",
   "Halo will see your changes at its next step.": "Halo wird Ihre Änderungen beim nächsten Schritt sehen.",
   "Halo will see your changes with your next message.": "Halo wird Ihre Änderungen mit Ihrer nächsten Nachricht sehen.",
   "Halo Workspace": "Halo Space",

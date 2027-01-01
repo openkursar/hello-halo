@@ -123,7 +123,7 @@ export const MODULE: RouteModuleMeta = {
       impact: 'irreversible',
       notes: [
         'Read GET /api/spaces/:spaceId?includeDeletionImpact=true before confirming: its digitalHumans move to Halo Workspace with memory and conversations intact, and activeWorkCount ongoing items are stopped.',
-        'Workspace conversations and Halo-owned workspace files are permanently deleted. External project files are kept. Digital humans living elsewhere are preserved too, including legacy storage dependencies.',
+        'Workspace conversations and Halo-owned workspace files are permanently deleted. For legacy projects (deletionEffect: verified-project-data), only verified workspace data is deleted; unverified data stays in place. External project files are kept. Digital humans living elsewhere are preserved too, including legacy storage dependencies.',
         'Name the file loss, digital-human relocation and stopped work and get the user to agree before running this. There is no undo for deleted workspace data.',
       ].join('\n'),
     },

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { HaloAPI } from '../../../src/preload'
 import {
@@ -99,6 +99,38 @@ for (const kind of ['central', 'project'] as const) {
     expect(readFileSync(controlFile, 'utf8')).toBe('Unrelated work stays.\n')
   })
 }
+
+test('legacy workspace deletion preserves project files beside workspace records', managementAcceptance('workspaces.retention.remove', { kind: 'legacy' }), async ({ managementApp }) => {
+  const project = join(realpathSync(managementApp.profile), 'legacy-project')
+  const root = join(project, '.halo')
+  const tree = join(root, 'worktrees', 'billing')
+  mkdirSync(tree, { recursive: true })
+  const note = join(tree, 'local.txt')
+  writeFileSync(note, 'Uncommitted work')
+  const meta = join(root, 'meta.json')
+  const now = new Date().toISOString()
+  const entry = { name: 'Legacy workspace', path: project, icon: 'folder', createdAt: now, updatedAt: now, sortOrder: 0 }
+  writeFileSync(meta, JSON.stringify({ id: 'legacy', ...entry }))
+  writeFileSync(join(managementApp.profile, '.halo', 'spaces-index.json'), JSON.stringify({ version: 3, spaces: { legacy: entry } }))
+  const page = await managementApp.restart()
+  const chat = await seedManagedConversation(page, 'legacy', 'Project history', [{ role: 'user', content: 'Check the project.' }])
+  const transcript = join(root, 'conversations', `${chat.id}.json`)
+  await navigateToWorkspaces(page)
+  const dialog = page.getByRole('alertdialog', { name: 'Delete this workspace?', exact: true })
+  await openWorkspaceMenu(page, entry.name, 'Delete')
+  await expect(dialog).toContainText('Your project files and unverified data will stay in place.')
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  expect(existsSync(transcript)).toBe(true)
+  expect(existsSync(meta)).toBe(true)
+  await openWorkspaceMenu(page, entry.name, 'Delete')
+  await dialog.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(workspaceCard(page, entry.name)).toHaveCount(0)
+  await expect.poll(() => existsSync(meta)).toBe(false)
+  expect(existsSync(transcript)).toBe(false)
+  const reopened = await managementApp.restart()
+  expect((await listManagedSpaces(reopened)).some(space => space.id === 'legacy')).toBe(false)
+  expect(readFileSync(note, 'utf8')).toBe('Uncommitted work')
+})
 
 test('forgetting an unavailable workspace leaves its files intact and does not restore the entry later', managementAcceptance('workspaces.retention.forget'), async ({ managementApp, window }) => {
   const space = await createWorkspaceThroughUi(window, 'Disconnected workspace')

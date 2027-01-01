@@ -333,14 +333,15 @@ export interface AppManagerService {
   /**
    * Delete all Apps belonging to a space (for space deletion cleanup).
    *
-   * Hard-deletes resource records and purges their private work directories.
+   * Legacy projects share storage with user files. In records-only mode the
+   * space service handles selective cleanup; dataPath is not proof of ownership.
    * Refuses while any digital human still belongs to this space; runtime must
    * relocate them first. Called by space.service.ts after that preparation.
    *
    * @param spaceId - The space ID whose apps should be deleted
    * @returns Number of apps deleted
    */
-  deleteAppsInSpace(spaceId: string): Promise<number>
+  deleteAppsInSpace(spaceId: string, options?: { recordsOnly: boolean }): Promise<number>
 
   /**
    * Garbage collect old uninstalled apps.

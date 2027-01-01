@@ -1512,12 +1512,19 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
 
     // ── Space Cleanup ────────────────────────
 
-    async deleteAppsInSpace(spaceId: string): Promise<number> {
+    async deleteAppsInSpace(spaceId, options): Promise<number> {
       // Get all apps in this space (including uninstalled)
       const apps = store.list({ spaceId })
       if (apps.some(app => app.spec.type === 'automation')) {
         console.error('[AppManager] Space cleanup refused before digital humans were relocated', { spaceId })
         throw new Error('Digital humans must be relocated before deleting their workspace')
+      }
+      if (options?.recordsOnly) {
+        store.deleteResourceRecords(apps.map(app => app.id))
+        for (const app of apps) {
+          if (app.status !== 'uninstalled') notifyUninstalled(app, 'space-deleted')
+        }
+        return apps.length
       }
       let deleted = 0
       let builtinCount = 0
