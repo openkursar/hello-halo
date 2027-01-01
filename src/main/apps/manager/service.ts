@@ -916,6 +916,8 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         }
         if (value == null) {
           delete merged[key]
+        } else if (key === 'chatProgressReplies' && (app.spec.type !== 'automation' || typeof value !== 'boolean')) {
+          throw new Error('chatProgressReplies must be a boolean for a digital human')
         } else if (key === 'chatReasoningEffort' && !isReasoningEffortLevel(value)) {
           throw new Error(`Invalid chatReasoningEffort: ${String(value)}`)
         } else if (key === 'tags') {
@@ -1327,6 +1329,9 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
     },
 
     listPersonIdsByStatus(statuses) { return store.listPersonIdsByStatus(statuses) },
+
+    listInstalledPeople(spaceId, ids) { return store.listInstalledPeople(spaceId, ids) },
+    listAppLocations(spaceId) { return store.listAppLocations(spaceId) },
 
     listApps(filter?: AppListFilter): InstalledApp[] {
       return store.list(filter)

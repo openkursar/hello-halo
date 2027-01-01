@@ -25,7 +25,7 @@ vi.mock('../../../src/main/services/proxy-fetch', () => ({
 }))
 
 import { createBalancer } from '../../../src/main/openai-compat-router/balancing'
-import { encodeBackendConfig } from '../../../src/main/openai-compat-router/utils'
+import { encodeBackendConfig, resolveOpenAIWireEndpoint } from '../../../src/main/openai-compat-router/utils'
 import { createApp } from '../../../src/main/openai-compat-router/server/router'
 import { getGroupHealth, replaceGroupBalancer } from '../../../src/main/openai-compat-router/server/group-balancer'
 import { setGroupPlanResolver, type GroupPlan } from '../../../src/main/openai-compat-router/server/request-groups'
@@ -35,6 +35,7 @@ import { ATTEMPT_FIRST_CONTENT_TIMEOUT_MS, handleGroupMessagesRequest } from '..
 
 const CONFIGS: Record<string, BackendConfig> = {
   openai: { sourceId: 'openai', url: 'http://openai.test/v1/chat/completions', key: 'k1', model: 'gpt-x', apiType: 'chat_completions' },
+  responses: { sourceId: 'responses', url: 'http://responses.test/v1/responses', key: 'fixture', model: 'gpt-x', apiType: 'responses' },
   claude: { sourceId: 'claude', url: 'http://claude.test/v1/messages', key: 'k2', model: 'claude-x', apiType: 'anthropic_passthrough' },
   native: { sourceId: 'native', url: 'https://api.anthropic.com/v1/messages', key: 'fixture', model: 'claude-x', apiType: 'anthropic_passthrough' },
   backup: { sourceId: 'backup', url: 'http://backup.test/v1/chat/completions', key: 'k3', model: 'backup-x', apiType: 'chat_completions' },
@@ -114,9 +115,11 @@ afterEach(() => {
   replaceGroupBalancer(null)
 })
 
-async function ask(plan: GroupPlan, options: { stream?: boolean; session?: string; signal?: AbortSignal; text?: string } = {}) {
-  setGroupPlanResolver(() => plan)
-  const key = encodeBackendConfig({ sourceId: plan.id, url: 'https://halo-group.invalid/v1/chat/completions', key: 'k', model: 'halo-auto', apiType: 'chat_completions' })
+async function ask(plan: GroupPlan | BackendConfig, options: { stream?: boolean; session?: string; signal?: AbortSignal; text?: string } = {}) {
+  setGroupPlanResolver('members' in plan ? () => plan : null)
+  const key = encodeBackendConfig('members' in plan
+    ? { sourceId: plan.id, url: 'https://halo-group.invalid/v1/chat/completions', key: 'k', model: 'halo-auto', apiType: 'chat_completions' }
+    : plan)
   const response = await fetch(`${baseUrl}/v1/messages`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': key, 'x-claude-code-session-id': options.session ?? 'conv-1' },
@@ -127,6 +130,75 @@ async function ask(plan: GroupPlan, options: { stream?: boolean; session?: strin
 }
 
 const hosts = () => seen.map(call => call.host.replace('.test', ''))
+
+describe('OpenAI Responses storage', () => {
+  const chat = 'https://api.openai.com/v1/chat/completions'
+  const model = 'gpt-5.4'
+  const automatic = { ...resolveOpenAIWireEndpoint(chat, model), model, key: 'fixture' }
+
+  it.each([
+    ['gpt-5.4', 'max_completion_tokens'], ['gpt-6.2-astra', 'max_completion_tokens'],
+    ['chat-latest', 'max_completion_tokens'], ['openai/gpt-5.4', 'max_completion_tokens'],
+    ['other/gpt-5.4', 'max_tokens'],
+  ])('keeps the configured gateway Chat request for %s', async (model, limit) => {
+    upstreams.set('openai.test', () => openAiText('answer'))
+    const { text } = await ask({ ...CONFIGS.openai, model })
+    expect(text).toContain('answer')
+    expect(seen[0].body).toMatchObject({ model, [limit]: 100, stream_options: { include_usage: true } })
+    expect(seen[0].body).not.toHaveProperty(limit === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens')
+    expect(seen[0].body).not.toHaveProperty('store')
+  })
+
+  it('keeps storage off on a streaming retry and does not pass that choice to the next group member', async () => {
+    const plan = planOf('responses', 'backup')
+    plan.materialize = async member => member.sourceId === 'responses' ? automatic : CONFIGS.backup
+    upstreams.set('api.openai.com', () => seen.length === 1
+      ? json(400, { error: { message: 'stream must be set to true' } })
+      : json(503, { error: { message: 'temporarily unavailable' } }))
+    upstreams.set('backup.test', () => json(200, { model: 'backup-x', choices: [{ message: { role: 'assistant', content: 'backup' }, finish_reason: 'stop' }] }))
+    const { text } = await ask(plan, { stream: false })
+    expect(text).toContain('backup')
+    expect(hosts()).toEqual(['api.openai.com', 'api.openai.com', 'backup'])
+    expect(seen.map(call => call.body.store)).toEqual([false, false, undefined])
+    expect(seen.map(call => call.body.stream)).toEqual([false, true, false])
+    expect(seen[1].body).not.toHaveProperty('stream_options')
+  })
+
+  it('continues with tool history and reasoning effort without relying on a stored response', async () => {
+    upstreams.set('api.openai.com', () => json(200, {
+      id: `resp_${seen.length}`, model, status: 'completed', usage: { input_tokens: 12, output_tokens: 8 },
+      output: seen.length === 1 ? [
+        { type: 'reasoning', id: 'rs_1', summary: [] },
+        { type: 'function_call', call_id: 'call_1', name: 'lookup', arguments: '{"id":1}' },
+      ] : [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Finished' }] }],
+    }))
+    const request = async (messages: AnthropicRequest['messages']) => {
+      const response = await fetch(`${baseUrl}/v1/messages`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': encodeBackendConfig(automatic) },
+        body: JSON.stringify({ model, max_tokens: 4096, stream: false, messages,
+          thinking: { type: 'enabled', budget_tokens: 2048 },
+          tools: [{ name: 'lookup', input_schema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] } }],
+        }),
+      })
+      expect(response.ok).toBe(true)
+      return response.json()
+    }
+    const question = { role: 'user', content: 'hello' } as const
+    const reply = await request([question])
+    expect(reply.content).toContainEqual({ type: 'tool_use', id: 'call_1', name: 'lookup', input: { id: 1 } })
+    const answer = await request([question, { role: 'assistant', content: reply.content },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_1', content: 'found' }] },
+    ])
+    expect(answer.content).toContainEqual({ type: 'text', text: 'Finished' })
+    expect(seen[1].body).not.toHaveProperty('previous_response_id')
+    expect(seen[1].body).toMatchObject({ store: false, max_output_tokens: 4096, reasoning: { effort: expect.any(String) }, input: [
+      { role: 'user' }, { type: 'function_call', call_id: 'call_1', name: 'lookup' },
+      { type: 'function_call_output', call_id: 'call_1', output: 'found' },
+    ] })
+    await ask({ ...resolveOpenAIWireEndpoint(automatic.url, model), model, key: 'fixture' }, { stream: false })
+    expect(seen.map(call => call.body.store)).toEqual([false, false, undefined])
+  })
+})
 
 /** Real handlers with virtual time, without making an HTTP socket wait for that clock. */
 class TimedConnection extends EventEmitter {
@@ -145,6 +217,7 @@ class TimedConnection extends EventEmitter {
   write(chunk: string | Buffer) { this.headersSent = true; this.chunks.push(String(chunk)); return true }
   end(chunk?: string | Buffer) { if (chunk) this.write(chunk); this.writableEnded = true; this.emit('close'); return this }
   json(body: unknown) { this.setHeader('content-type', 'application/json'); return this.end(JSON.stringify(body)) }
+  destroy = vi.fn(() => { this.emit('close'); return this })
 }
 
 const kiroContent = (text: string) => eventStreamFrame(
@@ -225,6 +298,206 @@ describe('Kiro group deadlines through the real handler', () => {
   })
 })
 
+describe('the first content at EOF', () => {
+  const chatText = openAiChunk({ content: 'first answer' })
+  const responsesText = 'data: {"type":"response.output_text.delta","delta":"first answer"}\n\n'
+  const call = { id: 'call_1', name: 'Read', input: { file_path: 'first.txt' } }
+  const args = JSON.stringify(call.input)
+
+  beforeEach(() => {
+    upstreams.set('backup.test', () => openAiText('from backup'))
+  })
+
+  it.each([
+    ['openai', 'text', chatText],
+    ['openai', 'tool', openAiChunk({ tool_calls: [{ index: 0, id: call.id, type: 'function', function: { name: call.name, arguments: args } }] })],
+    ['responses', 'text', responsesText],
+    ['responses', 'tool', `data: ${JSON.stringify({
+      type: 'response.output_item.done', output_index: 0,
+      item: { type: 'function_call', call_id: call.id, name: call.name, arguments: args, status: 'completed' },
+    })}`],
+    ['claude', 'inline tool', anthropicFrame('message_start', { message: { id: 'm', model: 'claude-x' } })
+      + anthropicFrame('content_block_start', { index: 0, content_block: { type: 'tool_use', ...call } })],
+  ])('passes over %s when its first %s has no trailing newline', async (member, _kind, wire) => {
+    upstreams.set(`${member}.test`, () => sse(wire.trimEnd()))
+    const { text } = await ask(planOf(member, 'backup'))
+    expect(hosts()).toEqual([member, 'backup'])
+    expect(text).toContain('from backup')
+    expect(text).not.toMatch(/first answer|call_1|first\.txt|event: error/)
+  })
+
+  describe.each([['openai', chatText], ['responses', responsesText]])('%s text without a stop signal', (member, wire) => {
+    it('accepts a complete line from the first group member', async () => {
+      upstreams.set(`${member}.test`, () => sse(wire.trimEnd() + '\n'))
+      const { text } = await ask(planOf(member, 'backup'))
+      expect(hosts()).toEqual([member])
+      expect(text).toContain('first answer')
+      expect(text).toContain('event: message_stop')
+    })
+
+    it('keeps the answer from a single account even without a trailing newline', async () => {
+      upstreams.set(`${member}.test`, () => sse(wire.trimEnd()))
+      const { text } = await ask(CONFIGS[member])
+      expect(hosts()).toEqual([member])
+      expect(text).toContain('first answer')
+      expect(text).toContain('event: message_stop')
+    })
+  })
+
+  it.each([true, false])('judges a collected reply by its first content, not the usage tail (has earlier text: %s)', async earlier => {
+    const plan = planOf('openai', 'backup')
+    plan.materialize = async member => ({ ...CONFIGS[member.sourceId], forceStream: true })
+    const tail = openAiChunk({}, 'stop', { prompt_tokens: 3, completion_tokens: 37 })
+    upstreams.set('openai.test', () => earlier ? sse(chatText, tail.trimEnd()) : sse(chatText.trimEnd()))
+    const { text } = await ask(plan, { stream: false })
+    expect(hosts()).toEqual(earlier ? ['openai'] : ['openai', 'backup'])
+    expect(JSON.parse(text).content[0].text).toBe(earlier ? 'first answer' : 'from backup')
+    if (earlier) expect(JSON.parse(text).usage.output_tokens).toBe(37)
+  })
+
+  it.each([true, false])('does not let a pending tool turn an unterminated snapshot into new actions (stream: %s)', async stream => {
+    const plan = planOf('responses', 'backup')
+    plan.materialize = async member => ({ ...CONFIGS[member.sourceId], forceStream: true })
+    const output = ['a', 'b'].map(id => ({ type: 'function_call', id, call_id: `call_${id}`, name: 'Read', arguments: args, status: 'completed' }))
+    const early = { type: 'response.output_item.done', output_index: 1, item: output[1] }
+    const completion = { type: 'response.completed', response: { status: 'completed', output } }
+    upstreams.set('responses.test', () => sse(`data: ${JSON.stringify(early)}\n\ndata: ${JSON.stringify(completion)}`))
+    const { text } = await ask(plan, { stream })
+    expect(hosts()).toEqual(['responses', 'backup'])
+    expect(text).toContain('from backup')
+    expect(text).not.toMatch(/call_a|call_b|first\.txt/)
+  })
+
+  it.each([
+    ['openai', chatText, openAiChunk({ content: '', tool_calls: [] }, 'stop', { prompt_tokens: 3, completion_tokens: 37 })],
+    ['responses', responsesText, 'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":3,"output_tokens":37}}}'],
+  ])('keeps a collected %s reply when only empty fields accompany final usage', async (member, first, tail) => {
+    const plan = planOf(member, 'backup')
+    plan.materialize = async entry => ({ ...CONFIGS[entry.sourceId], forceStream: true })
+    upstreams.set(`${member}.test`, () => sse(first, tail.trimEnd()))
+    const { text } = await ask(plan, { stream: false })
+    expect(hosts()).toEqual([member])
+    expect(JSON.parse(text)).toMatchObject({ content: [{ text: 'first answer' }], usage: { output_tokens: 37 } })
+  })
+
+  it.each([
+    [{ role: 'assistant', content: null, tool_calls: [] }, true],
+    [{ role: 'assistant', content: 'extra text' }, false],
+    [{ role: 'assistant', tool_calls: [{ index: 0, id: call.id, function: { name: call.name, arguments: args } }] }, false],
+    [{ role: 'user', content: '' }, false],
+  ] as const)('only accepts a repeated assistant role with no new content at settlement (%#)', async (delta, keep) => {
+    const plan = planOf('openai', 'backup')
+    plan.materialize = async entry => ({ ...CONFIGS[entry.sourceId], forceStream: true })
+    upstreams.set('openai.test', () => sse(chatText, openAiChunk(delta, 'stop', { completion_tokens: 37 }).trimEnd()))
+    const { text } = await ask(plan, { stream: false })
+    expect(hosts()).toEqual(keep ? ['openai'] : ['openai', 'backup'])
+    expect(JSON.parse(text).content).toEqual([{ type: 'text', text: keep ? 'first answer' : 'from backup' }])
+    if (keep) expect(JSON.parse(text).usage.output_tokens).toBe(37)
+  })
+
+  it.each(['usage', 'empty', 'matching', 'changed', 'new', 'unfinished'])('judges queued calls by upstream confirmation on a %s tail', async variant => {
+    const plan = planOf('responses', 'backup')
+    plan.materialize = async entry => ({ ...CONFIGS[entry.sourceId], forceStream: true })
+    const item = { type: 'function_call', id: 'fc', call_id: call.id, name: call.name, arguments: args, status: 'completed' }
+    const first = { type: 'response.output_item.added', output_index: 1, item: { ...item, status: 'in_progress' } }
+    const last = { ...first, type: 'response.output_item.done', item }
+    const output = variant === 'usage' ? undefined : variant === 'empty' ? [] : [
+      variant === 'new' ? { ...item, id: 'fc0', call_id: 'call_0' } : { type: 'message', id: 'm' },
+      variant === 'changed' ? { ...item, arguments: '{}' } : item,
+    ]
+    const tail = { type: 'response.completed', response: { output, usage: { output_tokens: 37 } } }
+    upstreams.set('responses.test', () => sse(responsesText, `data: ${JSON.stringify(first)}\n\n`,
+      variant === 'unfinished' ? '' : `data: ${JSON.stringify(last)}\n\n`, `data: ${JSON.stringify(tail)}`))
+    const { text } = await ask(plan, { stream: false })
+    if (['usage', 'empty', 'matching'].includes(variant)) {
+      expect(hosts()).toEqual(['responses'])
+      expect(JSON.parse(text)).toMatchObject({ content: [{ text: 'first answer' }, { ...call, type: 'tool_use' }], usage: { output_tokens: 37 } })
+    } else {
+      expect(hosts()).toEqual(['responses', 'backup'])
+      expect(text).not.toMatch(/call_1|call_0|first\.txt/)
+    }
+  })
+
+  it.each([true, false])('keeps an independently complete tool when only its usage is unterminated (stream: %s)', async stream => {
+    const plan = planOf('responses', 'backup')
+    plan.materialize = async entry => ({ ...CONFIGS[entry.sourceId], forceStream: true })
+    const item = { type: 'function_call', id: 'fc', call_id: call.id, name: call.name, arguments: args, status: 'completed' }
+    const early = { type: 'response.output_item.done', output_index: 1, item }
+    const tail = { type: 'response.completed', response: { status: 'completed', usage: { output_tokens: 37 } } }
+    upstreams.set('responses.test', () => sse(`data: ${JSON.stringify(early)}\n\ndata: ${JSON.stringify(tail)}`))
+    const { text } = await ask(plan, { stream })
+    expect(hosts()).toEqual(['responses'])
+    expect(text).toContain(call.id)
+    expect(text).toContain('"output_tokens":37')
+    if (stream) expect(text).toContain('event: message_stop')
+    else expect(JSON.parse(text).content).toEqual([{ type: 'tool_use', ...call }])
+  })
+
+  it('allows an accounting-only line after a complete collected Chat call', async () => {
+    const plan = planOf('openai', 'backup')
+    plan.materialize = async entry => ({ ...CONFIGS[entry.sourceId], forceStream: true })
+    const first = openAiChunk({ tool_calls: [{ index: 0, id: call.id, type: 'function', function: { name: call.name, arguments: args } }] })
+    const tail = openAiChunk({}, 'tool_calls', { prompt_tokens: 3, completion_tokens: 37 })
+    upstreams.set('openai.test', () => sse(first, tail.trimEnd()))
+    const { text } = await ask(plan, { stream: false })
+    expect(hosts()).toEqual(['openai'])
+    expect(JSON.parse(text)).toMatchObject({ content: [{ ...call, type: 'tool_use' }], usage: { output_tokens: 37 } })
+  })
+
+  it.each(['', args.slice(0, -1)])('keeps an already finished Chat call when only its usage is unterminated (%#)', async input => {
+    const plan = planOf('openai', 'backup')
+    plan.materialize = async entry => ({ ...CONFIGS[entry.sourceId], forceStream: true })
+    const first = openAiChunk({ tool_calls: [{ index: 0, id: call.id, function: { name: call.name, arguments: input } }] })
+    upstreams.set('openai.test', () => sse(first, openAiChunk({}, 'tool_calls'), 'data: {"choices":[],"usage":{"completion_tokens":37}}'))
+    const { text } = await ask(plan, { stream: false })
+    expect(hosts()).toEqual(['openai'])
+    expect(JSON.parse(text)).toMatchObject({ content: [{ ...call, type: 'tool_use', input: input ? call.input : {} }], usage: { output_tokens: 37 } })
+  })
+
+  it('does not add a tool from an unterminated last line to collected text', async () => {
+    const plan = planOf('openai', 'backup')
+    plan.materialize = async member => ({ ...CONFIGS[member.sourceId], forceStream: true })
+    const tail = openAiChunk({ tool_calls: [{ index: 0, id: call.id, type: 'function', function: { name: call.name, arguments: args } }] }, 'tool_calls')
+    upstreams.set('openai.test', () => sse(chatText, tail.trimEnd()))
+    const { text } = await ask(plan, { stream: false })
+    expect(hosts()).toEqual(['openai', 'backup'])
+    expect(text).not.toContain('first.txt')
+  })
+
+  it('does not repair an incomplete collected call using an unterminated stop after text', async () => {
+    const plan = planOf('openai', 'backup')
+    plan.materialize = async entry => ({ ...CONFIGS[entry.sourceId], forceStream: true })
+    const first = openAiChunk({ tool_calls: [{ index: 0, id: call.id, type: 'function', function: { name: call.name, arguments: args.slice(0, -1) } }] })
+    upstreams.set('openai.test', () => sse(chatText, first, openAiChunk({}, 'tool_calls').trimEnd()))
+    const { text } = await ask(plan, { stream: false })
+    expect(hosts()).toEqual(['openai', 'backup'])
+    expect(text).not.toContain('first.txt')
+  })
+
+  it.each([true, false])('does not let an unterminated DONE repair a tool or replay visible content (stream: %s)', async stream => {
+    const plan = planOf('openai', 'backup')
+    plan.materialize = async entry => ({ ...CONFIGS[entry.sourceId], forceStream: true })
+    const first = openAiChunk({ tool_calls: [{ index: 0, id: call.id, function: { name: call.name, arguments: args.slice(0, -1) } }] })
+    upstreams.set('openai.test', () => sse(chatText, first, 'data: [DONE]'))
+    const { text } = await ask(plan, { stream })
+    expect(hosts()).toEqual(stream ? ['openai'] : ['openai', 'backup'])
+    if (stream) {
+      expect(text).toContain('first answer')
+      expect(text).toContain('event: error')
+      expect(text).not.toContain('event: message_stop')
+    } else expect(JSON.parse(text).content).toEqual([{ type: 'text', text: 'from backup' }])
+  })
+
+  it('keeps the final usage from an unterminated line after the reply has begun', async () => {
+    upstreams.set('openai.test', () => sse(chatText, openAiChunk({}, 'stop', { prompt_tokens: 3, completion_tokens: 37 }).trimEnd()))
+    const { text } = await ask(planOf('openai', 'backup'))
+    expect(hosts()).toEqual(['openai'])
+    expect(text).toContain('first answer')
+    expect(text).toContain('"output_tokens":37')
+    expect(text).toContain('event: message_stop')
+  })
+})
+
 describe('Anthropic refusal routing on the wire', () => {
   const plan = planOf('claude', 'backup')
   const start = anthropicFrame('message_start', { message: { id: 'm', type: 'message', role: 'assistant', model: 'claude-x', content: [], usage: { input_tokens: 3, output_tokens: 0 } } })
@@ -237,11 +510,11 @@ describe('Anthropic refusal routing on the wire', () => {
     upstreams.set('backup.test', () => openAiText('from backup'))
   })
 
-  function expectRefusal(text: string, outputTokens: number) {
+  function expectRefusal(text: string, outputTokens: number, inputTokens = 3) {
     expect(hosts()).toEqual(['claude'])
     const events = text.split('\n').filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))
     expect(events.map(event => event.type)).toEqual(['message_start', 'message_delta', 'message_stop'])
-    expect(events[1]).toMatchObject({ delta: { stop_reason: 'refusal', stop_details: details }, usage: { input_tokens: 3, output_tokens: outputTokens } })
+    expect(events[1]).toMatchObject({ delta: { stop_reason: 'refusal', stop_details: details }, usage: { input_tokens: inputTokens, output_tokens: outputTokens } })
     const health = getGroupHealth({ ...plan, members: plan.members.map(entry => entry.member) })
     expect(health[0]).toMatchObject({ state: 'ready', failures: 0, lastFailureAt: null, rest: null })
   }
@@ -306,10 +579,10 @@ describe('Anthropic refusal routing on the wire', () => {
     expectRefusal(text, 37)
   })
 
-  it('recognizes a refusal whose final data line has no trailing newline', async () => {
-    upstreams.set('claude.test', () => sse(start, refusal.trimEnd()))
+  it.each([['after message_start', start], ['as the only event', '']])('recognizes a refusal without a trailing newline %s', async (_name, prefix) => {
+    upstreams.set('claude.test', () => sse(prefix + refusal.trimEnd()))
     const { text } = await ask(plan)
-    expectRefusal(text, 4)
+    expectRefusal(text, 4, prefix ? 3 : expect.any(Number))
   })
 
   function disconnectAfter(tail: string) {
@@ -345,6 +618,37 @@ describe('Anthropic refusal routing on the wire', () => {
     upstreams.set('claude.test', () => sse(start, refusal, accounting.trimEnd()))
     const { text } = await ask(plan)
     expectRefusal(text, 37)
+  })
+
+  const invalidText = anthropicFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: { broken: true } } })
+
+  it('ends with an error when the last member sends a non-string text delta', async () => {
+    upstreams.set('claude.test', () => sse(start, invalidText,
+      anthropicFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'after the gap' } }),
+      stop,
+    ))
+    const { response, text } = await ask(planOf('claude'), { signal: AbortSignal.timeout(3_000) })
+    expect(hosts()).toEqual(['claude'])
+    expect(response.ok).toBe(false)
+    expect(JSON.parse(text).type).toBe('error')
+    expect(text).not.toMatch(/after the gap|broken|event: message_stop/)
+  })
+
+  it('stops at a malformed delta after content without sending a later tool or changing accounts', async () => {
+    upstreams.set('claude.test', () => sse(start,
+      anthropicFrame('content_block_start', { index: 0, content_block: { type: 'text', text: '' } }),
+      anthropicFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: 'already sent' } }),
+      invalidText,
+      anthropicFrame('content_block_stop', { index: 0 }),
+      anthropicFrame('content_block_start', { index: 1, content_block: { type: 'tool_use', id: 'late', name: 'Read', input: { file_path: 'a' } } }),
+      anthropicFrame('content_block_stop', { index: 1 }),
+      stop,
+    ))
+    const { text } = await ask(plan)
+    expect(hosts()).toEqual(['claude'])
+    expect(text).toContain('already sent')
+    expect(text).toContain('event: error')
+    expect(text).not.toMatch(/broken|tool_use|event: message_stop|from backup/)
   })
 
   it('delivers ordinary repaired text from the first account', async () => {
@@ -452,6 +756,36 @@ describe('a group on the wire', () => {
     upstreams.set('claude.test', () => anthropicText('from claude'))
     const { text } = await ask(planOf('backup', 'claude'))
     expect(text).toContain('from claude')
+  })
+
+  it('preserves a Responses failure reason without echoing the member credential', async () => {
+    const key = 'synthetic-member-credential-for-redaction'
+    const plan = { ...planOf('responses'), materialize: async () => ({ ...CONFIGS.responses, key }) }
+    upstreams.set('responses.test', () => sse(`data: ${JSON.stringify({ type: 'error', message: `Account disabled for ${key}` })}\n\n`))
+    const { response, text } = await ask(plan)
+    expect(hosts()).toEqual(['responses'])
+    expect(response.ok).toBe(false)
+    expect(JSON.parse(text).error.message).toContain('Account disabled')
+    expect(text).not.toContain(key)
+  })
+
+  it('destroys the client connection without replaying a tool whose input write failed', async () => {
+    upstreams.set('openai.test', () => sse(openAiChunk({
+      tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'Read', arguments: '{"file_path":"a"}' } }],
+    }), openAiChunk({}, 'tool_calls')))
+    upstreams.set('backup.test', () => openAiText('from backup'))
+    const res = new TimedConnection()
+    const write = res.write.bind(res)
+    vi.spyOn(res, 'write').mockImplementation(chunk => {
+      if (String(chunk).includes('input_json_delta')) throw new Error('lost tool input')
+      return write(chunk)
+    })
+    await timedAsk(res, planOf('openai', 'backup'))
+    expect(hosts()).toEqual(['openai'])
+    expect(res.destroy).toHaveBeenCalledOnce()
+    expect(seen[0].signal?.aborted).toBe(true)
+    expect(res.chunks.join('')).toContain('call_1')
+    expect(res.chunks.join('')).not.toMatch(/content_block_stop|message_stop|from backup/)
   })
 
   it('never replays an answer that has begun, even if it is cut short', async () => {

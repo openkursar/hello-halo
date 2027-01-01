@@ -11,11 +11,15 @@ basis: observed
 references:
   - src/renderer/pages/SetupPage.tsx
   - src/renderer/stores/app.store.ts
+  - src/main/services/git-bash/detection.ts
   - tests/e2e/specs/acceptance-first-use.spec.ts
 promises:
   entry:
     en: A new profile presents setup; completing setup leads to the workspace.
     zh: 新用户会看到配置入口，完成后进入工作空间。
+  shell:
+    en: A fresh Windows installation reaches preferences without a separate shell install, even on a machine without Git.
+    zh: 没有安装 Git 的 Windows 电脑首次安装后也能直接进入偏好设置，无需另装命令环境。
   defer:
     en: An explicit deferral is remembered rather than repeatedly forcing setup.
     zh: 明确选择稍后配置后，不应每次启动都被迫重新配置。
@@ -49,8 +53,28 @@ scenarios:
       - en: The connection check works with the pasted address and the account saves it without stray whitespace. The account supplies the chat; restart returns to the workspace with the same selected account, valid credential and saved messages rather than forcing setup again.
         zh: 粘贴的地址可以通过连接测试，账户保存的地址不带多余空白。该账户承载对话；重启直接进入空间，保留当前账户、有效凭据和保存消息，不重新强制配置。
     notes:
-      en: The first account is created through the real setup UI. Only the model endpoint is substituted locally, with the Halo engine explicitly requested and fallback rejected. This does not verify OAuth, external account services or another engine. An offered Windows Git Bash installation is explicitly skipped through its UI without downloading.
-      zh: 首个账户通过真实首次设置界面创建，仅用本地端点替代模型服务；明确请求 Halo 引擎并拒绝降级，不据此证明 OAuth、外部账户服务或其他引擎。若 Windows 提供 Git Bash 安装引导，通过界面明确跳过，不下载。
+      en: The first account is created through the real setup UI. Only the model endpoint is substituted locally, with the Halo engine explicitly requested and fallback rejected. This does not verify OAuth, external account services or another engine. Only an unpackaged development build may skip the Git Bash prompt; the Windows package has its own shell scenario.
+      zh: 首个账户通过真实首次设置界面创建，仅用本地端点替代模型服务；明确请求 Halo 引擎并拒绝降级，不据此证明 OAuth、外部账户服务或其他引擎。仅未打包开发版可跳过 Git Bash 安装引导；Windows 真包另有命令环境场景。
+  - id: startup.first-use.windows-bash
+    title:
+      en: Use the packaged Windows shell immediately
+      zh: Windows 首次启动即可使用随包命令环境
+    verifies: [shell]
+    platforms: [win32]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: none
+    automation: automated
+    requirements: [packaged-app]
+    preconditions:
+      - en: Start the installed package in a fresh profile without relying on a developer PATH or an existing shell.
+        zh: 使用全新隔离资料启动打包应用，不借用开发工具路径或已安装的命令环境。
+    steps:
+      - en: Reach preferences without accepting or skipping a Git installation. Run the shipped Bash, sh and Git with a Unicode working directory.
+        zh: 不点击安装或跳过 Git 就能进入偏好设置。在含中文的工作目录运行随包 Bash、sh 和 Git。
+    expected:
+      - en: The selected shell belongs to this package and reads the working directory marker without a second install. A host with an existing system Git does not establish this case.
+        zh: 选用随包命令环境并成功读取工作目录的标记，无需二次安装。已有系统 Git 的电脑不能证明本场景通过。
   - id: startup.first-use.defer
     title:
       en: Defer configuration and return later

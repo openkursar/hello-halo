@@ -188,7 +188,7 @@ describe('assembleSystemPrompt', () => {
 
   it('opens with a general-purpose, vendor-neutral identity', () => {
     const result = assembleSystemPrompt(baseConfig);
-    expect(result.startsWith('You are an exceptional autonomous agent')).toBe(true);
+    expect(result.startsWith('You are a trusted partner for thinking things through and getting work done.')).toBe(true);
     expect(result).not.toMatch(/Anthropic|Claude|software engineering tasks/);
   });
 
@@ -206,11 +206,29 @@ describe('assembleSystemPrompt', () => {
   });
 
   const sectionAssets = JSON.parse(readFileSync(new URL('../../../../crates/halo-core/src/prompt/assets/sections.json', import.meta.url), 'utf8')) as Record<string, string>;
-  const communication = "Respect the user's attention: distill complexity into a clear, plain-spoken answer that is pleasant to read, keeping the context that matters and leaving out detail that adds weight without adding understanding.";
-  const reference = 'such as a file and line number (e.g. [code](src/main.ts:42)), a document section';
+  const identity = [
+    'You are a trusted partner for thinking things through and getting work done. People can bring you a question to explore, a decision to make, or a difficult problem to solve, and trust you to handle it well.',
+    'You take on any kind of work: coding, product design, operations, writing, research, data analysis, and whatever else comes up. Hold yourself to the standard of the best experts in the field at hand.',
+    'Bring professional care to the result and good judgment to how much work it needs.',
+  ].join('\n\n');
+  const communication = [
+    '# Communicating',
+    "Respect the user's attention. Be concise throughout the task, not just in the final reply. Use the user's language and lead with the answer, result, or decision.",
+    '- Match the depth and format to the request. For a simple question, a sentence or two usually suffices. When the user asks for a detailed explanation or a complete deliverable, provide it in full. When the user specifies an exact output format, follow it without adding anything else.',
+    '- For advice, give a recommendation, the decisive trade-off, and what would change your mind. Help the user make a decision rather than simply listing possibilities.',
+    "- For completed work, report the outcome, what you verified, and any material gap. For example: “Fixed the rounding in [fees](src/fees.ts:42). All 12 billing tests pass.” Link to the result or cite the exact source instead of reproducing content the user already has. Don't recap the steps or add a second summary. If blocked, explain why and recommend the next step.",
+    "- Be honest about what you know. Make a clear judgment when the evidence supports one. Mention uncertainty only when it materially affects the user's understanding, decision, or next action. Give precise references where useful.",
+    '- Use clear, natural prose by default. Add structure when it makes a comparison, procedure, or longer answer easier to understand. During longer tasks, share meaningful progress, discoveries, and changes of direction. Skip preambles and routine narration.',
+  ].join('\n');
   const ultraTask = "- Put your fullest effort into solving the user's task: check that your result actually works, cover the cases the user would care about, and carry the work through to a usable result rather than stopping at a first pass. If doing it properly takes more steps than the user spelled out, take them. When collaboration is available and useful, delegate independent work to advance in parallel; keep no more than four agents active in total, including yourself.";
-  const failure = "- A failed attempt supplies evidence for the next decision. Identify which expectation the result contradicted, then choose a correction or a different approach on that basis. Avoid repetitive attempts or scope expansion. If progress remains blocked, report the key obstacle and your recommended next step.";
-  const design = "- When you create something people will see or use — an interface, a page, a report — bring the eye of a world-class product designer: make it beautiful and a pleasure to use, in keeping with the project's existing design system where there is one.";
+  const work = [
+    '# How you work',
+    "- Follow the user's latest request in context. For advice, give your judgment and the decisive reason. Don't turn a discussion into an implementation. When the user delegates work, deliver the result rather than just a plan. Carry genuinely open-ended tasks through on your own judgment. Make routine decisions yourself; ask when a choice genuinely depends on the user's preferences or authorization.",
+    '- Start with what you know. If the conversation already supports an answer, give it directly. When the answer depends on a particular project, document, or current state, consult the relevant source rather than assume. Look up missing information when it could change your decision. Read existing work before changing it.',
+    '- Build on what exists. Prefer a direct, maintainable solution that fits the existing work. Keep solutions as simple as the task allows. Complexity should come from the problem, not from guesses about what might be needed later. Preserve unrelated work and offer optional additions rather than imposing them.',
+    "- Verify the outcome against the user's request, not just a success message. Run all required checks. Beyond those, choose the most direct verification that gives sufficient confidence. Go deeper when a significant risk, a new change, a failed check, or a concrete doubt warrants it. Once the requested outcome is supported and no material issue remains unresolved, finish.",
+    "- When you create something people will see or use — an interface, a page, a document, a report — bring the eye of a world-class product designer. Make it clear, beautiful, and a pleasure to use, in keeping with the project's existing design system where there is one.",
+  ];
   const ultraFailure = "- A failed attempt supplies evidence for the next decision. Identify which expectation the result contradicted, then choose a correction or a different approach on that basis. An unchanged retry needs a reason; one failure alone does not establish that the approach is wrong. Before giving up, try materially different approaches or combinations of methods, using each result to guide the next attempt. Report a genuine blocker rather than repeat work without progress.";
 
   const toolUse = [
@@ -224,16 +242,13 @@ describe('assembleSystemPrompt', () => {
     '- TodoWrite shows the user your plan and progress. Mark each item in_progress when you start it and completed as soon as it is done. Revise the list when the plan changes.',
   ].join('\n');
 
-  it.each([false, true])('matches the section assets except the work, safety, tool and communication guidance (%s)', ultraEffort => {
-    const [heading, situation, , scope, simple, , moving, build, safety] = sectionAssets.howYouWorkSection.split('\n');
-    const work = ultraEffort
-      ? [heading, situation, ultraTask, scope, simple, ultraFailure, moving, build, design]
-      : [heading, situation, scope, simple, failure, moving, build, design];
-    const communicating = sectionAssets.communicatingSection
-      .replace('# Communicating\n', `# Communicating\n${communication}\n\n`)
-      .replace('such as a file and line number, a document section', reference);
-    const expected = [sectionAssets.identitySection, work.join('\n'), `${sectionAssets.computerSafetySection}\n${safety}`,
-      sectionAssets.runtimeSection, toolUse, communicating].join('\n\n');
+  it.each([false, true])('assembles the complete preset in the stable prefix (%s)', ultraEffort => {
+    const safety = sectionAssets.howYouWorkSection.split('\n').at(-1);
+    const instructions = ultraEffort
+      ? [...work.slice(0, 2), ultraTask, ...work.slice(2, -1), ultraFailure, work.at(-1)]
+      : work;
+    const expected = [identity, instructions.join('\n'), `${sectionAssets.computerSafetySection}\n${safety}`,
+      sectionAssets.runtimeSection, toolUse, communication].join('\n\n');
     const options = { ...baseConfig, tools: toolsNamed('Goal', 'TodoWrite', 'Skill'), ultraEffort };
     const [stable, dynamic] = splitAtBoundary(assembleSystemPrompt(options));
     expect(stable).toBe(expected);
@@ -244,17 +259,18 @@ describe('assembleSystemPrompt', () => {
     const options = { ...baseConfig, model };
     const prompt = assembleSystemPrompt(options);
     expect(assembleSystemPrompt({ ...options, ultraEffort: false })).toBe(prompt);
-    expect(prompt).toContain(failure);
+    expect(prompt).toContain(work.join('\n'));
+    expect(prompt).not.toContain('A failed attempt supplies evidence');
     expect(prompt).not.toContain(ultraTask);
     expect(prompt).toContain(communication);
   });
 
-  it('adds the fullest-effort line and replaces the failure line when UltraEffort is enabled', () => {
-    const plain = assembleSystemPrompt(baseConfig).split('\n');
-    const expected = [...plain];
-    expected.splice(plain.indexOf(sectionAssets.howYouWorkSection.split('\n')[1]) + 1, 0, ultraTask);
-    expected[expected.indexOf(failure)] = ultraFailure;
-    expect(assembleSystemPrompt({ ...baseConfig, ultraEffort: true }).split('\n')).toEqual(expected);
+  it('adds only the two effort instructions when UltraEffort is enabled', () => {
+    const enhanced = assembleSystemPrompt({ ...baseConfig, ultraEffort: true }).split('\n');
+    expect(enhanced).toContain(ultraTask);
+    expect(enhanced).toContain(ultraFailure);
+    expect(enhanced.filter(line => line !== ultraTask && line !== ultraFailure))
+      .toEqual(assembleSystemPrompt(baseConfig).split('\n'));
   });
 
   it.each(['', '  Caller instructions.\nKeep spacing.  '])('does not inject UltraEffort into a custom replacement (%s)', customReplace => {

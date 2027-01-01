@@ -53,6 +53,8 @@ export interface BrowserPageOwner {
   reserve(viewId: string, background: boolean): void
   ready(viewId: string): void
   childOpened(viewId: string, openerViewId: string): boolean
+  /** Native descendants stay with the root page and have no Canvas guest. */
+  popupOpened(rootId: string, contents: WebContents, opener: WebContents, requestClose: () => void): void
   release(viewId: string): void
 }
 
@@ -352,6 +354,11 @@ class BrowserPageManager {
           canOpenTab: () => this.pageOwners.get(viewId)?.isActive() ?? browserHostManager.isVisible(viewId),
           openTab: request => this.openWebsiteTab(viewId, request, options?.offscreen ?? false),
           onBlocked: target => this.reportBlockedPopup(viewId, target),
+          onPopup: (child, opener) => {
+            if (this.views.get(viewId) === view) {
+              this.pageOwners.get(viewId)?.popupOpened(viewId, child.webContents, opener, () => child.close())
+            }
+          },
         })
         try {
           await ensureBrowserCompatibility(webContents)

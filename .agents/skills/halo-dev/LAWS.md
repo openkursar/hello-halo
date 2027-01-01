@@ -105,14 +105,12 @@ become load-bearing in fact — however small or "ordinary" it began. Treat chan
 to it as touching a wall (see L3), and be wary of any proposal to create a new
 module that everything will depend on.
 
-**Applies when** changing a high-fan-in module, or introducing a new
-shared / global module.
+**Applies when** changing a high-fan-in module, introducing a shared or global
+module, or making a persistence decision, even inside a single module.
 
 **Walls already hardened (examples, not exhaustive), in two tiers:**
 
-*Self-serve walls — read its DESIGN, surface a reason per L3, then proceed:*
-- **`platform/store`** — the SQLite + migrations foundation; all persistence rides
-  on it. Schema changes must carry a versioned migration.
+*Self-serve unless a human gate below applies — read the DESIGN and explain why per L3:*
 - **`platform/event`** — the `Emitter` primitive; the entire "decentralized, no
   global bus" design rests on it.
 - **`foundation/config`** — bedrock configuration depended on almost everywhere;
@@ -120,7 +118,13 @@ shared / global module.
 - **`apps/runtime`** — the orchestration boundary; the convergence point for
   automation. Do not push orchestration into transport.
 
-*Human gate — nothing proceeds without an explicit human sign-off:*
+*Human gate — obtain explicit human sign-off before implementation:*
+- **Database and persistence design** — `platform/store`, schemas, migrations,
+  ownership, storage location and lifecycle, including renderer persistence.
+  For Halo, read [the storage guide](references/storage-and-data-model.md) before
+  design or review. Discuss your recommendation with the human project owner
+  and obtain explicit approval. Routine calls to an approved API need no
+  separate storage approval.
 - **`services/agent`** — the AI engine, the largest subsystem; nearly all AI
   behavior flows through it. **Changing it requires human confirmation first — not
   "read the DESIGN and proceed."** Reading `services/agent/DESIGN.md` (the

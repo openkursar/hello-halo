@@ -414,10 +414,10 @@ export interface SerializedThoughtsSummary {
 /** A single serialized transcript message (owner-local shape, transport-opaque). */
 export interface SerializedHistoryMessage {
   /**
-   * 1-based ordinal position in the member's full transcript. The transcript is
-   * append-only and immutable, so this is stable across reads — it is the anchor
-   * a viewer sends back as `sinceSeq` to pull only the tail instead of the whole
-   * transcript every time (the fix for slow full re-pulls).
+   * 1-based ordinal position in the member's full transcript — the anchor a
+   * viewer sends back as `sinceSeq` to pull only the tail. Stable for finished
+   * turns; rows of a running turn may move or change until it ends, so a viewer
+   * re-reads from its last reply.
    */
   seq: number
   role: string
@@ -439,6 +439,8 @@ export interface SerializedHistoryMessage {
    * otherwise and from older owners; a viewer accepts only values it knows.
    */
   ending?: string
+  /** Display attribution recorded by the transcript owner for a human input. */
+  teamInputAuthor?: import('../../../../shared/types/transcript').TeamInputAuthor
   teamTurnTimeoutMs?: number
   teamTurnNotice?: import('../../../../shared/apps/team-turn-timeout').SerializedTeamTimeoutNotice
 }
@@ -534,6 +536,15 @@ export interface StreamSubscribeFrame {
   fid: Fid
 }
 
+export type ModelCheckFrame = {
+  officeId: string
+  epochId: string
+  appId: string
+  activityId: string
+  fromNode: NodeId
+  fid: Fid
+} & ({ kind: 'model-check' } | { kind: 'model-result'; reFid: Fid; ok: boolean })
+
 /** The union of all M2-added frames (folded into FederationMessage in ./types). */
 export type M2Frame =
   | AuthorityClaimFrame
@@ -553,6 +564,7 @@ export type M2Frame =
   | HistoryResponseFrame
   | StopTurnRequestFrame
   | StopTurnResponseFrame
+  | ModelCheckFrame
   | StreamSubscribeFrame
 
 /** Frame kinds the M2 dispatch layer owns (everything outside the M1 set). */
@@ -574,6 +586,8 @@ export const M2_FRAME_KINDS: ReadonlySet<string> = new Set<M2Frame['kind']>([
   'history-response',
   'stop-turn-request',
   'stop-turn-response',
+  'model-check',
+  'model-result',
   'stream-subscribe',
   'stream-unsubscribe',
 ])

@@ -51,6 +51,26 @@ it('paginates same-millisecond pending requests by the server cursor after earli
   expect(useAppsStore.getState().pendingEntries.person.at(-1)?.id).toBe('cursor-100')
 })
 
+it('applies confirmed progress replies to the current record without refetching or reviving a removed person', async () => {
+  const store = useAppsStore.getState()
+  const person = { id: 'person', spec: { type: 'automation' }, userConfig: {}, userOverrides: {} }
+  env.api.appGet = vi.fn().mockResolvedValue({ success: false })
+  env.api.appUpdateOverrides = vi.fn().mockResolvedValue({ success: true })
+  useAppsStore.setState({ apps: [person] as typeof store.apps })
+  const saving = store.updateAppOverrides(person.id, { chatProgressReplies: true })
+  const current = { ...person, userOverrides: { notificationLevel: 'none' } }
+  useAppsStore.setState({ apps: [current] as typeof store.apps })
+  expect(await saving).toBe(true)
+  const saved = useAppsStore.getState().apps[0]
+  expect(saved.userOverrides).toEqual({ notificationLevel: 'none', chatProgressReplies: true })
+  expect(saved.userConfig).toBe(current.userConfig)
+  const clearing = store.updateAppOverrides(person.id, { chatProgressReplies: false })
+  useAppsStore.setState({ apps: [] })
+  await clearing
+  expect(useAppsStore.getState().apps).toEqual([])
+  expect(env.api.appGet).not.toHaveBeenCalled()
+})
+
 it('hydrates only the selected person into the full-record cache without listing every app', async () => {
   const person = { id: 'person-selected', spec: { type: 'automation', name: 'Selected' }, status: 'paused' }
   env.api.appGet = vi.fn().mockResolvedValue({ success: true, data: person })

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } 
 import express from 'express'
 import { request as httpRequest, type Server } from 'http'
 import type { AddressInfo } from 'net'
-import { mkdtempSync, rmSync } from 'fs'
+import { mkdtempSync, readFileSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -224,8 +224,14 @@ describe('invited answers through HTTP and the decision transaction', () => {
       expect(store.getQueuedContinuations()).toEqual([])
       expect((await call(PATH, token, 'POST', { choice: '华东' })).status).toBe(401)
     } finally {
-      await new Promise(resolve => setTimeout(resolve, 20))
-      rmSync(dir, { recursive: true, force: true })
+      // A prior revision can already be on disk while the last atomic write is still queued.
+      try {
+        if (registry.setCustomName(...address, 'cleanup')) {
+          await vi.waitFor(() => expect(JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8'))[0].customName).toBe('cleanup'))
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
     }
   })
 

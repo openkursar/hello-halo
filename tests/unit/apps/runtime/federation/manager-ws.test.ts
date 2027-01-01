@@ -18,6 +18,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import http from 'http'
 import path from 'path'
+import { WebSocketServer } from 'ws'
 
 function testHome(): string {
   return globalThis.__HALO_TEST_DIR__ || '/tmp/halo-test-fallback'
@@ -151,6 +152,35 @@ describe('FederationManager (real ws transport)', () => {
     shutdownFederationStore()
     dbManager.closeAll()
     joinerDbManager.closeAll()
+  })
+
+  it('reports a silent first authentication as a timeout, not an invalid invitation', async () => {
+    const silent = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    await new Promise<void>((resolve) => silent.once('listening', resolve))
+    const address = silent.address()
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP listener')
+    const received = vi.fn()
+    silent.on('connection', (peer) => peer.once('message', received))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const result = joinerManager.joinOffice({
+        officeId: OFFICE,
+        serverUrl: `http://127.0.0.1:${address.port}`,
+        credentialToken: token,
+        selfContext: { officeId: OFFICE, selfNodeId: 'joiner-node-b' },
+        bringMembers: [],
+      })
+      await vi.waitFor(() => expect(received).toHaveBeenCalledOnce())
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(silent.clients.size).toBe(1)
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(await result).toMatchObject({ ok: false, reason: 'TIMEOUT' })
+    } finally {
+      joinerManager.stopAll()
+      vi.useRealTimers()
+      for (const peer of silent.clients) peer.terminate()
+      silent.close()
+    }
   })
 
   it('joins a remote office over a real socket: host persists node + member, joiner gets grant', async () => {

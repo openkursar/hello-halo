@@ -152,6 +152,43 @@ function comparableMessages(messages: Array<Record<string, any>>, protocol: Prot
   }))
 }
 
+describe('Halo SDK image transport through the Responses router', () => {
+  it('recovers from an upstream 413 before output without losing the new comparison pair or editing history', async () => {
+    const received: number[][] = []
+    const upstreamUrl = await listen(createServer(async (req, res) => {
+      const buffers: Buffer[] = []
+      for await (const chunk of req) buffers.push(chunk)
+      const { input } = JSON.parse(Buffer.concat(buffers).toString()) as Required<WireRequest>
+      received.push(input.flatMap(item => (item.content ?? []) as Array<Record<string, string>>)
+        .filter(part => part.type === 'input_image').map(part => part.image_url.split(',')[1].length))
+      if (received.length === 2) {
+        res.writeHead(413, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { type: 'invalid_request_error', message: 'Payload too large' } }))
+        return
+      }
+      sendResponses(res, { text: 'Reviewed.' }, received.length)
+    }))
+    const cwd = await mkdtemp(join(tmpdir(), 'halo-image-router-'))
+    directories.push(cwd)
+    const session = await createSession({
+      model: 'fixture-model', cwd, tools: [], skillCatalog: [], settingSources: [], collaboration: false,
+      env: { HOME: cwd, USERPROFILE: cwd, CLAUDE_CONFIG_DIR: join(cwd, 'state') },
+      apiKey: encodeBackendConfig({ url: `${upstreamUrl}/v1/responses`, key: 'fixture-only', model: 'fixture-model', apiType: 'responses', visionOverride: true }),
+      anthropicBaseUrl: await listen(createServer(createApp())), anthropicMaxRequestBytes: 50 * 1024 * 1024,
+      persistSession: false, systemPrompt: 'Review the frames.'
+    })
+    sessions.push(session)
+    for (const sizes of [[4096], [8192, 16384], []]) {
+      const images = sizes.map(size => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(size) } }))
+      await session.send({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Compare.' }, ...images] } })
+      let completed = false
+      for await (const event of session.stream()) if (event.type === 'result') completed = !event.is_error
+      expect(completed).toBe(true)
+    }
+    expect(received).toEqual([[4096], [4096, 8192, 16384], [8192, 16384], [4096, 8192, 16384]])
+  })
+})
+
 describe('Halo SDK deferred calls through the host router', () => {
   it.each(['responses', 'chat_completions'] as const)('uses ordinary %s wire requests while keeping discovery append-only', async protocol => {
     vi.spyOn(console, 'log').mockImplementation(() => {})

@@ -104,6 +104,7 @@ export interface InstalledApp {
     modelId?: string
     /** How hard it thinks, on every entry; see the shared InstalledApp for the contract. */
     chatReasoningEffort?: import('../../../shared/constants/reasoning-effort').ReasoningEffortLevel
+    chatProgressReplies?: boolean
     /**
      * Offer this digital human its space's memory topics, read-only, in every
      * turn. Off by default.
@@ -611,6 +612,11 @@ export interface AppManagerService {
    */
   listPersonIdsByStatus(statuses: readonly AppStatus[]): string[]
 
+  /** Restrict an explicit set of IDs to digital humans installed in this workspace. */
+  listInstalledPeople(spaceId: string, ids: string[]): string[]
+
+  /** Space membership and canonical names only, including uninstalled records, without loading packages. */
+  listAppLocations(spaceId?: string): Array<{ id: string; spaceId: string; name: string; status: AppStatus }>
   listApps(filter?: AppListFilter): InstalledApp[]
 
   /**

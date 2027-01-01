@@ -21,6 +21,20 @@ import { registerRawRpcHandlers } from './rpc'
 
 export function registerConversationHandlers(): void {
   registerRawRpcHandlers(conversationRpc, {
+    setCategoryViews: async spaces => {
+      const { setCategoryViews } = await import('../services/conversation-categories.service')
+      setCategoryViews(spaces)
+      return { success: true }
+    },
+    getConversationCategories: async (space, context, revision, cursor) => {
+      const { readCategories } = await import('../services/conversation-categories.service')
+      return readCategories(space, context, revision, cursor)
+    },
+    saveConversationCategories: async (space, context, revision, patch) => {
+      const { writeCategories } = await import('../services/conversation-categories.service')
+      return writeCategories(space, context, revision, patch)
+    },
+
     // List conversations for a space
     listConversations: async (spaceId: string) => {
       try {

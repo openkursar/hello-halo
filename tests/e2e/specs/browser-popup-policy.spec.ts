@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import type { ElectronApplication } from '@playwright/test'
-import { test as base, expect, callBrowserTool } from '../fixtures/browser-runtime'
+import { test as base, expect, callBrowserTool, toolText } from '../fixtures/browser-runtime'
 import { executeBrowser, destroyBrowser } from '../fixtures/browser-site'
 
 const test = base.extend<{ popupSite: { origin: string; denied: string[]; seen: string[] } }>({
@@ -17,6 +17,9 @@ const test = base.extend<{ popupSite: { origin: string; denied: string[]; seen: 
         return
       }
       response.setHeader('content-type', 'text/html')
+      if (route === '/form') return response.end('<title>Copy form</title><input aria-label="Title" value="Original">')
+      if (route === '/detail') return response.end(`<title>Detail</title><script>window.nonce=crypto.randomUUID()</script>
+        <button onclick="window.copyForm = window.open('/form', 'copyForm', 'popup,width=720,height=600')">Copy</button>`)
       response.end(`<!doctype html><title>Popup policy fixture</title><script>window.nonce=crypto.randomUUID();${route === '/script' ? `location.href='http://localhost:${(server.address() as { port: number }).port}/denied-script';` : ''}</script><h1>Popup policy fixture</h1>`)
     })
     await new Promise<void>(resolve => server.listen(0, resolve))
@@ -34,6 +37,48 @@ const annotation = (caseId: string) => ({ type: 'acceptance', description: JSON.
 async function childId(app: ElectronApplication, url: string) {
   return app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows().find(window => window.webContents.getURL() === url)?.webContents.id ?? 0, url)
 }
+
+test('edits the original named popup only in its owning context', { annotation: annotation('browser.work.popup-follow') }, async ({ electronApp, window, popupSite }) => {
+  test.setTimeout(120_000)
+  const call = (name: string, args: Record<string, unknown> = {}) => callBrowserTool(window, 'human', name, args)
+  const opened = await call('browser_navigate', { url: `${popupSite.origin}/detail` })
+  const nonce = await executeBrowser(window, opened.viewId!, 'nonce')
+  const snapshot = async () => toolText(await call('browser_snapshot'))
+  const list = async () => toolText(await call('browser_tab', { action: 'list' }))
+  await call('browser_click', { uid: (await snapshot()).match(/uid=(\S+) button "Copy"/)![1] })
+  await expect.poll(list).toContain('/form')
+  const id = await childId(electronApp, `${popupSite.origin}/form`)
+  expect(id).toBeGreaterThan(0)
+  expect(toolText(await callBrowserTool(window, 'main', 'browser_tab', { action: 'list' }))).not.toContain('/form')
+  const refused = async (name: string, args: Record<string, unknown>) => {
+    const outcome = await window.evaluate(({ name, args }) => (window as unknown as { browserTest: {
+      tool: (kind: string, name: string, args: Record<string, unknown>) => Promise<import('../fixtures/browser-runtime').BrowserToolOutcome>
+    } }).browserTest.tool('human', name, args), { name, args })
+    expect(outcome.result.isError).toBe(true)
+    return toolText(outcome)
+  }
+  const extra = await call('browser_tab', { action: 'new', url: `${popupSite.origin}/extra` })
+  expect(await refused('browser_tab', { action: 'close', pageIdx: 1 })).toContain('List pages again')
+  expect(await list()).toContain('/extra')
+  await destroyBrowser(window, extra.viewId!)
+  expect(await refused('browser_tab', { action: 'select', pageIdx: 1 })).toContain('List pages again')
+  expect(await list()).toContain('/form')
+  const selection = await call('browser_tab', { action: 'select', pageIdx: 1 })
+  expect(await refused('browser_download', { url: `${popupSite.origin}/download` })).toContain('No download started')
+  expect(popupSite.seen).not.toContain('/download')
+  expect(selection.pages.some(page => page.viewId === selection.viewId)).toBe(false)
+  await call('browser_wait_for', { text: 'Title', timeout: 5000 })
+  const draft = await snapshot()
+  expect(draft).toContain('Original')
+  await call('browser_fill', { uid: draft.match(/uid=(\S+) textbox "Title"/)![1], value: 'Edited' })
+  expect(await executeBrowser(window, opened.viewId!, `copyForm.document.querySelector('input').value`)).toBe('Edited')
+  expect(await childId(electronApp, `${popupSite.origin}/form`)).toBe(id)
+  expect(popupSite.seen.filter(path => path === '/form')).toHaveLength(1)
+  await call('browser_tab', { action: 'close', pageIdx: 1 })
+  await expect.poll(list).not.toContain('/form')
+  expect(toolText(await call('browser_evaluate', { function: '() => window.nonce' }))).toContain(nonce)
+  await destroyBrowser(window, opened.viewId!)
+})
 
 test.describe('native popup policy', () => {
   test.use({ browserPolicy: { mode: 'allowlist', allowlist: ['127.0.0.1'], userExtensible: false } })
@@ -65,9 +110,13 @@ test.describe('native popup policy', () => {
     await expect.poll(blockedCount).toBeGreaterThanOrEqual(3)
     await executeBrowser(window, viewId, `window.blankPopup=window.open('about:blank','blank-popup');blankPopup.location.href=${JSON.stringify(deniedUrl + '-blank')};true`)
     await expect.poll(blockedCount).toBeGreaterThanOrEqual(4)
-    await executeBrowser(window, viewId, `(()=>{const link=document.createElement('a');link.href='/native-link';link.target='_blank';document.body.append(link);link.click();return true})()`)
+    await executeBrowser(window, viewId, `(()=>{const link=document.createElement('a');link.href='/independent';link.target='_blank';document.body.append(link);link.click();return true})()`)
+    await expect.poll(() => electronApp.evaluate(({ webContents }, url) => webContents.getAllWebContents()
+      .find(page => page.getURL() === url)?.getType(), `${popupSite.origin}/independent`)).toBe('webview')
+    await executeBrowser(window, viewId, `(()=>{const link=document.createElement('a');link.href='/native-link';link.target='_blank';link.rel='opener';document.body.append(link);link.click();return true})()`)
     await expect.poll(() => childId(electronApp, `${popupSite.origin}/native-link`)).toBeGreaterThan(0)
-    expect(popupSite.seen).toContain('/native-link')
+    expect(popupSite.seen.filter(path => path === '/native-link')).toHaveLength(1)
+    expect(popupSite.seen.filter(path => path === '/independent')).toHaveLength(1)
     expect(popupSite.denied).toEqual([])
     expect(await executeBrowser(window, viewId, '({nonce,url:location.href,history:history.length})')).toEqual(parent)
     await destroyBrowser(window, viewId)

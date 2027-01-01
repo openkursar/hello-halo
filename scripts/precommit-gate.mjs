@@ -182,11 +182,12 @@ const checks = [
   },
   {
     name: 'local Windows build',
-    argv: ['node', '--test', 'tests/check/win-local-build.test.cjs'],
+    argv: ['node', '--test', 'tests/check/win-local-build.test.cjs', 'tests/check/nsis-installer.test.cjs'],
     when: touched([
-      /^package\.json$/,
+      /^package(?:-lock)?\.json$/,
+      /^resources\/installer(?:-extract)?\.nsh$/,
       /^scripts\/(?:build-win-local\.mjs|package-win-local\.cjs|product-source\.mjs|lib\/halo-sdk-build\.cjs)$/,
-      /^tests\/check\/win-local-build\.test\.cjs$/
+      /^tests\/check\/(?:win-local-build|nsis-installer)\.test\.cjs$/
     ])
   },
   {

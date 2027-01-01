@@ -2,7 +2,7 @@
 
 import { Emitter } from '../../platform/event'
 import { CliToolStore } from './store'
-import { toolBlock } from './state'
+import { currentToolRecords, type CliToolState } from './state'
 import { CliToolError } from './contract/errors'
 import type { CliCredentialBinding } from './launchers/credentials'
 import type { CliSupportFilesConfig } from './support-files'
@@ -33,7 +33,8 @@ const currentToolsChanged = new Emitter<string>()
 let currentToolBatchDepth = 0
 let batchedRevision: string | undefined
 let organizationTools: readonly OrganizationTool[] = []
-let usableTools: ReadonlySet<string> = new Set()
+let usableTools: ReadonlyMap<string, string | undefined> | undefined
+let snapshotGeneration = 0
 let snapshotPrepared = false
 let preparing: Record<string, CliToolPreparationStep> = {}
 let preparingNames: Record<string, string> = {}
@@ -87,7 +88,13 @@ export function peekOrganizationTools(): readonly OrganizationTool[] {
 
 /** Whether a tool is installed and usable now, from memory; false until the store is prepared. */
 export function isCliToolUsable(toolId: string): boolean {
-  return usableTools.has(toolId)
+  return usableTools?.has(toolId) ?? false
+}
+
+/** Keep existing skills during cold preparation; once known, only the current installation may supply one. */
+export function isToolSkillCurrent(toolId: string, installId?: string): boolean {
+  if (!usableTools) return !snapshotPrepared
+  return installId === undefined ? usableTools.has(toolId) : usableTools.get(toolId) === installId
 }
 
 /**
@@ -139,24 +146,26 @@ export function setPreparationStep(tools: readonly CliToolPreparationTool[], ste
   if (changed) preparationChanged.fire()
 }
 
-export async function refreshToolSnapshot(): Promise<void> {
+export async function refreshToolSnapshot(committed?: CliToolState): Promise<void> {
   const cliStore = getStore()
   if (!cliStore) return
+  const generation = ++snapshotGeneration
   try {
-    const state = await cliStore.readState()
+    const state = committed ?? await cliStore.readState()
+    if (generation !== snapshotGeneration) return
+    const current = currentToolRecords(state)
+    const usable = new Map(current.map(({ id, tool }) => [id, tool.installId]))
+    organizationTools = organizationTools.filter(({ toolId }) => usable.has(toolId) && usable.get(toolId) === usableTools?.get(toolId))
+    usableTools = usable
     const next: OrganizationTool[] = []
-    const usable = new Set<string>()
-    for (const [toolId, tool] of Object.entries(state.tools).sort(([a], [b]) => a.localeCompare(b))) {
-      const record = tool.current ? tool.versions[tool.current] : undefined
-      if (toolBlock(tool) !== null || !record) continue
-      usable.add(toolId)
-      if (record.source !== 'preset' && record.source !== 'catalog') continue
+    for (const { id: toolId, tool, record } of current) {
+      if (record.nativePlatform || (record.source !== 'preset' && record.source !== 'catalog')) continue
       const install = await cliStore.readInstallRecord(toolId)
+      if (generation !== snapshotGeneration) return
       if (!install?.skill || install.installId !== tool.installId) continue
       next.push({ toolId, name: record.name ?? toolId, skillName: install.skill.name })
     }
     organizationTools = next
-    usableTools = usable
   } catch (err) {
     console.error('[CliTools] Tool snapshot could not be read', { message: err instanceof Error ? err.message : String(err) })
   }
@@ -179,9 +188,9 @@ export function getStore(): CliToolStore | null {
       runtimeNodeVersion: process.versions.node,
       credentialBindings: options.credentialBindings,
       supportFiles: options.supportFiles,
+      onSelectionCommitted: state => { void refreshToolSnapshot(state) },
     })
     store.onDidChangeCurrentTools(revision => {
-      void refreshToolSnapshot()
       if (currentToolBatchDepth > 0) batchedRevision = revision
       else currentToolsChanged.fire(revision)
     })

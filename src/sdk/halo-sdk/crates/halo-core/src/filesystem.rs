@@ -1,3 +1,5 @@
+pub(crate) mod bounded;
+
 use crate::{
     error::{Error, Result},
     harness::TextId,

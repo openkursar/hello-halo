@@ -8,12 +8,10 @@ import { Loader2 } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { api } from '../../api'
 import { clearUpdateSnooze } from '../../services/update-snooze'
+import { docsUrl, feedbackUrl } from '../../lib/help-links'
 import type { UpdateStatus } from './types'
 
 declare const __BUILD_TIME__: string
-
-const DOCS_URL = 'https://hello-halo.cc/docs/'
-const FEEDBACK_URL = 'https://github.com/openkursar/hello-halo/issues'
 
 const handleOpenLink = async (url: string) => {
   try {
@@ -151,14 +149,14 @@ export function AboutSection() {
           <span className="text-muted-foreground">{t('Help')}</span>
           <div className="flex items-center gap-3">
             <button
-              onClick={() => handleOpenLink(DOCS_URL)}
+              onClick={() => handleOpenLink(docsUrl())}
               className="text-xs text-primary hover:text-primary/80 transition-colors"
             >
               {t('Docs')}
             </button>
             <span className="text-muted-foreground/40 select-none">·</span>
             <button
-              onClick={() => handleOpenLink(FEEDBACK_URL)}
+              onClick={() => handleOpenLink(feedbackUrl())}
               className="text-xs text-primary hover:text-primary/80 transition-colors"
             >
               {t('Feedback')}

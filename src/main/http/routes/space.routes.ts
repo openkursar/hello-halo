@@ -102,6 +102,18 @@ export function registerSpaceRoutes(app: Express): void {
 
 
   // ===== Conversation Routes =====
+  app.post('/api/spaces/:spaceId/conversation-categories/read', async (req: Request, res: Response) => {
+    const { readCategories } = await import('../../services/conversation-categories.service')
+    const { context, knownRevision, cursor } = req.body ?? {}
+    res.json(await readCategories(req.params.spaceId, context, knownRevision, cursor))
+  })
+
+  app.patch('/api/spaces/:spaceId/conversation-categories', async (req: Request, res: Response) => {
+    const { writeCategories } = await import('../../services/conversation-categories.service')
+    const { context, revision, patch } = req.body ?? {}
+    res.json(await writeCategories(req.params.spaceId, context, revision, patch))
+  })
+
   app.get('/api/spaces/:spaceId/conversations', async (req: Request, res: Response) => {
     const result = conversationController.listConversations(req.params.spaceId)
     res.json(result)

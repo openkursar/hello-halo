@@ -25,6 +25,7 @@ import { initWebSocket, shutdownWebSocket, getClientCount } from './websocket'
 import { getInvitePage } from './invite-page'
 import { isSkillRequest, parseSkillBody } from './skills-body'
 import { isChatRequest, parseChatBody } from './chat-body'
+import { isTeamOutputSearch, isTeamTaskList, parseTeamOutputSearch } from './team-search-body'
 import { serveRendererAssets } from './renderer-assets'
 import { getTeamStore } from '../apps/team'
 import { getLocalIdentity } from './identity/index'
@@ -211,13 +212,16 @@ export async function startHttpServer(
   // Middleware
   const parseJson = express.json()
   expressApp.use((req, res, next) =>
-    isSkillRequest(req.path) || isChatRequest(req.method, req.path) ? next() : parseJson(req, res, next))
+    isSkillRequest(req.path) || isChatRequest(req.method, req.path) ||
+    isTeamOutputSearch(req.method, req.path) || isTeamTaskList(req.method, req.path)
+      ? next() : parseJson(req, res, next))
   expressApp.use(express.urlencoded({ extended: true }))
 
   // CORS for remote access
   expressApp.use((req, res, next) => {
     res.header('Access-Control-Allow-Origin', '*')
-    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
+    const categoryPreflight = req.method === 'OPTIONS' && /^\/api\/spaces\/[^/]+\/conversation-categories\/?$/.test(req.path)
+    res.header('Access-Control-Allow-Methods', categoryPreflight ? 'GET, POST, PUT, PATCH, DELETE, OPTIONS' : 'GET, POST, PUT, DELETE, OPTIONS')
     res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
 
     if (req.method === 'OPTIONS') {
@@ -269,6 +273,7 @@ export async function startHttpServer(
   // Auth middleware for API routes
   expressApp.use('/api', authMiddleware)
   expressApp.use(parseChatBody)
+  expressApp.use(parseTeamOutputSearch)
   expressApp.use('/api/skills', parseSkillBody)
 
   // Register API routes

@@ -260,7 +260,12 @@ export function CustomApiSetupForm({ docs, onSave }: CustomApiSetupFormProps) {
       if (canBackfillTestedModel(staticModels.length > 0, modelField)) {
         setModelField(onTestSelected(model))
       }
-      const result = await api.validateApi(enteredKey, requestUrl, isAnthropic ? 'anthropic' : 'openai', model)
+      const validationProtocol = isAnthropic
+        ? 'anthropic'
+        : builtin?.apiType === 'responses'
+          ? 'responses'
+          : 'openai'
+      const result = await api.validateApi(enteredKey, requestUrl, validationProtocol, model)
       if (!requestGate.current.isCurrent(token)) return
 
       if (!result.success || !result.data?.valid) {

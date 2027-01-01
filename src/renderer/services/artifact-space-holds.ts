@@ -22,7 +22,10 @@ const RELEASE_GRACE_MS = 5_000
 /** Well inside main's hold lease (3 min), even with throttled background timers. */
 const RENEW_INTERVAL_MS = 60_000
 
-/** Identifies this renderer instance (or remote tab) to the main process. */
+/**
+ * Identifies this renderer instance (or remote tab) to the main process.
+ * Not crypto.randomUUID: a remote client served over plain HTTP lacks it.
+ */
 const clientId = uuidv4()
 
 const holdCounts = new Map<string, number>()

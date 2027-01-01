@@ -279,8 +279,9 @@ it('leaves default local search and folded unfiltered rows unchanged for existin
   const input = nodes(render()).find(node => node.type === 'input')
   input.props.onChange({ target: { value: 'Person 2' } })
   expect(nodes(render()).filter(node => node.type === 'button' && node.props['aria-current'] !== undefined)).toHaveLength(1)
-  button(render(), 'Collapse').props.onClick()
-  expect(env.preferences.switcherCollapsed).toBe(true)
+  // The full list has no fold button; it folds only by dragging it narrow.
+  expect(nodes(render()).some(node => node.type === 'button' && node.props['aria-label'] === 'Collapse')).toBe(false)
+  env.preferences.switcherCollapsed = true
   expect(nodes(render()).filter(node => node.type === 'button' && node.props['aria-current'] !== undefined)).toHaveLength(8)
   button(render(), 'Expand').props.onClick()
   expect(env.preferences.switcherCollapsed).toBe(false)
@@ -315,13 +316,24 @@ it('reuses width persistence, drag cleanup, hover cards and loading in both layo
   render(); run.flush()
   expect(env.preferences.switcherWidth).toBe(280)
   expect(document.removeEventListener).toHaveBeenCalledWith('mousemove', move)
+  // Dragging past the fold point folds it and keeps the width it expands back to.
+  nodes(render()).find(node => node.props.title === 'Drag to resize width').props.onMouseDown({ preventDefault: vi.fn() })
+  render(); run.flush()
+  const latest = (name: string) => vi.mocked(document.addEventListener).mock.calls.filter(([event]) => event === name).at(-1)![1] as (event: any) => void
+  latest('mousemove')({ clientX: 200 })
+  latest('mousemove')({ clientX: 60 })
+  expect(env.preferences.switcherCollapsed).toBe(true)
+  latest('mouseup')({})
+  render(); run.flush()
+  expect(env.preferences.switcherWidth).toBe(280)
+  env.preferences.switcherCollapsed = false
   button(render(), 'First').props.onMouseEnter({ currentTarget: { getBoundingClientRect: () => ({ top: 10, height: 20, right: 280 }) } })
   vi.advanceTimersByTime(300)
   tree = render()
   expect(text(nodes(tree).find(node => node.props.role === 'tooltip'))).toContain('The first skill')
   expect(nodes(tree).some(node => node.props['aria-busy'] === true)).toBe(true)
   expect(nodes(tree).some(node => node.props.role === 'status')).toBe(false)
-  button(tree, 'Collapse').props.onClick()
+  env.preferences.switcherCollapsed = true
   tree = render(); run.flush()
   expect(text(tree)).toContain('Page controls')
   button(tree, 'First').props.onClick()

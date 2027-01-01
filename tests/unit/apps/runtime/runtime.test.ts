@@ -1362,7 +1362,7 @@ describe('Prompt Builder', () => {
       expect(prompt).toContain('Read relevant memory files.')
     })
 
-    it('should always include reporting rules', () => {
+    it('allows quiet runs while keeping user decisions and requested reports available', () => {
       const prompt = buildAppSystemPrompt({
         appId: 'test-app-id',
         appSpec: createTestSpec(),
@@ -1374,6 +1374,8 @@ describe('Prompt Builder', () => {
       expect(prompt).toContain('Reporting')
       expect(prompt).toContain('report_to_user')
       expect(prompt).toContain('escalation')
+      expect(prompt).toContain('can end without a report')
+      expect(prompt).not.toContain('Every execution completion')
     })
 
     it('should include the AI-browser prompt when usesAIBrowser=true', () => {
@@ -1566,7 +1568,7 @@ describe('Prompt Builder', () => {
     it('omits memory and live-instance text when memory is disabled', () => {
       const msg = buildInitialMessage({ memorySnapshot: null, triggerContext: 'Manual trigger', appName: 'Tester' })
       expect(msg).toContain('Manual trigger')
-      expect(msg).not.toMatch(/## Memory|Your History author tag|Running right now|No other instance/)
+      expect(msg).not.toMatch(/## Memory|Your History author tag|Running right now|No other instance|report_to_user/)
     })
 
     it('should include app name in instructions', () => {
@@ -1577,7 +1579,8 @@ describe('Prompt Builder', () => {
       })
 
       expect(msg).toContain('"My Automation"')
-      expect(msg).toContain('Instructions')
+      expect(msg).toContain('Update memory')
+      expect(msg).not.toContain('report_to_user')
     })
   })
 
@@ -2851,9 +2854,6 @@ describe('AppRuntimeService', () => {
     })
   })
 
-  // Bug fix: a free-text follow-up to a finished run must distinguish
-  // "chatting with a completed run" (interactive, no report_to_user enforcement)
-  // from "recovering a prematurely-ended run" (must still drive to completion).
   describe('injectIntoRun (finished-run follow-up)', () => {
     const runId = 'run-inject-001'
     let testAppId: string
@@ -2886,8 +2886,8 @@ describe('AppRuntimeService', () => {
       store.updateRunSessionId(runId, 'cc-sess-123')
     })
 
-    it('marks a follow-up to a completed (ok) run as interactive', async () => {
-      store.completeRun(runId, { status: 'ok', finishedAt: Date.now(), durationMs: 10 })
+    it.each(['ok', 'error'] as const)('restores the session and user message after a run ends with %s', async status => {
+      store.completeRun(runId, { status, finishedAt: Date.now(), durationMs: 10 })
       const service = createService()
 
       await service.injectIntoRun(testAppId, runId, 'thank you')
@@ -2896,24 +2896,10 @@ describe('AppRuntimeService', () => {
       expect(executeRun).toHaveBeenCalledTimes(1)
       const trigger = vi.mocked(executeRun).mock.calls[0][0].trigger
       expect(trigger.type).toBe('continue_followup')
-      expect(trigger.continue?.interactive).toBe(true)
-      expect(trigger.continue?.userMessage).toBe('thank you')
+      expect(trigger.continue).toMatchObject({ sessionId: 'cc-sess-123', userMessage: 'thank you' })
     })
 
-    it('does NOT mark a follow-up to a prematurely-failed (error) run as interactive', async () => {
-      store.completeRun(runId, { status: 'error', finishedAt: Date.now(), durationMs: 10 })
-      const service = createService()
-
-      await service.injectIntoRun(testAppId, runId, 'please continue the task')
-      await new Promise((r) => setTimeout(r, 0))
-
-      expect(executeRun).toHaveBeenCalledTimes(1)
-      const trigger = vi.mocked(executeRun).mock.calls[0][0].trigger
-      expect(trigger.type).toBe('continue_followup')
-      expect(trigger.continue?.interactive).toBeFalsy()
-    })
-
-    it('Continue-button recovery (continueFailedRun) is never interactive', async () => {
+    it('resumes the failed session without inventing a user message for the Continue button', async () => {
       store.completeRun(runId, { status: 'error', finishedAt: Date.now(), durationMs: 10 })
       const service = createService()
 
@@ -2923,7 +2909,8 @@ describe('AppRuntimeService', () => {
       expect(executeRun).toHaveBeenCalledTimes(1)
       const trigger = vi.mocked(executeRun).mock.calls[0][0].trigger
       expect(trigger.type).toBe('continue_followup')
-      expect(trigger.continue?.interactive).toBeFalsy()
+      expect(trigger.continue?.sessionId).toBe('cc-sess-123')
+      expect(trigger.continue?.userMessage).toBeUndefined()
     })
   })
 
@@ -2986,7 +2973,7 @@ describe('AppRuntimeService', () => {
 
       expect(firstMessage()).toMatch(/^Manually triggered run for "test-automation"\. Time: \S+$/)
       expect(firstMessage()).not.toContain(chatText)
-      expect(store.getEntriesForApp(testAppId)).toHaveLength(1)
+      expect(store.getEntriesForApp(testAppId)).toHaveLength(0)
     })
 
     it('leaves them out of a scheduled run', async () => {
@@ -3001,7 +2988,7 @@ describe('AppRuntimeService', () => {
 
       expect(firstMessage()).toMatch(/^Scheduled run for "test-automation" — subscription "daily" \(every 1h\)\. Time: \S+$/)
       expect(firstMessage()).not.toContain(chatText)
-      expect(store.getEntriesForApp(testAppId)).toHaveLength(1)
+      expect(store.getEntriesForApp(testAppId)).toHaveLength(0)
     })
   })
 
@@ -3165,6 +3152,7 @@ describe('AppRuntimeService', () => {
       const tokenUsage = { inputTokens: 120, outputTokens: 80, cacheReadTokens: 9000, cacheCreationTokens: 300 }
       vi.mocked(executeRun).mockImplementationOnce(async () => {
         store.insertRun({ runId: 'run-usage', appId, sessionKey: 'sk-usage', status: 'running', triggerType: 'manual', startedAt: 1 })
+        store.insertEntry(createTestEntry({ appId, runId: 'run-usage', type: 'output' }))
         return { appId, runId: 'run-usage', sessionKey: 'sk-usage', outcome: 'useful', startedAt: 1, finishedAt: 2, durationMs: 1, tokensUsed: 200, tokenUsage }
       })
 
@@ -3311,6 +3299,7 @@ describe('AppRuntimeService', () => {
         store.insertRun({ runId, appId: testAppId, sessionKey: `sk-${runId}`, status: 'running', triggerType: opts.trigger.type, startedAt })
         opts.onRunStarted?.({ runId, sessionKey: `sk-${runId}`, startedAt })
         vi.setSystemTime(startedAt + minutes * MIN)
+        opts.emitEntry(createTestEntry({ appId: testAppId, runId, type: 'run_complete' }))
         return { appId: testAppId, runId, sessionKey: `sk-${runId}`, outcome: 'useful', startedAt, finishedAt: Date.now(), durationMs: minutes * MIN }
       })
     }
@@ -3344,7 +3333,7 @@ describe('AppRuntimeService', () => {
         store.insertRun({ runId: 'run-stopped', appId: testAppId, sessionKey: 'sk-stopped', status: 'running', triggerType: 'schedule', startedAt })
         opts.onRunStarted?.({ runId: 'run-stopped', sessionKey: 'sk-stopped', startedAt })
         await service.stopRun(testAppId, 'run-stopped')
-        return { appId: testAppId, runId: 'run-stopped', sessionKey: 'sk-stopped', outcome: 'error', startedAt, finishedAt: startedAt, durationMs: 0, errorMessage: 'Stopped before reporting results' }
+        return { appId: testAppId, runId: 'run-stopped', sessionKey: 'sk-stopped', outcome: 'error', startedAt, finishedAt: startedAt, durationMs: 0, errorMessage: 'Stopped by user' }
       })
 
       expect(await onJobDue(job)).toBe('noop')
@@ -3400,13 +3389,25 @@ describe('AppRuntimeService', () => {
       persistMockApp(testAppId)
     }
 
-    it('sends a desktop notification when notificationLevel is "all" and the run succeeds', async () => {
+    function finishRun(status: 'ok' | 'waiting_user' | 'error', report?: 'run_complete' | 'run_skipped' | 'output', finalText = 'Result') {
+      vi.mocked(executeRun).mockImplementationOnce(async ({ emitEntry }) => {
+        const run = { runId: MOCK_RUN_ID, appId: testAppId, sessionKey: 'sk-notify', startedAt: Date.now() }
+        store.insertRun({ ...run, status: 'running', triggerType: 'manual' })
+        if (report) emitEntry!(createTestEntry({ appId: testAppId, runId: MOCK_RUN_ID, type: report }))
+        const timing = { finishedAt: run.startedAt + 1, durationMs: 1 }
+        store.completeRun(MOCK_RUN_ID, { status, ...timing })
+        return { ...run, ...timing, finalText, outcome: status === 'error' ? 'error' : finalText ? 'useful' : 'noop' }
+      })
+    }
+
+    it.each(['Result', ''])('notifies once without synthesizing a report for a successful run with text %j', async text => {
       seedApp({ notificationLevel: 'all' })
+      finishRun('ok', undefined, text)
       const service = createService()
 
       await service.triggerManually(testAppId)
 
-      expect(store.getEntriesForRun(MOCK_RUN_ID)).toEqual([expect.objectContaining({ type: 'run_complete', appId: testAppId })])
+      expect(store.getEntriesForRun(MOCK_RUN_ID)).toEqual([])
       expect(notifyAppEvent).toHaveBeenCalledTimes(1)
       const [title, , options] = vi.mocked(notifyAppEvent).mock.calls[0]
       expect(title).toBe(createTestSpec().name)
@@ -3415,6 +3416,7 @@ describe('AppRuntimeService', () => {
 
     it('defaults to "important" — a plain completion does not qualify, so no notification fires', async () => {
       seedApp() // no notificationLevel override → defaults to 'important'
+      finishRun('ok')
       const service = createService()
 
       await service.triggerManually(testAppId)
@@ -3424,6 +3426,7 @@ describe('AppRuntimeService', () => {
 
     it('skips the notification entirely when notificationLevel is "none"', async () => {
       seedApp({ notificationLevel: 'none' })
+      finishRun('ok')
       const service = createService()
 
       await service.triggerManually(testAppId)
@@ -3431,23 +3434,17 @@ describe('AppRuntimeService', () => {
       expect(notifyAppEvent).not.toHaveBeenCalled()
     })
 
-    it('does not double-notify when the AI already reported via report_to_user', async () => {
+    it.each(['waiting_user', 'error'] as const)('does not announce completion when the run is %s', async status => {
       seedApp({ notificationLevel: 'all' })
-      // report-tool.ts sends its own notification and records a completion
-      // entry for the run; executeWithConcurrency must see it and skip.
-      store.insertRun({
-        runId: MOCK_RUN_ID,
-        appId: testAppId,
-        sessionKey: 'sk-notify',
-        status: 'running',
-        triggerType: 'manual',
-        startedAt: Date.now(),
-      })
-      store.insertEntry(createTestEntry({
-        appId: testAppId,
-        runId: MOCK_RUN_ID,
-        type: 'run_complete',
-      }))
+      finishRun(status)
+      await createService().triggerManually(testAppId)
+      expect(notifyAppEvent).not.toHaveBeenCalled()
+      expect(store.getEntriesForRun(MOCK_RUN_ID)).toEqual([])
+    })
+
+    it.each(['run_complete', 'run_skipped', 'output'] as const)('does not double-notify after a %s report', async report => {
+      seedApp({ notificationLevel: 'all' })
+      finishRun('ok', report)
 
       const service = createService()
       await service.triggerManually(testAppId)

@@ -89,7 +89,7 @@ export function OAuthAccountEditor({ source, onSaved, onCancel, onSavingChange }
 
       <div>
         <label htmlFor="oauthAccountModel" className={accountForm.label}>
-          {t('Model')}
+          {t('Model to configure')}
         </label>
         {models.length > 0 || modelId ? (
           <AccountSelect id="oauthAccountModel" value={modelId} onChange={event => setModelId(event.target.value)}>
@@ -111,7 +111,7 @@ export function OAuthAccountEditor({ source, onSaved, onCancel, onSavingChange }
           </div>
         )}
         <p className={accountForm.hint}>
-          {t('Choose a model to adjust its settings. The model in use does not change.')}
+          {t('Saving here does not switch models. To switch models, use the model picker in the chat input.')}
         </p>
       </div>
 

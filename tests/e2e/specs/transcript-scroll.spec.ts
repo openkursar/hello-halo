@@ -383,7 +383,7 @@ test('transcript scrolling — digital-human conversation, paged', { annotation:
 // The composer grows with what is typed into it. At the end, the newest
 // content stays in view through every key — growing, at its height cap, and
 // shrinking back. A reader just above the end keeps their place while typing.
-for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
+for (const viewport of VIEWPORTS) {
   test(`transcript scrolling — typing in a growing composer — ${viewport.name}`, { annotation: { type: 'acceptance', description: JSON.stringify({ caseId: "conversations.read.composer-growth", evidence: "ui", mode: "none", variant: { viewport: viewport.name } }) } }, async () => {
     test.setTimeout(180000)
     const appEntryPath = getAppEntryPath()

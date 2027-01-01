@@ -123,9 +123,9 @@ scenarios:
       - The production browser-module fixture allows one synthetic loopback host and denies another reachable loopback host.
     steps:
       - Open allowed popups that immediately redirect or navigate through script to the denied host.
-      - Retarget a named popup and an initially blank popup to the denied host, then activate a native target-blank link to an allowed page.
+      - Retarget a named popup and an initially blank popup to the denied host, then activate independent and explicit opener target-blank links to allowed pages.
     expected:
-      - Denied destinations receive no HTTP request; the allowed native link loads in its own window.
+      - Denied destinations receive no HTTP request; the independent link loads once in a tab and the opener link once in its own native window.
       - The original page retains its document, URL and history.
     notes:
       en: Uses real browser modules in a dedicated Electron fixture, without a model, personal credentials or external website.

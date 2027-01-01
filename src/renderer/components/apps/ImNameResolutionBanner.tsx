@@ -15,6 +15,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { AlertTriangle, Info, ExternalLink, X } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { api } from '../../api'
+import { docsPageUrl } from '../../lib/help-links'
 import type { ImSessionRecord, ImChannelInstanceStatus } from '../../../shared/types/im-channel'
 
 /**
@@ -22,7 +23,7 @@ import type { ImSessionRecord, ImChannelInstanceStatus } from '../../../shared/t
  * URL, and pasting it into Settings → Message Channels. WeCom's platform
  * docs cover only the first half and never mention where the URL goes.
  */
-const IM_NAME_RESOLUTION_DOC_URL = 'https://hello-halo.cc/docs/digital-humans/wecom-name-resolution.html'
+const IM_NAME_RESOLUTION_DOC_PATH = 'digital-humans/wecom-name-resolution.html'
 
 /** LocalStorage-backed dismiss flag. Permanent until localStorage is cleared — matches "not a required setup step, don't keep asking". */
 function useDismissedFlag(key: string): [boolean, () => void] {
@@ -95,7 +96,7 @@ export function ImNameResolutionBanner({ appId, instanceId }: ImNameResolutionBa
           </p>
           <button
             type="button"
-            onClick={() => { void api.openExternal(IM_NAME_RESOLUTION_DOC_URL) }}
+            onClick={() => { void api.openExternal(docsPageUrl(IM_NAME_RESOLUTION_DOC_PATH)) }}
             className="text-xs text-primary hover:underline inline-flex items-center gap-1 flex-shrink-0"
           >
             {t('How to re-authorize')}
@@ -124,7 +125,7 @@ export function ImNameResolutionBanner({ appId, instanceId }: ImNameResolutionBa
           </p>
           <button
             type="button"
-            onClick={() => { void api.openExternal(IM_NAME_RESOLUTION_DOC_URL) }}
+            onClick={() => { void api.openExternal(docsPageUrl(IM_NAME_RESOLUTION_DOC_PATH)) }}
             className="text-xs text-primary hover:underline inline-flex items-center gap-1 flex-shrink-0"
           >
             {t('Learn how')}

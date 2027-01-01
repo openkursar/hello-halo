@@ -45,7 +45,8 @@ Three kinds, three backends:
 - `virtual` — `backend/virtual.ts`: every other `app-chat:` key (IM, HTTP, team
   member). Only their live turn is tracked here; the transcript belongs to the
   view that shows it (`ImChatView`, team chat). `settleTurn` retires the streamed
-  state and nothing else. Nothing opens them through the store, so a view that
+  state, plus `loadThoughts` for a local team member's reply (the changes view
+  reads the process from the member's own transcript). Nothing opens them through the store, so a view that
   shows one picks up a turn already running with `recoverRunningTurn` — a read
   made only while the store holds the session as running.
 
@@ -62,7 +63,15 @@ running.
 
 ## The conversation on screen
 
-A space has two pointers: `currentConversationId` (the regular conversation last
+The homepage also selects native team tasks through `selectedTeamChat`, independently
+of a member's transcript. `SpacePage` hosts the team module's task room rather than
+opening its virtual session through `ChatView`. Team selection clears personal
+selection; selecting a regular or personal conversation clears team selection.
+The active session is the selected team's member session, or null before a member
+and task exist, never the hidden regular conversation. Team records remain owned
+by the team view; this adds no transcript backend or execution routing.
+
+For regular and personal conversations, a space has two pointers: `currentConversationId` (the regular conversation last
 opened — kept while a digital human is selected, so switching back lands there)
 and `selectedAppChat`. `selectActiveConversationId` (`active.ts`) is what the page
 shows. Anything that answers "which conversation is the user looking at" — the
@@ -147,12 +156,18 @@ replaces it when the turn completes.
   (nothing shows it); one whose history was cleared after the read is not merged.
 - Opening a cached conversation shows it at once and merges a background re-read;
   `open` also recovers a turn already running (thoughts, pending question, retry).
-  A space conversation's open also warms its engine session for a first message;
+  A space conversation's open warms its engine session only if still selected
+  after loading and still on screen after the dwell time;
   a view that only reports on a conversation it does not show (the changes
   view's review card, `hooks/useReviewProgress`) opens with `{ warm: false }`.
-- Reconnect (`useWsRecovery` in `ChatView`) and the foreground-resume path in
-  `App.tsx` both end in `handleAgentComplete` for a session the backend says is
-  over; a digital-human id resolves its space from the cached conversation.
+- Reconnect (`useWsRecovery` in `ChatView`) and foreground resume in `App.tsx`
+  share a session check. A new host turn, even without thoughts, replaces the
+  old input target. A result from an earlier connection or turn cannot do so.
+  A resume during an unacknowledged local send defers that check until the
+  request settles, and only if the start event is still missing. Dispatched
+  work awaiting engine startup is not complete. No message is replayed.
+  Finished conversations settle through `handleAgentComplete`; a digital-human
+  id resolves its space from the cached conversation.
 - `resetSpace` drops the space's cached digital-human conversations too;
   `forgetConversation` drops one conversation's every trace (cache, session, init
   info, draft, selection).
@@ -191,6 +206,20 @@ Space-conversation storage, the transcript reader (`shared/transcript`,
 
 
 ## Inputs arriving during work
+
+Only a host-confirmed missed turn (`NO_ACTIVE_TURN` for space chat) permits a
+normal-send fallback. Stop, a successor turn or a destination change vetoes it.
+Until the host starts a space reply, the composer keeps any new input in place.
+A confirmed start from an older host can omit the turn identity; otherwise an
+addition and its fallback both echo it. A refused fallback withdraws its own
+pending row without ending a successor turn.
+A lost acknowledgement returns the draft with a warning, never an automatic replay.
+While the next draft is being written or its ordinary send is unresolved, its
+predecessor stays separate in the bounded, in-memory returned-input store until
+manually restored in the original chat.
+A separately installed mobile client sends live
+images only when its authenticated host advertises `liveImages`; older hosts
+could accept the text alone and report success.
 
 `agent:input-arrived` is a detail-only batch of original `TranscriptMessage`
 records, with `live` distinguishing a current-turn addition from an idle push.

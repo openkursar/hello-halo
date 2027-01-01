@@ -34,6 +34,7 @@ import { fileURLToPath } from 'node:url'
 import engineRuntimes from '../../scripts/engine-runtimes.cjs'
 import { BETTER_SQLITE3_TARGETS as PLATFORM_TARGETS, getBetterSqlite3PrebuildPath, validateBetterSqlite3Prebuild } from '../../scripts/lib/better-sqlite3-prebuilds.mjs'
 import { CLOUDFLARED_MINIMUM_MACOS, CLOUDFLARED_PATHS } from '../../scripts/lib/cloudflared.mjs'
+import { assertGitBashRuntime } from '../../scripts/lib/git-bash-runtime.mjs'
 import linuxElf from '../../scripts/lib/linux-elf.cjs'
 import deployment from '../../scripts/lib/macho-deployment-target.cjs'
 import ripgrep from '../../scripts/lib/ripgrep.cjs'
@@ -113,24 +114,17 @@ const BINARY_DEPENDENCIES = [
     validate: file => describeLinuxBinary(file, arch, 30 * 1024 * 1024),
   })),
 
-  // Portable Git - bundled into the Windows build for offline Git Bash setup.
-  // Downloaded by prepare-binaries.mjs, shipped via win.extraResources.
   {
-    name: 'Windows Portable Git archive',
-    path: 'resources/git-bash',
+    name: 'Windows Git Bash runtime',
+    path: 'resources/git-bash/runtime',
     platform: 'win',
     fix: 'node scripts/prepare-binaries.mjs --platform win',
     validate: (dirPath) => {
       try {
-        const archive = fs.readdirSync(dirPath).find(f => /^PortableGit-.+\.7z\.exe$/.test(f))
-        if (!archive) {
-          return { valid: false, info: 'no PortableGit-*.7z.exe found' }
-        }
-        const stats = fs.statSync(path.join(dirPath, archive))
-        const sizeMB = (stats.size / 1024 / 1024).toFixed(1)
-        return { valid: stats.size > 40 * 1024 * 1024, info: `${archive} (${sizeMB} MB)` }
-      } catch {
-        return { valid: false, info: 'cannot read directory' }
+        const { version, files } = assertGitBashRuntime(dirPath)
+        return { valid: true, info: `v${version}, ${files} verified files` }
+      } catch (error) {
+        return { valid: false, info: error.message }
       }
     }
   },

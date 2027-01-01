@@ -24,6 +24,26 @@ async function openSettings(page: Page) {
   await page.getByRole('button', { name: 'Capabilities and settings', exact: true }).click()
 }
 
+test('a failed progress preference stays with the person being edited', {
+  annotation: { type: 'acceptance', description: JSON.stringify({ caseId: 'people.settings.progress-failure', evidence: 'ui', mode: 'none', variant: {} }) },
+}, async ({ window, electronApp }) => {
+  await window.setViewportSize({ width: 1200, height: 844 })
+  await openSettings(window)
+  await electronApp.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('app:update-overrides')
+    ipcMain.handle('app:update-overrides', () => ({ success: false, error: 'Write failed' }))
+  })
+  const toggle = window.getByRole('switch', { name: 'Reply while working' })
+  const failure = window.getByText('Failed to save. Please try again.', { exact: true })
+  await toggle.click()
+  await expect(failure).toBeVisible()
+  await expect(toggle).not.toBeChecked()
+  await window.getByRole('button', { name: /Analyst 001/ }).click()
+  await expect(window.locator('#settings-group-identity input').first()).toHaveValue('Analyst 001')
+  await expect(failure).toHaveCount(0)
+  await expect(toggle).toBeEnabled()
+})
+
 async function digitalHumanEngine(page: Page) {
   const result = await page.evaluate(async () => (globalThis.window as unknown as { halo: HaloAPI }).halo.appGet('person-000'))
   expect(result.success).toBe(true)

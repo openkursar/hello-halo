@@ -1,114 +1,182 @@
-# Storage and Data Model Reference
+# Storage and data model decisions
 
-Scope: local filesystem layout, SQLite schema ownership, and shared app type contracts.
+Read before designing or reviewing a change to how Halo persists data
+([LAWS.md, L5](../LAWS.md)). Investigate and propose first. **Discuss the
+recommendation with the human project owner and obtain explicit approval before
+implementing it.** Use §8 for the decision and §9 for evidence.
 
-## 1) Local Storage Layers
+## 1. Start with the product
 
-## 1.1 Base local data directory
+Local-first means the user's Halo instance, not one browser profile. The main
+process, including in server mode, is authoritative for business data. Desktop,
+web, mobile and future native clients must be able to reconstruct the same
+work through supported APIs, within their permissions. This is not a promise to
+replicate private data between independent installations or team members.
 
-Resolved through `getHaloDir()` in `src/main/services/config.service.ts`.
+Ask before choosing a format:
 
-Common artifacts under this directory include:
+1. If we replaced the entire frontend tomorrow, which results must survive?
+2. What should someone see from a second device connected to the same Halo?
+3. Would a fourth conversation source require redesigning the database? Why?
+4. At 100,000 records, what does opening the first screen actually read or write?
+5. If this format had already shipped, how would we evolve it without losing work?
 
-- `config.json`
-- `spaces-index.json`
-- `halo.db` (new app/platform persistence)
-- `temp/`
-- `spaces/`
-- `user-memory.md` and `user-memory/` (memory module)
+## 2. Identify the authority
 
-## 1.2 Space-level data paths
+| What the person did | Who owns the result? |
+|---|---|
+| Created a conversation, installed a digital human, ran a task | The main-process domain that manages its lifecycle |
+| Named a category, filed a conversation, pinned or hid an item | The host stores how the user organized their work, independently of the view |
+| Read a result or answered a question | The relevant domain on the host; reading is not answering |
+| Resized a pane or collapsed a group | May differ by device; selection and hover usually need no persistence |
+| Loaded a page of results | A cache may live on either side if losing it changes no user decision |
 
-Space records have a data path and optional working directory.
+State what rebuilds a cache and when it becomes stale. If clearing it loses the
+only record of a user's action, it is not a cache. A missing backend field, a
+similar client-only implementation or a passing local test is not a reason to
+make work device-specific.
 
-- data path (`space.path`) is persistence-oriented
-- working directory (`space.workingDir`) is user project-oriented
+## 3. Find the existing owner
 
-Legacy compatibility and migration details remain in space service docs and code.
+Trace a comparable action from every relevant entry point through the write,
+read after restart and deletion. Read the owner's design and actual code before
+extending it. Use public contracts across modules; the paths below are for
+investigation, not permission to import internals.
 
-## 2) SQLite Ownership Model
+**Files.** Paths below are relative to `src/main/`. Resolve the instance root
+with `getHaloDir()` in `foundation/config.service.ts` (product, development and
+`HALO_DATA_DIR` can differ). Never hardcode a home directory.
 
-## 2.1 Database manager
+- `services/space.service.ts`: `spaces-index.json`, space registration and
+  `.halo/meta.json`. The space data path and the user's project `workingDir`
+  may differ. Respect temporary and legacy layouts; a project move is not a
+  request to move Halo's records.
+- `services/conversation.service.ts`: ordinary conversation JSON, separate
+  thoughts and a lightweight listing index. `apps/runtime/session-store.ts`:
+  digital-human run transcripts in JSONL. A shared UI does not imply a shared
+  transcript format.
+- `platform/memory/paths.ts`: use `resolveMemoryLayout` for the owning scope's
+  Markdown, topics, archives and snapshots. Do not reconstruct app paths or
+  infer which scopes are active from the path helper alone.
 
-Module: `src/main/platform/store`.
+**SQLite.** [platform/store](../../../../src/main/platform/store/DESIGN.md)
+provides the shared `halo.db` connection, transactions and namespaced migrations.
+Business modules own their schemas and rules. Find current consumers by searching
+`src/main/` for `runMigrations(`. Read the owning module's `DESIGN.md` where
+available and its migration source, not a copied list of columns.
 
-Responsibilities:
-
-- open app DB connection
-- apply migration namespaces
-- maintain `_migrations(namespace, version, applied_at)`
-
-## 2.2 Namespace-to-table mapping
-
-| Namespace | Owner Module | Tables |
+| Data | Owner / migration source under `src/main/` | Namespace |
 |---|---|---|
-| `scheduler` | `platform/scheduler` | `scheduler_jobs`, `scheduler_run_log` |
-| `app_manager` | `apps/manager` | `installed_apps` |
-| `app_runtime` | `apps/runtime` | `automation_runs`, `activity_entries` |
+| Schedules and run logs | `platform/scheduler/store.ts` | `scheduler` |
+| Installed apps, placement and grants | `apps/manager/migrations.ts` | `app_manager` |
+| Automation runs, activity and escalations | `apps/runtime/migrations.ts` | `app_runtime` |
+| Teams, membership and work history | `apps/team/migrations.ts` | `app_team` |
+| Cross-machine office state and feeds | `apps/federation/migrations.ts` | `app_federation` |
+| Conversation task-panel state | `platform/task-state/migrations.ts` | `task_state` |
+| Rebuildable app-store registry cache | `store/store-cache.schema.ts` | `store-cache` |
 
-## 3) Apps Persistence Model
+## 4. Choose by access pattern
 
-## 3.1 Installed app records
+Prefer the existing owner and format when they meet the need. Explain what a
+new store buys over extending that contract.
 
-`installed_apps` stores:
+- **SQLite:** indexed relationships, partial updates and atomic batches. Reuse
+  `platform/store`; do not open another connection or database for a screen.
+- **JSON:** bounded records normally read and replaced together. A single
+  growing map rewritten for each edit makes unrelated writes collide.
+- **JSONL:** append-oriented histories. Plan bounded reads, recovery after an
+  interrupted append and any index needed to page backwards.
+- **Markdown:** documents people or agents read and edit directly. If an AI
+  needs structured data, consider a scoped API instead of copying it into a file.
+- **Client storage:** device presentation or disposable caches. Validate the
+  scope and cost even for a new preference. Use existing credential facilities
+  for secrets, never a preference store.
 
-- app identity and spec snapshot
-- app status and escalation linkage
-- user config and overrides
-- permission grants
-- last run summary fields
+## 5. Model ownership and identity
 
-Primary source:
+Separate the instance, authenticated identity, space, device and referenced
+object. Use only dimensions that change the meaning of the fact. Derive trusted
+identity on the host; a client-supplied owner, display name, token or device ID
+is not a stable user identity. A shared remote credential is not a new account.
+Do not silently change owners while identity is unresolved.
 
-- `src/main/apps/manager/migrations.ts`
-- `src/main/apps/manager/types.ts`
+For example, a category can be personal and space-specific while the same
+team task's read progress follows the person across spaces. Reference the
+stable source and object IDs, not a list position, mutable title or UI key.
+Validate membership and access on the host. A reference does not grant access.
 
-## 3.2 Runtime activity records
+For conversation features, compare ordinary conversations, digital humans
+and team tasks before adding source-specific storage. Share a contract when
+semantics match, not necessarily a table. [Task-panel reminders](../../../../src/main/platform/task-state/DESIGN.md)
+can expire after reading; that row cannot be the only record of long-lived read
+progress. Do not add speculative fields for hypothetical future features.
 
-`automation_runs` and `activity_entries` store:
+## 6. Design the lifecycle and upgrade
 
-- per-run status/timing/token/error details
-- activity thread entries and optional user escalation responses
+- Name the creator, writer and cleanup owner. Cover rename, move, temporary
+  removal, restore and permanent deletion. Removing a category should remove
+  links, not transcripts. Missing from one page is not proof of deletion.
+- Distinguish shipped data from prototypes. State what would be lost. A decision
+  not to import old values does not waive schema migration. Make imports safe
+  to retry; a late client must not revive a pin the user already removed.
+- Append a versioned migration in the owning namespace; keep applied SQL
+  immutable. Check other modules' foreign keys before rebuilding a table and
+  follow the store's referenced-table rebuild procedure. A database transaction
+  cannot roll back a file move: specify recovery if either side fails.
+- Cover skipped versions, interruption and an older build reopening upgraded
+  data. Respect `SchemaAheadError`; never reset the version to force a downgrade.
+  Pre-migration snapshots are best effort, not a guaranteed rollback. Explain
+  how the user recovers if no snapshot exists.
 
-Primary source:
+## 7. Bound work and keep clients consistent
 
-- `src/main/apps/runtime/migrations.ts`
-- `src/main/apps/runtime/types.ts`
-- `src/main/apps/runtime/store.ts`
+Read [performance and scale](performance-and-scale.md) for hot paths and caches.
+SQLite runs synchronously in main. Budget first use, upgrade and steady state
+separately. Check the unused case. Prefer bounded, indexed batches over startup
+scans, per-row IPC or replaying all history for a badge.
 
-## 4) Memory File Model
+Use one domain service behind IPC and HTTP with renderer-safe contracts under
+`src/shared/` (for apps, see `apps/spec-types.ts` and `apps/app-types.ts`).
+Send the intended change, not a stale whole-screen snapshot.
+Define conflicts for concurrent edits, retries and undo. Commit related writes
+together, then notify only affected clients via IPC/WebSocket. On reconnect,
+reconcile missed changes. Reject stale results after account or host switches.
+Do not report success on a failed write or silently fork into client storage.
 
-Module: `src/main/platform/memory`.
+## 8. Get one informed decision
 
-Resolved paths (`src/main/platform/memory/paths.ts`, `resolveMemoryLayout`):
+The gate covers new or changed tables, fields, keys, indexes, file formats,
+paths, ownership, isolation, retention, migration, cleanup, recovery and
+underlying read/write strategies, including storage optimizations. It also
+covers adding persistence through `localStorage`, IndexedDB or a UI framework.
+The trigger is the decision, not the directory or the size of the diff.
 
-- user: `{haloDir}/user-memory.md` and `{haloDir}/user-memory/` (reserved, not yet wired)
-- space: `{spacePath}/.halo/memory.md` and `{spacePath}/.halo/memory/`
-- app: `{appDataPath}/memory.md` and `{appDataPath}/memory/` (default `{spacePath}/.halo/apps/{appId}`)
+Present one recommendation in the owner's language:
 
-Inside `memory/`: `topics/` (agent-written wiki), `run/` (run records), `archive/`
-(memory.md before each consolidation), `.snapshots/` (restorable memory.md + topics),
-`.consolidation/` (a running consolidation's private copy).
+- **Outcome:** what users gain or could lose, and how the closest existing
+  feature works. Why reuse it or diverge?
+- **Design:** owner, scope, structure, constraints, client behavior and what
+  would change for another source or a native client.
+- **Trade-off:** upgrade and recovery, performance evidence or uncertainty,
+  the cheaper alternative and the choice you recommend.
 
-The agent reads and updates memory with native Read/Grep/Glob/Edit/Write. Core
-annotated format, a mature example and recording policies stay in the system prompt; no
-memory MCP server or tutorial lookup is needed.
+A feature request, precedent, AI review or green test does not approve the
+storage design. If approval is missing, stop at the proposal. Reuse explicit
+approval within scope; return only for material changes. Normal calls to an
+unchanged, approved interface need no separate storage approval.
 
-## 5) Shared Type Contracts (Renderer-safe)
+## 9. Review and acceptance
 
-Use shared app contracts for renderer and web compatibility:
+Check the resulting diff against the approved decision, including indirect
+writes and renderer persistence. Flag missing approval as **needs owner
+decision** and withhold approval. Verify the outcomes the change affects:
 
-- `src/shared/apps/spec-types.ts`
-- `src/shared/apps/app-types.ts`
-
-These mirror main-process definitions but avoid Node/Electron imports.
-
-## 6) Practical Schema-Change Checklist
-
-When changing schemas:
-
-1. add new migration version in owning module namespace
-2. keep prior migrations immutable
-3. update owning module types
-4. update shared mirrored types if renderer contract changes
-5. update unit tests for persistence and migration behavior
+- Test fresh and upgraded stores, repeat migration, failed writes, recovery,
+  deletion and isolation with disposable data. Check the old data, not just
+  the schema version.
+- For shared state, write on desktop and observe in an independent HTTP client,
+  then reverse the direction. Check reconnect, restart, cleared client storage
+  and concurrent edits. Two tabs sharing storage do not establish parity.
+- Follow [acceptance-testing](../../acceptance-testing/SKILL.md) for user-visible
+  changes. Distinguish approved expectations, automated coverage and actual
+  evidence. Report any untested client or upgrade path explicitly.

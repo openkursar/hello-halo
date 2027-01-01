@@ -336,6 +336,22 @@ scenarios:
     notes:
       en: This covers ordinary independent GET links only; POST, opener-bearing, named and HTML-sandboxed requests remain native. The scripted model uses a local fixture and no personal credentials.
       zh: 本场景只覆盖普通独立 GET 链接；POST、带 opener、命名窗口及 HTML sandbox 请求仍走原生路径。脚本模型使用本地网页，不涉及个人凭据。
+  - id: browser.work.popup-follow
+    title:
+      en: Edit a website popup and continue on its original page
+      zh: 编辑网站弹窗后回到原网页继续操作
+    verifies: [context, input, identity]
+    platforms: *a2
+    profiles: [regression]
+    evidence: integration
+    mode: none
+    automation: automated
+    steps:
+      - Click a copy button on an AI-owned page, list pages in two contexts and select the named popup in its originating context.
+      - Read and edit the popup draft without submitting, close it and read the original page again.
+    expected:
+      - Only the originating context lists the native popup. The form is requested once and edits reach that same window.
+      - Closing the popup removes its entry and restores the original document without replacing it.
   - id: browser.work.tab-ownership
     title:
       en: Keep unattended tabs out of unrelated tab lists

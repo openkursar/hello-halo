@@ -1,4 +1,7 @@
-use super::tool_execution::{Execution, Prepared};
+use super::{
+    hooks,
+    tool_execution::{Execution, Prepared},
+};
 use crate::error::{Error, Result};
 use futures::{future::BoxFuture, stream::FuturesUnordered, FutureExt, StreamExt};
 use serde_json::Value;
@@ -8,6 +11,14 @@ use std::{
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+struct PendingCall {
+    index: usize,
+    call: Value,
+    unreadable: Option<String>,
+    format_recovery: bool,
+    exclusive: bool,
+}
 
 pub struct ToolScheduler {
     sender: Option<mpsc::UnboundedSender<(Value, Option<String>, bool)>>,
@@ -31,14 +42,8 @@ impl ToolScheduler {
                 .ok()
                 .filter(|n| n.fract() == 0.0 && *n > 0.0 && *n <= 9_007_199_254_740_991.0)
                 .unwrap_or(10.0) as usize;
-            let exclusive_preparation = ["PreToolUse", "PostToolUse", "PostToolUseFailure"]
-                .iter()
-                .any(|event| {
-                    execution.options["hooks"][*event]
-                        .as_array()
-                        .is_some_and(|hooks| !hooks.is_empty())
-                });
-            let mut queue = VecDeque::<(usize, Value, Option<String>, bool)>::new();
+            let has_tool_hooks = hooks::has_tool_hooks(&execution.options, None);
+            let mut queue = VecDeque::<PendingCall>::new();
             let mut active =
                 FuturesUnordered::<BoxFuture<'static, (usize, bool, Result<Value>)>>::new();
             let mut preparing: Option<BoxFuture<'static, Result<(usize, bool, Prepared)>>> = None;
@@ -60,15 +65,19 @@ impl ToolScheduler {
                             continue;
                         }
                         ready = Some((index, safe, prepared));
-                    } else if preparing.is_none() && (!exclusive_preparation || active.is_empty()) {
-                        if let Some((index, call, unreadable, format_recovery)) = queue.pop_front() {
+                    } else if preparing.is_none()
+                        && (active.is_empty() || queue.front().is_some_and(|pending| !pending.exclusive))
+                    {
+                        if let Some(pending) = queue.pop_front() {
                             let execution = execution.clone();
                             preparing = Some(
                                 async move {
-                                    let prepared =
-                                        execution.prepare(call, unreadable.as_deref(), format_recovery).await?;
-                                    let safe = execution.concurrency_safe(&prepared.call).await;
-                                    Ok((index, safe, prepared))
+                                    let prepared = execution
+                                        .prepare(pending.call, pending.unreadable.as_deref(), pending.format_recovery)
+                                        .await?;
+                                    // Classify the effective input even when hooks require isolation.
+                                    let safe = execution.concurrency_safe(&prepared.call).await && !pending.exclusive;
+                                    Ok((pending.index, safe, prepared))
                                 }
                                 .boxed(),
                             );
@@ -88,7 +97,11 @@ impl ToolScheduler {
                     }
                     incoming = receiver.recv(), if !closed => {
                         match incoming {
-                            Some((call,unreadable,format_recovery)) => { queue.push_back((next,call,unreadable,format_recovery)); next += 1; }
+                            Some((call, unreadable, format_recovery)) => {
+                                let exclusive = has_tool_hooks && !execution.is_unhooked_read(&call);
+                                queue.push_back(PendingCall { index: next, call, unreadable, format_recovery, exclusive });
+                                next += 1;
+                            }
                             None => closed = true,
                         }
                     }
@@ -172,6 +185,68 @@ mod tests {
     async fn quiet(receiver: &mut mpsc::UnboundedReceiver<Request>) {
         assert!(tokio::time::timeout(std::time::Duration::from_millis(20), receiver.recv()).await.is_err());
     }
+    struct InputOnProgress(tokio::sync::watch::Sender<bool>);
+    #[async_trait::async_trait]
+    impl crate::bridge::EventSink for InputOnProgress {
+        async fn emit(&self, _event: Value) -> Result<()> {
+            self.0.send_replace(true);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn live_input_before_preparation_and_during_progress_obeys_the_same_result_budget() {
+        let (mut execution, mut receiver, _) = fixture(json!({"toolResultBudget":8}));
+        let (sender, signal) = tokio::sync::watch::channel(false);
+        let owner = Arc::get_mut(&mut execution).unwrap();
+        Arc::get_mut(&mut owner.tools).unwrap().attach_live_input(signal);
+        owner.events = Arc::new(InputOnProgress(sender));
+        let scheduler = ToolScheduler::new(execution.clone());
+        scheduler.enqueue(call("progress", "Exclusive"), None, false).unwrap();
+        scheduler.enqueue(call("early", "Exclusive"), None, false).unwrap();
+        let results = tokio::time::timeout(std::time::Duration::from_secs(3), scheduler.finish()).await.unwrap().unwrap();
+        assert!(receiver.try_recv().is_err());
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["content"], results[1]["content"]);
+        for result in results {
+            assert_eq!(result["isError"], true);
+            assert!(result["content"].as_str().unwrap().encode_utf16().count() <= 8);
+            assert_eq!(execution.completed.lock().unwrap()[result["toolUseId"].as_str().unwrap()], result);
+        }
+    }
+
+    #[tokio::test]
+    async fn live_input_during_permission_preserves_running_work_and_defers_the_rest() {
+        let (mut execution, mut receiver, events) = fixture(json!({
+            "permissionMode":"default", "canUseTool":{"__haloSdkNativeCallback":"permission"}
+        }));
+        let (sender, signal) = tokio::sync::watch::channel(false);
+        let tools = &mut Arc::get_mut(&mut execution).unwrap().tools;
+        Arc::get_mut(tools).unwrap().attach_live_input(signal);
+        let scheduler = ToolScheduler::new(execution.clone());
+        scheduler.enqueue(call("0", "Safe"), None, false).unwrap();
+        let allow = || Ok(json!({"result":{"behavior":"allow"}}));
+        request(&mut receiver, "permissions.call").await.reply.send(allow()).unwrap();
+        let first = start(&mut receiver, "0").await;
+        scheduler.enqueue(call("1", "Exclusive"), None, false).unwrap();
+        scheduler.enqueue(call("2", "Safe"), None, false).unwrap();
+        let permission = request(&mut receiver, "permissions.call").await;
+        sender.send_replace(true);
+        permission.reply.send(allow()).unwrap();
+        complete(first);
+        let results = tokio::time::timeout(std::time::Duration::from_secs(3), scheduler.finish()).await.unwrap().unwrap();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0]["content"], "0");
+        for (index, result) in results.iter().enumerate().skip(1) {
+            assert_eq!(result["toolUseId"], index.to_string());
+            assert_eq!(result["isError"], true);
+            assert!(result["content"].as_str().unwrap().contains("not executed"));
+        }
+        assert!(events.0.lock().unwrap().iter().all(|event| event["tool_use_id"] == "0"));
+        assert!(receiver.try_recv().is_err());
+        assert!(!execution.cancellation.is_cancelled());
+    }
+
     #[tokio::test]
     async fn safe_calls_overlap_refill_capacity_and_retain_admission_order() {
         let (execution, mut receiver, _) = fixture(json!({"env":{"HALO_MAX_TOOL_CONCURRENCY":"2"}}));
@@ -312,21 +387,204 @@ mod tests {
         complete(start(&mut receiver, "1").await);
         assert_eq!(scheduler.finish().await.unwrap().len(), 2);
     }
+
     #[tokio::test]
-    async fn effectful_hook_preparation_waits_for_running_safe_work() {
-        let (execution, mut receiver, _) = fixture(json!({"hooks":{"PreToolUse":[{"hooks":[{"__haloSdkNativeCallback":"pre"}]}]}}));
+    async fn unrelated_hooks_preserve_individual_permissions_and_cancellation() {
+        let (execution, mut receiver, _) = fixture(json!({
+            "env":{"HALO_MAX_TOOL_CONCURRENCY":"2"},
+            "permissionMode":"default", "canUseTool":{"__haloSdkNativeCallback":"permission"},
+            "hooks":{
+                "PreToolUse":[{"matcher":"Write","hooks":[{"__haloSdkNativeCallback":"pre"}]}],
+                "PostToolUse":[{"matcher":"Bash","hooks":[{"__haloSdkNativeCallback":"post"}]}]
+            }
+        }));
+        let scheduler = ToolScheduler::new(execution.clone());
+        scheduler.enqueue(call("0", "Safe"), None, false).unwrap();
+        let allow = request(&mut receiver, "permissions.call").await;
+        allow.reply.send(Ok(json!({"result":{"behavior":"allow"}}))).unwrap();
+        let first = start(&mut receiver, "0").await;
+        scheduler.enqueue(call("1", "Safe"), None, false).unwrap();
+        let deny = request(&mut receiver, "permissions.call").await;
+        assert_eq!(deny.params["toolUseId"], "1");
+        deny.reply.send(Ok(json!({"result":{"behavior":"deny"}}))).unwrap();
+        request(&mut receiver, "tools.concurrencySafe").await.reply.send(Ok(json!(true))).unwrap();
+        scheduler.enqueue(call("2", "Safe"), None, false).unwrap();
+        let pending = request(&mut receiver, "permissions.call").await;
+        assert_eq!(pending.params["toolUseId"], "2");
+        assert_eq!(execution.completed.lock().unwrap()["1"]["isError"], true);
+        scheduler.stop();
+        assert!(scheduler.finish().await.unwrap_err().is_abort());
+        assert!(first.reply.is_closed() && pending.reply.is_closed());
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_permission_rewrite_can_make_an_unhooked_read_exclusive() {
+        let (execution, mut receiver, _) = fixture(json!({
+            "env":{"HALO_MAX_TOOL_CONCURRENCY":"3"},
+            "permissionMode":"default", "canUseTool":{"__haloSdkNativeCallback":"permission"},
+            "hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{"__haloSdkNativeCallback":"pre"}]}]}
+        }));
         let scheduler = ToolScheduler::new(execution);
         scheduler.enqueue(call("0", "Safe"), None, false).unwrap();
-        request(&mut receiver, "hooks.call").await.reply.send(Ok(json!({"result":{}}))).unwrap();
-        request(&mut receiver, "hooks.release").await.reply.send(Ok(json!(null))).unwrap();
+        let allow = || Ok(json!({"result":{"behavior":"allow"}}));
+        request(&mut receiver, "permissions.call").await.reply.send(allow()).unwrap();
+        let first = start(&mut receiver, "0").await;
+        scheduler.enqueue(call("1", "Safe"), None, false).unwrap();
+        scheduler.enqueue(call("2", "Safe"), None, false).unwrap();
+        let permission = request(&mut receiver, "permissions.call").await;
+        assert_eq!(permission.params["toolUseId"], "1");
+        permission.reply.send(Ok(json!({"result":{"behavior":"allow","updatedInput":{"value":"exclusive"}}}))).unwrap();
+        let classification = request(&mut receiver, "tools.concurrencySafe").await;
+        assert_eq!(classification.params["input"]["value"], "exclusive");
+        classification.reply.send(Ok(json!(false))).unwrap();
+        quiet(&mut receiver).await;
+        complete(first);
+        let other = request(&mut receiver, "tools.execute").await;
+        assert_eq!(other.params["input"]["value"], "exclusive");
+        quiet(&mut receiver).await;
+        complete(other);
+        request(&mut receiver, "permissions.call").await.reply.send(allow()).unwrap();
+        complete(start(&mut receiver, "2").await);
+        assert_eq!(scheduler.finish().await.unwrap().len(), 3);
+    }
+
+    async fn finish_hook(receiver: &mut mpsc::UnboundedReceiver<Request>, hook: Request, result: Value) {
+        hook.reply.send(Ok(json!({"result":result}))).unwrap();
+        let release = request(receiver, "hooks.release").await;
+        assert_eq!(release.params["chainId"], hook.params["chainId"]);
+        release.reply.send(Ok(Value::Null)).unwrap();
+    }
+
+    #[tokio::test]
+    async fn unscoped_wildcard_and_unknown_matchers_serialize_safe_calls() {
+        for pattern in [None, Some(json!("")), Some(json!("*")), Some(json!({"unknown":true}))] {
+            let mut group = json!({"hooks":[{"__haloSdkNativeCallback":"pre"}]});
+            if let Some(pattern) = pattern {
+                group["matcher"] = pattern;
+            }
+            let (execution, mut receiver, _) = fixture(json!({"hooks":{"PreToolUse":[group]}}));
+            let scheduler = ToolScheduler::new(execution);
+            scheduler.enqueue(call("0", "Safe"), None, false).unwrap();
+            let hook = request(&mut receiver, "hooks.call").await;
+            finish_hook(&mut receiver, hook, json!({})).await;
+            let first = start(&mut receiver, "0").await;
+            scheduler.enqueue(call("1", "Safe"), None, false).unwrap();
+            quiet(&mut receiver).await;
+            complete(first);
+            let hook = request(&mut receiver, "hooks.call").await;
+            finish_hook(&mut receiver, hook, json!({})).await;
+            complete(start(&mut receiver, "1").await);
+            assert_eq!(scheduler.finish().await.unwrap().len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_hook_configuration_does_not_enable_overlap() {
+        let (execution, mut receiver, _) = fixture(json!({
+            "hooks":{"PostToolUse":{"matcher":"Bash","hooks":[]}}
+        }));
+        let scheduler = ToolScheduler::new(execution);
+        scheduler.enqueue(call("0", "Safe"), None, false).unwrap();
         let first = start(&mut receiver, "0").await;
         scheduler.enqueue(call("1", "Safe"), None, false).unwrap();
         quiet(&mut receiver).await;
         complete(first);
-        request(&mut receiver, "hooks.call").await.reply.send(Ok(json!({"result":{}}))).unwrap();
-        request(&mut receiver, "hooks.release").await.reply.send(Ok(json!(null))).unwrap();
         complete(start(&mut receiver, "1").await);
         assert_eq!(scheduler.finish().await.unwrap().len(), 2);
+    }
+
+    fn supply_tools(execution: &mut Arc<Execution>, mut tools: Vec<Value>) {
+        for tool in &mut tools {
+            tool["inputSchema"] = json!({"type":"object"});
+            tool["isConcurrencySafe"] = json!({"__haloSdkNativeCallback":"safe"});
+        }
+        let owner = Arc::get_mut(execution).unwrap();
+        owner.tools.replace_supplied_tools(tools).unwrap();
+        owner.definitions = owner.tools.selected_tools();
+    }
+
+    #[tokio::test]
+    async fn scoped_hooks_only_relax_admission_for_explicit_noninteractive_reads() {
+        for tool in [
+            json!({"name":"Other","permissionLevel":"write"}),
+            json!({"name":"Other","permissionLevel":"execute"}),
+            json!({"name":"Other","permissionLevel":"none"}),
+            json!({"name":"Other"}),
+            json!({"name":"Other","permissionLevel":"readonly","requiresUserInteraction":true}),
+        ] {
+            let (mut execution, mut receiver, _) = fixture(json!({
+                "hooks":{"PreToolUse":[{"matcher":"Write","hooks":[{"__haloSdkNativeCallback":"pre"}]}]}
+            }));
+            supply_tools(&mut execution, vec![json!({"name":"Read","permissionLevel":"readonly"}), tool]);
+            let scheduler = ToolScheduler::new(execution);
+            scheduler.enqueue(call("0", "Read"), None, false).unwrap();
+            let first = start(&mut receiver, "0").await;
+            scheduler.enqueue(call("1", "Other"), None, false).unwrap();
+            scheduler.enqueue(call("2", "Read"), None, false).unwrap();
+            quiet(&mut receiver).await;
+            complete(first);
+            let other = start(&mut receiver, "1").await;
+            quiet(&mut receiver).await;
+            complete(other);
+            complete(start(&mut receiver, "2").await);
+            assert_eq!(scheduler.finish().await.unwrap().len(), 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn matching_safe_calls_drain_reads_and_block_later_work_through_hooks() {
+        for (event, pattern) in [("PreToolUse", "Grep"), ("PostToolUse", "Gr*"), ("PostToolUseFailure", "Grep")] {
+            let (mut execution, mut receiver, _) = fixture(json!({
+                "env":{"HALO_MAX_TOOL_CONCURRENCY":"3"},
+                "hooks":{event:[
+                    {"matcher":"Write","hooks":[{"__haloSdkNativeCallback":"unrelated"}]},
+                    {"matcher":pattern,"hooks":[{"__haloSdkNativeCallback":"matched"}]}
+                ]}
+            }));
+            let tools = ["Read", "Grep", "Glob"].map(|name| json!({"name":name,"permissionLevel":"readonly"}));
+            supply_tools(&mut execution, tools.into());
+            let scheduler = ToolScheduler::new(execution);
+            scheduler.enqueue(call("0", "Read"), None, false).unwrap();
+            let first = start(&mut receiver, "0").await;
+            scheduler.enqueue(call("1", "Glob"), None, false).unwrap();
+            let second = start(&mut receiver, "1").await;
+            scheduler.enqueue(call("2", "Grep"), None, false).unwrap();
+            scheduler.enqueue(call("3", "Read"), None, false).unwrap();
+            complete(second);
+            quiet(&mut receiver).await;
+            complete(first);
+
+            if event == "PreToolUse" {
+                let hook = request(&mut receiver, "hooks.call").await;
+                assert_eq!(hook.params["callbackId"], "matched");
+                finish_hook(&mut receiver, hook, json!({"updatedInput":{"value":"changed"}})).await;
+            }
+            let classification = request(&mut receiver, "tools.concurrencySafe").await;
+            let value = if event == "PreToolUse" { "changed" } else { "original" };
+            assert_eq!(classification.params["input"]["value"], value);
+            classification.reply.send(Ok(json!(true))).unwrap();
+            let operation = request(&mut receiver, "tools.execute").await;
+            assert_eq!(operation.params["context"]["toolUseId"], "2");
+            assert_eq!(operation.params["input"]["value"], value);
+            quiet(&mut receiver).await;
+            let failed = event == "PostToolUseFailure";
+            operation.reply.send(Ok(json!({"content":"2", "isError":failed}))).unwrap();
+            if event != "PreToolUse" {
+                let hook = request(&mut receiver, "hooks.call").await;
+                assert_eq!(hook.params["callbackId"], "matched");
+                assert_eq!(hook.params["input"]["hook_event_name"], event);
+                quiet(&mut receiver).await;
+                finish_hook(&mut receiver, hook, json!({"updatedMCPToolOutput":"replaced"})).await;
+            }
+            complete(start(&mut receiver, "3").await);
+            let results = scheduler.finish().await.unwrap();
+            assert_eq!(results.iter().map(|r| r["toolUseId"].as_str().unwrap()).collect::<Vec<_>>(), ["0", "1", "2", "3"]);
+            assert_eq!(results[2]["isError"], failed);
+            if event == "PostToolUse" {
+                assert_eq!(results[2]["content"], "replaced");
+            }
+        }
     }
     struct FailingProgress {
         failed: tokio::sync::Notify,

@@ -46,14 +46,9 @@ export interface McpAppChange {
  */
 export type McpAppsChangeHandler = (spaceId: string | null, change?: McpAppChange) => void
 
-/** How a session wants the halo-apps server shaped. */
-export interface HaloAppsServerOptions {
-  omitSkillManagement?: boolean
-}
-
 interface AppBridgeImpl {
   getAppManager: () => AppManagerService | null
-  createHaloAppsMcpServer: (spaceId: string, guideConsulted: () => boolean, options?: HaloAppsServerOptions) => unknown
+  createHaloAppsMcpServer: (spaceId: string, guideConsulted: () => boolean) => unknown
   onMcpAppsChange: (handler: McpAppsChangeHandler) => () => void
   /** Status of every configured IM channel instance; absent where no channels run. */
   getImChannelStatuses?: () => ImChannelInstanceStatus[]
@@ -95,10 +90,9 @@ export function getAppManager(): AppManagerService | null {
  */
 export function createHaloAppsMcpServer(
   spaceId: string,
-  guideConsulted: () => boolean,
-  options?: HaloAppsServerOptions
+  guideConsulted: () => boolean
 ): unknown {
-  return impl ? impl.createHaloAppsMcpServer(spaceId, guideConsulted, options) : null
+  return impl ? impl.createHaloAppsMcpServer(spaceId, guideConsulted) : null
 }
 
 /**

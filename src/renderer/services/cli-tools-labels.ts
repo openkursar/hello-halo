@@ -6,11 +6,18 @@ import type { CliToolSkillView, CliToolsErrorCode, CliToolSourceKind, CliToolVie
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 
-/** The version an install would bring: the catalog's latest when it runs here, else the newest that does. */
-export function installTarget(tool: CliCatalogTool): CliCatalogVersion | null {
-  const latest = tool.versions.find(v => v.version === tool.latest)
-  if (latest?.supported) return latest
-  return tool.versions.find(v => v.supported) ?? null
+/** Never substitute a historical version when the store's target is unavailable. */
+export function catalogToolPresentation(tool: CliCatalogTool, local?: CliToolView, preparing = false) {
+  const installed = tool.installed !== null
+  // During preparation the catalog's revocation may not have reached the installed record yet.
+  const revoked = (tool.installed?.revoked ?? tool.revoked) || (preparing && tool.revoked)
+  const current = tool.installed?.current
+  const target = installed ? undefined : tool.versions.find(v => v.version === tool.latest && v.supported)
+  const shown = installed
+    ? local?.versions.find(v => v.current && v.version === current) ?? tool.versions.find(v => v.version === current)
+    : target
+  const version = installed ? current : target?.version
+  return { installed, revoked, target, shown, version: version === 'external' ? null : version }
 }
 
 /** Localized reason for a refused action. Unknown codes fall back to the server text. */
@@ -25,12 +32,11 @@ export function cliToolsErrorText(t: Translate, code: CliToolsErrorCode, message
     case 'RUNTIME_KIND_UNSUPPORTED': return t('The package needs a runtime Halo does not provide.')
     case 'RUNTIME_VERSION_UNSUPPORTED': return t('The package needs a newer Node.js than the one bundled with Halo.')
     case 'RUNTIME_MISSING': return t('Command-line tools are not available in this window.')
-    case 'VERSION_CONFLICT': return t('This version is already installed with different content. Ask the publisher for a new version, or delete the installed one first.')
-    case 'NOT_FOUND': return t('The tool or version no longer exists, or the program file is missing.')
-    case 'IN_USE': return t('This is the current version. Choose another version first, or remove the whole tool.')
+    case 'VERSION_CONFLICT': return t('This conflicts with an installed tool. The installed copy is unchanged.')
+    case 'NOT_FOUND': return t('The tool or program file is missing.')
     case 'STATE_CORRUPT': return t('The local tool records could not be read.')
     case 'ADMIN_MANAGED': return t('This tool is delivered by your administrator and cannot be deleted. You can disable it instead.')
-    case 'PRESET_PROTECTED': return t('This version ships with Halo and cannot be deleted. You can disable the tool instead.')
+    case 'PRESET_PROTECTED': return t('Built-in tools can be disabled but cannot be deleted.')
     case 'EXTERNAL_INVALID': return t('The program could not be registered: {{reason}}', { reason: message })
     case 'SIGNATURE_MISSING': return t('This version is not signed by your organization, and this build requires a signature.')
     case 'SIGNATURE_INVALID': return t('The organization signature of this version is not valid.')
@@ -89,7 +95,7 @@ export function authLabel(t: Translate, value: CliCatalogVersion['auth']): strin
 }
 
 /** Where one installed version came from. */
-export function sourceLabel(t: Translate, source: CliToolSourceKind): string {
+function sourceLabel(t: Translate, source: CliToolSourceKind): string {
   if (source === 'preset') return t('Built-in')
   if (source === 'catalog') return t('Store')
   if (source === 'user-import') return t('Imported by you')
@@ -117,16 +123,6 @@ export function toolVersionLabel(tool: CliToolView): string | null {
 /** What a tool's description reads: what the AI uses it for, else the package's own line. */
 export function toolDescription(tool: CliToolView): string | undefined {
   return tool.skill?.description || tool.description
-}
-
-/**
- * Versions are offered to choose from only where the user brought one: a tool
- * they installed, or a built-in tool beside which they imported a package or
- * added a program of their own. A built-in tool otherwise keeps itself current.
- */
-export function offersVersionChoice(tool: CliToolView): boolean {
-  if (tool.versions.length < 2) return false
-  return !isBuiltInTool(tool) || tool.versions.some(v => v.source === 'user-import' || v.source === 'external')
 }
 
 /** A tool that cannot run for a reason other than the user's switch; null when nothing is wrong. */

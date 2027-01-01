@@ -86,6 +86,7 @@ export interface GitChangesController {
   refreshIfStale(): void
   selectRepository(root: string): Promise<void>
   openRepository(root: string): Promise<GitFailure | null>
+  removeRepository(root: string): Promise<GitFailure | null>
   setScope(scope: StoredCompareScope): Promise<void>
   resetWorkingDirectory(): Promise<void>
   setReview(review: GitReviewRecord | null): void
@@ -168,7 +169,7 @@ export function createGitChangesController(
   let selectionVersion = 0
   let repositoriesDirty = true
   let repositoryGeneration = 0
-  let repositoryRequest: { known: Promise<void>; shallow: Promise<void> } | null = null
+  let repositoryRequest: { known: Promise<void>; shallow: Promise<void>; retryConflict: () => void } | null = null
   let discoveryError: GitFailure | null = null
   let lastLoadAt = 0
   let disposed = false
@@ -178,6 +179,7 @@ export function createGitChangesController(
   /** A check was skipped while the window was hidden. */
   let checkWhenShown = false
   let treeVersion = 0
+  const removedDuringList = new Set<string>()
   const discoveries = new Map<string, GitRepositoryEntry>()
   const stopDiscovery = gitClient.onRepositoryDiscovered(spaceId, (repository) => {
     if (disposed) return
@@ -186,6 +188,7 @@ export function createGitChangesController(
       console.warn('[ChangesView] Discovered repository omitted: repository list limit reached')
       return
     }
+    if (previous?.removable) return
     discoveries.set(repository.root, repository)
     if (discoveries.size > 64) discoveries.delete(discoveries.keys().next().value!)
     if (previous?.remembered === repository.remembered) return
@@ -198,8 +201,12 @@ export function createGitChangesController(
     const current = get()
     const merged = new Map<string, GitRepositoryEntry>()
     for (const repository of replace ? [] : current.repositories) merged.set(repository.root, repository)
-    for (const repository of found.repositories) merged.set(repository.root, repository)
-    for (const repository of discoveries.values()) merged.set(repository.root, repository)
+    for (const repository of found.repositories) {
+      if (!removedDuringList.has(repository.root)) merged.set(repository.root, repository)
+    }
+    for (const repository of discoveries.values()) {
+      if (!merged.get(repository.root)?.removable) merged.set(repository.root, repository)
+    }
     if (merged.size > MAX_VISIBLE_REPOSITORIES) console.warn('[ChangesView] Repository paths omitted: repository list limit reached', { spaceId })
     const repositories = [...merged.values()].slice(0, MAX_VISIBLE_REPOSITORIES)
     const roots = new Set(repositories.map((repository) => repository.root))
@@ -214,6 +221,7 @@ export function createGitChangesController(
     if (!repositoriesDirty && repositoryRequest) return repositoryRequest
     repositoriesDirty = false
     discoveryError = null
+    removedDuringList.clear()
     discoveries.clear()
     const mine = ++repositoryGeneration
     const known = gitClient.listRepositories(spaceId, { shallow: false }).then((found) => {
@@ -222,7 +230,17 @@ export function createGitChangesController(
       if (!disposed && mine === repositoryGeneration) repositoriesDirty = true
       throw error
     })
-    const shallow = known.then(async () => {
+    // Removal and the invalidated scan can arrive in either order over IPC or HTTP.
+    let retried = false
+    function retryConflict(): Promise<void> | undefined {
+      if (retried || disposed || mine !== repositoryGeneration || !repositoryRequest ||
+          !removedDuringList.size || discoveryError?.code !== 'GIT_BUSY') return
+      retried = true
+      discoveryError = null
+      repositoryRequest.shallow = scanChildren()
+      return repositoryRequest.shallow
+    }
+    async function scanChildren(): Promise<void> {
       if (disposed || mine !== repositoryGeneration || !get().git?.available) return
       try {
         const found = await gitClient.listRepositories(spaceId, { shallow: true })
@@ -231,9 +249,10 @@ export function createGitChangesController(
         if (disposed || mine !== repositoryGeneration) return
         discoveryError = failureOf(error)
         console.warn('[ChangesView] Shallow repository discovery could not complete:', { spaceId, ...discoveryError })
+        await retryConflict()
       }
-    }, () => {})
-    repositoryRequest = { known, shallow }
+    }
+    repositoryRequest = { known, shallow: known.then(scanChildren, () => {}), retryConflict }
     return repositoryRequest
   }
 
@@ -337,6 +356,10 @@ export function createGitChangesController(
       if (mine !== generation || disposed) return
       generation++
       const failure = failureOf(error)
+      if (loadingRoot && failure.code === 'GIT_REPOSITORY_GONE') {
+        await dropRepository(loadingRoot)
+        return
+      }
       console.warn('[ChangesView] Repository could not be loaded:', { spaceId, root: loadingRoot, reason: failure.code ?? failure.error?.split('\n', 1)[0] })
       cache.clear()
       set((state) => {
@@ -413,7 +436,11 @@ export function createGitChangesController(
       repositoryGeneration++
       repositoryRequest = null
       repositoriesDirty = true
-      const entry: GitRepositoryEntry = { root: repository.root, name: repository.name, relativePath: repository.relativePath, remembered: true }
+      const { root: openedRoot, name, relativePath } = repository
+      const entry: GitRepositoryEntry = {
+        root: openedRoot, name, relativePath, remembered: true,
+        removable: !!relativePath && relativePath !== '.',
+      }
       set((state) => ({ repositories: state.repositories.some((item) => item.root === entry.root)
         ? state.repositories.map((item) => item.root === entry.root ? entry : item)
         : [...state.repositories, entry] }))
@@ -423,6 +450,52 @@ export function createGitChangesController(
     } catch (error) {
       const failure = failureOf(error)
       console.warn('[ChangesView] Could not open remembered repository:', { spaceId, root, code: failure.code })
+      return failure
+    } finally {
+      if (!disposed && directoryAtStart === directoryGeneration) set({ repositoryBusy: false })
+    }
+  }
+
+  async function dropRepository(root: string): Promise<void> {
+    gitClient.forgetRepository(spaceId, root)
+    discoveries.delete(root)
+    removedDuringList.add(root)
+    repositoryRequest?.retryConflict()
+    const current = get()
+    const repositories = current.repositories.filter((item) => item.root !== root)
+    const unavailableRoots = new Set(current.unavailableRoots)
+    unavailableRoots.delete(root)
+    if (current.repoRoot !== root) {
+      set({ repositories, unavailableRoots })
+      return
+    }
+
+    generation++
+    const available = (item: GitRepositoryEntry) => !unavailableRoots.has(item.root)
+    const fallback = repositories.find((item) => available(item) && (!item.relativePath || item.relativePath === '.'))
+      ?? repositories.find(available) ?? repositories[0]
+    if (fallback) prepareRepository(fallback.root)
+    else {
+      cache.clear()
+      set({ repoRoot: null, status: null, list: null, review: null, refreshing: true })
+    }
+    set({ repositories, unavailableRoots })
+    await load()
+  }
+
+  async function removeRepository(root: string): Promise<GitFailure | null> {
+    if (disposed || mutationBusy() || get().repositoryBusy) return { code: 'GIT_BUSY' }
+    const item = get().repositories.find((entry) => entry.root === root)
+    if (!item?.removable || !item.relativePath || item.relativePath === '.') return { code: 'GIT_INVALID_ARGUMENT' }
+    const directoryAtStart = directoryGeneration
+    set({ repositoryBusy: true })
+    try {
+      await gitClient.removeRepository(spaceId, root)
+      if (!disposed && directoryAtStart === directoryGeneration) await dropRepository(root)
+      return null
+    } catch (error) {
+      const failure = failureOf(error)
+      console.warn('[ChangesView] Could not remove repository from list:', { spaceId, root, code: failure.code })
       return failure
     } finally {
       if (!disposed && directoryAtStart === directoryGeneration) set({ repositoryBusy: false })
@@ -561,8 +634,14 @@ export function createGitChangesController(
       if (mine !== generation || disposed) return
       set({ newChanges: countChangedFiles(loaded, now) })
     } catch (error) {
-      // Only the hint is lost; the next event or refresh tries again.
-      console.warn('[ChangesView] Status check for new changes failed:', failureOf(error))
+      const failure = failureOf(error)
+      if (failure.code === 'GIT_REPOSITORY_GONE' && !disposed && mine === generation) {
+        // Never switch the target of a write already in flight. Its final load will relist.
+        if (mutationBusy()) repositoriesDirty = true
+        else await dropRepository(repoRoot)
+      } else {
+        console.warn('[ChangesView] Status check for new changes failed:', failure)
+      }
     } finally {
       checking = false
       if (checkAgain && !disposed) {
@@ -601,6 +680,7 @@ export function createGitChangesController(
     refreshIfStale,
     selectRepository,
     openRepository,
+    removeRepository,
     setScope,
     resetWorkingDirectory,
     setReview,

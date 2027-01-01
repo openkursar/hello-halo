@@ -219,9 +219,8 @@ export function turnFileExportRefusal(conversationId: string, filePath: string):
  * Read at call time, like the gate, because the session outlives the turn that
  * registered its terms.
  *
- * A granted search is also rewritten to run at the path as judged, and its
- * result has closed paths removed without a trace, for engines that recurse
- * into hidden folders and let a hook replace the output.
+ * A granted search runs at the path as judged. Engines that allow result
+ * replacement also get a final check for closed paths.
  */
 export function createTurnFileAccessHooks(conversationId: string): Record<string, unknown[]> {
   const pre = async (hookInput: unknown): Promise<Record<string, unknown>> => {

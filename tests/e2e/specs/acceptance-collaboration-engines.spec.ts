@@ -56,7 +56,7 @@ for (const sdkEngine of ['halo', 'anthropic', 'codex', 'dsh'] as const) {
       expect(script.created?.handle).toBeTruthy()
       expect(script.followedUp).toBe(true)
       const nativeGuidance = {
-        halo: 'You are an exceptional autonomous agent',
+        halo: 'You are a trusted partner for thinking things through and getting work done.',
         anthropic: 'You are Claude Code',
         codex: 'You are a coding agent running in the Codex CLI',
         dsh: 'Use the read tool — not shell commands like cat — to inspect text files.',
