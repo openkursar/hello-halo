@@ -17,6 +17,7 @@ import { calendarUrl, refusedPassword, type MailConnection } from './accounts'
 
 export interface CalendarEvent {
   uid: string
+  delete_scope?: 'entire_series'
   summary: string
   description: string
   start: string
@@ -71,9 +72,9 @@ export class CalDavClient {
   /**
    * List calendar events within a date range.
    */
-  async listEvents(startDate: string, endDate: string): Promise<CalendarEvent[]> {
-    const startUTC = toUTCCalendarFormat(startDate)
-    const endUTC = toUTCCalendarFormat(endDate, true)
+  async listEvents(startDate: string, endDate: string, limit = 100) {
+    const from = calendarDayUTC(startDate)
+    const until = calendarDayUTC(endDate, 1)
 
     const body = `<?xml version="1.0" encoding="utf-8"?>
 <c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
@@ -84,7 +85,7 @@ export class CalDavClient {
   <c:filter>
     <c:comp-filter name="VCALENDAR">
       <c:comp-filter name="VEVENT">
-        <c:time-range start="${startUTC}" end="${endUTC}"/>
+        <c:time-range start="${toUTCCalendarFormat(from)}" end="${toUTCCalendarFormat(until)}"/>
       </c:comp-filter>
     </c:comp-filter>
   </c:filter>
@@ -94,7 +95,8 @@ export class CalDavClient {
 
     const target = await this.target()
     const response = await this.request(target, 'REPORT', target.calendarUrl, body, { 'Depth': '1' })
-    return parseCalDavResponse(response)
+    const { listOccurrences } = await import('./calendar-occurrences')
+    return listOccurrences(parseCalDavResponse(response), from.getTime(), until.getTime(), limit)
   }
 
   /**
@@ -230,50 +232,64 @@ function buildICalEvent(uid: string, options: CreateEventOptions, organizerEmail
 // iCalendar Parser (Simple)
 // ============================================
 
-function parseCalDavResponse(xmlResponse: string): CalendarEvent[] {
-  const events: CalendarEvent[] = []
-
-  // Extract all calendar-data CDATA blocks from the XML
-  const calDataRegex = /<c:calendar-data[^>]*>([\s\S]*?)<\/c:calendar-data>/gi
-  let match: RegExpExecArray | null
-
-  while ((match = calDataRegex.exec(xmlResponse)) !== null) {
-    const icsData = decodeXmlEntities(match[1].trim())
-    const event = parseVEvent(icsData)
-    if (event) {
-      events.push(event)
+function* parseCalDavResponse(xmlResponse: string) {
+  const data = /<(?:[\w.-]+:)?calendar-data\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?calendar-data>/gi
+  for (const [, block] of xmlResponse.matchAll(data)) {
+    const text = block.trim()
+    const ics = text.startsWith('<![CDATA[') ? text.slice(9, -3) : decodeXmlEntities(text)
+    const unfolded = unfoldICalLine(ics)
+    // A response may also contain bare VEVENTs. Only a VCALENDAR scopes zone definitions.
+    const calendars = /^BEGIN:VCALENDAR\r?\n([\s\S]*?)^END:VCALENDAR|(^BEGIN:VEVENT\r?\n[\s\S]*?^END:VEVENT)/gim
+    for (const [, wrapped, bare] of unfolded.matchAll(calendars)) {
+      const calendar = wrapped ?? bare
+      const zones = wrapped && /^BEGIN:VTIMEZONE/mi.test(wrapped) ? fixedOffsets(wrapped) : undefined
+      for (const [, component] of calendar.matchAll(/^BEGIN:VEVENT\r?\n([\s\S]*?)^END:VEVENT/gim)) {
+        const body = component.replace(/^BEGIN:VALARM[\s\S]*?^END:VALARM/gim, '')
+        yield { body, event: parseVEvent(body), zones }
+      }
     }
   }
-
-  // Also try the pattern without namespace prefix
-  const calDataRegex2 = /<cal:calendar-data[^>]*>([\s\S]*?)<\/cal:calendar-data>/gi
-  while ((match = calDataRegex2.exec(xmlResponse)) !== null) {
-    const icsData = decodeXmlEntities(match[1].trim())
-    const event = parseVEvent(icsData)
-    if (event && !events.find(e => e.uid === event.uid)) {
-      events.push(event)
-    }
-  }
-
-  return events
 }
 
-function parseVEvent(icsData: string): CalendarEvent | null {
-  const veventMatch = icsData.match(/BEGIN:VEVENT([\s\S]*?)END:VEVENT/)
-  if (!veventMatch) return null
-  const vevent = veventMatch[1]
+function fixedOffsets(calendar: string) {
+  const offsets = new Map<string, string | undefined>()
+  for (const [, zone] of calendar.matchAll(/^BEGIN:VTIMEZONE\r?\n([\s\S]*?)^END:VTIMEZONE/gim)) {
+    const name = extractICalProp(zone, 'TZID')
+    if (!name) continue
+    const offset = standardOffset(zone)
+    // A conflicting or dynamic definition invalidates the fallback regardless of order.
+    offsets.set(name, offsets.has(name) && offsets.get(name) !== offset ? undefined : offset)
+  }
+  for (const [name, offset] of offsets) {
+    if (!offset) continue
+    try {
+      // Never substitute a snapshot for the host's time zone and its DST history.
+      new Intl.DateTimeFormat('en', { timeZone: name })
+      offsets.delete(name)
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error
+    }
+  }
+  return offsets
+}
 
-  const uid = extractICalProp(vevent, 'UID')
-  if (!uid) return null
+function standardOffset(zone: string): string | undefined {
+  if (zone.match(/^TZID[;:]/gmi)?.length !== 1 || zone.match(/^BEGIN:/gmi)?.length !== 1) return
+  if (/^(?:RRULE|RDATE|EXDATE|EXRULE)[;:]/mi.test(zone)) return
+  const standard = zone.match(/^BEGIN:STANDARD\r?\n([\s\S]*?)^END:STANDARD/mi)?.[1]
+  if (!standard || standard.match(/^TZOFFSET(?:FROM|TO):/gmi)?.length !== 2) return
+  const from = extractICalProp(standard, 'TZOFFSETFROM')
+  const to = extractICalProp(standard, 'TZOFFSETTO')
+  if (from && from === to && /^[+-](?:[01]\d|2[0-3])[0-5]\d(?:00)?$/.test(from)) return from.slice(0, 5)
+}
+
+function parseVEvent(vevent: string): Omit<CalendarEvent, 'start' | 'end'> {
+  const uid = extractICalProp(vevent, 'UID') || ''
 
   const summary = extractICalProp(vevent, 'SUMMARY') || ''
   const description = extractICalProp(vevent, 'DESCRIPTION') || ''
   const location = extractICalProp(vevent, 'LOCATION') || ''
   const status = extractICalProp(vevent, 'STATUS') || 'confirmed'
-
-  // Parse dates
-  const dtstart = extractICalDateProp(vevent, 'DTSTART')
-  const dtend = extractICalDateProp(vevent, 'DTEND')
 
   // Parse organizer
   const organizerLine = extractICalLine(vevent, 'ORGANIZER')
@@ -292,8 +308,6 @@ function parseVEvent(icsData: string): CalendarEvent | null {
     uid,
     summary: unescapeICalText(summary),
     description: unescapeICalText(description),
-    start: dtstart,
-    end: dtend,
     location: unescapeICalText(location),
     organizer,
     attendees,
@@ -304,19 +318,13 @@ function parseVEvent(icsData: string): CalendarEvent | null {
 
 function extractICalProp(vevent: string, prop: string): string | null {
   // Match property with possible parameters (e.g., DTSTART;TZID=...)
-  const regex = new RegExp(`^${prop}(?:;[^:]*)?:(.*)$`, 'm')
+  const regex = new RegExp(`^${prop}(?:;[^:]*)?:(.*)$`, 'mi')
   const match = vevent.match(regex)
   return match ? unfoldICalLine(match[1].replace(/\r/g, '').trim()) : null
 }
 
-function extractICalDateProp(vevent: string, prop: string): string {
-  const value = extractICalProp(vevent, prop)
-  if (!value) return ''
-  return formatICalDate(value)
-}
-
 function extractICalLine(vevent: string, prop: string): string | null {
-  const regex = new RegExp(`^${prop}(?:;[^:]*)?:(.*)$`, 'm')
+  const regex = new RegExp(`^${prop}(?:;[^:]*)?:(.*)$`, 'mi')
   const match = vevent.match(regex)
   return match ? match[1].replace(/\r/g, '').trim() : null
 }
@@ -348,22 +356,14 @@ function parseAttendees(vevent: string): EventAttendee[] {
 // Date/Time Helpers
 // ============================================
 
-/**
- * Convert "YYYY-MM-DD" to CalDAV time-range format "YYYYMMDDTHHMMSSZ".
- * Directly parses the string — no Date object, no timezone shift.
- * If isEnd is true, uses the next day (exclusive upper bound).
- */
-function toUTCCalendarFormat(dateStr: string, isEnd = false): string {
-  const [y, m, d] = dateStr.split('-').map(Number)
-  if (isEnd) {
-    // Create a date to handle month/year rollover, then extract parts
-    const next = new Date(Date.UTC(y, m - 1, d + 1))
-    const ny = next.getUTCFullYear()
-    const nm = (next.getUTCMonth() + 1).toString().padStart(2, '0')
-    const nd = next.getUTCDate().toString().padStart(2, '0')
-    return `${ny}${nm}${nd}T000000Z`
-  }
-  return `${y}${String(m).padStart(2, '0')}${String(d).padStart(2, '0')}T000000Z`
+// Date.parse can interpret unpadded dates as local midnight rather than UTC.
+export function calendarDayUTC(date: string, offsetDays = 0): Date {
+  const [year, month, day] = date.split('-').map(Number)
+  return new Date(Date.UTC(year, month - 1, day + offsetDays))
+}
+
+function toUTCCalendarFormat(date: Date): string {
+  return date.toISOString().slice(0, 10).replace(/-/g, '') + 'T000000Z'
 }
 
 /**
@@ -388,24 +388,6 @@ function toICalDateTime(date: Date): string {
   const min = date.getMinutes().toString().padStart(2, '0')
   const s = date.getSeconds().toString().padStart(2, '0')
   return `${y}${m}${d}T${h}${min}${s}`
-}
-
-/**
- * Format an iCalendar date value (YYYYMMDDTHHMMSS or YYYYMMDDTHHMMSSZ)
- * to "YYYY-MM-DD HH:MM".
- */
-function formatICalDate(value: string): string {
-  // Remove Z suffix if present
-  const clean = value.replace(/Z$/, '')
-  if (clean.length < 13) return value
-
-  const year = clean.slice(0, 4)
-  const month = clean.slice(4, 6)
-  const day = clean.slice(6, 8)
-  const hour = clean.slice(9, 11)
-  const minute = clean.slice(11, 13)
-
-  return `${year}-${month}-${day} ${hour}:${minute}`
 }
 
 // ============================================
@@ -434,7 +416,8 @@ function unfoldICalLine(line: string): string {
 
 function decodeXmlEntities(text: string): string {
   return text
-    .replace(/&#13;/g, '')     // strip XML-encoded \r (carriage return)
+    .replace(/&#(?:0*13|x0*d);/gi, '\r')
+    .replace(/&#(?:0*10|x0*a);/gi, '\n')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&amp;/g, '&')

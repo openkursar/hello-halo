@@ -4,6 +4,7 @@
 
 import { z } from 'zod'
 import { tool } from '../../agent/resolved-sdk'
+import { calendarDayUTC } from '../caldav-client'
 import type { Mailboxes } from '../mailboxes'
 import { accountParam, failureResult, textResult } from '../helpers'
 
@@ -12,6 +13,7 @@ export function createCalendarListTool(mail: Mailboxes) {
     'calendar_list',
     "List calendar events within a date range. Returns event details including title, time, location, and attendees.\n\n" +
     "Use this to check the user's schedule, find upcoming meetings, or review past events.\n" +
+    'When delete_scope is "entire_series", deleting that UID deletes the entire series. A single result does not imply single-occurrence deletion.\n' +
     'Defaults to the next 7 days if no dates specified.\n\n' +
     'Example: { "start_date": "2026-04-14", "end_date": "2026-04-21" }',
     {
@@ -30,27 +32,16 @@ export function createCalendarListTool(mail: Mailboxes) {
       try {
         const { caldav } = await mail.select(input.account, 'calendar')
         const startDate = input.start_date || new Date().toISOString().slice(0, 10)
-        const endDate = input.end_date || (() => {
-          const d = new Date(startDate)
-          d.setDate(d.getDate() + 7)
-          return d.toISOString().slice(0, 10)
-        })()
+        const endDate = input.end_date || calendarDayUTC(startDate, 7).toISOString().slice(0, 10)
 
         const limit = Math.max(1, Math.min(100, input.limit ?? 20))
-        let events = await caldav.listEvents(startDate, endDate)
-
-        // Sort by start time ascending
-        events.sort((a, b) => a.start.localeCompare(b.start))
-
-        const hasMore = events.length > limit
-        if (hasMore) {
-          events = events.slice(0, limit)
-        }
+        const { events, hasMore, incomplete } = await caldav.listEvents(startDate, endDate, limit)
 
         return textResult(JSON.stringify({
           events,
           count: events.length,
           ...(hasMore ? { has_more: true } : {}),
+          ...(incomplete ? { warning: 'Incomplete calendar results: some events could not be resolved. Check the original calendar.' } : {}),
           range: { start: startDate, end: endDate },
         }, null, 2))
       } catch (err) {
