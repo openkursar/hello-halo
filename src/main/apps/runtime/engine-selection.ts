@@ -20,6 +20,7 @@ interface AppEngineSelection {
   routingEngine?: EngineId
   legacySessionId?: string
   ownerTurn?: boolean
+  checkPiWake?: () => void
 }
 
 /** A running session keeps its engine; an explicit preference applies at its next idle turn. */
@@ -30,6 +31,7 @@ export async function resolveAppSessionEngine(selection: AppEngineSelection): Pr
   const selected = busy ? resident : selection.engineId ?? resident ?? (historical ? resolveHistoricalEngine(historical) : undefined)
   const engineId = selected ?? (selection.legacySessionId ? getLegacyEngine() : await resolveDefaultEngine())
   if (engineId === 'pi') {
+    selection.checkPiWake?.()
     if (!selected || !selection.ownerTurn || !getEngineCapabilities(engineId)?.features.ownerSessions) {
       throw new Error('Pi requires an explicit engine choice and an owner request without delegated restrictions. This request was not started.')
     }

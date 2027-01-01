@@ -51,6 +51,12 @@ export function receivesImQuestions(
     : session.proactive
 }
 
+export class ImWakeOutsideScopeError extends Error {
+  constructor() {
+    super('This chat is outside the current IM reply scope. The team wake was not started.')
+  }
+}
+
 type ChatSettings = Pick<ImChannelInstanceConfig, 'permissionEnabled' | 'owners' | 'replyScope'> | undefined
 
 /** Permission control is on and no owner is bound yet: everyone is a guest who may do nothing. */

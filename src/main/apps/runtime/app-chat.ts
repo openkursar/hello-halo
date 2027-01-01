@@ -61,7 +61,7 @@ import { prepareSubagentModelMetadata } from '../../services/agent'
 import type { ReasoningEffortLevel } from '../../../shared/constants/reasoning-effort'
 import { createCanUseTool } from '../../services/agent/permission-handler'
 import { getImPermissionContext, type ImPermissionContext } from './im-permission-registry'
-import { currentGuestPolicy, resolveImPermission } from './im-sender-standing'
+import { currentGuestPolicy, ImWakeOutsideScopeError, instanceTakesChat, resolveImPermission } from './im-sender-standing'
 import { createAIBrowserMcpServer } from '../../services/ai-browser'
 import { createTerminalMcpServer, getGlobalTerminalContext, isTerminalAvailable } from '../../services/ai-terminal'
 import { acquireChatBrowserContext, bindChatBrowserSession, endChatBrowserTurn, destroyChatBrowserContext } from './app-chat-browser'
@@ -936,23 +936,25 @@ async function runAppChatTurn(
   const ownerTurn = !teamContext?.origin && !inherited?.origin && !inherited?.delegatedPolicy && !inherited?.fileAccess &&
     (!inherited || inherited.permissionMode === 'bypassPermissions') && permCtx?.isOwner !== false &&
     (imSession ? permCtx?.isOwner === true : !!teamContext || parseNativeChatKey(conversationId)?.appId === appId)
+  const instanceId = imSession?.sessionId?.split(':', 1)[0]
+  const checkPiWake = imSession && teamContext && teamContext.kind !== 'human_message' ? () => {
+    // A teammate wake can carry the last sender's permissions from before a roster change.
+    const channel = instanceId && getActiveImChannelManager()?.getInstanceConfig(instanceId)
+    if (!channel || !channel.enabled || channel.appId !== appId || channel.teamId !== teamContext.teamId ||
+        !instanceTakesChat(channel, imSession.chatType)) throw new ImWakeOutsideScopeError()
+    if (!permCtx || !resolveImPermission(channel, permCtx.senderId, permCtx.senderName).isOwner) {
+      throw new Error('Pi could not confirm the current owner of this IM conversation. This request was not started.')
+    }
+  } : undefined
   const engineId = await prepare(() => resolveAppSessionEngine({
     ownerTurn,
+    checkPiWake,
     engineId: app.userOverrides?.engineId,
     conversationId,
     binding: engineState.binding,
     routingEngine: engineState.routingEngine,
     legacySessionId: engineState.sessionId ?? forkResumeSessionId,
   }))
-  const instanceId = imSession?.sessionId?.split(':', 1)[0]
-  if (engineId === 'pi' && imSession && teamContext && teamContext.kind !== 'human_message') {
-    // A teammate wake can carry the last sender's permissions from before a roster change.
-    const channel = instanceId && getActiveImChannelManager()?.getInstanceConfig(instanceId)
-    if (!channel || !channel.enabled || channel.appId !== appId || channel.teamId !== teamContext.teamId ||
-        !permCtx || !resolveImPermission(channel, permCtx.senderId, permCtx.senderName).isOwner) {
-      throw new Error('Pi could not confirm the current owner of this IM conversation. This request was not started.')
-    }
-  }
   engineState = saveChatEngineRouting(spacePath, appId, chatRunId, engineId, engineState)
   const config = getConfig()
   // Its own account and model, or the global selection when it has none or

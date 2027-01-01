@@ -59,6 +59,13 @@ beforeEach(() => {
 })
 
 describe('digital human engine selection', () => {
+  it('checks a bound Pi wake before probing its installation and leaves other engines alone', async () => {
+    const checkPiWake = () => { throw new Error('outside reply scope') }
+    await expect(resolveAppSessionEngine({ routingEngine: 'pi', ownerTurn: true, checkPiWake })).rejects.toThrow('outside reply scope')
+    expect(state.checked).toEqual([])
+    expect(await resolveAppSessionEngine({ engineId: 'halo', checkPiWake })).toBe('halo')
+  })
+
   it('requires both an owner turn and an individual Pi selection, even on a busy session', async () => {
     state.defaultEngine = 'pi'
     await expect(resolveAppSessionEngine({ ownerTurn: true })).rejects.toThrow('owner request')

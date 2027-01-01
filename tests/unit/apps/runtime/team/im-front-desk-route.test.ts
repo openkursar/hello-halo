@@ -87,6 +87,7 @@ vi.mock('../../../../../src/main/apps/runtime/app-chat', () => ({
 }))
 
 import { createDefaultSessionDeps } from '../../../../../src/main/apps/runtime/team'
+import { ImWakeOutsideScopeError } from '../../../../../src/main/apps/runtime/im-sender-standing'
 import type { TeamStore } from '../../../../../src/main/apps/team'
 import { buildImEntry, type ImSessionContext } from '../../../../../src/main/apps/runtime/im-channels/im-prompt'
 import { AppChatTurnInterrupted, withTurnEndingNote, type AppChatTurnEnding } from '../../../../../src/main/apps/runtime/turn-ending'
@@ -225,6 +226,12 @@ describe('woken front-desk turn — the IM route is resolved in full', () => {
     } finally {
       warnings.mockRestore()
     }
+  })
+
+  it('reports a scope refusal only to the team, not to the excluded chat', async () => {
+    turn.failure = new ImWakeOutsideScopeError()
+    await expect(wake(storeWithEpoch())).rejects.toBe(turn.failure)
+    expect(pushToChat).not.toHaveBeenCalled()
   })
 
   it('pushes the reply back to that chat', async () => {

@@ -279,7 +279,10 @@ const { prepareAppEngineSession } = vi.hoisted(() => ({
   prepareAppEngineSession: vi.fn((options: { state: { sessionId?: string }; legacySessionId?: string }): { resumeSessionId?: string; engineHandoffContent?: string } => ({ resumeSessionId: options.state.sessionId ?? options.legacySessionId })),
 }))
 vi.mock('../../../../src/main/apps/runtime/engine-selection', () => ({
-  resolveAppSessionEngine: vi.fn(async (selection: { engineId?: string }) => selection.engineId ?? 'halo'),
+  resolveAppSessionEngine: vi.fn(async (selection: { engineId?: string; checkPiWake?: () => void }) => {
+    if (selection.engineId === 'pi') selection.checkPiWake?.()
+    return selection.engineId ?? 'halo'
+  }),
   prepareAppEngineSession,
 }))
 
@@ -844,6 +847,25 @@ describe('memory context across session lifecycles', () => {
     expect(call[2]).not.toHaveProperty('forkSession')
     expect(call[2]).not.toHaveProperty('systemPromptSnapshot')
     expect(call[2]).toHaveProperty('engineHandoffContent', 'Retained source history')
+  })
+
+  it.each([['group', 'direct'], ['direct', 'group']] as const)('refuses a Pi wake in a %s chat outside the current reply scope', async (chatType, replyScope) => {
+    app.userOverrides = { engineId: 'pi' }
+    const channel = { enabled: true, appId: app.id, teamId: TEAM_ID, permissionEnabled: true, owners: ['owner'], replyScope }
+    setActiveImChannelManager({ getInstanceConfig: () => channel, getAuthorizationRevision: () => 1 } as never)
+    setImPermissionContext(CONVERSATION, { senderId: 'owner', senderName: 'Owner', isOwner: true })
+    const turn = { ...memberTurn(), imSession: { channel: 'wecom-bot', chatType, displayName: 'Chat', sessionId: 'inst:room' } }
+    try {
+      vi.mocked(acquireV2Session).mockClear()
+      await expect(sendAppChatMessage(turn)).rejects.toThrow(/reply scope/)
+      expect(acquireV2Session).not.toHaveBeenCalled()
+      channel.replyScope = chatType
+      await sendAppChatMessage(turn)
+      expect(acquireV2Session).toHaveBeenCalledOnce()
+    } finally {
+      clearImPermissionContext(CONVERSATION)
+      setActiveImChannelManager(null)
+    }
   })
 
   it('rechecks the last IM sender when a teammate wakes Pi after an owner change', async () => {
