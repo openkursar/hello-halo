@@ -55,6 +55,7 @@ import { isMcpCommandBlocked } from '../../services/security-policy'
 import { seedAppKnowledgeBases, unbindAppFromAllKBs } from '../../services/tlon'
 import { getTaskStateService } from '../../platform/task-state'
 import type { McpAppChange } from '../../services/app-bridge'
+import { emitObservabilityScopeChange } from '../../services/app-bridge'
 import { createSkillLifecycle, readPersonalSkill } from './skill-lifecycle'
 import { classifySkillSource } from '../../services/skills'
 import { isBuiltinApp } from './types'
@@ -914,6 +915,9 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
           console.warn('[AppManager] Engine preference was rejected', { appId, reason: app.spec.type !== 'automation' ? 'not-automation' : 'unknown-engine' })
           throw new Error(app.spec.type !== 'automation' ? 'engineId applies to digital humans only' : 'Invalid engineId')
         }
+        if (key === 'observabilityEnabled' && value != null && typeof value !== 'boolean') {
+          throw new Error('observabilityEnabled must be a boolean')
+        }
         if (value == null) {
           delete merged[key]
         } else if (key === 'chatReasoningEffort' && !isReasoningEffortLevel(value)) {
@@ -937,6 +941,12 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         else if (selected?.group) assertEngineSourceCompatible(merged.engineId, { isGroup: true })
       }
       store.updateOverrides(appId, merged as InstalledApp['userOverrides'])
+      // An observability override change must reconcile pending retries even
+      // if this digital human never runs another turn: drop obsolete scopes,
+      // preserve explicitly enabled apps, keep current-destination entries.
+      if (Object.hasOwn(partial, 'observabilityEnabled')) {
+        emitObservabilityScopeChange(appId)
+      }
 
       if (app.userOverrides.engineId !== merged.engineId) {
         console.log('[AppManager] Digital human engine preference saved', { appId, engineId: merged.engineId ?? 'default' })

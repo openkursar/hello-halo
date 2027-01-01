@@ -142,6 +142,13 @@ function visitSensitiveFields(config: Record<string, unknown>, fn: Visitor): voi
   const wecomBot = config.wecomBot as Record<string, unknown> | undefined
   if (wecomBot && typeof wecomBot.secret === 'string') fn(wecomBot, 'secret', 'wecomBot.secret', 'WeCom Bot secret')
 
+  // Observability (Langfuse / OTLP). The field name itself ('secretKey') also
+  // matches SENSITIVE_KEY_PATTERN; listed explicitly so the encrypted/masked
+  // roster stays auditable at review time.
+  const observability = config.observability as Record<string, unknown> | undefined
+  const langfuse = observability?.langfuse as Record<string, unknown> | undefined
+  if (langfuse && typeof langfuse.secretKey === 'string') fn(langfuse, 'secretKey', 'observability.langfuse.secretKey', 'Observability secret key')
+
   // IM channels instances — each instance config may carry brand-specific secrets
   const imChannels = config.imChannels as Record<string, unknown> | undefined
   if (imChannels && Array.isArray((imChannels as Record<string, unknown>).instances)) {
@@ -252,9 +259,12 @@ export function decryptConfigFields(config: Record<string, unknown>): Credential
 export function applyFailedDecodeGuard(
   config: Record<string, unknown>,
   failed: Map<string, string>,
+  /** Paths the user explicitly cleared or whose destination changed — never resurrect their ciphertext. */
+  skipPaths?: ReadonlySet<string>,
 ): void {
   if (failed.size === 0) return
   visitSensitiveFields(config, (parent, key, path) => {
+    if (skipPaths?.has(path)) return
     const ciphertext = failed.get(path)
     if (ciphertext === undefined) return
     const val = parent[key]
@@ -376,6 +386,15 @@ export function unmaskSentinels(
 
   // Device identity
   restore(incoming.deviceIdentity, existing.deviceIdentity, 'deviceSecret')
+
+  // Observability (Langfuse / OTLP) — remote clients read this masked and
+  // send the sentinel back on every save; without the restore, the first
+  // save after loading persists the literal '***' and every export 401s.
+  restore(
+    (incoming.observability as Record<string, unknown> | undefined)?.langfuse,
+    (existing.observability as Record<string, unknown> | undefined)?.langfuse,
+    'secretKey',
+  )
 
   // MCP servers (keyed by name)
   const iMcp = incoming.mcpServers as Record<string, Record<string, unknown>> | undefined

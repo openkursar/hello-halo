@@ -83,11 +83,11 @@ describe('SMTP password in HTTP config responses', () => {
     const masked = configWithPassword(MASK_SENTINEL)
     expect(readConfig()).toMatchObject({ success: true, data: masked })
     expect(setConfig(configWithPassword(MASK_SENTINEL))).toEqual({ success: true, data: masked })
-    expect(saveConfig).toHaveBeenLastCalledWith(stored)
+    expect(saveConfig).toHaveBeenLastCalledWith(stored, expect.objectContaining({ strict: true }))
 
     const replacement = 'fixture-replacement-password'
     expect(setConfig(configWithPassword(replacement))).toEqual({ success: true, data: masked })
-    expect(saveConfig).toHaveBeenLastCalledWith(configWithPassword(replacement))
+    expect(saveConfig).toHaveBeenLastCalledWith(configWithPassword(replacement), expect.objectContaining({ strict: true }))
     expect(stored.notificationChannels.email.smtp.password).toBe('fixture-smtp-password')
   })
 })
@@ -228,7 +228,7 @@ describe('managed account configuration writes', () => {
   it('applies the protection on the HTTP configuration save path', () => {
     vi.mocked(getConfig).mockReturnValue({ aiSources: { version: 2, currentId: 'a', sources: [live] } } as any)
     setConfig({ aiSources: { version: 2, currentId: 'a', sources: [{ ...live, accessToken: 'stale' }] } })
-    expect(saveConfig).toHaveBeenLastCalledWith({ aiSources: { version: 2, currentId: 'a', sources: [live] } })
+    expect(saveConfig).toHaveBeenLastCalledWith({ aiSources: { version: 2, currentId: 'a', sources: [live] } }, expect.objectContaining({ strict: true }))
   })
 
   it('reports a save that an unreadable config file kept off disk as not saved', () => {

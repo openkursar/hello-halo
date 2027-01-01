@@ -230,3 +230,5 @@ export type {
   ExecutionWorkRequest, InputDisposition, MemberTurn, OwnedWork,
 } from './execution'
 export { requestSessionRebuild } from './session-manager'
+export { createTurnObserver, type TurnObserver, type TurnContext } from './observability/observer'
+export { disposeExporter } from './observability/exporter'

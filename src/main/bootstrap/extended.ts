@@ -69,6 +69,7 @@ import { setConversationInteropFactory } from '../services/agent/toolsets/broker
 import { followOrganizationSignIn, getAISourceManager, startGroupRouting, watchListedSources } from '../services/ai-sources'
 import { setRequestCredentialResolver } from '../openai-compat-router'
 import { initSpaceMemoryConsolidation, disposeSpaceMemoryConsolidation } from '../services/memory-consolidation'
+import { disposeExporter } from '../services/agent'
 import { markExtendedServicesReady } from './state'
 import { getMainWindow, sendToRenderer } from '../foundation/window.service'
 import { notifyAppEvent } from '../services/notification.service'
@@ -1935,6 +1936,7 @@ export function initializeExtendedServices(): void {
  */
 export async function cleanupExtendedServices(): Promise<void> {
   let cacheShutdown: Promise<void> | null = null
+  let observabilityFlush: Promise<void> = Promise.resolve()
   // Withdraw tool credentials first: nothing may use them once quitting starts.
   shutdownEnterpriseIdentity()
   releaseCategoryListeners?.()
@@ -2011,6 +2013,12 @@ export async function cleanupExtendedServices(): Promise<void> {
       void cacheShutdown.catch(error => console.error('[Bootstrap] Artifact cache shutdown failed:', error))
     }
     await Promise.all([runtimeShutdown, sdkShutdown, runtimeManagerShutdown])
+    // Observability flush starts AFTER sessions stop producing turns (so
+    // turns finishing during teardown are still exported to their current
+    // destination) and BEFORE AppManager shuts down — then runs concurrently
+    // with unrelated remaining teardown and is only awaited (bounded) below.
+    observabilityFlush = disposeExporter()
+      .catch(error => console.error('[Bootstrap] Observability shutdown failed:', error))
     await shutdownAppManager().catch(err => console.error('[Bootstrap] AppManager shutdown error:', err))
 
     // Analytics: Flush pending events (including anything buffered from the
@@ -2056,6 +2064,14 @@ export async function cleanupExtendedServices(): Promise<void> {
   } finally {
     await (cacheShutdown ?? cleanupAllCaches())
   }
+
+  // Observability: the flush STARTED concurrently with teardown above and is
+  // only awaited now, bounded — a stalled receiver must not delay unrelated
+  // cleanup inside the ~5s quit budget.
+  await Promise.race([
+    observabilityFlush,
+    new Promise(resolve => setTimeout(resolve, 3_000)),
+  ])
 
   console.log('[Bootstrap] Extended services cleaned up')
 }

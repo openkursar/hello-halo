@@ -742,7 +742,9 @@ export function onAgentConfigChange(handler: AgentConfigChangeHandler): () => vo
 // ============================================================================
 
 type BrowserConfigChangeHandler = (browser: HaloConfig['browser']) => void
+type ObservabilityConfigChangeHandler = (observability: HaloConfig['observability']) => void
 const browserConfigChangeHandlers: BrowserConfigChangeHandler[] = []
+const observabilityConfigChangeHandlers: ObservabilityConfigChangeHandler[] = []
 
 /**
  * Register a callback to be notified when browser config changes.
@@ -755,6 +757,15 @@ export function onBrowserConfigChange(handler: BrowserConfigChangeHandler): () =
   return () => {
     const idx = browserConfigChangeHandlers.indexOf(handler)
     if (idx >= 0) browserConfigChangeHandlers.splice(idx, 1)
+  }
+}
+
+/** Fired synchronously inside saveConfig when `observability` changes. */
+export function onObservabilityConfigChange(handler: ObservabilityConfigChangeHandler): () => void {
+  observabilityConfigChangeHandlers.push(handler)
+  return () => {
+    const idx = observabilityConfigChangeHandlers.indexOf(handler)
+    if (idx >= 0) observabilityConfigChangeHandlers.splice(idx, 1)
   }
 }
 
@@ -900,6 +911,15 @@ interface HaloConfig {
   imChannels?: import('../../shared/types/notification-channels').ImChannelsConfig
   // Analytics configuration (auto-generated on first launch)
   analytics?: AnalyticsConfig
+  /**
+   * Observability export (Langfuse primary, OTLP/HTTP second channel).
+   * `langfuse.secretKey` is in the sensitive-field roster: encrypted at rest
+   * when credentialAtRestSafe is on, and masked to '***' on remote-output
+   * paths (HTTP); the desktop renderer receives it in plaintext per the
+   * existing credential convention (editable values round-trip IPC openly).
+   * See docs/langfuse-observability.md.
+   */
+  observability?: import('../../shared/types/observability').ObservabilityConfig
   // Global layout preferences (panel sizes and visibility)
   layout?: {
     sidebarWidth?: number
@@ -1568,9 +1588,51 @@ export function getConfigReadFailure(): { path: string } | null {
  */
 type HaloConfigPatch = Partial<Omit<HaloConfig, 'api'>> & { api?: Partial<HaloConfig['api']> }
 
-// Save configuration
-export function saveConfig(config: HaloConfigPatch): HaloConfig {
+/** Thrown in strict mode when saveConfig skips writing because config.json is unreadable. */
+export class ConfigWriteSkippedError extends Error {
+  readonly code = 'CONFIG_UNREADABLE'
+  constructor() {
+    super('Config file is unreadable/corrupt — write skipped to protect its contents')
+    this.name = 'ConfigWriteSkippedError'
+  }
+}
+
+// Save configuration. `strict: true` throws ConfigWriteSkippedError on a skipped write so
+// user-initiated saves never report success when nothing was persisted.
+/** Thrown when an editor's expected destination no longer matches the committed destination at commit time. */
+export class ConfigDestinationConflictError extends Error {
+  readonly code = 'CONFIG_DESTINATION_CONFLICT'
+  constructor() {
+    super('Observability destination changed since this form loaded — refresh and review before applying this edit')
+    this.name = 'ConfigDestinationConflictError'
+  }
+}
+
+/** Destination identity used for commit-time conflict checks (format + normalized host). */
+export function observabilityDestinationKey(langfuse: { baseUrl?: string; format?: string } | null | undefined): string {
+  const format = langfuse?.format === 'otlp' || langfuse?.format === 'langsmith' ? langfuse.format : 'langfuse'
+  return JSON.stringify([format, (langfuse?.baseUrl ?? '').trim().replace(/\/+$/, '')])
+}
+
+export function saveConfig(
+  config: HaloConfigPatch,
+  options?: { strict?: boolean; expectedDestination?: string; explicitSecretClear?: boolean },
+): HaloConfig {
+  let skipObservabilitySecretRestore = options?.explicitSecretClear === true
   const currentConfig = getConfig()
+  // Commit-time destination check (CAS) for destination-dependent changes:
+  // activation (enabling) or connection/credential edits. Turning reporting
+  // off ({ enabled: false } only) is NEVER blocked by destination conflict.
+  if (options?.expectedDestination !== undefined && config.observability?.langfuse !== undefined) {
+    const inc = config.observability.langfuse as Record<string, unknown>
+    const destinationDependent =
+      Object.hasOwn(inc, 'baseUrl') || Object.hasOwn(inc, 'format') ||
+      Object.hasOwn(inc, 'publicKey') || Object.hasOwn(inc, 'secretKey') ||
+      inc.enabled === true
+    if (destinationDependent && observabilityDestinationKey(currentConfig.observability?.langfuse) !== options.expectedDestination) {
+      throw new ConfigDestinationConflictError()
+    }
+  }
   const newConfig: HaloConfig = {
     ...currentConfig,
     ...config,
@@ -1622,6 +1684,52 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   if (config.copilot !== undefined) {
     newConfig.copilot = { ...currentConfig.copilot, ...config.copilot }
   }
+  // observability: shallow merge — a partial patch must not wipe the
+  // connection fields it does not mention (the secret key above all).
+  // Shape is validated: remote clients can POST arbitrary JSON.
+  if (config.observability !== undefined) {
+    if (config.observability === null || typeof config.observability !== 'object') {
+      throw new Error('Invalid observability config: expected an object')
+    }
+    const incoming = config.observability
+    if (incoming.langfuse !== undefined && (incoming.langfuse === null || typeof incoming.langfuse !== 'object')) {
+      throw new Error('Invalid observability.langfuse config: expected an object')
+    }
+    const prevLangfuse = currentConfig.observability?.langfuse
+    const incomingLangfuse = incoming.langfuse
+    if (incomingLangfuse !== undefined) {
+      const format = incomingLangfuse.format ?? prevLangfuse?.format
+      if (format !== undefined && !['langfuse', 'otlp', 'langsmith', 'ingestion'].includes(format as string)) {
+        throw new Error(`Invalid observability.langfuse.format: ${String(format)}`)
+      }
+      // Destination boundary enforced at persistence: a partial patch that
+      // changes target or host (without an explicit new secretKey) must not
+      // carry the old destination's secret forward. Controller/HTTP callers
+      // run unmaskSentinels before saveConfig, so an unchanged credential
+      // sent explicitly is a real value here, not the sentinel.
+      const prevFormat = prevLangfuse?.format ?? 'langfuse'
+      const nextFormat = incomingLangfuse.format ?? prevFormat
+      const nextBase = incomingLangfuse.baseUrl !== undefined ? incomingLangfuse.baseUrl : (prevLangfuse?.baseUrl ?? '')
+      const normBase = (v: string) => v.trim().replace(/\/+$/, '')
+      const baseChanged = normBase(prevLangfuse?.baseUrl ?? '') !== normBase(nextBase)
+      const targetChanged = prevFormat !== nextFormat || baseChanged
+      // A literal '***' sentinel is never a real secret — never persist it
+      // directly, and never treat it as an explicit replacement.
+      const cleanIncoming = { ...incomingLangfuse } as Record<string, unknown>
+      if (cleanIncoming.secretKey === '***') delete cleanIncoming.secretKey
+      const hasExplicitSecret = Object.hasOwn(cleanIncoming, 'secretKey') && String(cleanIncoming.secretKey ?? '').trim() !== ''
+      const mergedLangfuse: Record<string, unknown> = { ...prevLangfuse, ...cleanIncoming }
+      if (targetChanged && !hasExplicitSecret) { mergedLangfuse.secretKey = ''; skipObservabilitySecretRestore = true }
+      // Explicit removal (dedicated explicitSecretClear flag) is honoured over
+      // decode-failure preservation; a plain '' value without that flag can be
+      // a temporarily undecodable field in a full-config save and keeps its
+      // preserved ciphertext via applyFailedDecodeGuard. The destination-change
+      // safeguard above (targetChanged) still skips restoration regardless.
+      newConfig.observability = { ...currentConfig.observability, ...incoming, langfuse: mergedLangfuse as HaloConfig['observability'] extends infer O ? (O extends { langfuse?: infer L } ? L : never) : never }
+    } else {
+      newConfig.observability = { ...currentConfig.observability, ...incoming }
+    }
+  }
   // browser: shallow merge
   if (config.browser !== undefined) {
     newConfig.browser = { ...currentConfig.browser, ...config.browser }
@@ -1665,6 +1773,7 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   // for the caller — throwing instead would crash the many startup callers
   // (env overrides, device identity, migrations) that save unguarded.
   if (configReadFailed) {
+    if (options?.strict) throw new ConfigWriteSkippedError()
     console.error(
       '[Config] Skipping persist: config.json is unreadable/corrupt; ' +
       'a write now would replace it with defaults and destroy user data. ' +
@@ -1688,7 +1797,7 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   if (failedDecode.size > 0) {
     const preserved = new Map<string, string>()
     for (const [path, info] of failedDecode) preserved.set(path, info.ciphertext)
-    applyFailedDecodeGuard(toWrite, preserved)
+    applyFailedDecodeGuard(toWrite, preserved, skipObservabilitySecretRestore ? new Set(['observability.langfuse.secretKey']) : undefined)
   }
   // rename(2) is atomic on POSIX and Windows: a crash mid-write can never
   // leave a truncated/half-encrypted config that would corrupt credentials.
@@ -1696,6 +1805,16 @@ export function saveConfig(config: HaloConfigPatch): HaloConfig {
   writeFileSync(tmpPath, JSON.stringify(toWrite, null, 2))
   renameSync(tmpPath, configPath)
   syncRuntimeFlags(newConfig)
+
+  // Observability notifies AFTER persistence succeeds and hands subscribers
+  // the COMMITTED object — never make them re-read a previous file on disk.
+  if (config.observability !== undefined) {
+    for (const handler of observabilityConfigChangeHandlers) {
+      try { handler(newConfig.observability) } catch (e) {
+        console.error('[Config] Error in observability config change handler:', e)
+      }
+    }
+  }
 
   if (config.aiSources !== undefined) {
     for (const handler of aiSourcesConfigChangeHandlers) {

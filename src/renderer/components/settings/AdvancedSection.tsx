@@ -9,6 +9,7 @@ import { useTranslation } from '../../i18n'
 import { api } from '../../api'
 import type { EngineAvailabilityReport, EngineId, HaloConfig } from '../../types'
 import { CLIConfigSection } from './CLIConfigSection'
+import { ObservabilitySection } from './ObservabilitySection'
 import { RuntimeSection } from './external-runtime/RuntimeSection'
 import type { RuntimeId } from '../../../shared/types/external-runtime'
 import { Switch, switchRowHover } from '../ui/Switch'
@@ -727,6 +728,9 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
         </div>
 
         <CLIConfigSection />
+
+        {/* Observability (Langfuse / OTLP export) */}
+        <ObservabilitySection config={config} setConfig={setConfig} />
       </div>
 
     </section>

@@ -14,9 +14,12 @@
  */
 
 import { useState, useEffect, useCallback, lazy, Suspense } from 'react'
-import { Save, RotateCcw, Unplug, Loader2, FileCode, Settings, Code, AlertTriangle, Globe, Bell, Download, ExternalLink, FolderOpen, Send, Trash2, HelpCircle, RefreshCw, X } from 'lucide-react'
+import { Save, RotateCcw, Unplug, Loader2, FileCode, Settings, Code, AlertTriangle, Globe, Bell, Download, ExternalLink, FolderOpen, Send, Trash2, HelpCircle, RefreshCw, X, Activity } from 'lucide-react'
 import { stringify as stringifyYaml, parse as parseYaml } from 'yaml'
 import { useAppsStore } from '../../stores/apps.store'
+import { AppObservabilityOverride } from './AppObservabilityOverride'
+import { useAppFormValues } from './app-form-sync'
+import { useConfirmDialog } from '../../hooks/useConfirmDialog'
 import { useAppsPageStore } from '../../stores/apps-page.store'
 import { useTranslation, getCurrentLanguage } from '../../i18n'
 import { usesWorkdayCalendar, type InputDef, type SubscriptionDef, type AppSpec } from '../../../shared/apps/spec-types'
@@ -407,6 +410,8 @@ interface SettingsTabProps {
 
 function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireRestart, onRestartAgent, restarting, restartedAt }: SettingsTabProps) {
   const { updateAppConfig, updateAppSpec, updateAppOverrides, uninstallApp } = useAppsStore()
+  const globalConfig = useAppStore(state => state.config)
+  const { showConfirm, DialogComponent } = useConfirmDialog()
   const [showUninstallConfirm, setShowUninstallConfirm] = useState(false)
   const [showClearMemoryConfirm, setShowClearMemoryConfirm] = useState(false)
   const [clearingMemory, setClearingMemory] = useState(false)
@@ -455,8 +460,7 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
     })
   }, [appId])
 
-  // ── User config form ──
-  const [formValues, setFormValues] = useState<Record<string, unknown>>({})
+  // ── User config form (syncs by value — override-only app refresh keeps unsaved drafts) ──
   const [configSaving, setConfigSaving] = useState(false)
   const [configSaveSuccess, setConfigSaveSuccess] = useState(false)
 
@@ -468,9 +472,9 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
     setSpecSystemPrompt(specSystemPromptValue)
     setSpecSaveSuccess(false)
     setSpecError(null)
-    setFormValues({ ...app.userConfig })
-    setConfigSaveSuccess(false)
-  }, [app.id, app.spec.name, app.spec.display_name, app.spec.description, specSystemPromptValue, app.userConfig])
+    setConfigSaveSuccess(false) // clear ordinary config save-success indicator on identity change
+  }, [app.id, app.spec.name, app.spec.display_name, app.spec.description, specSystemPromptValue])
+  const { formValues, setFormValues } = useAppFormValues(app.id, app.userConfig)
 
   const handleFieldChange = useCallback((key: string, value: unknown) => {
     setFormValues(prev => ({ ...prev, [key]: value }))
@@ -1072,7 +1076,13 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
       <div id="settings-group-advanced" className="scroll-mt-4 bg-card border border-border-soft rounded-xl px-4 py-4 sm:px-5">
         <Disclosure title={t('Advanced')} persistKey={ADVANCED_EXPANDED_KEY}>
           {isAutomation && <AppEngineSelector key={appId} app={app} onChange={engineId => saveEngineModelOverrides({ engineId })} />}
+
+          {/* Observability scope: digital-human level beats the global switch
+              (validated and consent-gated inside the component). */}
+          {isAutomation && <AppObservabilityOverride key={'observability:' + appId} appId={appId} override={app.userOverrides.observabilityEnabled} globalConfig={globalConfig} />}
+
           <UpgradeSection app={app} appId={appId} t={t} />
+          {DialogComponent}
 
           {/* ── Spec Info (read-only summary + data directory) ── */}
           <div className="space-y-2">
