@@ -19,7 +19,27 @@ promises:
   conversation:
     en: Review progress and findings live in a resumable conversation that can be opened or stopped.
     zh: 审阅进度和结论保存在可打开、停止及继续的对话。
+  local-baseline:
+    en: Reviewing a selected branch keeps its exact revisions in the review conversation without creating or replacing the local working-tree review baseline.
+    zh: 所选分支的评审对话保留实际评审的版本，不创建或覆盖本地工作树评审基线。
 scenarios:
+  - id: changes.review.branch-baseline
+    title:
+      en: Revisit a branch review without losing the local baseline
+      zh: 回看分支评审且保留本地基线
+    verifies: [local-baseline, snapshot, conversation]
+    platforms: [darwin, win32, linux]
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: planned
+    requirements: [halo-sdk]
+    steps:
+      - en: Review a branch with and without an existing local review, switch back, restart, and open the review task from its conversation after the branch moves.
+        zh: 分别在有、无本地评审时评审所选分支，切回本地、重启，分支推进后由原对话打开评审任务。
+    expected:
+      - en: The report and original comparison remain accessible. Since last review always uses the prior local baseline or stays unavailable if none existed.
+        zh: 报告和原比较范围仍可回看。自上次评审始终使用此前的本地基线，原本没有则仍不可用。
   - id: changes.review.quick
     title:
       en: Start and revisit a quick review

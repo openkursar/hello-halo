@@ -133,6 +133,7 @@ export interface RevealRequest {
   path?: string
   side?: 'before' | 'after'
   diffRepo?: DiffReferenceSource['repo']
+  branchReview?: ChangesViewMemory['branchReview']
   /** Changes or team task view: the sub-page to show. */
   page?: 'overview'
   /** Team task view only: a team record to show, the member whose work to show, or the member whose profile to show. */

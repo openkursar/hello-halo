@@ -172,7 +172,6 @@ function ScopePicker({ spaceId, repo, scope, review, snapshotMissing, onScope, l
           disabled={!sinceReview}
           description={
             snapshotMissing ? t('The last review\'s snapshot is no longer available')
-              : review?.scope.kind === 'branch' ? `${review.scopeLabel} → ${t('Working tree (including uncommitted)')}`
               : review ? t('Changes since the review at {{time}}', { time: formatTime(review.startedAt, i18n.language) })
                 : t('Run a review first')
           }

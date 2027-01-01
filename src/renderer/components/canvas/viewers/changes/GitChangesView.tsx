@@ -150,7 +150,11 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
   const list = useGit(controller, (s) => s.list)
   const listError = useGit(controller, (s) => s.listError)
   const loadError = useGit(controller, (s) => s.loadError)
-  const review = useGit(controller, (s) => s.review)
+  const localReview = useGit(controller, (s) => s.review)
+  const branchReport = memory.branchReview
+  const review = memory.scope.kind !== 'branch' ? localReview
+    : branchReport?.repoRoot === repoRoot && branchReport.scope.kind === 'branch'
+      && branchReport.scope.revision === memory.scope.revision ? branchReport : null
   const refreshing = useGit(controller, (s) => s.refreshing)
   const version = useGit(controller, (s) => s.version)
   const newChanges = useGit(controller, (s) => s.newChanges)
@@ -268,9 +272,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
   // Both sides of every diff can be pointed at. The sources are read when a selection is offered,
   // so they name the scope and revision on screen without rebuilding the editors when those change.
   const compared = list?.scope ?? memory.scope
-  const compareLabel = compared.kind === 'since-review' && review?.scope.kind === 'branch'
-    ? `${review.scopeLabel} → ${t('Working tree (including uncommitted)')}`
-    : scopeLabel(compared, t)
+  const compareLabel = scopeLabel(compared, t)
   const beforeRevision = list?.beforeRevision ?? null
   const branch = compared.kind === 'branch' || (compared.kind === 'revision' && compared.mergeBase) ? compared.revision : undefined
   const afterRevision = compared.kind === 'branch' ? compared.range?.tip : undefined
@@ -488,8 +490,10 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
 
   // AI review: the card lives in the overview, which follows the review only while it is shown.
   const onReviewStarted = useCallback((record: GitReviewRecord) => {
-    if (record.repoRoot === controller.store.getState().repoRoot) controller.setReview(record)
-  }, [controller])
+    if (record.repoRoot !== controller.store.getState().repoRoot) return
+    if (record.scope.kind === 'branch') update({ branchReview: record })
+    else controller.setReview(record)
+  }, [controller, update])
   // A report link to a file of this list opens that file's page, walked through the files the report names.
   const openReportFile = useCallback((target: FileLinkTarget, mention: number, report: string): boolean => {
     if (!repoRoot) return false
@@ -513,7 +517,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
       })
       return true
     }
-    if (!file || (branchOnly && review?.scope.kind !== 'branch')) return false
+    if (!file) return false
     const prefix = workDir ? relativeTo(workDir, repoRoot) ?? '' : ''
     const visible = new Set(shown.map((f) => f.path))
     const mentioned = filesMentionedIn(report, files.map((f) => f.path), prefix).filter((path) => path === file.path || visible.has(path))
@@ -524,7 +528,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
     })
     enterDetail(openDetail('file', items, file.path, target.range?.startLine, mention >= 0 ? mention : undefined))
     return true
-  }, [repoRoot, files, shown, passes, workDir, memory, update, enterDetail, review, list, branchOnly, controller, reportFailure, t])
+  }, [repoRoot, files, shown, passes, workDir, memory, update, enterDetail, review, list, controller, reportFailure, t])
 
   useChangesKeys(rootRef, {
     onNavigate: (direction) => {
@@ -600,12 +604,12 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
         void controller.setScope(wanted)
         return
       }
-    } else if (repoRoot && origin && memory.scope.kind === 'branch') {
+    } else if (repoRoot && (origin || reveal.page === 'overview') && memory.scope.kind === 'branch') {
       void controller.setScope({ kind: 'uncommitted' })
       return
     }
     if (reveal.page === 'overview') {
-      update({ page: 'overview', detail: null })
+      update({ page: 'overview', detail: null, ...(reveal.branchReview && { branchReview: reveal.branchReview }) })
       consume()
       return
     }
@@ -804,7 +808,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
           spaceId={source.spaceId}
           {...repositoryPicker}
           scope={memory.scope}
-          review={review}
+          review={localReview}
           snapshotMissing={snapshotMissing}
           onScope={changeScope}
           totals={totals}

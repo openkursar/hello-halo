@@ -23,8 +23,8 @@ conversation, keep talking there, or stop it.
 2. `resolveRepository` (the repository must be one the space discovered),
    `createSnapshot` and `getChangeList` through `services/git`'s index, taken
    together so the snapshot is the working tree the list describes. For a selected
-   branch, reuse the list's fixed base and tip instead. The tip serves as the
-   baseline for comparison with local work; local edits do not age a branch report. Any git
+   branch, reuse the list's fixed base and tip instead. The review lives in its
+   conversation and never replaces the local working-tree baseline. Any git
    failure refuses the start; `GitErrorCode` maps to `not-a-repository`,
    `git-unavailable` or `failed`.
 3. `createConversation(spaceId, title, undefined, { keepTitle: true })` — the
@@ -42,7 +42,7 @@ conversation, keep talking there, or stop it.
    in-process only and never persisted; the engine wraps them. The user message
    is recorded before `sendMessage` first yields, so the review is visible at
    once; the turn runs on and reports its own failures on the conversation.
-6. `saveLatestReview` — one `GitReviewRecord` per repository per space
+6. For reviews with a working-tree snapshot, `saveLatestReview` keeps one `GitReviewRecord` per repository per space
    (`review-store.ts`: `<space data>/code-review/latest.json`, atomic write). A
    failed save is logged; the review still runs.
 

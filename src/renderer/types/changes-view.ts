@@ -7,7 +7,7 @@
  * moves around and reads it back on mount.
  */
 
-import type { GitCompareScope } from '../../shared/types/git'
+import type { GitCompareScope, GitReviewRecord } from '../../shared/types/git'
 
 export type ChangesPage = 'changes' | 'graph' | 'overview'
 
@@ -42,6 +42,8 @@ export interface ChangesViewMemory {
   /** Repository shown by a git tab; absent until one is chosen. */
   repoRoot?: string
   scope: StoredCompareScope
+  /** A branch report belongs to its conversation, never to the local review baseline. */
+  branchReview?: GitReviewRecord
   filter: string
   /** Card keys the user folded. */
   folded: string[]

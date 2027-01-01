@@ -148,7 +148,8 @@ describe('startReview', () => {
     const tip = 'c'.repeat(40)
     const scope = { kind: 'branch' as const, revision: 'topic', range: { base, tip } }
     const result = await startReview(request({ variant, scope, scopeLabel: 'Commits on topic' }))
-    expect(result).toMatchObject({ ok: true, record: { scope, snapshot: tip } })
+    expect(result).toMatchObject({ ok: true, record: { scope, snapshot: null } })
+    expect(m.saveLatestReview).not.toHaveBeenCalled()
     expect(m.createSnapshot).not.toHaveBeenCalled()
     expect(m.getChangeList).toHaveBeenCalledWith('space-1', '/space/repo', scope)
     expect(m.sendMessage).toHaveBeenCalledWith(expect.objectContaining({

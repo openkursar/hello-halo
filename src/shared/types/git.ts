@@ -270,8 +270,8 @@ export interface GitReviewRecord {
   variant: 'quick' | 'team'
   scope: GitCompareScope
   scopeLabel: string
-  /** Reviewed branch commit, or a working-tree snapshot for other scopes. */
-  snapshot: string
+  /** Null for a branch review: it cannot serve as a local review baseline. */
+  snapshot: string | null
   fileCount: number
   startedAt: number
 }

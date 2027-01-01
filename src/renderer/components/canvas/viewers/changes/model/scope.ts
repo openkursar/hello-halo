@@ -24,7 +24,7 @@ export type Translate = (key: string, options?: Record<string, unknown>) => stri
 export function resolveScope(stored: StoredCompareScope, review: GitReviewRecord | null): GitCompareScope {
   switch (stored.kind) {
     case 'since-review':
-      return review ? { kind: 'since-review', snapshot: review.snapshot } : { kind: 'uncommitted' }
+      return review?.snapshot ? { kind: 'since-review', snapshot: review.snapshot } : { kind: 'uncommitted' }
     case 'branch': return stored
     case 'revision':
       return { kind: 'revision', revision: stored.revision, mergeBase: stored.mergeBase }

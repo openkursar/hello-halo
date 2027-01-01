@@ -52,8 +52,9 @@ export function useReview({ spaceId, record, list, repoRoot, scopeLabel, recount
   const [startError, setStartError] = useState<ReviewModel['startError']>(null)
   // The last count shows at once, so coming back to the card does not make its note blink.
   const [changed, setChanged] = useState<{ snapshot: string; count: number } | null>(() => {
-    const count = record ? changedSince.lastFor(record.snapshot) : null
-    return record && count !== null ? { snapshot: record.snapshot, count } : null
+    if (!record?.snapshot) return null
+    const count = changedSince.lastFor(record.snapshot)
+    return count !== null ? { snapshot: record.snapshot, count } : null
   })
   const [seen] = useState(() => treeVersion())
 

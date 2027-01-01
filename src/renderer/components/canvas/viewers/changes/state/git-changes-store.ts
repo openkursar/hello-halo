@@ -264,7 +264,8 @@ export function createGitChangesController(
 
   const latestReview = async (root: string): Promise<GitReviewRecord | null> => {
     try {
-      return await gitClient.latestReview(spaceId, root)
+      const record = await gitClient.latestReview(spaceId, root)
+      return record?.scope.kind === 'branch' ? null : record
     } catch (error) {
       // The review record only enables "since last review" and the review card.
       console.warn('[ChangesView] Could not read the latest review:', failureOf(error))
@@ -539,6 +540,7 @@ export function createGitChangesController(
     memory.repoRoot = undefined
     memory.detail = null
     memory.forced = []
+    memory.branchReview = undefined
     memory.scope = { kind: 'uncommitted' }
     initialRepoRoot = undefined
     cache.clear()

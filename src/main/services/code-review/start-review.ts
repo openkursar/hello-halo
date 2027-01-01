@@ -1,8 +1,4 @@
 /**
- * Starting a review: snapshot the working tree, open a conversation in the
- * background, give it the tools its variant needs, send the review task as
- * its first message, and remember the review for the repository.
- *
  * The user's current conversation is never touched: the review conversation
  * is created in the main process and nothing here selects it.
  */
@@ -62,12 +58,11 @@ export async function startReview(request: CodeReviewStartRequest): Promise<Code
 
   let task: CodeReviewTask
   let reviewChanges: Pick<GitChangeList, 'files' | 'truncated'>
-  let snapshot: GitSnapshot
+  let snapshot: GitSnapshot | undefined
   try {
     const repo = await resolveRepository(spaceId, request.repoRoot)
     if (scope.kind === 'branch') {
       if (!scope.range) throw new Error('Reload the branch comparison before reviewing it')
-      snapshot = { tree: scope.range.tip, createdAt: Date.now() }
     } else {
       snapshot = await createSnapshot(spaceId, repo.root)
     }
@@ -129,15 +124,17 @@ export async function startReview(request: CodeReviewStartRequest): Promise<Code
     variant,
     scope,
     scopeLabel: task.scopeLabel,
-    snapshot: snapshot.tree,
+    snapshot: snapshot?.tree ?? null,
     fileCount: task.fileCount,
-    startedAt: snapshot.createdAt,
+    startedAt: snapshot?.createdAt ?? Date.now(),
   }
-  try {
-    saveLatestReview(spaceId, record)
-  } catch (error) {
-    // The review runs regardless; only "latest review" will not survive a restart.
-    console.error(`${LOG_TAG} Review ${conversationId} started but could not be recorded:`, error)
+  if (snapshot) {
+    try {
+      saveLatestReview(spaceId, record)
+    } catch (error) {
+      // The review runs regardless; only "latest review" will not survive a restart.
+      console.error(`${LOG_TAG} Review ${conversationId} started but could not be recorded:`, error)
+    }
   }
 
   console.log(`${LOG_TAG} Started ${variant} review ${conversationId}: space=${spaceId} repo=${task.repoName} scope=${scope.kind} files=${task.fileCount}`)
