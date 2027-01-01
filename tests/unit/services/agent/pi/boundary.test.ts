@@ -59,11 +59,12 @@ function findPiImports(): PiImport[] {
       // import the adapter twice (re-export + local use); the boundary is
       // about which files and how, so duplicates collapse.
       const dynamic = /\bimport\s*\(|\brequire\s*\(/.test(match[0])
-      const key = `${path.relative(SRC, file)} :: ${specifier} :: ${dynamic ? 'dynamic' : 'static'}`
+      const relative = path.relative(SRC, file).split(path.sep).join('/')
+      const key = `${relative} :: ${specifier} :: ${dynamic ? 'dynamic' : 'static'}`
       if (seen.has(key)) continue
       seen.add(key)
       found.push({
-        file: path.relative(SRC, file),
+        file: relative,
         specifier,
         dynamic,
       })

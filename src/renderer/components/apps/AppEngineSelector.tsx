@@ -63,7 +63,7 @@ export function AppEngineSelector({ app, onChange }: Props) {
   const defaultEngine = availability?.defaultEngine ?? availability?.activeEngine ?? 'halo'
   const chosen = app.userOverrides.engineId ?? defaultEngine
   const choices = listEngineChoices({ report: availability, remote: api.isRemoteMode(), saved: app.userOverrides.engineId })
-    .filter(choice => capabilities[choice.engineId]?.features.mcp !== false)
+    .filter(choice => choice.engineId === app.userOverrides.engineId || capabilities[choice.engineId]?.features.mcp !== false)
   const descriptor = capabilities[chosen]
   const unavailable = availability && !availability.engines.find(item => item.engineId === chosen)?.available
   const compatibility = getEngineSourceCompatibility(chosen, source)
@@ -123,7 +123,7 @@ export function AppEngineSelector({ app, onChange }: Props) {
       <option value="" disabled={capabilities[defaultEngine]?.features.mcp === false || incompatibleLabel(defaultEngine) !== null}>{t('Default for new sessions')} · {labels[defaultEngine]}{incompatibleLabel(defaultEngine) ? ` · ${incompatibleLabel(defaultEngine)}` : ''}</option>
       {choices.map(({ engineId, kind }) => {
         const incompatible = incompatibleLabel(engineId)
-        return <option key={engineId} value={engineId} disabled={kind === 'unavailable' || incompatible !== null}>
+        return <option key={engineId} value={engineId} disabled={kind === 'unavailable' || capabilities[engineId]?.features.mcp === false || incompatible !== null}>
           {labels[engineId]}{incompatible ? ` · ${incompatible}` : kind === 'set-up' ? ` · ${t('Set up…')}` : ''}
         </option>
       })}

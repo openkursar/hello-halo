@@ -6,6 +6,19 @@ import { createSdkMcpServer, tool } from '../../../../../src/main/services/agent
 vi.mock('../../../../../src/main/services/proxy-fetch', () => ({ proxyFetch: fetch }))
 
 describe('Pi host tools', () => {
+  it('does not accept new work it cannot start, but preserves contact with existing members', async () => {
+    const handler = vi.fn(async () => 'ok')
+    const team = createSdkMcpServer({ name: 'halo-team', tools: ['spawn_agent', 'team_send']
+      .map(name => tool(name, name, {}, handler)) })
+    const session = new PiTools()
+    await session.prepare({ mcpServers: { 'halo-team': team } })
+    expect(session.descriptors.map(tool => tool.name)).toEqual(['mcp__halo-team__team_send'])
+    const result = await session.call(JSON.stringify({ name: 'mcp__halo-team__spawn_agent', input: {} }))
+    expect(JSON.parse(result).isError).toBe(true)
+    expect(handler).not.toHaveBeenCalled()
+    await session.close()
+  })
+
   it('keeps colliding names distinct when a sibling is disabled', async () => {
     const names = ['record.lookup', 'record_lookup', 'record_lookup_2']
     const fixture = createSdkMcpServer({ name: 'fixture', tools: names.map(name => tool(name, name, {}, async () => name)) })

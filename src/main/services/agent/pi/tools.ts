@@ -24,6 +24,8 @@ export class PiTools {
     const { sdk, external, unusable } = partitionMcpServers(options.mcpServers)
     const signal = options.abortController?.signal as AbortSignal | undefined
     const denied = new Set<string>(options.disallowedTools)
+    // A new collaborator inherits this engine and must be able to start an app session.
+    denied.add('mcp__halo-team__spawn_agent')
     const pending: { server: string; descriptor: SdkMcpToolDescriptor; handler: Handler; base: string }[] = []
     const register = (server: string, descriptor: SdkMcpToolDescriptor, handler: Handler) => {
       pending.push({ server, descriptor, handler, base: mcpToolName(server, descriptor.name) })

@@ -2483,6 +2483,12 @@ export function handleMcpAppsChange(spaceId: string | null, change?: McpAppChang
   if (spaceId === null) {
     invalidateAllSessions()
   } else {
+    // Pi snapshots its tool choices before the external MCP handshake completes.
+    for (const [id, creation] of inFlightSessionCreations) {
+      if (creation.engineId === 'pi' && creation.spaceId === spaceId && !v2Sessions.has(id)) {
+        requestSessionRebuild(id, 'MCP change during Pi session creation')
+      }
+    }
     invalidateSessionsForSpace(spaceId)
   }
 }

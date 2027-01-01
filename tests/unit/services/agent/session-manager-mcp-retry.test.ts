@@ -176,6 +176,20 @@ describe('MCP context preference changes', () => {
     expect(consumePendingRebuild('preparing')).toBe(engineId === 'halo')
   })
 
+  it.each(['space', 'other'])('respects a tool switch in %s while Pi is connecting its lazy MCP pool', async changedSpace => {
+    let finish!: (session: ReturnType<typeof fakeSession>) => void
+    createSession.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const pending = getOrCreateV2Session('space', 'pending-pi', { engineId: 'pi', model: 'm' },
+      undefined, undefined, undefined, undefined, () => ({ customer: server('installed') }))
+    await vi.waitFor(() => expect(createSession).toHaveBeenCalledOnce())
+    handleMcpAppsChange(changedSpace, { ...change, action: 'tools' })
+    const session = fakeSession()
+    finish(session)
+    await pending
+    expect(session.close).not.toHaveBeenCalled()
+    expect(consumePendingRebuild('pending-pi')).toBe(changedSpace === 'space')
+  })
+
   it('matches exact installations, including a space override, and excludes explicit XML/JSON sessions', async () => {
     const native = await open('native', undefined, 'halo', 'space', contextOptions())
     const overridden = await open('overridden', undefined, 'halo', 'space', { ...onList, mcpServers: { customer: server('space-override') } })

@@ -176,6 +176,17 @@ describe('AppManager', () => {
   })
 
   describe('digital human engine preference', () => {
+    it('refuses new Pi overrides without locking previously saved preferences', async () => {
+      const appId = await service.install(TEST_SPACE_ID, createTestSpec())
+      expect(() => service.updateOverrides(appId, { engineId: 'pi' })).toThrow('individual conversations')
+      expect(service.getApp(appId)!.userOverrides.engineId).toBeUndefined()
+      store.updateOverrides(appId, { engineId: 'pi' })
+      service.updateOverrides(appId, { notificationLevel: 'all' })
+      expect(service.getApp(appId)!.userOverrides.engineId).toBe('pi')
+      service.updateOverrides(appId, { engineId: 'halo' })
+      expect(service.getApp(appId)!.userOverrides.engineId).toBe('halo')
+    })
+
     it('refuses a known incompatible engine/account pair but permits unrelated preferences', async () => {
       const appId = await service.install(TEST_SPACE_ID, createTestSpec())
       const source = { id: 'anthropic-account', name: 'Claude API', provider: 'anthropic', apiUrl: 'https://example.invalid', authType: 'api-key' as const, model: 'claude-test', availableModels: [], createdAt: '', updatedAt: '' }
