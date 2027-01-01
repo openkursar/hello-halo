@@ -22,6 +22,7 @@ import { z } from 'zod'
 import { tool } from '../../agent/resolved-sdk'
 import type { BrowserContext } from '../context'
 import { isServerMode } from '../../../foundation/runtime-mode'
+import { recordVisit, sharedPage } from './page-activity'
 import { textResult, withTimeout, fillFormElement, fillSecretFields, TOOL_TIMEOUT } from './helpers'
 
 export function buildInputTools(ctx: BrowserContext) {
@@ -83,6 +84,13 @@ For drag-and-drop operations, provide the dragTo parameter with the target eleme
   }
 )
 
+async function fill(uid: string, value: string, label: string) {
+  const page = sharedPage(ctx)
+  const check = await withTimeout(fillFormElement(ctx, uid, value), TOOL_TIMEOUT, label)
+  if (check.status !== 'different') recordVisit(ctx, page)
+  return check
+}
+
 const browser_fill = tool(
   'browser_fill',
   `Enter text into input fields, text areas, or select options from dropdown elements. Supports both single field and batch mode.
@@ -129,11 +137,7 @@ If filling doesn't work (e.g., custom dropdowns that aren't real <select> elemen
 
       for (const elem of args.elements) {
         try {
-          const check = await withTimeout(
-            fillFormElement(ctx, elem.uid, elem.value),
-            TOOL_TIMEOUT,
-            'browser_fill(batch)'
-          )
+          const check = await fill(elem.uid, elem.value, 'browser_fill(batch)')
           if (check.status === 'different') errors.push(`${elem.uid}: ${check.detail}`)
           else if (check.status === 'unreadable') unconfirmed.push(`${elem.uid}: ${check.detail}`)
         } catch (error) {
@@ -167,11 +171,7 @@ If filling doesn't work (e.g., custom dropdowns that aren't real <select> elemen
     }
 
     try {
-      const check = await withTimeout(
-        fillFormElement(ctx, args.uid, args.value),
-        TOOL_TIMEOUT,
-        'browser_fill'
-      )
+      const check = await fill(args.uid, args.value, 'browser_fill')
       if (check.status === 'different') return textResult(`Filled ${args.uid}, but ${check.detail}`, true)
       if (check.status === 'unreadable') return textResult(`Typed into ${args.uid}, but ${check.detail}`)
       return textResult('Successfully filled the element.')

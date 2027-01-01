@@ -64,6 +64,32 @@ test.describe(() => {
   // Scripted calls follow each other instantly and assume the discovery round trip; the direct path is covered by acceptance-tool-discovery-all-declared.
   test.use({ scriptedModel: ON_DEMAND_SCRIPTED_MODEL })
 
+  test('a second chat sees recent use and can still read the shared page', acceptance('browser.work.shared-activity'), async ({ model, window, browserWorkSite }) => {
+    await navigateToChat(window)
+    const url = browserWorkSite.targetUrl
+    const first = await runBrowserChat(window, model, `Open ${url} and list tabs.`, [
+      { name: 'browser_navigate', input: { url } },
+      { name: 'browser_tab', input: { action: 'list' } },
+    ])
+    expect(first.results[1]).toContain(url)
+    expect(first.results[1]).not.toContain('another session')
+    await window.getByRole('button', { name: 'New', exact: true }).click()
+    await expect(window.locator('.message-user')).toHaveCount(0)
+    const second = await runBrowserChat(window, model, `List tabs, read the shared page ${url}, then list again.`, [
+      { name: 'browser_tab', input: { action: 'list' } },
+      { name: 'browser_tab', input: results => ({ action: 'select', pageIdx: Number(results[0].split('\n').find(line => line.includes(url))?.match(/^\[(\d+)\]/)?.[1] ?? -1) }) },
+      { name: 'browser_evaluate', input: { function: '() => location.href' } },
+      { name: 'browser_tab', input: { action: 'list' } },
+    ])
+    expect(second.turn.conversationId).not.toBe(first.turn.conversationId)
+    expect(second.results[2]).toContain(url)
+    for (const listing of [second.results[0], second.results[3]]) {
+      expect(listing.split('\n').find(line => line.includes(url))).toMatch(/another session #\w+ \d+s ago/)
+      expect(listing).toContain('open a new one')
+      expect(listing).not.toContain(first.turn.conversationId)
+    }
+  })
+
   test('an AI-owned ordinary target-blank page remains in the same context and can be selected after it opens', acceptance('browser.work.tab-follow'), async ({ acceptanceApp, model, window, browserWorkSite }) => {
     await navigateToChat(window)
     const opened = await openAiBrowser(window, acceptanceApp.app, model, browserWorkSite, `AI follows ${randomUUID()}`)

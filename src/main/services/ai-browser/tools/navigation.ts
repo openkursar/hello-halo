@@ -20,6 +20,7 @@ import { tool } from '../../agent/resolved-sdk'
 import type { BrowserContext } from '../context'
 import { browserViewManager, type DeviceMode } from '../../browser-view.service'
 import { textResult, NAV_TIMEOUT, BACKGROUND_PAGE_NOTE } from './helpers'
+import { finishNavigation, sharedPage } from './page-activity'
 
 export function buildNavigationTools(ctx: BrowserContext) {
 
@@ -66,9 +67,7 @@ Use device: "h5" only when the target site is mobile-only or the user explicitly
       try {
         const { viewId, fellBack } = await ctx.openPage(args.url, requestedDevice)
 
-        await ctx.waitForNavigation(timeout)
-
-        const finalState = browserViewManager.getState(viewId)
+        const finalState = await finishNavigation(ctx, viewId, timeout)
         const modeLabel = requestedDevice === 'h5' ? ' [H5 mobile mode]' : ''
         return textResult(
           `Created page${modeLabel}: ${finalState?.title || 'Untitled'} - ${finalState?.url || args.url}${fellBack ? BACKGROUND_PAGE_NOTE : ''}`
@@ -79,14 +78,13 @@ Use device: "h5" only when the target site is mobile-only or the user explicitly
     }
 
     try {
+      const page = sharedPage(ctx, activeViewId)
       const navigated = await browserViewManager.navigate(activeViewId, args.url)
       if (!navigated) {
         const state = browserViewManager.getState(activeViewId)
         return textResult(state?.error || 'Navigation was cancelled or the page was closed', true)
       }
-      await ctx.waitForNavigation(timeout)
-
-      const finalState = browserViewManager.getState(activeViewId)
+      const finalState = await finishNavigation(ctx, activeViewId, timeout, page)
       return textResult(`Navigated to: ${finalState?.url || args.url}`)
     } catch (error) {
       return textResult(`Navigation failed: ${(error as Error).message}`, true)

@@ -14,6 +14,7 @@ import { tool } from '../../agent/resolved-sdk'
 import type { BrowserContext } from '../context'
 import { browserViewManager, type DeviceMode } from '../../browser-view.service'
 import { textResult, NAV_TIMEOUT, BACKGROUND_PAGE_NOTE } from './helpers'
+import { finishNavigation, recentActivity } from './page-activity'
 
 const log = (...args: unknown[]) => console.log('[AI Browser][tab]', ...args)
 
@@ -52,10 +53,6 @@ List and select website popups here too. Leave sign-in and authorization decisio
     )
   },
   async (args) => {
-    // The tabs THIS caller owns, never every tab in the app. Enumerating the
-    // manager directly let one agent list, select and navigate another's pages
-    // (and the user's), which is how a page being worked on got overwritten
-    // with no signal to the side that lost it.
     const tabs = ctx.visibleViewStates()
     const states = [...tabs, ...ctx.popupPages()]
 
@@ -75,10 +72,14 @@ List and select website popups here too. Leave sign-in and authorization decisio
           return textResult('No browser pages are currently open.')
         }
         const lines = ['Open browser pages:']
+        let hasActivity = false
         states.forEach((state, index) => {
           const kind = 'requestClose' in state ? 'Popup: ' : ''
-          lines.push(`[${index}] ${kind}${state.title || 'Untitled'} - ${state.url || 'about:blank'}`)
+          const activity = kind ? '' : recentActivity(ctx, state.id)
+          lines.push(`[${index}] ${kind}${state.title || 'Untitled'} - ${state.url || 'about:blank'}${activity}`)
+          if (activity) hasActivity = true
         })
+        if (hasActivity) lines.push('Avoid interrupting recently used tabs. An unmarked tab may still be in use; when in doubt, open a new one.')
         return textResult(lines.join('\n'))
       }
 
@@ -92,9 +93,7 @@ List and select website popups here too. Leave sign-in and authorization decisio
 
         try {
           const { viewId, fellBack } = await ctx.openPage(args.url, deviceMode)
-          await ctx.waitForNavigation(timeout)
-
-          const finalState = browserViewManager.getState(viewId)
+          const finalState = await finishNavigation(ctx, viewId, timeout)
           const modeLabel = deviceMode === 'h5' ? ' [H5 mobile mode]' : ''
           log(`new page: ${viewId}, deviceMode=${deviceMode}`)
           return textResult(
