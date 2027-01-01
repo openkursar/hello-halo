@@ -1884,7 +1884,7 @@ async function runAppChatTurn(
     // injected attachment-paths block.
     const orgReminder = prepareOrgReminder(orgConversationKey(spaceId, conversationId), message, servesOwner)
     const progressContext = app.userOverrides?.chatProgressReplies === true && servesOwner
-      && isPersonRequest(request) && !opensWithSlashCommand(message)
+      && isPersonRequest(request)
       ? nativeProgressContext(request, conversationId) : ''
     const turnText = progressContext + formatCanvasContext(request.canvasContext)
       + orgReminder.context

@@ -74,6 +74,14 @@ describe('digital-human context composition', () => {
     expect(nativeProgressContext(request, 'app-chat:scout:team:one')).toBe('')
   })
 
+  it('leaves single-segment slash commands at the start of the input without excluding paths', () => {
+    const context = (message: string) => nativeProgressContext({ appId: 'scout', spaceId: 'space', clientChannel: 'desktop', message }, 'app-chat:scout')
+    for (const command of ['/run sample-two', '  /dev', '/weekly-report', '/plugin:check\nargs', '/报告']) {
+      expect(context(command)).toBe('')
+    }
+    expect(context('/tmp/folder')).not.toBe('')
+  })
+
   it.each(scenes)('retains shared content once and in order in $name', ({ input }) => {
     const prompt = buildDigitalHumanChatPrompt(input)
     for (const marker of ['# Halo\n', spec.system_prompt, 'Memory-instructions-marker', 'config-region-marker', 'handbook-document-marker']) once(prompt, marker)

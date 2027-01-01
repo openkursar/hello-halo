@@ -9,6 +9,8 @@ import { test, expect, acceptance, sendAcceptanceMessage, readAcceptanceErrors }
 import { openManagedPersonSettings, openNewPersonConversation, readManagedPerson } from '../fixtures/acceptance-management'
 import { navigateToChat, openDigitalHumanConversation, setTheme } from '../fixtures/helpers'
 import { contentText, type ModelRequest } from '../fixtures/acceptance-model'
+import { test as remoteTest } from '../fixtures/acceptance-remote'
+import { skillImport, skillRequest } from '../fixtures/acceptance-skills'
 
 function systemText(request: ModelRequest): string {
   if (request.body.system !== undefined) return contentText(request.body.system)
@@ -172,23 +174,51 @@ imTest.describe('Continue an IM conversation with saved Claude Code instructions
   }
 })
 
+remoteTest('saving progress replies preserves a local draft and an independent web edit', acceptance('people.settings.progress-draft'), async ({ window, remote }) => {
+  const name = `Analyst ${randomUUID().slice(0, 8)}`
+  const appId = await installPerson(window, name, 'Analyze sales.')
+  await openManagedPersonSettings(window, name)
+  const identity = window.locator('#settings-group-identity')
+  const draft = 'Compare quarterly sales.'
+  const description = 'Updated from the web.'
+  await identity.locator('textarea').fill(draft)
+  await remote.login()
+  await openManagedPersonSettings(remote.page, name)
+  const webIdentity = remote.page.locator('#settings-group-identity')
+  await webIdentity.locator('input[type="text"]').nth(1).fill(description)
+  await webIdentity.getByRole('button', { name: 'Save', exact: true }).click()
+  const read = () => readManagedPerson(window, appId)
+  await expect.poll(read).toMatchObject({ spec: { description } })
+  const toggle = window.getByRole('switch', { name: 'Reply while working' })
+  await toggle.click()
+  await expect(toggle).toBeChecked()
+  await expect(identity.locator('textarea')).toHaveValue(draft)
+  expect(await read()).toMatchObject({ userOverrides: { chatProgressReplies: true }, spec: { description, system_prompt: 'Analyze sales.' } })
+  await identity.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect.poll(read).toMatchObject({ spec: { description, system_prompt: draft } })
+})
+
 test('progress replies follow the next direct chat turn without editing history', acceptance('people.settings.progress-replies'), async ({ window, model, acceptanceApp }, info) => {
   let page = window
   const name = `Analyst ${randomUUID().slice(0, 8)}`
-  const questions = ['initial', 'enabled', 'disabled'].map(stage => `Compare synthetic sales ${stage}`)
+  const command = '/run sample-two'
+  const skillBody = `Sales instruction ${randomUUID()}`
+  const questions = ['Compare synthetic sales initial', '/tmp/folder sales', command, 'Compare synthetic sales disabled']
   const inputs = new Map<string, string>()
   model.respond(request => {
-    const question = questions.find(value => request.lastUserText.includes(value))
+    const question = request.lastUserText.includes('sample-two') ? command : questions.find(value => request.lastUserText.includes(value))
     if (question) inputs.set(question, request.lastUserText)
     return { text: question ? `Synthetic observation ${question}` : 'Synthetic auxiliary response.' }
   })
   await navigateToChat(page)
+  const imported = await skillRequest(page, 'skillsImport', skillImport('halo-temp', 'run', `${skillBody}\nInput: $ARGUMENTS`))
+  expect(imported.success).toBe(true)
   const appId = await installPerson(page, name, 'Analyze synthetic sales.')
   await openNewPersonConversation(page, { id: appId, name })
   const send = async (question: string, enabled: boolean, expectedTarget?: { spaceId: string; conversationId: string }) => {
     const turn = await sendAcceptanceMessage(page, question, { expectedTarget })
     await expect(page.locator('.message-assistant [data-message-content]').last()).toHaveText(`Synthetic observation ${question}`)
-    expect(inputs.get(question)).toContain(question)
+    expect(inputs.get(question)).toContain(question === command ? skillBody : question)
     expect(inputs.get(question)!.includes('For this request only, unless the user asks otherwise')).toBe(enabled)
     return { spaceId: turn.spaceId, conversationId: turn.conversationId }
   }
@@ -229,7 +259,8 @@ test('progress replies follow the next direct chat turn without editing history'
     }
     await navigateToChat(page)
     await openDigitalHumanConversation(page, name, questions[0])
-    await send(questions[enabled ? 1 : 2], enabled, target)
+    await send(questions[enabled ? 1 : 3], enabled, target)
+    if (enabled) await send(command, false, target)
   }
   await assertHistory(page, appId, target, questions)
 })

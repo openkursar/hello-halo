@@ -14,6 +14,8 @@ export function nativeProgressContext(request: AppChatRequest, conversationId: s
   const client = request.clientChannel
   if (client !== 'desktop' && client !== 'remote_web' && client !== 'mobile_app') return ''
   if (request.teamContext || request.imSession || parseNativeChatKey(conversationId)?.appId !== request.appId) return ''
+  // Even root directory names like /run can be installed skills. A prefix would hide the command.
+  if (/^\s*\/[^\s/]+(?:\s|$)/.test(request.message)) return ''
   return `<system-reminder>
 For this request only, unless the user asks otherwise: answer short questions directly. If work will take time, first say something useful about what matters to the user, then carry the work through. No plan required. When you see updates, corrections or a pause request, respond naturally to related messages together and act on them promptly. Avoid canned acknowledgments and repeating system receipts.
 </system-reminder>\n\n`

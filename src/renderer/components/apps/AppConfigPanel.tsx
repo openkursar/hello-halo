@@ -495,7 +495,9 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
     setSpecSystemPrompt(specSystemPromptValue)
     setSpecSaveSuccess(false)
     setSpecError(null)
-  }, [app.id, app.spec.name, app.spec.display_name, app.spec.description, specSystemPromptValue])
+    setFormValues({ ...app.userConfig })
+    setConfigSaveSuccess(false)
+  }, [app.id, app.spec.name, app.spec.display_name, app.spec.description, specSystemPromptValue, app.userConfig])
 
   const handleFieldChange = useCallback((key: string, value: unknown) => {
     setFormValues(prev => ({ ...prev, [key]: value }))
@@ -515,13 +517,8 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
     specDescription !== app.spec.description ||
     specSystemPrompt !== specSystemPromptValue
 
-  // Saving an unrelated preference returns a fresh config object even when its values haven't changed.
-  const savedConfig = hasConfig ? JSON.stringify(app.userConfig) : undefined
-  const configHasChanges = hasConfig && JSON.stringify(formValues) !== savedConfig
-  useEffect(() => {
-    setFormValues({ ...app.userConfig })
-    setConfigSaveSuccess(false)
-  }, [app.id, savedConfig])
+  // Config form change detection
+  const configHasChanges = hasConfig && JSON.stringify(formValues) !== JSON.stringify(app.userConfig)
 
   async function handleSpecSave() {
     setSpecError(null)
@@ -555,15 +552,7 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
 
     const ok = await updateAppSpec(appId, patch)
     setSpecSaving(false)
-    if (useAppsPageStore.getState().selectedAppId !== appId) return
     if (ok) {
-      // Trimming back to the stored value won't trigger the sync effect. Keep any newer edits.
-      const normalize = (submitted: string, stored: string) => (current: string) =>
-        current === submitted && submitted.trim() === stored ? stored : current
-      setSpecName(normalize(specName, displayNameOf(app.spec)))
-      if (isSkill) setSpecCommandName(normalize(specCommandName, app.spec.name))
-      setSpecDescription(normalize(specDescription, app.spec.description))
-      if (promptChanged) setSpecSystemPrompt(normalize(specSystemPrompt, specSystemPromptValue))
       setSpecSaveSuccess(true)
       setTimeout(() => setSpecSaveSuccess(false), 2000)
       // system_prompt is loaded at session creation; the backend auto-restarts

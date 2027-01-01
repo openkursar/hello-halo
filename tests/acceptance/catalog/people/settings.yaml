@@ -68,6 +68,21 @@ scenarios:
       - With a simulated write failure, enable replies while working and switch people in the settings sidebar.
     expected:
       - The first switch stays off with a visible error. The next person's switch is usable without the previous error.
+  - id: people.settings.progress-draft
+    title:
+      en: Save a reply preference without losing draft instructions or a web edit
+      zh: 保存回应偏好不丢失指令草稿或网页端的编辑
+    verifies: [progress-replies, save]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk, chromium-browser]
+    steps:
+      - Draft instructions on desktop, edit the description on the web, then enable replies while working on desktop.
+    expected:
+      - The instructions remain editable and unsaved. Saving them preserves the web description.
   - id: people.settings.progress-replies
     title:
       en: Turn conversational updates on and off in an existing direct chat
@@ -81,9 +96,10 @@ scenarios:
     requirements: [halo-sdk]
     steps:
       - Start a direct chat, enable replies while working in the person's settings, restart the app and continue the same conversation.
+      - Send a message beginning with a multi-segment path, then invoke the installed /run skill with an argument.
       - Draft a description and instructions, turn the preference off, then save the draft and continue again.
     expected:
-      - Only the enabled turn adds guidance to the new model input. The original messages and replies stay in the transcript without the guidance.
+      - Only the enabled path message adds guidance. The command still expands to the installed instructions with its argument. The transcript keeps the original inputs and replies.
       - Switching the preference neither saves nor discards edits. Saving explicitly applies both fields.
     notes: The scripted endpoint observes the request, not a live model's choice of words or timing.
   - id: people.settings.move-collaborator
@@ -392,13 +408,9 @@ scenarios:
     steps:
       - en: Change the person name, inspect its dirty marker and save the identity group.
         zh: 修改名称，查看未保存标识并保存身份分组。
-      - en: Add only surrounding whitespace to the name, description and instructions, then save again.
-        zh: 仅在名称、描述和指令的首尾添加空白，再次保存。
     expected:
       - en: The marker clears and the application API reads the saved name.
         zh: 标识清除，应用 API 读到已保存名称。
-      - en: The fields show the trimmed values. Save is disabled and neither Reset nor the unsaved marker remains.
-        zh: 字段显示去除首尾空白后的值，保存按钮不可用，重置按钮和未保存标识消失。
   - id: people.settings.group-navigation
     title:
       en: Navigate to the intended settings group
