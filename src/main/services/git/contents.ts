@@ -3,7 +3,7 @@
  *
  * The before side is a blob of the list's `beforeRevision` (so every file of
  * one list shares a before side, even if HEAD moves meanwhile); the after side
- * is the index for `staged`, the commit's own tree for `commit`, and the
+ * is the index for `staged`, a commit for `commit` or `branch`, and the
  * working tree otherwise. A side over
  * GIT_LIMITS.maxFileBytes or with a NUL byte comes back as a size only.
  */
@@ -117,7 +117,8 @@ async function readContents(ctx: RepoContext, { scope, path, oldPath, beforeRevi
     beforeRevision ? readTreeSide(ctx, beforeRevision, oldPath ?? path, scope) : Promise.resolve(ABSENT),
     scope.kind === 'staged' ? readIndexSide(ctx, path)
       : scope.kind === 'commit' ? readTreeSide(ctx, scope.revision, path, scope)
-        : readWorktreeSide(ctx, path),
+        : scope.kind === 'branch' ? readTreeSide(ctx, assertObjectId(scope.range?.tip), path, scope)
+          : readWorktreeSide(ctx, path),
   ])
 
   const sides = [before, after].filter((side): side is Extract<Side, { exists: true }> => side.exists)

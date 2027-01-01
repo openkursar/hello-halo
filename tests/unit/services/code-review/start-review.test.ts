@@ -143,6 +143,19 @@ describe('startReview', () => {
     expect(m.createConversation).not.toHaveBeenCalled()
   })
 
+  it.each(['quick', 'team'] as const)('reviews only the pinned branch range (%s)', async (variant) => {
+    const base = 'b'.repeat(40)
+    const tip = 'c'.repeat(40)
+    const scope = { kind: 'branch' as const, revision: 'topic', range: { base, tip } }
+    const result = await startReview(request({ variant, scope, scopeLabel: 'Commits on topic' }))
+    expect(result).toMatchObject({ ok: true, record: { scope, snapshot: tip } })
+    expect(m.createSnapshot).not.toHaveBeenCalled()
+    expect(m.getChangeList).toHaveBeenCalledWith('space-1', '/space/repo', scope)
+    expect(m.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      taskInstructions: expect.stringContaining(`${base} ${tip} -- <path>`),
+    }))
+  })
+
   it('reviews a commit picked in the graph against its first parent', async () => {
     const commit = 'c'.repeat(40)
     const scope = { kind: 'commit' as const, revision: commit }

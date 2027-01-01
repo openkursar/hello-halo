@@ -106,7 +106,9 @@ export type GitCompareScope =
   | { kind: 'uncommitted' }
   /** HEAD vs the index. */
   | { kind: 'staged' }
-  /** The working tree when the last review started vs now. */
+  /** The list pins both ends so later reads never follow a moving branch. */
+  | { kind: 'branch'; revision: string; range?: { base: string; tip: string } }
+  /** The last review's baseline vs the working tree now. */
   | { kind: 'since-review'; snapshot: string }
   /** A branch or commit vs the working tree; `mergeBase` compares from where HEAD forked off it. */
   | { kind: 'revision'; revision: string; mergeBase: boolean }
@@ -268,7 +270,7 @@ export interface GitReviewRecord {
   variant: 'quick' | 'team'
   scope: GitCompareScope
   scopeLabel: string
-  /** Working tree when the review started; the base of "since last review" and of staleness. */
+  /** Reviewed branch commit, or a working-tree snapshot for other scopes. */
   snapshot: string
   fileCount: number
   startedAt: number

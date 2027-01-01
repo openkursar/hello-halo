@@ -19,7 +19,11 @@ interface MessageTaskCardProps {
 function openReviewPage(task: MessageTask): void {
   const spaceId = useSpaceStore.getState().currentSpace?.id
   if (!spaceId) return
-  void canvasLifecycle.openChanges({ kind: 'git', spaceId, repoRoot: task.repoRoot }, { reveal: { page: 'overview' } })
+  const { scope, repoRoot } = task
+  const diffRepo = scope.kind === 'branch' && scope.range
+    ? { root: repoRoot, branch: scope.revision, beforeRevision: scope.range.base, afterRevision: scope.range.tip }
+    : scope.kind === 'revision' && scope.mergeBase ? { root: repoRoot, branch: scope.revision } : undefined
+  void canvasLifecycle.openChanges({ kind: 'git', spaceId, repoRoot }, { reveal: { page: 'overview', diffRepo } })
 }
 
 export function MessageTaskCard({ task, onOpen = openReviewPage }: MessageTaskCardProps) {

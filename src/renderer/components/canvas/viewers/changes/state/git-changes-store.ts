@@ -305,7 +305,7 @@ export function createGitChangesController(
         memory.repoRoot = undefined
         memory.detail = null
         memory.forced = []
-        if (memory.scope.kind === 'commit') memory.scope = { kind: 'uncommitted' }
+        if (memory.scope.kind === 'commit' || memory.scope.kind === 'branch') memory.scope = { kind: 'uncommitted' }
         cache.clear()
         set({ phase: discoveryError ? 'error' : 'no-repo', repoRoot: null, status: null, list: null, review: null, listError: null, newChanges: 0, refreshing: false, loadError: discoveryError })
         return
@@ -395,6 +395,7 @@ export function createGitChangesController(
   }
 
   async function refresh(options: { relist?: boolean } = {}): Promise<void> {
+    if (memory.scope.kind === 'branch' && memory.scope.range) memory.scope = { kind: 'branch', revision: memory.scope.revision }
     set((state) => ({ recount: state.recount + 1 }))
     await load(options)
   }
@@ -410,7 +411,7 @@ export function createGitChangesController(
       memory.detail = null
       memory.forced = []
       // A commit picked in the old repository's graph is not one of the new repository's.
-      if (memory.scope.kind === 'commit') memory.scope = { kind: 'uncommitted' }
+      if (memory.scope.kind === 'commit' || memory.scope.kind === 'branch') memory.scope = { kind: 'uncommitted' }
     }
     cache.clear()
     set({ repoRoot: root, list: null, status: null, review: null, listError: null, loadError: null, newChanges: 0, refreshing: true })
@@ -503,11 +504,14 @@ export function createGitChangesController(
   }
 
   async function setScope(scope: StoredCompareScope): Promise<void> {
+    const previous = memory.scope
     memory.scope = scope
     memory.detail = null
-    // A commit picked in the graph opens the changes page at once: the list left there
-    // must not pass for the commit's while the commit's loads.
-    if (scope.kind === 'commit') set({ list: null, listError: null })
+    // A branch switch can show the same path with entirely different content.
+    if (scope.kind === 'commit' || scope.kind === 'branch' || previous.kind === 'branch'
+      || (scope.kind === 'revision' && scope.mergeBase) || (previous.kind === 'revision' && previous.mergeBase)) {
+      set({ list: null, listError: null })
+    }
     await load()
   }
 
@@ -670,7 +674,7 @@ export function createGitChangesController(
       if (!relevant) return
     }
     treeVersion += 1
-    scheduleCheck()
+    if (memory.scope.kind !== 'branch') scheduleCheck()
   }
 
   return {

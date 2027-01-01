@@ -184,6 +184,17 @@ describe('git changes controller', () => {
     expect(controller.store.getState().list?.scope).toEqual({ kind: 'commit', revision: 'c'.repeat(40) })
   })
 
+  it('never exposes the opposite branch list while switching comparison sides', async () => {
+    const controller = createGitChangesController('space', createViewMemory(), undefined)
+    await controller.load({ relist: true })
+    for (const scope of [{ kind: 'branch', revision: 'topic' }, { kind: 'revision', revision: 'topic', mergeBase: true }] as const) {
+      const switching = controller.setScope(scope)
+      expect(controller.store.getState().list).toBeNull()
+      await switching
+      expect(controller.store.getState().list?.scope).toEqual(scope)
+    }
+  })
+
   it('keeps a named revision across a repository switch, but not a commit picked in the graph', async () => {
     const other = { ...repositoryPath, root: '/w/other', name: 'other' }
     gitApi.gitListRepositories.mockImplementation(() => ok({ ...repositories, repositories: [repositoryPath, other] }))

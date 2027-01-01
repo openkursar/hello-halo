@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest'
 import { rmSync, unlinkSync } from 'fs'
 import { join } from 'path'
-import { createSnapshot, getChangeList } from '../../../../src/main/services/git'
+import { createSnapshot, getChangeList, readFileContents } from '../../../../src/main/services/git'
 import type { GitChangedFile } from '../../../../src/shared/types/git'
 import { initRepo, isolateGit, makeTempDir, type TestRepo } from './_repo'
 
@@ -121,6 +121,36 @@ describe('getChangeList', () => {
       ['modified', 'shared.txt', null],
       ['untracked', 'wip.txt', null],
     ])
+  })
+
+  it('pins the branch diff across ref moves without using the index or local file', async () => {
+    const repo = repoInSpace()
+    repo.write('shared.txt', 'base\n')
+    const base = repo.commitAll('base')
+    repo.git('checkout', '-qb', 'topic')
+    repo.write('shared.txt', 'topic\n')
+    repo.write('temporary.txt', 'gone later')
+    repo.commitAll('first')
+    repo.git('rm', 'temporary.txt')
+    repo.write('added.txt', 'added\n')
+    const tip = repo.commitAll('second')
+    repo.git('checkout', '-q', 'main')
+    repo.write('local.txt', 'local')
+    repo.commitAll('local')
+    repo.write('shared.txt', 'staged')
+    repo.git('add', 'shared.txt')
+    repo.write('shared.txt', 'unstaged')
+    repo.write('loose.txt', 'untracked')
+    const before = repo.git('status', '--porcelain')
+    const list = await getChangeList('s', repo.root, { kind: 'branch', revision: 'topic' })
+    expect(list.scope).toMatchObject({ range: { base, tip } })
+    expect(summary(list.files)).toEqual([['added', 'added.txt', null], ['modified', 'shared.txt', null]])
+    repo.git('branch', '-f', 'topic', base)
+    expect(await getChangeList('s', repo.root, list.scope)).toEqual(list)
+    expect(await readFileContents('s', repo.root, { scope: list.scope, beforeRevision: list.beforeRevision, path: 'shared.txt' }))
+      .toMatchObject({ before: 'base\n', after: 'topic\n' })
+    expect((await getChangeList('s', repo.root, { kind: 'branch', revision: 'topic' })).files).toEqual([])
+    expect(repo.git('status', '--porcelain')).toEqual(before)
   })
 
   it('since-review: the snapshot against the working tree now', async () => {

@@ -74,7 +74,7 @@ export function useReview({ spaceId, record, list, repoRoot, scopeLabel, recount
   }, [])
 
   const done = record !== null && progress.status === 'done'
-  const snapshot = record?.snapshot
+  const snapshot = !list || record?.scope.kind === 'branch' || list.scope.kind === 'branch' ? undefined : record?.snapshot
   const reviewedRoot = record?.repoRoot
   useEffect(() => {
     if (!done || !snapshot || !reviewedRoot) return
@@ -106,7 +106,7 @@ export function useReview({ spaceId, record, list, repoRoot, scopeLabel, recount
       repoRoot,
       variant,
       scope: list.scope,
-      scopeLabel,
+      scopeLabel: scopeLabel.slice(0, 200),
       fileCount,
       language: i18n.language,
       title: t('Review · {{scope}} · {{count}} files', { scope: scopeLabel, count: fileCount }),

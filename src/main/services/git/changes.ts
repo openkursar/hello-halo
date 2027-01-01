@@ -1,10 +1,5 @@
 /**
- * Change lists for the five compare scopes.
- *
- * Every scope is one tree-ish (`beforeRevision`) against the working tree or
- * the index, read with `--raw --numstat` in a single run, plus the untracked
- * files git leaves out of a tracked diff. The cost follows the size of the
- * change, not of the repository.
+ * Read paths and line counts together so a moving ref cannot split the list.
  */
 
 import {
@@ -44,6 +39,11 @@ export function assertCompareScope(value: unknown): GitCompareScope {
       return { kind: scope.kind }
     case 'since-review':
       return { kind: 'since-review', snapshot: assertObjectId(scope.snapshot) }
+    case 'branch': {
+      const revision = assertRevisionSyntax(scope.revision)
+      if (scope.range === undefined) return { kind: 'branch', revision }
+      return { kind: 'branch', revision, range: { base: assertObjectId(scope.range?.base), tip: assertObjectId(scope.range?.tip) } }
+    }
     case 'revision':
       if (typeof scope.mergeBase !== 'boolean') throw invalid('A revision scope needs mergeBase')
       return { kind: 'revision', revision: assertRevisionSyntax(scope.revision), mergeBase: scope.mergeBase }
@@ -170,6 +170,13 @@ export async function readChangeList(ctx: RepoContext, scope: GitCompareScope): 
       diff = await againstWorkingTree(ctx, beforeRevision)
       break
     }
+    case 'branch': {
+      const tip = scope.range?.tip ?? await resolveCommit(ctx, scope.revision)
+      beforeRevision = scope.range?.base ?? await resolveMergeBase(ctx, tip, scope.revision)
+      scope = { ...scope, range: { base: beforeRevision, tip } }
+      diff = await diffFiles(ctx, ['diff-tree', '-r', ...DIFF_ARGS, beforeRevision, tip, '--'])
+      break
+    }
     case 'commit': {
       const commit = await resolveCommit(ctx, scope.revision)
       beforeRevision = (await readText(ctx, ['rev-parse', '-q', '--verify', `${commit}^`], { okExitCodes: [0, 1] })).trim()
@@ -183,7 +190,7 @@ export async function readChangeList(ctx: RepoContext, scope: GitCompareScope): 
   }
 
   const files = diff.files.slice(0, GIT_LIMITS.maxListedFiles)
-  await markGenerated(ctx, files)
+  await markGenerated(ctx, files, scope.kind === 'branch' ? scope.range?.tip : undefined)
   return { scope, beforeRevision, files, truncated: diff.truncated || diff.files.length > files.length }
 }
 

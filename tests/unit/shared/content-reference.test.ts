@@ -87,6 +87,13 @@ describe('parseReferences', () => {
     if (result.ok) expect(result.references.map(r => r.source.kind)).toEqual(['file', 'diff', 'terminal', 'message', 'path'])
   })
 
+  it('keeps the selected branch and revisions when sending a diff reference', () => {
+    const repo = { root: '/repo', branch: 'origin/topic', beforeRevision: 'b'.repeat(40), afterRevision: 'c'.repeat(40) }
+    const source = { kind: 'diff', path: '/repo/x.ts', side: 'after', compareLabel: 'Commits on origin/topic', repo }
+    const result = parseReferences([{ id: 'd', source, range: { startLine: 1, endLine: 1 } }])
+    expect(result).toMatchObject({ ok: true, references: [{ source }] })
+  })
+
   it('refuses the whole list on any malformed entry so numbering never shifts', () => {
     const result = parseReferences([fileRef(), { id: 'bad', source: { kind: 'file', path: 'relative.ts', precision: 'lines' } }])
     expect(result).toEqual({ ok: false, error: 'references[1] file source needs an absolute path' })

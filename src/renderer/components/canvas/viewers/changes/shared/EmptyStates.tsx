@@ -37,7 +37,9 @@ export function LoadingState() {
 
 export function NoChangesState({ scope }: { scope: StoredCompareScope }) {
   const { t } = useTranslation()
-  const title = scope.kind === 'staged' ? t('Nothing staged')
+  const title = scope.kind === 'branch' ? t('No net changes on {{branch}} since the fork', { branch: scope.revision })
+    : scope.kind === 'revision' && scope.mergeBase ? t('No net changes in the working tree since the fork')
+    : scope.kind === 'staged' ? t('Nothing staged')
     : scope.kind === 'since-review' ? t('No changes since the last review')
       : scope.kind === 'revision' ? t('No differences from {{revision}}', { revision: revisionName(scope.revision) })
         : scope.kind === 'commit' ? t('Empty commit')

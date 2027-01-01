@@ -33,6 +33,7 @@ type Translate = ReturnType<typeof useTranslation>['t']
 
 export interface ReviewCardProps {
   state: ReviewCardState
+  reviewedScope?: string
   /** Whether a team review can run; null while not known yet. */
   team: CodeReviewAvailability['team'] | null
   /** The compare scope has no changes, so there is nothing to review. */
@@ -55,6 +56,7 @@ export function ReviewCard(props: ReviewCardProps) {
   return (
     <section className="min-w-0 rounded-lg border border-border bg-card p-3" aria-label={t('AI review')}>
       <p className="sr-only" aria-live="polite">{announcement(state, t)}</p>
+      {props.reviewedScope && state.kind !== 'idle' && <p className="mb-1 break-words text-xs text-subtle-foreground">{props.reviewedScope}</p>}
       {state.kind === 'idle' && <IdleBody {...props} deleted={state.deleted} />}
       {state.kind === 'loading' && (
         <>

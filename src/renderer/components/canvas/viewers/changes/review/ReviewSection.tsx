@@ -38,6 +38,7 @@ export function ReviewSection({ spaceId, record, list, repoRoot, scopeLabel, rec
   const review = useReview({ spaceId, record, list, repoRoot, scopeLabel, recount, changedSince, treeVersion, onStarted })
   return (
     <ReviewCard
+      reviewedScope={record?.scope.kind === 'branch' || list?.scope.kind === 'branch' ? record?.scopeLabel : undefined}
       state={review.card}
       team={review.team}
       nothingToReview={!list || list.files.length === 0}

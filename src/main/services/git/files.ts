@@ -105,11 +105,14 @@ export function isNestedRepositoryEntry(path: string): boolean {
 }
 
 /** Flag files `.gitattributes` marks `linguist-generated`. A failed lookup leaves them unflagged. */
-export async function markGenerated(ctx: RepoContext, files: GitChangedFile[]): Promise<void> {
+export async function markGenerated(ctx: RepoContext, files: GitChangedFile[], revision?: string): Promise<void> {
   if (files.length === 0) return
   const paths = [...new Set(files.map((file) => file.path))]
   try {
-    const output = await readText(ctx, ['check-attr', '-z', '--stdin', 'linguist-generated'], { stdin: `${paths.join('\0')}\0` })
+    const output = await readText(ctx, ['check-attr', '-z', '--stdin', 'linguist-generated'], {
+      stdin: `${paths.join('\0')}\0`,
+      env: revision ? { GIT_ATTR_SOURCE: revision } : undefined,
+    })
     const values = parseCheckAttr(output)
     for (const file of files) {
       if (isAttributeSet(values.get(file.path))) file.generated = true

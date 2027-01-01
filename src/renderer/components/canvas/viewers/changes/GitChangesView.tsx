@@ -38,7 +38,7 @@ import { NewChangesBar } from './diff/NewChangesBar'
 import { diffFromGit, type DiffPart, type LoadedDiff } from './diff/diff-content'
 import { expandCollapsedAt, originalLines, revealBeforeInUnified, unfoldReferencedLines, type DiffEditorHandle, type DiffSide } from './diff/diff-editor'
 import type { CardGate } from './diff/FileDiffCard'
-import { TopBar } from './top-bar/TopBar'
+import { BranchComparison, TopBar } from './top-bar/TopBar'
 import { RepositoryPicker } from './top-bar/RepositoryPicker'
 import { GitGraphPage } from './graph/GitGraphPage'
 import { FilePanel } from './panel/FilePanel'
@@ -59,7 +59,7 @@ import { useChangesKeys } from './shared/use-changes-keys'
 import { matchesFilter } from './model/file-filter'
 import { isLargeDiff, totalsOf, viewFileFromGit, type ViewFile } from './model/view-files'
 import { baseName, deepestRootOf, joinRepoPath, relativeTo } from './model/paths'
-import { scopeKey, scopeLabel } from './model/scope'
+import { sameStoredScope, scopeKey, scopeLabel } from './model/scope'
 import { trashWording } from './model/trash-wording'
 
 type GitSource = Extract<ChangesSource, { kind: 'git' }>
@@ -205,8 +205,8 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
     [prefs.hideGenerated, files, forced]
   )
   const totals = useMemo(() => (list ? totalsOf(files) : null), [list, files])
-  // Of the list on screen, which during a scope switch is still the previous scope's.
-  const scopeIsWorkingTree = (list?.scope ?? memory.scope).kind === 'uncommitted'
+  const scopeIsWorkingTree = list?.scope.kind === 'uncommitted'
+  const branchOnly = memory.scope.kind === 'branch'
 
   // Panel groups: the working tree's own groups for uncommitted changes, the compared files otherwise.
   const groups = useMemo<PanelGroup[]>(() => {
@@ -265,20 +265,25 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
 
   // Both sides of every diff can be pointed at. The sources are read when a selection is offered,
   // so they name the scope and revision on screen without rebuilding the editors when those change.
-  const compareLabel = scopeLabel(memory.scope, t)
+  const compared = list?.scope ?? memory.scope
+  const compareLabel = compared.kind === 'since-review' && review?.scope.kind === 'branch'
+    ? `${review.scopeLabel} → ${t('Working tree (including uncommitted)')}`
+    : scopeLabel(compared, t)
   const beforeRevision = list?.beforeRevision ?? null
-  const referenceContext = useRef({ compareLabel, beforeRevision })
-  referenceContext.current = { compareLabel, beforeRevision }
+  const branch = compared.kind === 'branch' || (compared.kind === 'revision' && compared.mergeBase) ? compared.revision : undefined
+  const afterRevision = compared.kind === 'branch' ? compared.range?.tip : undefined
+  const referenceContext = useRef({ compareLabel, beforeRevision, branch, afterRevision })
+  referenceContext.current = { compareLabel, beforeRevision, branch, afterRevision }
   const sideExtensions = useCallback((file: ViewFile, _part: DiffPart, side: DiffSide, unified: boolean): Extension[] => {
     if (!repoRoot) return []
     const sourceFor = (which: DiffSide) => (): DiffReferenceSource => {
-      const { compareLabel: label, beforeRevision: revision } = referenceContext.current
+      const { compareLabel: label, beforeRevision: revision, branch, afterRevision } = referenceContext.current
       return {
         kind: 'diff',
         path: which === 'before' && file.oldPath ? joinRepoPath(repoRoot, file.oldPath) : file.absPath,
         side: which,
         compareLabel: label,
-        repo: revision ? { root: repoRoot, beforeRevision: revision } : { root: repoRoot },
+        repo: { root: repoRoot, beforeRevision: revision ?? undefined, branch, afterRevision },
       }
     }
     return [unified
@@ -480,13 +485,33 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
   }, [detailItem, detailLine])
 
   // AI review: the card lives in the overview, which follows the review only while it is shown.
-  const onReviewStarted = useCallback((record: GitReviewRecord) => controller.setReview(record), [controller])
+  const onReviewStarted = useCallback((record: GitReviewRecord) => {
+    if (record.repoRoot === controller.store.getState().repoRoot) controller.setReview(record)
+  }, [controller])
   // A report link to a file of this list opens that file's page, walked through the files the report names.
   const openReportFile = useCallback((target: FileLinkTarget, mention: number, report: string): boolean => {
     if (!repoRoot) return false
     const relative = relativeTo(repoRoot, target.path)
     const file = relative ? files.find((f) => f.path === relative) : undefined
-    if (!file) return false
+    if (review?.scope.kind === 'branch' && (!file || !list || !sameStoredScope(review.scope, list.scope))) {
+      const scope = review.scope
+      if (!relative || !scope.range || (list && sameStoredScope(scope, list.scope))) {
+        reportFailure(t('These changes are no longer available.'))
+        return true
+      }
+      void controller.setScope(scope).then(() => {
+        const state = controller.store.getState()
+        if (state.repoRoot !== repoRoot || memory.scope !== scope || memory.page !== 'overview') return
+        if (!state.list?.files.some((entry) => entry.path === relative)) {
+          reportFailure(t('These changes are no longer available.'))
+          return
+        }
+        update({ forced: [relative], loaded: [...new Set([...memory.loaded, relative])] })
+        enterDetail(openDetail('file', [relative], relative, target.range?.startLine, mention))
+      })
+      return true
+    }
+    if (!file || (branchOnly && review?.scope.kind !== 'branch')) return false
     const prefix = workDir ? relativeTo(workDir, repoRoot) ?? '' : ''
     const visible = new Set(shown.map((f) => f.path))
     const mentioned = filesMentionedIn(report, files.map((f) => f.path), prefix).filter((path) => path === file.path || visible.has(path))
@@ -497,7 +522,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
     })
     enterDetail(openDetail('file', items, file.path, target.range?.startLine, mention >= 0 ? mention : undefined))
     return true
-  }, [repoRoot, files, shown, passes, workDir, memory, update, enterDetail])
+  }, [repoRoot, files, shown, passes, workDir, memory, update, enterDetail, review, list, branchOnly, controller, reportFailure, t])
 
   useChangesKeys(rootRef, {
     onNavigate: (direction) => {
@@ -541,18 +566,18 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
       activeReveal.current = null
       consumeReveal(tabIdRef.current, reveal.seq)
     }
-    if (reveal.page === 'overview') {
-      update({ page: 'overview', detail: null })
-      consume()
-      return
-    }
-    if (!reveal.path || revealReadiness === 'pending') return
+    if (revealReadiness === 'pending') return
     const path = reveal.path
-    const owner = deepestRootOf(repositories.map((r) => r.root), path)
+    const origin = reveal.diffRepo
+    const fallback = () => {
+      if (origin?.branch) reportFailure(t('These changes are no longer available.'))
+      else if (path) void revealFileAt(path, fileTarget(reveal))
+    }
+    const owner = origin?.branch ? origin.root : path && deepestRootOf(repositories.map((r) => r.root), path)
     if (owner && owner !== repoRoot) {
       if (switchingFor.current === reveal.seq) {
         consume()
-        void revealFileAt(path, fileTarget(reveal))
+        fallback()
         return
       }
       switchingFor.current = reveal.seq
@@ -560,15 +585,31 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
         if (activeReveal.current !== reveal.seq) return
         const state = controller.store.getState()
         if (state.repoRoot === owner || gitRevealReadiness(state) === 'pending') return
-        // The repository could not be shown: open the file rather than keep the request forever.
         consume()
-        void revealFileAt(path, fileTarget(reveal))
+        fallback()
       })
       return
     }
-    if (revealReadiness === 'unavailable' || !repoRoot) {
+    if (repoRoot && origin?.branch) {
+      const wanted: StoredCompareScope = origin.afterRevision && origin.beforeRevision
+        ? { kind: 'branch', revision: origin.branch, range: { base: origin.beforeRevision, tip: origin.afterRevision } }
+        : { kind: 'revision', revision: origin.branch, mergeBase: true }
+      if (!sameStoredScope(memory.scope, wanted) && !(list && sameStoredScope(list.scope, wanted))) {
+        void controller.setScope(wanted)
+        return
+      }
+    } else if (repoRoot && origin && memory.scope.kind === 'branch') {
+      void controller.setScope({ kind: 'uncommitted' })
+      return
+    }
+    if (reveal.page === 'overview') {
+      update({ page: 'overview', detail: null })
       consume()
-      void revealFileAt(path, fileTarget(reveal))
+      return
+    }
+    if (!path || revealReadiness === 'unavailable' || !repoRoot) {
+      consume()
+      fallback()
       return
     }
     consume()
@@ -576,7 +617,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
     // A renamed file's before side is named by its old path.
     const file = relative ? files.find((f) => f.path === relative || (reveal.side === 'before' && f.oldPath === relative)) : undefined
     if (!file) {
-      void revealFileAt(path, fileTarget(reveal))
+      fallback()
       return
     }
     update({
@@ -588,9 +629,9 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
     queueStackAction((stack) => stack.withEditors(
       file.key,
       (editors) => showReference(editors[0], reveal),
-      () => { void revealFileAt(path, fileTarget(reveal)) }
+      fallback
     ), true)
-  }, [reveal, revealReadiness, repoRoot, repositories, files, controller, consumeReveal, passes, update, memory, queueStackAction])
+  }, [reveal, revealReadiness, repoRoot, repositories, files, list, controller, consumeReveal, passes, update, memory, queueStackAction, reportFailure, t])
 
   useEffect(() => {
     const action = stackAction.current
@@ -645,7 +686,9 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
   else if (phase === 'no-git' && git && !git.available) page = <NoGitState git={git} onRetry={() => void controller.load({ relist: true })} />
   else if (phase === 'no-repo') page = <NoRepositoryState><RepositoryPicker {...repositoryPicker} touch /></NoRepositoryState>
   else if (phase === 'error') page = <LoadErrorState message={gitErrorMessage(loadError ?? {}, t)} onRetry={() => void controller.load({ relist: true })} />
-  else if (memory.page === 'overview' && !detail) {
+  else if (listError && (branchOnly || (memory.scope.kind === 'revision' && memory.scope.mergeBase))) {
+    page = <LoadErrorState message={gitErrorMessage(listError, t, 'revision' in memory.scope ? memory.scope.revision : undefined)} onRetry={() => void controller.refresh()} />
+  } else if (memory.page === 'overview' && !detail) {
     page = (
       <OverviewPage
         width={pageWidth}
@@ -673,7 +716,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
       />
     )
   } else if (listError) {
-    page = <LoadErrorState message={gitErrorMessage(listError, t, memory.scope.kind === 'revision' || memory.scope.kind === 'commit' ? memory.scope.revision : undefined)} onRetry={() => void controller.load()} />
+    page = <LoadErrorState message={gitErrorMessage(listError, t, 'revision' in memory.scope ? memory.scope.revision : undefined)} onRetry={() => void controller.load()} />
   } else if (!list && refreshing) {
     // A repository switch or a commit picked in the graph dropped the old list; the next one is on its way.
     page = <LoadingState />
@@ -697,7 +740,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
         onLoad={loadAnyway}
         load={loadDiff}
         version={version}
-        actionsFor={cardActions}
+        actionsFor={branchOnly ? undefined : cardActions}
         sideExtensions={sideExtensions}
         anchor={detail ? undefined : memory.stackAnchor}
         onAnchorChange={detail ? noop : onAnchorChange}
@@ -729,12 +772,12 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
       refreshing={refreshing}
       currentKey={currentKey}
       onOpenFile={openFromPanel}
-      rowActions={rowActions}
+      rowActions={branchOnly ? undefined : rowActions}
       groupActions={scopeIsWorkingTree ? groupActions : undefined}
-      truncatedAt={list?.truncated || status?.truncated ? list?.files.length : undefined}
+      truncatedAt={list?.truncated || (!branchOnly && status?.truncated) ? list?.files.length : undefined}
       touch={layout.stacked}
       focusFilter={!layout.dockedPanel}
-      footer={repo && (
+      footer={!branchOnly && repo && (
         <CommitBox
           repo={repo}
           stagedCount={status?.staged.length ?? 0}
@@ -771,6 +814,9 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
           layout={layout}
         />
       )}
+      {phase === 'ready' && !graphShown && (
+        <BranchComparison scope={memory.scope} onScope={changeScope} disabled={repositoryPicker.disabled} />
+      )}
       {detail && (
         <DetailBar
           detail={detail}
@@ -782,7 +828,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
       )}
       <div className="relative flex min-h-0 flex-1">
         <section className="relative min-w-0 flex-1" aria-label={compareLabel}>
-          {newChanges > 0 && (memory.page === 'changes' || detail) && (
+          {!branchOnly && newChanges > 0 && (memory.page === 'changes' || detail) && (
             <NewChangesBar count={newChanges} onRefresh={() => void controller.refresh()} onDismiss={controller.dismissNewChanges} />
           )}
           {repoRoot && (memory.graphOpened || memory.page === 'graph') && (

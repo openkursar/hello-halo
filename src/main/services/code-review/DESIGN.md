@@ -22,7 +22,9 @@ conversation, keep talking there, or stop it.
    is off, or a hand-edited `disabledTools` withholds the server.
 2. `resolveRepository` (the repository must be one the space discovered),
    `createSnapshot` and `getChangeList` through `services/git`'s index, taken
-   together so the snapshot is the working tree the list describes. Any git
+   together so the snapshot is the working tree the list describes. For a selected
+   branch, reuse the list's fixed base and tip instead. The tip serves as the
+   baseline for comparison with local work; local edits do not age a branch report. Any git
    failure refuses the start; `GitErrorCode` maps to `not-a-repository`,
    `git-unavailable` or `failed`.
 3. `createConversation(spaceId, title, undefined, { keepTitle: true })` — the

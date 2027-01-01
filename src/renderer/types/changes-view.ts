@@ -7,6 +7,8 @@
  * moves around and reads it back on mount.
  */
 
+import type { GitCompareScope } from '../../shared/types/git'
+
 export type ChangesPage = 'changes' | 'graph' | 'overview'
 
 /**
@@ -18,7 +20,7 @@ export type StoredCompareScope =
   | { kind: 'uncommitted' }
   | { kind: 'staged' }
   | { kind: 'since-review' }
-  | { kind: 'revision'; revision: string; mergeBase: boolean }
+  | Extract<GitCompareScope, { kind: 'revision' | 'branch' }>
   | { kind: 'commit'; revision: string; subject?: string }
 
 /** The directory or file detail opened from the overview, walked with `[` and `]`. */

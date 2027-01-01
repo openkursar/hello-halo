@@ -65,9 +65,12 @@ export async function startReview(request: CodeReviewStartRequest): Promise<Code
   let snapshot: GitSnapshot
   try {
     const repo = await resolveRepository(spaceId, request.repoRoot)
-    // Taken together, so the snapshot (the base of "since last review" and of
-    // staleness) is the working tree the change list describes.
-    snapshot = await createSnapshot(spaceId, repo.root)
+    if (scope.kind === 'branch') {
+      if (!scope.range) throw new Error('Reload the branch comparison before reviewing it')
+      snapshot = { tree: scope.range.tip, createdAt: Date.now() }
+    } else {
+      snapshot = await createSnapshot(spaceId, repo.root)
+    }
     const changes = await getChangeList(spaceId, repo.root, scope)
     reviewChanges = { files: changes.files, truncated: changes.truncated }
     task = {

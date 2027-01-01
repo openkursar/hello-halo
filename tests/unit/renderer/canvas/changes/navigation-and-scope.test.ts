@@ -94,7 +94,7 @@ describe('compare scopes', () => {
 
   it('labels scopes and shortens commit ids only', () => {
     expect(scopeLabel({ kind: 'uncommitted' }, t)).toBe('Uncommitted changes')
-    expect(scopeLabel({ kind: 'revision', revision: 'origin/main', mergeBase: true }, t)).toBe('Compared with origin/main')
+    expect(scopeLabel({ kind: 'revision', revision: 'origin/main', mergeBase: true }, t)).toBe('Working tree since the fork with origin/main')
     expect(revisionName('4b825dc642cb6eb9a060e54bf8d69288fbee4904')).toBe('4b825dc')
     expect(revisionName('feature/abcdef')).toBe('feature/abcdef')
   })
