@@ -161,7 +161,8 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       }
       const n = requests.length > 2 ? requests.length - 1 : requests.length
       const script = (n === 1 ? 'touch running; while [ ! -f release ]; do sleep 0.05; done; ' : '') +
-        'if [ -n "$HALO_PI_ROUTER_KEY" ]; then echo leaked; else echo clean; fi; echo step >> steps'
+        'if [ -n "$HALO_PI_ROUTER_KEY$WEBCLI_HOST_TOKEN$WEBCLI_HOST_ENDPOINT$ANTHROPIC_API_KEY" ]; then echo leaked; ' +
+        'elif [ "$ORG_WORKSPACE" = fixture-space ]; then echo clean; fi; echo step >> steps'
       const call = { index: 0, id: `step_${n}`, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command: script }) } }
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })
       for (const choice of n <= 11 ? [
@@ -178,8 +179,12 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       const address = server.address()
       if (!address || typeof address === 'string') throw new Error('Local model did not start')
       vi.stubEnv('PI_CODING_AGENT_DIR', profile)
+      vi.stubEnv('WEBCLI_HOST_TOKEN', 'stale')
+      vi.stubEnv('WEBCLI_HOST_ENDPOINT', 'stale')
       session = await createPiSdkModule().createSession({
         cwd: root, maxTurns: 10,
+        sessionHostEnv: { ORG_WORKSPACE: 'fixture-space' },
+        env: { ANTHROPIC_API_KEY: 'fixture' },
         apiCredentials: {
           baseUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`,
           apiKey: 'local-fixture', model: 'custom-halo-model', apiType: 'chat_completions',
@@ -211,6 +216,54 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       server.closeAllConnections()
       server.close()
       vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('switches thinking on and off on compatible Messages endpoints', async () => {
+    const [command] = await findPiInstallations()
+    config.agent.piRuntime = await checkPiInstallation(command)
+    const { createPiSdkModule } = await import('../../../../../src/main/services/agent/pi')
+    const { stopOpenAICompatRouter } = await import('../../../../../src/main/openai-compat-router')
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-messages-'))
+    const observed: string[] = []
+    const server = createServer(async (request, response) => {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      const { model, thinking } = JSON.parse(body)
+      observed.push(`${model}:${thinking?.type}`)
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      for (const event of [
+        { type: 'message_start', message: { id: 'local', role: 'assistant', type: 'message', model, content: [], usage: { input_tokens: 1, output_tokens: 0 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+        { type: 'message_stop' },
+      ]) response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+      response.end()
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('Local model did not start')
+      for (const model of ['glm-5.1', 'deepseek-v4-pro']) {
+        for (const pickedReasoningEffort of ['high', 'off']) {
+          const session = await createPiSdkModule().createSession({
+            cwd: root, pickedReasoningEffort,
+            apiCredentials: { baseUrl: `http://127.0.0.1:${address.port}`, apiKey: 'fixture', model, apiType: 'anthropic_passthrough' },
+          })
+          try {
+            session.send('Say ok.')
+            for await (const frame of session.stream()) if (frame.type === 'result') expect(frame.is_error).toBe(false)
+          } finally { await session.close() }
+        }
+      }
+      expect(observed).toEqual(['glm-5.1:enabled', 'glm-5.1:disabled', 'deepseek-v4-pro:enabled', 'deepseek-v4-pro:disabled'])
+    } finally {
+      await stopOpenAICompatRouter()
+      server.closeAllConnections()
+      server.close()
       rmSync(root, { recursive: true, force: true })
     }
   }, 60_000)

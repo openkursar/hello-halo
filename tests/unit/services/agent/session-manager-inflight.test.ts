@@ -317,7 +317,7 @@ describe('getOrCreateV2Session in-flight sharing', () => {
     { change: 'sign-in', before: undefined, after: 'workspace-a' },
     { change: 'sign-out', before: 'workspace-a', after: undefined },
     { change: 'an organization environment change', before: 'workspace-a', after: 'workspace-b' },
-  ])('sends the first Halo message after $change with the current organization environment', async ({ before, after }) => {
+  ].flatMap(change => ['halo', 'pi'].map(engineId => ({ ...change, engineId }))))('sends the first $engineId message after $change with the current organization environment', async ({ before, after, engineId }) => {
     const conv = 'conv-org-change'
     const warmed = fakeSession('warmed')
     const current = fakeSession('current')
@@ -330,7 +330,7 @@ describe('getOrCreateV2Session in-flight sharing', () => {
     const options = (workspace?: string) => {
       const organizationEnv = workspace ? { ORG_WORKSPACE: workspace } : {}
       return {
-        engineId: 'halo', model: 'm', apiCredentials: { model: 'm' },
+        engineId, model: 'm', apiCredentials: { model: 'm' },
         env: { HALO_AI_SOURCE_ID: 'source', ...organizationEnv },
         ...(workspace ? { organizationEnv, orgSessionEnv: workspace } : {}),
       }

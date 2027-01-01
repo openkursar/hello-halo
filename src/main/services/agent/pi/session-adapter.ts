@@ -207,7 +207,7 @@ export class PiSession {
       this.unsubscribeExit = client.onExit(error => {
         if (this.closed) return
         for (const input of this.queued) {
-          if (input.acknowledged && this.livePending.has(input)) this.reportLiveFailure(input, error)
+          if (input.acknowledged && this.livePending.has(input)) this.reportLiveFailure(input, 'unconfirmed')
         }
         if (this.turnOpen || this.dispatching) {
           const frames = this.turnOpen ? [] : this.normalizer.beginTurn()
@@ -309,7 +309,7 @@ export class PiSession {
       // Pi's abort resumes queued input. A failed withdrawal must retire this child.
       if (!this.closed && this.livePending.size) {
         for (const input of candidates) {
-          if (this.livePending.has(input) && input.acknowledged) this.reportLiveFailure(input, error)
+          if (this.livePending.has(input) && input.acknowledged) this.reportLiveFailure(input, 'unconfirmed')
         }
         await this.close()
       }
@@ -437,7 +437,7 @@ export class PiSession {
         }
       }, (error) => {
         if (live) {
-          this.reportLiveFailure(live, error)
+          this.reportLiveFailure(live, error instanceof PiCommandRejectedError ? 'rejected' : 'unconfirmed')
           return
         }
         if (this.closed) return
@@ -456,12 +456,11 @@ export class PiSession {
       })
   }
 
-  private reportLiveFailure(input: LiveInput, error: unknown): void {
+  private reportLiveFailure(input: LiveInput, outcome: 'rejected' | 'unconfirmed'): void {
     if (input.withdrawn) return
-    const rejected = error instanceof PiCommandRejectedError
+    const rejected = outcome === 'rejected'
     input.notQueued = rejected
     if (rejected || !this.turnOpen) this.livePending.delete(input)
-    const outcome = rejected ? 'rejected' : 'unconfirmed'
     console.error(`[pi][session] Live input ${outcome}: session=${this.sessionId}`)
     // Settlement can precede the RPC response. The callback belongs to this
     // specific send, even if a different turn is already running.
@@ -515,13 +514,26 @@ export class PiSession {
     }
 
     if (event.type === 'queue_update') {
-      const steering = Array.isArray(event.steering) ? event.steering.length : 0
-      const followUp = Array.isArray(event.followUp) ? event.followUp.length : 0
-      this.queuedInputCount = steering + followUp
-      // Snapshot now: another send may be awaiting acknowledgement when Pi exits.
-      this.queued = this.queuedInputCount ? [...this.livePending].slice(-this.queuedInputCount) : []
+      const texts = [...(Array.isArray(event.steering) ? event.steering : []), ...(Array.isArray(event.followUp) ? event.followUp : [])]
+      this.queuedInputCount = texts.length
+      // Pi consumes acknowledged copies FIFO, but can report the first enqueue
+      // before either of two consecutive prompt commands has been acknowledged.
+      const counts = new Map<string, number>()
+      for (const text of texts) counts.set(text, (counts.get(text) ?? 0) + 1)
+      const previous = new Set(this.queued)
+      this.queued = []
+      const match = (input: LiveInput) => {
+        const count = counts.get(input.text) ?? 0
+        if (!count) return false
+        counts.set(input.text, count - 1)
+        this.queued.push(input)
+        return true
+      }
+      for (const input of [...this.livePending].reverse()) {
+        if ((input.acknowledged || previous.has(input)) && !match(input)) this.livePending.delete(input)
+      }
       for (const input of this.livePending) {
-        if (input.acknowledged && !this.queued.includes(input)) this.livePending.delete(input)
+        if (!input.acknowledged && !previous.has(input)) match(input)
       }
       return
     }

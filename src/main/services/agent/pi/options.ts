@@ -8,9 +8,11 @@ import path from 'path'
 import type { EffectiveReasoning } from '@hello-halo/agent-sdk/collaboration'
 import { encodeBackendConfig, ensureOpenAICompatRouter, normalizeApiUrl } from '../../../openai-compat-router'
 import { isReasoningEffortLevel } from '../../../../shared/constants/reasoning-effort'
+import { reasoningEffortProfileById } from '../../../../shared/constants/reasoning-effort-profiles'
 import { credentialsToBackendConfig } from '../helpers'
 import { getCleanUserEnv, getSdkApiCredentials, selfApiEnvironment } from '../sdk-config'
 import { isApiRefMcpServer } from '../../api-ref'
+import { applyOfficeRuntimeEnv } from '../../office-runtime'
 import { hostSystemPromptText } from '../system-prompt'
 import { selectedPiExecutable } from './resolve'
 import { PI_PROVIDER, resolvePiModel, routerExtension } from './routing'
@@ -79,6 +81,10 @@ export async function resolvePiOptions(
   for (const [key, value] of Object.entries(getCleanUserEnv())) {
     if (value !== undefined) env[key] = value
   }
+  delete env.WEBCLI_HOST_ENDPOINT
+  delete env.WEBCLI_HOST_TOKEN
+  Object.assign(env, sdkOptions.sessionHostEnv)
+  applyOfficeRuntimeEnv(env)
   delete env.HALO_PI_ROUTER_KEY
   const challenge = randomUUID()
 
@@ -102,10 +108,14 @@ export async function resolvePiOptions(
     env.PI_CODING_AGENT_DIR = sessionDir
     env.PI_SKIP_VERSION_CHECK = '1'
     writeFileSync(path.join(sessionDir, 'settings.json'), JSON.stringify({ steeringMode: 'all' }))
+    const picked = backend.pickedReasoningEffort
+    const thinking = picked
+      ? picked !== 'off' && nativeAnthropic && reasoningEffortProfileById(model).thinkingToggle
+      : credentials.isGroup || backend.reasoningEffort
     const args = [
       '--mode', 'rpc', '--no-extensions', '--extension', extension,
       '--provider', PI_PROVIDER, '--model', model,
-      '--thinking', !backend.pickedReasoningEffort && (credentials.isGroup || backend.reasoningEffort) ? 'high' : 'off',
+      '--thinking', thinking ? 'high' : 'off',
       '--no-approve', '--no-mcp', '--no-skills',
     ]
     if (appendText) {

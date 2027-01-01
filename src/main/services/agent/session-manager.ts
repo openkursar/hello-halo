@@ -1018,12 +1018,12 @@ async function getOrCreateSessionResult(
   const inFlight = inFlightSessionCreations.get(conversationId)
   if (inFlight) {
     const sameSource = inFlight.sourceId === getSdkSourceId(sdkOptions)
-    const sameHaloContext = engineId !== 'halo' || (
+    const sameSessionContext = (engineId !== 'halo' && engineId !== 'pi') || (
       inFlight.selectedModel === sdkOptions.apiCredentials?.model &&
       inFlight.orgSessionEnv === sdkOptions.orgSessionEnv
     )
     const invalidated = isRebuildPending(conversationId)
-    const shareable = !invalidated && sameSource && sameHaloContext && inFlight.engineId === engineId &&
+    const shareable = !invalidated && sameSource && sameSessionContext && inFlight.engineId === engineId &&
       inFlight.desktopProjectTools === gates?.desktopProjectTools &&
       inFlight.pluginSkillConversationId === sdkOptions.pluginSkillConversationId &&
       inFlight.automaticTools === automaticTools &&

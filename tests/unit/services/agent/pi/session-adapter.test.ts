@@ -161,6 +161,25 @@ describe('PiSession — turn interval', () => {
     expect(second.mock.calls).toEqual([['unconfirmed']])
   })
 
+  it.each(['B', 'A'])('matches the first queued send before either acknowledgement when the next text is %s', async next => {
+    const { session, client } = await createSession()
+    client.emit({ type: 'agent_start' })
+    client.disposition = 'queued'
+    const first = vi.fn()
+    const second = vi.fn()
+    session.sendIntoLiveTurn('A', { onDeliveryFailed: first })
+    let reject!: (error: Error) => void
+    client.prompt = () => new Promise((_, fail) => { reject = fail })
+    session.sendIntoLiveTurn(next, { onDeliveryFailed: second })
+    client.emit({ type: 'queue_update', steering: ['A'] })
+    await settle()
+    client.crash()
+    reject(new Error('pipe closed'))
+    await settle()
+    expect(first.mock.calls).toEqual([['unconfirmed']])
+    expect(second.mock.calls).toEqual([['unconfirmed']])
+  })
+
   it('retires the child instead of running unread input when withdrawal fails', async () => {
     const { session, client } = await createSession()
     client.emit({ type: 'agent_start' })
@@ -169,7 +188,7 @@ describe('PiSession — turn interval', () => {
     session.sendIntoLiveTurn('pending', { onDeliveryFailed: failed })
     await settle()
     client.emit({ type: 'queue_update', steering: ['pending'] })
-    client.clearQueue = async () => { throw new Error('queue unavailable') }
+    client.clearQueue = async () => { throw new PiCommandRejectedError('queue unavailable') }
     await session.withdrawUnreadInput()
     await session.interrupt()
     expect(client.closed).toBe(true)

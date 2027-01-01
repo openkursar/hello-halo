@@ -33,7 +33,11 @@ vi.mock('../../../../../src/main/services/agent/pi/resolve', () => ({
 
 vi.mock('../../../../../src/main/services/agent/sdk-config', () => ({
   getSdkApiCredentials: () => mocks.credentials,
-  getCleanUserEnv: () => ({}),
+  getCleanUserEnv: () => ({ WEBCLI_HOST_ENDPOINT: 'old', WEBCLI_HOST_TOKEN: 'old', PATH: '/user/bin' }),
+}))
+
+vi.mock('../../../../../src/main/services/office-runtime', () => ({
+  applyOfficeRuntimeEnv: (env: Record<string, string>) => { env.PATH += ':/fixture/office/bin' },
 }))
 
 vi.mock('../../../../../src/main/services/agent/system-prompt', () => ({
@@ -56,13 +60,23 @@ async function resolve(options: Record<string, any> = {}) {
     const descriptor = JSON.parse(key.slice('descriptor:'.length)) as Record<string, unknown>
     const extensionSource = readFileSync(`${resolved.sessionDir}/provider.mjs`, 'utf8')
     const thinkingIndex = resolved.launch.args.indexOf('--thinking')
-    return { descriptor, extensionSource, args: resolved.launch.args, thinking: resolved.launch.args[thinkingIndex + 1] }
+    return { descriptor, extensionSource, env: resolved.launch.env, args: resolved.launch.args, thinking: resolved.launch.args[thinkingIndex + 1] }
   } finally {
     rmSync(resolved.sessionDir, { recursive: true, force: true })
   }
 }
 
-describe('resolvePiOptions — reasoning descriptor', () => {
+describe('resolvePiOptions', () => {
+  it('uses only the current session grants and the Office shim, never ambient browser or model credentials', async () => {
+    const grant = { WEBCLI_HOST_ENDPOINT: 'fixture', WEBCLI_HOST_TOKEN: 'new', ORG_WORKSPACE: 'fixture-space' }
+    for (const sessionHostEnv of [undefined, grant, {}]) {
+      const { env } = await resolve({ sessionHostEnv, env: { ANTHROPIC_API_KEY: 'model-fixture' } })
+      expect(env.PATH).toBe('/user/bin:/fixture/office/bin')
+      expect(env.ANTHROPIC_API_KEY).toBeUndefined()
+      for (const key of Object.keys(grant)) expect(env[key]).toBe(sessionHostEnv === grant ? grant[key as keyof typeof grant] : undefined)
+    }
+  })
+
   it('sends a conversation pick that differs from the model config default', async () => {
     const { descriptor, extensionSource, thinking } = await resolve({
       pickedReasoningEffort: 'low',
