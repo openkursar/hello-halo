@@ -76,7 +76,7 @@ export function toAgentRequest(body: unknown): { ok: true; request: AgentRequest
 /**
  * Send a message to the agent
  */
-export async function sendMessage(body: unknown, requester?: 'desktop-owner'): Promise<ControllerResponse> {
+export async function sendMessage(body: unknown, requester?: 'desktop-owner'): Promise<ControllerResponse & { code?: 'PI_UNAVAILABLE' }> {
   const parsed = toAgentRequest(body)
   if (!parsed.ok) {
     console.warn(`[Agent] Send refused at the boundary: ${parsed.error}`)
@@ -88,6 +88,9 @@ export async function sendMessage(body: unknown, requester?: 'desktop-owner'): P
   } catch (error: unknown) {
     const err = error as Error
     analytics.trackErrorSurface('agent-send', err)
+    if (err.name === 'EngineUnavailableError' && 'engineId' in err && err.engineId === 'pi') {
+      return { success: false, code: 'PI_UNAVAILABLE', error: err.message }
+    }
     return { success: false, error: err.message }
   }
 }

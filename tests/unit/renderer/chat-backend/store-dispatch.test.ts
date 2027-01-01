@@ -865,6 +865,14 @@ describe('space conversations through the same verbs', () => {
     return store
   }
 
+  it('returns the draft and explains how to reconnect a missing Pi installation', async () => {
+    const store = spaceStore()
+    apiMock.sendMessage.mockResolvedValue({ success: false, code: 'PI_UNAVAILABLE', error: 'private error' })
+    expect(await store.getState().sendMessage('draft')).toBe(false)
+    expect(store.getState().sessions.get('c1')?.error).toContain('Reconnect it to use Pi')
+    expect(store.getState().conversationCache.get('c1')!.messages).toEqual([])
+  })
+
   it.each([true, false])('forwards image-only additions and late-turn fallback (live=%s)', async live => {
     const store = spaceStore()
     apiMock.injectMessage.mockResolvedValue(live ? { success: true } : { success: false, error: 'No active session', code: 'NO_ACTIVE_TURN' })

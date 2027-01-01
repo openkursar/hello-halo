@@ -81,6 +81,9 @@ export async function updateOverrides(appId: string, partial: Record<string, unk
         else Object.assign(merged, { [key]: value })
       }
       const engineId = merged.engineId ?? await resolveDefaultEngine()
+      if (engineId === 'pi' && !merged.engineId && app.userOverrides.engineId) {
+        throw new Error('Choose another default engine before clearing this digital human’s selection. Pi cannot be inherited as the default.')
+      }
       await assertEngineSourceSelection(engineId, merged, { choosingAccount: Object.hasOwn(partial, 'modelSourceId') })
       const current = manager.getApp(appId)
       if (!current || selectionSignature(current.userOverrides) !== before || (!merged.engineId && await resolveDefaultEngine() !== engineId)) {

@@ -40,6 +40,15 @@ it('allows unrelated settings even when a stored engine and account are incompat
   expect(state.save).toHaveBeenCalledWith('person', { notificationLevel: 'all' })
 })
 
+it.each([null, undefined])('does not reset a working engine to an inherited Pi default with %s', async engineId => {
+  state.defaultEngine = 'pi'
+  expect(await updateOverrides('person', { engineId })).toMatchObject({ success: false })
+  expect(state.save).not.toHaveBeenCalled()
+  expect(await updateOverrides('person', { notificationLevel: 'all' })).toMatchObject({ success: true })
+  delete state.app!.userOverrides.engineId
+  expect(await updateOverrides('person', { engineId })).toMatchObject({ success: true })
+})
+
 it('checks a reset against the available default while preserving the account and model', async () => {
   state.defaultEngine = 'anthropic'
   expect(await updateOverrides('person', { engineId: null })).toMatchObject({ success: true })
