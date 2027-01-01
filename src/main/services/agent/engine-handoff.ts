@@ -91,7 +91,7 @@ function neutralRecord(message: TranscriptMessage, maxBytes: number) {
     timestamp: text(message.timestamp, 64), source: message.source,
   }
   const metadata = message.metadata
-  if (metadata?.inputOutcome === 'stopped') record.inputOutcome = 'stopped'
+  if (metadata?.inputOutcome) record.inputOutcome = metadata.inputOutcome
   if (metadata?.goal) record.goal = {
     objective: text(metadata.goal.objective, 4096), doneWhen: metadata.goal.doneWhen?.slice(0, 20).map(value => text(value, 512)),
   }

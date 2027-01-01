@@ -5,6 +5,7 @@ import { join } from 'node:path'
 const runtime = vi.hoisted(() => ({ defaultEngine: 'codex', checked: [] as string[] }))
 vi.mock('../../../../src/main/services/agent', async () => ({
   ...(await vi.importActual('../../../../src/main/services/agent/engine-handoff')),
+  getEngineCapabilities: (id: string) => ({ features: { mcp: id !== 'pi' } }),
   getLegacyEngine: () => 'anthropic',
   resolveHistoricalEngine: (engine: string) => engine,
   getSessionEngineId: () => undefined,

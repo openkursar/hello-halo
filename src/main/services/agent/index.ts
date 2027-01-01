@@ -124,7 +124,9 @@ export { engineErrorDetail, isEngineSetupError } from './engine-error'
 
 // Conversation goal (engines with features.goal)
 export { getConversationGoal, setConversationGoal } from './goal'
-export { initializeSdkRuntime, closeSdkRuntime, getSdkDiagnostics, getActiveEngine, getDefaultEngine, resolveDefaultEngine, ensureEngineAvailable, getEngineCapabilities, createSession, query, tool, createSdkMcpServer } from './resolved-sdk'
+export { initializeSdkRuntime, closeSdkRuntime, getSdkDiagnostics, getActiveEngine, getDefaultEngine, getEngineAvailabilityReport, resolveDefaultEngine, ensureEngineAvailable, getEngineCapabilities, createSession, query, tool, createSdkMcpServer } from './resolved-sdk'
+// Desktop-owner installation selection; remote clients only read availability.
+export { connectLocalEngine, scanLocalEngine, PiConnectionPersistError } from './engine-availability'
 export { getSessionEngineId } from './session-manager'
 export { resolveCredentialsForSdk, buildUserSessionSdkOptions, buildInternalTaskSdkOptions } from './sdk-config'
 // Whether built session options load tools on demand; per-call gates must agree with the session.

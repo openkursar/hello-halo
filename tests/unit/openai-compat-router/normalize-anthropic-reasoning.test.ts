@@ -95,6 +95,49 @@ describe('normalizeAnthropicReasoning', () => {
 
       expect(reshape('claude-sonnet-4-5', 'max', legacyBudget).modified).toBe(false)
     })
+
+    it('turns a non-Off selection into a supported budget when thinking arrived disabled', () => {
+      for (const model of ['claude-sonnet-4-5', 'claude-haiku-4-5']) {
+        const disabled = { thinking: { type: 'disabled' as const } }
+        expect(reshape(model, 'high', disabled).request.thinking).toEqual({ type: 'enabled', budget_tokens: 10_240 })
+        expect(reshape(model, 'low', disabled).request.thinking).toEqual({ type: 'enabled', budget_tokens: 2_048 })
+        expect(reshape(model, 'off', disabled).request.thinking).toEqual({ type: 'disabled' })
+      }
+      expect(reshape('claude-sonnet-4-5', 'high', { thinking: { type: 'disabled' }, max_tokens: 12_000 }).request.thinking)
+        .toEqual({ type: 'enabled', budget_tokens: 12_000 - 4_096 })
+    })
+
+    it('keeps adaptive models on adaptive blocks for a disabled input block', () => {
+      const disabled = { thinking: { type: 'disabled' as const } }
+      expect(reshape('claude-sonnet-4-6', 'high', disabled).request).toMatchObject({
+        thinking: { type: 'adaptive' }, output_config: { effort: 'high' },
+      })
+      expect(reshape('claude-sonnet-4-6', 'off', disabled).request.thinking).toEqual({ type: 'disabled' })
+    })
+  })
+
+  it.each([4096, 5120])('preserves independent Opus effort when applying a member budget at %i tokens', max_tokens => {
+    const model = 'claude-opus-4-5'
+    const explicit = reshape(model, 'low', { max_tokens, thinking: { type: 'disabled' } }).request
+    const member = normalizeAnthropicReasoning(request(model, { max_tokens, ...legacyBudget }), {
+      piGroupThinking: true, reasoningEffort: 'low',
+    }).request
+    expect(member).toEqual(explicit)
+    expect(member.output_config).toEqual({ effort: 'low' })
+  })
+
+  it('only replaces a provisional Pi budget when the member specifies a level', () => {
+    const original = request('claude-sonnet-4-5', { ...legacyBudget, max_tokens: 12_000 })
+    expect(normalizeAnthropicReasoning(original, { piGroupThinking: true, reasoningEffort: 'high' }).request.thinking)
+      .toEqual({ type: 'enabled', budget_tokens: 12_000 - 4_096 })
+    const config = { piGroupThinking: true, reasoningEffort: 'low' } as const
+    expect(normalizeAnthropicReasoning({ ...original, max_tokens: 5119 }, config).request.thinking).toEqual({ type: 'disabled' })
+    expect(normalizeAnthropicReasoning({ ...original, max_tokens: 5120 }, config).request.thinking)
+      .toEqual({ type: 'enabled', budget_tokens: 1024 })
+    expect(normalizeAnthropicReasoning(original, { piGroupThinking: true }).request.thinking).toEqual(legacyBudget.thinking)
+    expect(normalizeAnthropicReasoning(original, { piGroupThinking: true, reasoningEffort: 'vendor-deep' }).request.thinking).toEqual(legacyBudget.thinking)
+    expect(normalizeAnthropicReasoning(original, { reasoningEffort: 'high' }).request.thinking).toEqual(legacyBudget.thinking)
+    expect(reshape('glm-5.1', 'high', { thinking: { type: 'disabled' } }).request.thinking).toEqual({ type: 'disabled' })
   })
 
   describe('non-Claude models on the Anthropic wire', () => {

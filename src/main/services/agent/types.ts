@@ -6,6 +6,7 @@
  */
 
 import type { EngineId } from '../../../shared/types/engine'
+import type { LiveInputOutcome } from '../../../shared/types/agent-input'
 import type { ReasoningEffortLevel, ReasoningEffortSetting } from '../../../shared/constants/reasoning-effort'
 import type { Goal, GoalInput } from '../../../shared/types/goal'
 import type { ApiRetryState } from '../../../shared/types/api-retry'
@@ -250,6 +251,8 @@ export interface PendingApiRetry {
 export interface SessionLiveInputOptions {
   /** At most once, only when `withdrawUnreadInput` took this input back before the engine read it. */
   onWithdrawn?: () => void
+  /** The engine could not confirm delivery after ownership transferred. Never retry an uncertain send automatically. */
+  onDeliveryFailed?: (reason: Exclude<LiveInputOutcome, 'stopped'>) => void
 }
 
 /**
@@ -261,6 +264,8 @@ export interface SessionLiveInputOptions {
 export type V2SDKSession = {
   /** Native identifier used to resume after a configuration rebuild. Available after init. */
   readonly sessionId?: string
+  /** When reported, reflects the actual mounted tool rather than requested servers. */
+  readonly ocrAvailable?: boolean
   send: (message: any) => void | Promise<void>
   /** Synchronous acceptance; owns input through the next step or an immediate continuation. */
   sendIntoLiveTurn?: (message: any, options?: SessionLiveInputOptions) => boolean

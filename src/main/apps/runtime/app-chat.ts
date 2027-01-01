@@ -61,7 +61,7 @@ import { prepareSubagentModelMetadata } from '../../services/agent'
 import type { ReasoningEffortLevel } from '../../../shared/constants/reasoning-effort'
 import { createCanUseTool } from '../../services/agent/permission-handler'
 import { getImPermissionContext, type ImPermissionContext } from './im-permission-registry'
-import { currentGuestPolicy } from './im-sender-standing'
+import { currentGuestPolicy, ImWakeOutsideScopeError, instanceTakesChat, resolveImPermission } from './im-sender-standing'
 import { createAIBrowserMcpServer } from '../../services/ai-browser'
 import { createTerminalMcpServer, getGlobalTerminalContext, isTerminalAvailable } from '../../services/ai-terminal'
 import { acquireChatBrowserContext, bindChatBrowserSession, endChatBrowserTurn, destroyChatBrowserContext } from './app-chat-browser'
@@ -932,7 +932,23 @@ async function runAppChatTurn(
     const pending = load()
     return preparationSignal ? waitForPreparation(pending, preparationSignal) : pending
   }
+  const inherited = participant?.execution
+  const ownerTurn = !teamContext?.origin && !inherited?.origin && !inherited?.delegatedPolicy && !inherited?.fileAccess &&
+    (!inherited || inherited.permissionMode === 'bypassPermissions') && permCtx?.isOwner !== false &&
+    (imSession ? permCtx?.isOwner === true : !!teamContext || parseNativeChatKey(conversationId)?.appId === appId)
+  const instanceId = imSession?.sessionId?.split(':', 1)[0]
+  const checkPiWake = imSession && teamContext && teamContext.kind !== 'human_message' ? () => {
+    // A teammate wake can carry the last sender's permissions from before a roster change.
+    const channel = instanceId && getActiveImChannelManager()?.getInstanceConfig(instanceId)
+    if (!channel || !channel.enabled || channel.appId !== appId || channel.teamId !== teamContext.teamId ||
+        !instanceTakesChat(channel, imSession.chatType)) throw new ImWakeOutsideScopeError()
+    if (!permCtx || !resolveImPermission(channel, permCtx.senderId, permCtx.senderName).isOwner) {
+      throw new Error('Pi could not confirm the current owner of this IM conversation. This request was not started.')
+    }
+  } : undefined
   const engineId = await prepare(() => resolveAppSessionEngine({
+    ownerTurn,
+    checkPiWake,
     engineId: app.userOverrides?.engineId,
     conversationId,
     binding: engineState.binding,
@@ -1340,6 +1356,10 @@ async function runAppChatTurn(
     memoryGuard: appMemoryGuard(memoryScope, `chat:${conversationId.slice(0, 8)}`, memorySettings),
   }))
   preparationSignal?.throwIfAborted()
+  if (engineId === 'pi' && teamContext) {
+    sdkOptions.requiredMcpTools = ['mcp__halo-team__team_send', 'mcp__halo-team__team_read_board']
+    if (!participant || participant.execution.sourceAppId) sdkOptions.requiredMcpTools.push('mcp__halo-report__report_to_user')
+  }
   if (omitClaudePluginSkills) sdkOptions.omitClaudePluginSkills = true
   else if (engineId === 'halo') sdkOptions.pluginSkillConversationId = conversationId
 
@@ -1352,7 +1372,7 @@ async function runAppChatTurn(
     sdkOptions.allowDangerouslySkipPermissions = inherited.allowDangerouslySkipPermissions === true
     if (inherited.allowedTools) sdkOptions.allowedTools = [...inherited.allowedTools]
     sdkOptions.disallowedTools = [...new Set([...(sdkOptions.disallowedTools ?? []), ...(inherited.disallowedTools ?? [])])]
-    if (engineId === 'halo') {
+    if (engineId === 'halo' || engineId === 'pi') {
       for (const key of ['disabledMcpTools', 'disabledMcpToolAliases'] as const) {
         if (!inherited[key]) continue
         const denied = new Map<string, string[]>(Object.entries(sdkOptions[key] ?? {}))
@@ -1569,7 +1589,6 @@ async function runAppChatTurn(
     sink.announceLiveInputs([notice], false)
     return true
   }, () => activityStore.replaceSessionEnvironment(conversationId, appId, environment))
-  const instanceId = imSession?.sessionId?.split(':', 1)[0]
   const imChatId = instanceId && imSession ? imSession.sessionId.slice(instanceId.length + 1) : undefined
   const authorizationRevision = instanceId ? getActiveImChannelManager()?.getAuthorizationRevision(instanceId) : undefined
   const imSessionRevision = imSession && imChatId ? getImSessionRegistry()?.getSessionRevision(appId, imSession.channel, imChatId) : undefined
@@ -1816,7 +1835,7 @@ async function runAppChatTurn(
       // A session records calls only if it was built to.
       {
         maintenanceSignal: turnContext.start.signal,
-        ...(applied?.enforced || memoryActive || borrowedTeamTurn ? { requireFreshInputs: true } : {}),
+        ...(applied?.enforced || memoryActive || borrowedTeamTurn || engineId === 'pi' ? { requireFreshInputs: true } : {}),
         creationContext: [recordsCalls ? RECORDED_SESSION : '', omitClaudePluginSkills ? 'without-plugin-instructions' : ''].filter(Boolean).join(':') || undefined,
         ...(sessionPlan.recoverNativeSession ? { recoverNativeSession: sessionPlan.recoverNativeSession } : {}),
       },

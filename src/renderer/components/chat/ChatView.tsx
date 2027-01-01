@@ -289,12 +289,13 @@ export function ChatView({ isCompact = false, isVisible = true, collaboration, p
   )
   const isLoadingConversation = useChatStore(s => s.isLoadingConversation)
   const loadError = useChatStore(s => activeConversationId ? s.conversationLoadErrors.get(activeConversationId) ?? null : null)
-  const { isGenerating, canAdd, isThinking, compactInfo, error, errorType, workDirIssue, pendingQuestion, hasStreamingContent } = useChatStore(
+  const { isGenerating, canAdd, ocrAvailable, isThinking, compactInfo, error, errorType, workDirIssue, pendingQuestion, hasStreamingContent } = useChatStore(
     useShallow(s => {
       const live = s.sessions.get(activeConversationId ?? '')
       return {
         isGenerating: live?.isGenerating ?? false,
         canAdd: live?.inputTurnId !== null && !live?.stopRequested,
+        ocrAvailable: live?.ocrAvailable,
         isThinking: live?.isThinking ?? false,
         compactInfo: live?.compactInfo ?? null,
         error: live?.error ?? null,
@@ -601,7 +602,7 @@ export function ChatView({ isCompact = false, isVisible = true, collaboration, p
       toolbarSlot={orgTools}
       sendSlot={sendControls}
       leadingSlot={isDigitalHuman && activeAppId && activeConversationId ? <ConversationRemindersMark appId={activeAppId} conversationId={activeConversationId} /> : undefined}
-      imagesViaOcr={!acceptsImages}
+      imagesViaOcr={!acceptsImages && (!isGenerating || (composerEngineId === 'pi' ? ocrAvailable === true : ocrAvailable !== false))}
     />
     </>
   )

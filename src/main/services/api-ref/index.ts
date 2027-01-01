@@ -123,11 +123,20 @@ function buildTools() {
   return [halo_api_ref]
 }
 
+const referenceServers = new WeakSet<object>()
+
+/** A user-installed server with the same name must not authorize the local API. */
+export function isApiRefMcpServer(server: unknown): boolean {
+  return typeof server === 'object' && server !== null && referenceServers.has(server)
+}
+
 export function createApiRefMcpServer() {
-  return createSdkMcpServer({
+  const server = createSdkMcpServer({
     name: HALO_API_TOOLSET_ID,
     version: '1.0.0',
     description: HALO_API_DESCRIPTION,
     tools: buildTools(),
   })
+  referenceServers.add(server)
+  return server
 }

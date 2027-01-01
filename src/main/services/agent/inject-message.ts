@@ -15,6 +15,7 @@ import { getProjectMcpMount } from './project-mcp'
 import { getWorkingDir } from './helpers'
 import { formatReferencesBlock } from './references'
 import type { ContentReference } from '../../../shared/types/content-reference'
+import type { LiveInputOutcome } from '../../../shared/types/agent-input'
 import type { ImageAttachment } from './types'
 import { conversationImageBatch, modelAcceptsImages, prepareNonVisionImageFallback } from './image-attachments'
 
@@ -55,21 +56,25 @@ export function injectMessage(conversationId: string, message: string, reference
   }
   const inputBatch = (input: Message) => engineImages?.length ? conversationImageBatch(conversationId, input) : [input]
   let recorded: Message | undefined
-  const onWithdrawn = () => {
+  const markOutcome = (inputOutcome: LiveInputOutcome) => {
     if (!recorded) {
-      console.warn(`[Agent][${conversationId}] Stopped live input has no record to mark`)
+      console.warn(`[Agent][${conversationId}] No live input record for outcome=${inputOutcome}`)
       return
     }
-    const stopped = updateMessageById(spaceId, conversationId, recorded.id, {
-      metadata: { ...recorded.metadata, inputOutcome: 'stopped' },
+    const updated = updateMessageById(spaceId, conversationId, recorded.id, {
+      metadata: { ...recorded.metadata, inputOutcome },
     })
-    if (!stopped) {
-      console.warn(`[Agent][${conversationId}] Stopped live input ${recorded.id} is no longer stored; mark skipped`)
+    if (!updated) {
+      console.warn(`[Agent][${conversationId}] Live input ${recorded.id} is no longer stored; mark skipped`)
       return
     }
-    emitAgentEvent('agent:input-stopped', spaceId, conversationId, { messages: inputBatch(stopped) })
+    emitAgentEvent('agent:input-stopped', spaceId, conversationId, { messages: inputBatch(updated) })
   }
-  if (!sendIntoLiveTurn(conversationId, text, engineImages, { onWithdrawn, hadImages: !!images?.length }, requester)) {
+  if (!sendIntoLiveTurn(conversationId, text, engineImages, {
+    onWithdrawn: () => markOutcome('stopped'),
+    onDeliveryFailed: markOutcome,
+    hadImages: !!images?.length,
+  }, requester)) {
     throw Object.assign(new Error('The live turn cannot accept input. Please try again.'), { retryable: false })
   }
   try {

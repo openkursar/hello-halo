@@ -283,9 +283,10 @@ async function send(ctx: BackendContext, conversationId: string, request: SendRe
     if (response && response.success === false) {
       console.error(`[ChatStore] Message refused for ${conversationId}: ${response.error ?? 'unknown error'}`)
       // A goal send reports its own failure.
-      withdraw(goal ? null : response.code === 'PAYLOAD_TOO_LARGE'
-        ? response.error ?? i18n.t('Failed to send message')
-        : i18n.t('Failed to send message'))
+      const failure = response.code === 'PI_UNAVAILABLE'
+        ? i18n.t('This installation changed or moved. Reconnect it to use Pi.')
+        : response.code === 'PAYLOAD_TOO_LARGE' ? response.error : undefined
+      withdraw(goal ? null : failure ?? i18n.t('Failed to send message'))
       return false
     }
     return true

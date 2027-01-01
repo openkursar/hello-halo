@@ -5,11 +5,12 @@ const state = vi.hoisted(() => ({
   app: null as InstalledApp | null,
   defaultEngine: 'halo',
   validate: vi.fn(),
+  available: vi.fn(),
   save: vi.fn(),
 }))
 vi.mock('../../../src/main/apps/manager', () => ({ getAppManager: () => ({ getApp: () => state.app, updateOverrides: state.save }) }))
 vi.mock('../../../src/main/apps/runtime', () => ({ getAppRuntime: () => null }))
-vi.mock('../../../src/main/services/agent', () => ({ assertEngineSourceSelection: state.validate, resolveDefaultEngine: async () => state.defaultEngine }))
+vi.mock('../../../src/main/services/agent', () => ({ assertEngineSourceSelection: state.validate, ensureEngineAvailable: state.available, resolveDefaultEngine: async () => state.defaultEngine }))
 
 import { updateOverrides } from '../../../src/main/controllers/app.controller'
 
@@ -18,6 +19,15 @@ beforeEach(() => {
   state.defaultEngine = 'halo'
   state.validate.mockReset().mockResolvedValue(undefined)
   state.save.mockReset()
+  state.available.mockReset().mockResolvedValue(undefined)
+})
+
+it('requires an available installation before opting an existing digital human into Pi', async () => {
+  state.available.mockRejectedValueOnce(new Error('Reconnect Pi'))
+  expect(await updateOverrides('person', { engineId: 'pi' })).toMatchObject({ success: false })
+  expect(state.save).not.toHaveBeenCalled()
+  expect(await updateOverrides('person', { engineId: 'pi' })).toMatchObject({ success: true })
+  expect(state.save).toHaveBeenCalledWith('person', { engineId: 'pi' })
 })
 
 it('checks the merged engine, account and model before saving one changed field', async () => {
@@ -38,6 +48,15 @@ it('allows unrelated settings even when a stored engine and account are incompat
   expect(await updateOverrides('person', { notificationLevel: 'all' })).toMatchObject({ success: true })
   expect(state.validate).not.toHaveBeenCalled()
   expect(state.save).toHaveBeenCalledWith('person', { notificationLevel: 'all' })
+})
+
+it.each([null, undefined])('does not reset a working engine to an inherited Pi default with %s', async engineId => {
+  state.defaultEngine = 'pi'
+  expect(await updateOverrides('person', { engineId })).toMatchObject({ success: false })
+  expect(state.save).not.toHaveBeenCalled()
+  expect(await updateOverrides('person', { notificationLevel: 'all' })).toMatchObject({ success: true })
+  delete state.app!.userOverrides.engineId
+  expect(await updateOverrides('person', { engineId })).toMatchObject({ success: true })
 })
 
 it('checks a reset against the available default while preserving the account and model', async () => {

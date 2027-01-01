@@ -100,6 +100,7 @@ export interface SessionState {
   turnId: number
   /** Null until the space host starts the reply. Older hosts omit the id at start. */
   inputTurnId?: string | null
+  ocrAvailable?: boolean
   stopRequested?: boolean
   // Wall-clock start of the current turn, set by sendMessage()/handleAgentTurnStart().
   // Task panel elapsed-time display reads this instead of approximating from
@@ -318,7 +319,7 @@ export interface ChatState {
   handleAgentCompact: (data: AgentEventBase & { trigger: 'manual' | 'auto'; preTokens: number }) => void
   handleAgentApiRetry: (data: ApiRetryEvent) => void
   handleAgentSessionInfo: (data: AgentEventBase & SessionInitInfo) => void
-  handleAgentTurnStart: (data: AgentEventBase & { autonomous?: boolean; inputTurnId?: string }) => void
+  handleAgentTurnStart: (data: AgentEventBase & { autonomous?: boolean; inputTurnId?: string; ocrAvailable?: boolean }) => void
 
   // AskUserQuestion handlers
   handleAskQuestion: (data: AgentEventBase & { id: string; questions: Question[] }) => void

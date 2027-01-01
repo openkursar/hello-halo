@@ -12,6 +12,7 @@ interface EngineSessionState {
   awaitingTurnStart?: true
   spaceId?: string
   inputTurnId?: string
+  ocrAvailable?: boolean
   pendingQuestion?: { id: string; questions: Question[] }
   apiRetry?: ApiRetryState
 }
@@ -89,6 +90,7 @@ export async function recoverSessionState(ctx: BackendContext, conversationId: s
     sessions.set(conversationId, {
       ...next, isGenerating: true, stopRequested: false,
       inputTurnId: inputTurnId ?? current?.inputTurnId ?? undefined,
+      ocrAvailable: snapshot.ocrAvailable,
       ...(restoreSteps || newTurn ? { isThinking: true, thoughts: snapshot.thoughts } : {}),
     })
     set({ sessions })

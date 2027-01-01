@@ -96,6 +96,8 @@ export interface EngineCapabilities {
   features: {
     skills: boolean
     mcp: boolean
+    /** Can run explicitly selected owner sessions, not restricted background queries. */
+    ownerSessions?: boolean
     hooks: boolean
     /**
      * Whether the engine enforces Halo's permission options — `allowedTools` /
@@ -187,15 +189,17 @@ export const HALO_CAPABILITIES: EngineCapabilities = {
 }
 
 /**
- * Codex (app-server) and DeepSeek Harness — see the adapter subtrees for the
- * canonical definitions. Re-exported here so callers don't need to reach into
- * an adapter subtree to get a descriptor.
+ * Codex (app-server), DeepSeek Harness and pi — see the adapter subtrees for
+ * the canonical definitions. Re-exported here so callers don't need to reach
+ * into an adapter subtree to get a descriptor.
  */
 export { CODEX_CAPABILITIES } from './codex/capabilities'
 export { DSH_CAPABILITIES } from './dsh/capabilities'
+export { PI_CAPABILITIES } from './pi/capabilities'
 
 import { CODEX_CAPABILITIES } from './codex/capabilities'
 import { DSH_CAPABILITIES } from './dsh/capabilities'
+import { PI_CAPABILITIES } from './pi/capabilities'
 
 /**
  * Resolve capabilities for an engine id. Used by `getEngineCapabilities()`
@@ -207,5 +211,41 @@ export function defaultCapabilitiesFor(engineId: EngineId): EngineCapabilities {
     case 'halo': return HALO_CAPABILITIES
     case 'codex': return CODEX_CAPABILITIES
     case 'dsh': return DSH_CAPABILITIES
+    case 'pi': return PI_CAPABILITIES
+  }
+}
+
+/**
+ * Contract of one-shot background `query()` tasks (team member suggestions,
+ * memory consolidation) on Pi, whose adapter cannot take Halo MCP servers,
+ * hooks or a tool-free allowlist. Non-Pi engines keep their existing query
+ * dispatch (an empty auto-allow list is not a universal tool prohibition), and
+ * interactive `createSession` use is never restricted here.
+ */
+export function assertQueryTaskCapabilities(
+  engineId: EngineId,
+  capabilities: Pick<EngineCapabilities, 'displayName' | 'features'>,
+  options: Record<string, any>
+): void {
+  if (engineId !== 'pi') return
+  const features = capabilities.features
+  const missing: string[] = []
+  const serverNames = options.mcpServers && typeof options.mcpServers === 'object'
+    ? Object.keys(options.mcpServers)
+    : []
+  const allowedTools = Array.isArray(options.allowedTools) ? options.allowedTools as unknown[] : undefined
+  const mcpAllowlisted = allowedTools?.some(tool => typeof tool === 'string' && tool.startsWith('mcp__')) === true
+  if ((serverNames.length > 0 || mcpAllowlisted) && !features.mcp) missing.push('MCP servers')
+  if (options.hooks && typeof options.hooks === 'object' && Object.keys(options.hooks).length > 0 && !features.hooks) {
+    missing.push('hooks')
+  }
+  // Pi ignores allowedTools entirely; on Pi an explicit `allowedTools: []`
+  // task contract cannot be honored without running its full built-in tool set.
+  if (allowedTools && allowedTools.length === 0) missing.push('a tool-free policy (allowedTools: [])')
+  if (missing.length > 0) {
+    throw new Error(
+      `Engine "${capabilities.displayName}" cannot run this task because it cannot honor ${missing.join(', ')}. ` +
+      `The task was declined without switching engines.`,
+    )
   }
 }

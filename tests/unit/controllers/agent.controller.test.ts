@@ -92,6 +92,12 @@ describe('sendMessage / injectMessage', () => {
     warn.mockRestore()
   })
 
+  it('identifies a Pi setup refusal before a turn starts', async () => {
+    m.sendMessage.mockRejectedValueOnce(Object.assign(new Error('Unavailable'), { name: 'EngineUnavailableError', engineId: 'pi' }))
+    expect(await sendMessage({ spaceId: 's', conversationId: 'c', message: 'x' }))
+      .toMatchObject({ success: false, code: 'PI_UNAVAILABLE' })
+  })
+
   it('passes the built request to the service', async () => {
     expect(await sendMessage({ spaceId: 's', conversationId: 'c', message: 'x', images: [] })).toEqual({ success: true })
     expect(m.sendMessage).toHaveBeenCalledWith({ spaceId: 's', conversationId: 'c', message: 'x' }, undefined, undefined)

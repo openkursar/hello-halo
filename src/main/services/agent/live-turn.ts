@@ -19,7 +19,7 @@
 
 import { v2Sessions, getConsumerHandle, activeSessions, hasPendingSessionInput } from './session-manager'
 import { buildMessageContent } from './message-utils'
-import type { ImageAttachment } from './types'
+import type { ImageAttachment, SessionLiveInputOptions } from './types'
 import { isSpaceUnderMaintenance } from './space-maintenance'
 import { getProjectMcpMount } from './project-mcp'
 
@@ -31,7 +31,7 @@ export function hasLiveTurn(conversationId: string): boolean {
   return activeSessions.has(conversationId) || hasPendingSessionInput(conversationId) || !!(consumer?.isRunning && consumer.getActiveSessionState())
 }
 
-export interface LiveInputOptions {
+export interface LiveInputOptions extends SessionLiveInputOptions {
   /** The engine may receive paths instead of the original images on non-vision models. */
   hadImages?: boolean
   /**
@@ -77,7 +77,7 @@ export function sendIntoLiveTurn(conversationId: string, text: string, images: I
     const content = buildMessageContent(text, images)
     const accepted = info.session.sendIntoLiveTurn(typeof content === 'string' ? content : {
       type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content },
-    }, { onWithdrawn })
+    }, { onWithdrawn, onDeliveryFailed: options.onDeliveryFailed })
     if (accepted && (images?.length || options.hadImages)) info.invalidateImageAttachments?.()
     return accepted
   } catch (err) {

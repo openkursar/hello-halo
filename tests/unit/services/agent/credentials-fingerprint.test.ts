@@ -122,6 +122,12 @@ describe('getSdkApiCredentials', () => {
 })
 
 describe('computeCredentialsFingerprint', () => {
+  it('rebuilds Pi on tool changes without changing other engines’ reuse', () => {
+    const fingerprint = (engineId: string, disallowedTools: string[]) => computeCredentialsFingerprint({ engineId, env: {}, disallowedTools })
+    expect(fingerprint('pi', [])).not.toBe(fingerprint('pi', ['Bash']))
+    expect(fingerprint('halo', [])).toBe(fingerprint('halo', ['Bash']))
+  })
+
   it('is stable across resolves that only differ in volatile per-request headers', () => {
     const a = computeCredentialsFingerprint(
       sdkOptionsWithEncodedKey({

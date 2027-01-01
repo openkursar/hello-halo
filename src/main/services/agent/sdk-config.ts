@@ -482,8 +482,10 @@ export function computeCredentialsFingerprint(sdkOptions: Record<string, any>): 
     // Organization sign-in variables are fixed at spawn too: signing in or out
     // rebuilds an idle session so its programs see the current access point.
     ...(sdkOptions.orgSessionEnv ? [`org:${String(sdkOptions.orgSessionEnv)}`] : []),
-    // A running dsh process cannot acquire or relinquish API access in place.
-    ...(sdkOptions.engineId === 'dsh' ? [JSON.stringify(selfApiEnvironment(env))] : []),
+    // Pi captures both limits and tool exclusions at launch, including lazy space sessions.
+    ...(sdkOptions.engineId === 'pi' ? [JSON.stringify([sdkOptions.maxTurns, sdkOptions.disallowedTools])] : []),
+    // Child processes cannot acquire or relinquish API access in place.
+    ...(sdkOptions.engineId === 'dsh' || sdkOptions.engineId === 'pi' ? [JSON.stringify(selfApiEnvironment(env))] : []),
   ].join('|')
   return createHash('sha256').update(material).digest('hex').slice(0, 16)
 }
@@ -632,6 +634,7 @@ export function computeSessionInputsFingerprint(sdkOptions: Record<string, any>)
     ? String(sdkOptions.extraArgs['dangerously-skip-permissions'] ?? '')
     : ''
   const inputs = [mcpKeys, prompt, permissionMode, disallowed, allowed, skipPermissions]
+  if (sdkOptions.requiredMcpTools) inputs.push(JSON.stringify(sdkOptions.requiredMcpTools))
   for (const key of ['disabledMcpTools', 'disabledMcpToolAliases'] as const) {
     const denials = sdkOptions[key] as Record<string, string[]> | undefined
     if (denials) inputs.push(JSON.stringify([key, ...Object.keys(denials).sort().map(server => [server, [...denials[server]].sort()])]))
@@ -1180,7 +1183,7 @@ export function applyMcpToolChoices(options: Record<string, any>, engineId: Engi
   }
   const disabled = Object.fromEntries(servers)
   options.disabledMcpTools = disabled
-  if (engineId === 'halo') {
+  if (engineId === 'halo' || engineId === 'pi') {
     const aliases = Object.entries(choices.legacy).flatMap(([server, tools]) => {
       const normalized = tools.filter(tool => tool === normalizeMcpName(tool))
       return normalized.length ? [[server, normalized] as const] : []
@@ -1208,14 +1211,14 @@ export function captureToolsetExecutionOptions(
     allowDangerouslySkipPermissions: options.allowDangerouslySkipPermissions === true,
     allowedTools: strings(options.allowedTools),
     disallowedTools: strings(options.disallowedTools),
-    ...(engineId === 'halo' && options.disabledMcpTools ? {
+    ...((engineId === 'halo' || engineId === 'pi') && options.disabledMcpTools ? {
       disabledMcpTools: options.disabledMcpTools as Record<string, string[]>,
       mcpToolChoiceAppIds: Object.fromEntries(Object.keys(options.disabledMcpTools).flatMap(server => {
         const appId = mountedMcpAppId(servers[server])
         return appId ? [[server, appId]] : []
       })),
     } : {}),
-    ...(engineId === 'halo' && options.disabledMcpToolAliases ? {
+    ...((engineId === 'halo' || engineId === 'pi') && options.disabledMcpToolAliases ? {
       disabledMcpToolAliases: options.disabledMcpToolAliases as Record<string, string[]>,
     } : {}),
     mcpServerNames: Object.keys(servers),

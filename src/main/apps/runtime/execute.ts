@@ -321,6 +321,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     let engineState = loadChatEngineState(environment.spacePath, app.id, runId)
     const legacySessionId = trigger.escalation?.sessionId ?? trigger.continue?.sessionId
     const engineId = await resolveAppSessionEngine({
+      ownerTurn: true,
       engineId: app.userOverrides?.engineId,
       conversationId: sessionKey,
       binding: engineState.binding,
@@ -602,6 +603,7 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
     })
 
     Object.assign(sdkOptions.mcpServers, agentExecution.tools)
+    if (engineId === 'pi') sdkOptions.requiredMcpTools = ['mcp__halo-report__report_to_user']
 
     // Override SDK options for automation context
     // An unattended run is not a conversation the owner opened; desktop plugin instructions stay out.
@@ -666,7 +668,19 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       )
     } else {
       admitTransientSession(runTag)
-      session = await createSession(sdkOptions)
+      if (engineId === 'pi' && abortSignal) {
+        // Once bound, the execution must interrupt and drain the turn before closing Pi.
+        const creation = new AbortController()
+        const cancel = () => creation.abort(new Error('Stopped by user'))
+        abortSignal.addEventListener('abort', cancel, { once: true })
+        try {
+          session = await createSession({ ...sdkOptions, abortController: creation })
+        } finally {
+          abortSignal.removeEventListener('abort', cancel)
+        }
+      } else {
+        session = await createSession(sdkOptions)
+      }
     }
     if (sessionLease) session = sessionLease.session
     if (isResuming) {

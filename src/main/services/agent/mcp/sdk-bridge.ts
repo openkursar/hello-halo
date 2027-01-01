@@ -285,7 +285,7 @@ function createMcpServerForInstance(
  * object. A client rejects a result that is not MCP content, so a tool that
  * works in the default engine would fail on every call through the bridge.
  */
-function normalizeToolResult(result: unknown): CallToolResult {
+export function normalizeToolResult(result: unknown): CallToolResult {
   if (result && typeof result === 'object' && Array.isArray((result as any).content)) {
     return result as CallToolResult
   }

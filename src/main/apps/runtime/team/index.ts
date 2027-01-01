@@ -56,6 +56,7 @@ import type { FileSendFn } from '../im-channels/file-send-mcp'
 import type { ImChannelInstance } from '../../../../shared/types/im-channel'
 import { beginAppChatTurnStart, isAppChatConversationGenerating, getAppChatTurnIdentity, injectIntoAppChatBatch, keepStoppedInputs } from '../app-chat-live-turn'
 import { withTurnEndingNote, type AppChatTurnEnding } from '../turn-ending'
+import { ImWakeOutsideScopeError } from '../im-sender-standing'
 import { getAppManager } from '../../manager'
 import { getSpaceDir } from '../../../services/space.service'
 import { onAgentEvent, evictIdleSession } from '../../../services/agent'
@@ -906,7 +907,7 @@ export function createDefaultSessionDeps(store: TeamStore): OrchestrationSession
       } catch (err) {
         // The chat is told as of a failed turn of its own; the team still gets
         // the failure. Loaded on use, as the turn itself is.
-        if (imRoute) {
+        if (imRoute && !(err instanceof ImWakeOutsideScopeError)) {
           await import('../im-error-reply')
             .then(({ imErrorReply }) => pushToFrontDesk(imRoute, imErrorReply(err), 'note that the turn failed'))
             .catch(loadError => console.error(`${LOG_TAG} could not tell the IM chat its turn failed:`, loadError))

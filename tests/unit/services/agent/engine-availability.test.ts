@@ -13,8 +13,16 @@ import fs from 'fs'
 import path from 'path'
 import { createHash } from 'node:crypto'
 
-const runtime = vi.hoisted(() => ({ launch: null as any, config: {} as any, resolve: vi.fn() }))
-vi.mock('../../../../src/main/foundation/config.service', () => ({ getConfig: () => runtime.config }))
+const runtime = vi.hoisted(() => ({ launch: null as any, config: {} as any, resolve: vi.fn(), checkPiInstallation: vi.fn(), saveConfig: vi.fn(), getConfigCalls: 0 }))
+vi.mock('../../../../src/main/foundation/config.service', () => ({
+  getConfig: () => { runtime.getConfigCalls++; return runtime.config },
+  saveConfig: runtime.saveConfig,
+}))
+vi.mock('../../../../src/main/services/agent/pi/resolve', () => ({
+  checkPiInstallation: runtime.checkPiInstallation,
+  findPiInstallations: vi.fn(),
+  selectedPiExecutable: vi.fn(),
+}))
 vi.mock('../../../../src/main/services/cc-runtime', () => ({ resolveCcRuntimeLaunch: runtime.resolve }))
 vi.mock('../../../../src/main/services/external-runtime', () => ({
   resolveExternalRuntimeLaunch: runtime.resolve,
@@ -72,6 +80,11 @@ describe('engine availability', () => {
     runtime.launch = null
     runtime.config = {}
     runtime.resolve.mockReset().mockImplementation(async () => runtime.launch)
+    runtime.checkPiInstallation.mockReset()
+    runtime.getConfigCalls = 0
+    runtime.saveConfig.mockReset().mockImplementation((patch: any) => {
+      runtime.config = { ...runtime.config, agent: { ...runtime.config.agent, ...patch.agent } }
+    })
     fs.mkdirSync(appNodeModules(), { recursive: true })
   })
 
@@ -197,6 +210,75 @@ describe('engine availability', () => {
 
     expect(first.version).toBe(second.version)
     expect(first.fingerprint).not.toBe(second.fingerprint)
+  })
+
+  describe('connectLocalEngine', () => {
+    const installation = { selectedPath: '/typed/pi', version: '1.12.0', stamp: 'stamp-1' }
+
+    it('returns the selection only after it is persisted', async () => {
+      runtime.checkPiInstallation.mockResolvedValue(installation)
+      const { connectLocalEngine } = await loadProbe()
+
+      await expect(connectLocalEngine('/typed/pi')).resolves.toEqual(installation)
+      expect(runtime.config.agent.piRuntime).toEqual(installation)
+    })
+
+    it('throws instead of reporting success when saveConfig skips persistence', async () => {
+      runtime.config = { agent: { piRuntime: { selectedPath: '/old/pi', version: '1.8.0', stamp: 'old' } } }
+      runtime.checkPiInstallation.mockResolvedValue(installation)
+      // Mirrors saveConfig on an unreadable config.json: in-memory merge returned,
+      // disk write skipped — getConfig() still returns the old persisted state.
+      runtime.saveConfig.mockImplementation(() => ({}))
+      const { connectLocalEngine } = await loadProbe()
+
+      await expect(connectLocalEngine('/typed/pi')).rejects.toThrow(/configuration file could not be updated/)
+      expect(runtime.config.agent.piRuntime.selectedPath).toBe('/old/pi')
+    })
+
+    it('does not persist anything when the executable cannot be verified', async () => {
+      runtime.checkPiInstallation.mockResolvedValue(null)
+      const { connectLocalEngine } = await loadProbe()
+
+      await expect(connectLocalEngine('/bad/pi')).rejects.toThrow(/could not be verified/)
+      expect(runtime.saveConfig).not.toHaveBeenCalled()
+    })
+
+    it.each(['EACCES', 'ENOSPC'])('classifies a throwing save (%s) as a persistence failure, not a path failure', async code => {
+      runtime.checkPiInstallation.mockResolvedValue(installation)
+      runtime.saveConfig.mockImplementation(() => {
+        throw Object.assign(new Error(`${code}: permission denied`), { code })
+      })
+      const { connectLocalEngine, PiConnectionPersistError } = await import('../../../../src/main/services/agent/engine-availability')
+
+      await expect(connectLocalEngine('/typed/pi')).rejects.toBeInstanceOf(PiConnectionPersistError)
+    })
+  })
+
+  it('makes zero config reads on warm (and bundled package) Halo lookups', async () => {
+    writePackage(
+      HALO_PACKAGE,
+      { name: HALO_PACKAGE, version: '1.0.0', main: 'dist/index.js' },
+      { 'dist/index.js': 'export const query = () => {}' },
+      true,
+    )
+    const { getEngineAvailability } = await loadProbe()
+    runtime.getConfigCalls = 0
+
+    for (let i = 0; i < 20; i++) await getEngineAvailability(['halo'])
+    expect(runtime.getConfigCalls).toBe(0)
+  })
+
+  it('shares a single config snapshot across availability probes when one is passed', async () => {
+    runtime.config = { agent: { piRuntime: { selectedPath: '/snapshot/pi', version: '1.0.0', stamp: 's' } } }
+    const { getEngineAvailability } = await loadProbe()
+    const snapshot = runtime.config
+    runtime.getConfigCalls = 0
+
+    await getEngineAvailability(['pi'], snapshot)
+    expect(runtime.getConfigCalls).toBe(0)
+
+    await getEngineAvailability(['pi'])
+    expect(runtime.getConfigCalls).toBe(1)
   })
 
   it('rejects a native manifest without the current platform library', async () => {

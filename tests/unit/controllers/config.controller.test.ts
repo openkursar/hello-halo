@@ -93,6 +93,18 @@ describe('SMTP password in HTTP config responses', () => {
 })
 
 describe('explicit external engine choice', () => {
+  it('refuses a new Pi default without trapping existing settings or preventing a switch away', () => {
+    vi.mocked(isConfigUnreadable).mockReturnValue(false)
+    vi.mocked(saveConfig).mockClear()
+    vi.mocked(getConfig).mockReturnValue({ agent: { sdkEngine: 'halo' } } as any)
+    expect(setConfig({ agent: { sdkEngine: 'pi' } })).toMatchObject({ success: false })
+    expect(saveConfig).not.toHaveBeenCalled()
+    vi.mocked(getConfig).mockReturnValue({ agent: { sdkEngine: 'pi' } } as any)
+    setConfig({ agent: { sdkEngine: 'pi', maxTurns: 20 } })
+    setConfig({ agent: { sdkEngine: 'halo' } })
+    expect(vi.mocked(saveConfig).mock.calls.map(([update]) => update.agent?.sdkEngine)).toEqual(['pi', 'halo'])
+  })
+
   it.each(['anthropic', 'codex'] as const)('changes the %s default without manufacturing executable trust', sdkEngine => {
     vi.mocked(getConfig).mockReturnValue({ agent: { sdkEngine: 'halo', ccRuntime: { selectedPath: '/old', discoveryCompleted: true } } } as any)
     vi.mocked(saveConfig).mockClear()
@@ -104,7 +116,7 @@ describe('explicit external engine choice', () => {
     expect(saved.agent?.codexRuntime).toBeUndefined()
   })
 
-  it.each(['ccRuntime', 'codexRuntime'] as const)('does not accept %s paths, integrity or selection origin from a client snapshot', key => {
+  it.each(['ccRuntime', 'codexRuntime', 'piRuntime'] as const)('does not accept %s paths, integrity or selection origin from a client snapshot', key => {
     vi.mocked(getConfig).mockReturnValue({ agent: { sdkEngine: 'halo', [key]: { selectedPath: '/checked', selectionOrigin: 'user' } } } as any)
     vi.mocked(saveConfig).mockClear()
     setConfig({ agent: { maxTurns: 200, [key]: { selectedPath: '/untrusted', selectionOrigin: 'user', managedIntegrity: 'untrusted' } } })

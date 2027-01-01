@@ -2,6 +2,7 @@ import type { EngineId } from '../../../shared/types/engine'
 import type { EngineSessionBinding, EngineSessionState } from '../../../shared/types/engine-session'
 import {
   ensureEngineAvailable,
+  getEngineCapabilities,
   getLegacyEngine,
   resolveHistoricalEngine,
   getSessionEngineId,
@@ -18,15 +19,26 @@ interface AppEngineSelection {
   binding?: EngineSessionBinding
   routingEngine?: EngineId
   legacySessionId?: string
+  ownerTurn?: boolean
+  checkPiWake?: () => void
 }
 
 /** A running session keeps its engine; an explicit preference applies at its next idle turn. */
 export async function resolveAppSessionEngine(selection: AppEngineSelection): Promise<EngineId> {
   const resident = selection.conversationId ? getSessionEngineId(selection.conversationId) : undefined
-  if (resident && selection.conversationId && isSessionBusy(selection.conversationId)) return resident
+  const busy = resident && selection.conversationId && isSessionBusy(selection.conversationId)
   const historical = selection.binding?.engineId ?? selection.routingEngine
-  const engineId = selection.engineId ?? resident ?? (historical ? resolveHistoricalEngine(historical) : undefined)
-      ?? (selection.legacySessionId ? getLegacyEngine() : await resolveDefaultEngine())
+  const selected = busy ? resident : selection.engineId ?? resident ?? (historical ? resolveHistoricalEngine(historical) : undefined)
+  const engineId = selected ?? (selection.legacySessionId ? getLegacyEngine() : await resolveDefaultEngine())
+  if (engineId === 'pi') {
+    selection.checkPiWake?.()
+    if (!selected || !selection.ownerTurn || !getEngineCapabilities(engineId)?.features.ownerSessions) {
+      throw new Error('Pi requires an explicit engine choice and an owner request without delegated restrictions. This request was not started.')
+    }
+  } else if (!busy && getEngineCapabilities(engineId)?.features.mcp === false) {
+    throw new Error('Digital humans require Halo tools. Choose an engine with MCP support.')
+  }
+  if (busy) return engineId
   await ensureEngineAvailable(engineId)
   return engineId
 }

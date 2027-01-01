@@ -62,5 +62,5 @@ paths:
 dependsOn:
   - startup
 scope:
-  en: API-key, OAuth and delegated-login accounts; model budgets and capabilities; Halo SDK by default, optional external Claude Code, Codex and dsh engines. The default engine for new conversations changes without restarting; existing conversations retain their engine until explicitly moved.
-  zh: API Key、OAuth 与委托登录账户；模型预算与能力；默认 Halo SDK，可选外部 Claude Code、Codex 及 dsh 引擎。新对话的默认引擎无需重启即可切换，已有对话保持其引擎直到被明确迁移。
+  en: API-key, OAuth and delegated-login accounts; model budgets and capabilities; Halo SDK by default, optional external Claude Code, Codex, dsh and local Pi engines. The default engine for new conversations changes without restarting; existing conversations retain their engine until explicitly moved.
+  zh: API Key、OAuth 与委托登录账户；模型预算与能力；默认 Halo SDK，可选外部 Claude Code、Codex、dsh 及本机 Pi 引擎。新对话的默认引擎无需重启即可切换，已有对话保持其引擎直到被明确迁移。

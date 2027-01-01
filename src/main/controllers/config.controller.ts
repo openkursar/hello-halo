@@ -186,7 +186,7 @@ export function updateConfig(updates: Record<string, unknown>, snapshotEpoch?: n
     if (Object.hasOwn(updates, 'agent') && (!agent || typeof agent !== 'object' || Array.isArray(agent))) throw new Error('Invalid agent settings')
     if (agent && typeof agent === 'object') {
       const preferences = { ...agent } as Record<string, unknown>
-      for (const key of ['ccRuntime', 'codexRuntime'] as const) {
+      for (const key of ['ccRuntime', 'codexRuntime', 'piRuntime'] as const) {
         if (!(key in preferences)) continue
         const stored = (existing.agent as Record<string, unknown> | undefined)?.[key]
         if (JSON.stringify(preferences[key]) !== JSON.stringify(stored)) {
@@ -213,6 +213,9 @@ export function updateConfig(updates: Record<string, unknown>, snapshotEpoch?: n
       }
       if ('includeClaudePluginSkills' in preferences && typeof preferences.includeClaudePluginSkills !== 'boolean') throw new Error('Invalid Claude Code plugin setting')
       if ('sdkEngine' in preferences && !isEngineId(preferences.sdkEngine)) throw new Error('Unknown agent engine')
+      if (preferences.sdkEngine === 'pi' && storedAgent?.sdkEngine !== 'pi') {
+        throw new Error('Pi cannot be the default engine. Choose it for an individual conversation instead.')
+      }
       if (isEngineId(preferences.sdkEngine) && preferences.sdkEngine !== (storedAgent?.sdkEngine ?? 'halo') && !isEngineId(storedAgent?.legacySdkEngine)) {
         preferences.legacySdkEngine = getDefaultEngine()
       }

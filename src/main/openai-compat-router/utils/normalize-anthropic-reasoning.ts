@@ -19,8 +19,12 @@
 
 import type { AnthropicRequest, AnthropicThinkingConfig, BackendConfig } from '../types'
 import {
+  MIN_ANSWER_TOKENS,
+  MIN_THINKING_BUDGET,
+  REASONING_EFFORT_THINKING_BUDGET,
   inferReasoningEffortFromBudget,
   isReasoningEffortLevel,
+  type ReasoningEffortLevel,
 } from '../../../shared/constants/reasoning-effort'
 import {
   forcedThinkingLevel,
@@ -29,6 +33,7 @@ import {
   type ReasoningEffortProfile,
 } from '../../../shared/constants/reasoning-effort-profiles'
 
+type ReasoningConfig = Pick<BackendConfig, 'reasoningEffort' | 'pickedReasoningEffort' | 'piGroupThinking'>
 type Target = { off: true } | { off: false; effort: string }
 
 const OFF: Target = { off: true }
@@ -52,11 +57,21 @@ function resolveTarget(
   return undefined
 }
 
+function budgetForLevel(level: ReasoningEffortLevel, maxTokens?: number): number | null {
+  const budget = level === 'off' ? undefined : REASONING_EFFORT_THINKING_BUDGET[level]
+  if (!budget) return null
+  if (typeof maxTokens !== 'number' || !Number.isFinite(maxTokens) || maxTokens <= 0) return budget
+  const ceiling = maxTokens - MIN_ANSWER_TOKENS
+  return ceiling < MIN_THINKING_BUDGET ? null : Math.min(budget, ceiling)
+}
+
 /** Thinking block and effort for `target`; `undefined` leaves a field out. */
 function shape(
   thinking: AnthropicThinkingConfig,
   profile: ReasoningEffortProfile,
-  target: Target
+  target: Target,
+  config: ReasoningConfig,
+  maxTokens?: number
 ): { thinking?: AnthropicThinkingConfig; effort?: string } {
   const claude = profile.anthropic
   const forced = target.off ? forcedThinkingLevel(profile) : undefined
@@ -72,9 +87,26 @@ function shape(
   const effort = isReasoningEffortLevel(level) ? profileEffort(level, profile) : level
 
   if (!claude) {
+    if (config.piGroupThinking && profile.thinkingToggle && thinking.type === 'disabled' &&
+        !target.off && isReasoningEffortLevel(config.pickedReasoningEffort)) {
+      return { thinking: { type: 'enabled' }, effort }
+    }
     // A model that cannot stop thinking rejects `disabled`; left out, it
     // thinks by default.
     return { thinking: forced && thinking.type === 'disabled' ? undefined : thinking, effort }
+  }
+
+  // Pi's group budget is provisional: only the chosen member knows its configured depth.
+  const memberBudget = config.piGroupThinking && thinking.type === 'enabled' &&
+    !config.pickedReasoningEffort && isReasoningEffortLevel(config.reasoningEffort)
+  if (claude.mode === 'budget' && (thinking.type === 'disabled' || memberBudget)) {
+    const budget = isReasoningEffortLevel(effort) ? budgetForLevel(effort, maxTokens) : null
+    if (budget !== null || memberBudget) {
+      return {
+        thinking: budget === null ? { type: claude.disableType ?? 'disabled' } : { type: 'enabled', budget_tokens: budget },
+        effort: claude.effort ? effort : undefined,
+      }
+    }
   }
 
   return {
@@ -99,7 +131,7 @@ const loggedDecisions = new Set<string>()
  */
 export function resolveAnthropicReasoning(
   request: AnthropicRequest,
-  config: Pick<BackendConfig, 'reasoningEffort' | 'pickedReasoningEffort'>
+  config: ReasoningConfig
 ): { request: AnthropicRequest; modified: boolean } {
   const original = request.thinking
   if (!original) return { request, modified: false }
@@ -108,7 +140,7 @@ export function resolveAnthropicReasoning(
   const target = resolveTarget(original, profile, config.reasoningEffort, config.pickedReasoningEffort)
   if (!target) return { request, modified: false }
 
-  const { thinking, effort } = shape(original, profile, target)
+  const { thinking, effort } = shape(original, profile, target, config, request.max_tokens)
 
   const outputConfig = { ...request.output_config }
   if (effort) outputConfig.effort = effort
@@ -130,7 +162,7 @@ export function resolveAnthropicReasoning(
 
 export function normalizeAnthropicReasoning(
   request: AnthropicRequest,
-  config: Pick<BackendConfig, 'reasoningEffort' | 'pickedReasoningEffort'>
+  config: ReasoningConfig
 ): { request: AnthropicRequest; modified: boolean } {
   const result = resolveAnthropicReasoning(request, config)
   if (!result.modified) return result

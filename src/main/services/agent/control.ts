@@ -226,6 +226,7 @@ export function getSessionState(conversationId: string, options: { since?: strin
   thoughts: Thought[]
   awaitingTurnStart?: true
   inputTurnId?: string
+  ocrAvailable?: boolean
   spaceId?: string
   pendingQuestion?: RecoverablePendingQuestion
   /** The retry the engine is waiting on, with the wait left as of now. */
@@ -249,10 +250,13 @@ export function getSessionState(conversationId: string, options: { since?: strin
   if (consumer && consumer.isRunning) {
     const sessionState = consumer.getActiveSessionState()
     if (sessionState) {
-      const inputTurnId = v2Sessions.get(conversationId)?.inputTurnId
+      const info = v2Sessions.get(conversationId)
+      const inputTurnId = info?.inputTurnId
+      const ocrAvailable = info?.session.ocrAvailable
       return {
         isActive: true,
         ...(inputTurnId ? { inputTurnId } : {}),
+        ...(ocrAvailable !== undefined ? { ocrAvailable } : {}),
         ...readThoughts(sessionState),
         spaceId: sessionState.spaceId,
         pendingQuestion,

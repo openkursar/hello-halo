@@ -1018,12 +1018,12 @@ async function getOrCreateSessionResult(
   const inFlight = inFlightSessionCreations.get(conversationId)
   if (inFlight) {
     const sameSource = inFlight.sourceId === getSdkSourceId(sdkOptions)
-    const sameHaloContext = engineId !== 'halo' || (
+    const sameSessionContext = (engineId !== 'halo' && engineId !== 'pi') || (
       inFlight.selectedModel === sdkOptions.apiCredentials?.model &&
       inFlight.orgSessionEnv === sdkOptions.orgSessionEnv
     )
     const invalidated = isRebuildPending(conversationId)
-    const shareable = !invalidated && sameSource && sameHaloContext && inFlight.engineId === engineId &&
+    const shareable = !invalidated && sameSource && sameSessionContext && inFlight.engineId === engineId &&
       inFlight.desktopProjectTools === gates?.desktopProjectTools &&
       inFlight.pluginSkillConversationId === sdkOptions.pluginSkillConversationId &&
       inFlight.automaticTools === automaticTools &&
@@ -1434,7 +1434,7 @@ async function getOrCreateV2SessionInner(
   if (sessionId && engineId === 'dsh') {
     // A new harness process has no native history, even if given the previous id.
     await recoverNativeSession(new NativeSessionResumeError(engineId, sessionId))
-  } else if (sessionId && workDir && engineId !== 'codex') {
+  } else if (sessionId && workDir && engineId !== 'codex' && engineId !== 'pi') {
     // Attempt to migrate session file from old config directory if needed
     const sessionExists = await migrateSessionIfNeeded(workDir, sessionId, sdkOptions.env?.CLAUDE_CONFIG_DIR, engineId, sdkOptions.strictNativeResume === true)
     if (sessionExists) {
@@ -1594,7 +1594,7 @@ async function getOrCreateV2SessionInner(
       model: sdkOptions.apiCredentials?.model ?? sdkOptions.model ?? '',
       supportsVision: sdkOptions.apiCredentials?.supportsVision,
       visionOverride: sdkOptions.apiCredentials?.visionOverride,
-      ocrAvailable: Boolean(sdkOptions.mcpServers?.ocr),
+      ocrAvailable: session.ocrAvailable ?? Boolean(sdkOptions.mcpServers?.ocr),
     },
     credentialsGeneration: creationCredentialsGeneration,
     credentialsFingerprint: currentFingerprint,
@@ -1683,6 +1683,8 @@ async function ensureSessionWarmInner(spaceId: string, conversationId: string, m
   const conversation = getConversation(spaceId, conversationId)
   if (!conversation) return
   const engineId = await resolveConversationEngine(conversation, getSessionEngineId(conversationId), isSessionBusy(conversationId))
+  // Each Pi session owns a CLI process, even before its first prompt.
+  if (purpose === 'speculative' && engineId === 'pi') return
   const desktopProjectTools = purpose === 'speculative' && engineId === 'halo'
   const continuation = await prepareConversationContinuation(spaceId, conversationId, conversation, engineId)
   const sessionId = continuation.resumeSessionId
@@ -2481,6 +2483,12 @@ export function handleMcpAppsChange(spaceId: string | null, change?: McpAppChang
   if (spaceId === null) {
     invalidateAllSessions()
   } else {
+    // Pi snapshots its tool choices before the external MCP handshake completes.
+    for (const [id, creation] of inFlightSessionCreations) {
+      if (creation.engineId === 'pi' && creation.spaceId === spaceId && !v2Sessions.has(id)) {
+        requestSessionRebuild(id, 'MCP change during Pi session creation')
+      }
+    }
     invalidateSessionsForSpace(spaceId)
   }
 }

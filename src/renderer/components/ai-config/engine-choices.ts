@@ -1,7 +1,36 @@
 import { ENGINE_IDS, type EngineId } from '../../../shared/types/engine'
 import type { RuntimeId } from '../../../shared/types/external-runtime'
 import { getEngineSourceCompatibility, type EngineSourceDescriptor, type EngineSourceIssueCode } from '../../../shared/engine-source'
-import type { EngineAvailabilityReport } from '../../types'
+import type { EngineAvailabilityReport, EngineCapabilities } from '../../types'
+
+interface EngineDescriptorApi {
+  getEngineAvailability: () => Promise<{ success: boolean; data?: unknown }>
+  getEngineCapabilities: (engineId: EngineId) => Promise<{ success: boolean; data?: unknown }>
+}
+
+/**
+ * Load engine availability and capability descriptors with requests overlapped.
+ * Descriptors are required only for engines the host's availability report
+ * lists, so a newer client paired with a pre-Pi host never fails on Pi.
+ */
+export async function loadEngineReportAndCapabilities(
+  api: EngineDescriptorApi,
+): Promise<{ report: EngineAvailabilityReport; capabilities: Partial<Record<EngineId, EngineCapabilities>> } | null> {
+  const capabilityCalls = new Map(ENGINE_IDS.map(engineId => [
+    engineId,
+    Promise.resolve(api.getEngineCapabilities(engineId)).catch(() => ({ success: false, data: undefined })),
+  ]))
+  const report = await api.getEngineAvailability()
+  if (!report.success || !report.data) return null
+  const reportData = report.data as EngineAvailabilityReport
+  const requestedIds = ENGINE_IDS.filter(engineId => reportData.engines.some(item => item.engineId === engineId))
+  const descriptors = await Promise.all(requestedIds.map(engineId => capabilityCalls.get(engineId)!))
+  if (descriptors.some(result => !result.success || !result.data)) return null
+  return {
+    report: reportData,
+    capabilities: Object.fromEntries(descriptors.map((result, index) => [requestedIds[index], result.data as EngineCapabilities])) as Partial<Record<EngineId, EngineCapabilities>>,
+  }
+}
 
 export interface IncompatibleEngines {
   code: EngineSourceIssueCode

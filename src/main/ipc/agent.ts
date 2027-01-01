@@ -23,13 +23,13 @@ import {
   onAgentEvent,
   onAgentBroadcast,
   withInputImageFiles,
+  getEngineCapabilities, getEngineAvailabilityReport, getActiveEngine, resolveDefaultEngine,
+  connectLocalEngine, scanLocalEngine, PiConnectionPersistError,
   waitForSdkInitialization
 } from '../services/agent'
 import type { GoalInput } from '../../shared/types/goal'
 import type { AgentInjectRequest, AgentSendRequest } from '../../shared/types/agent-send'
 import * as agentController from '../controllers/agent.controller'
-import { getEngineCapabilities, getActiveEngine, getDegradedFromEngine, resolveDefaultEngine } from '../services/agent/resolved-sdk'
-import { getEngineAvailability } from '../services/agent/engine-availability'
 import { defaultCapabilitiesFor } from '../services/agent/capabilities'
 import { resolveCodexPendingQuestion } from '../services/agent/codex'
 import { getMainWindow } from '../foundation/window.service'
@@ -151,7 +151,19 @@ export function registerAgentHandlers(): void {
   // IPC Handlers
   // ============================================
 
-  const { sendMessage, injectMessage, setGoal, ensureSessionWarm: warm, ...agentMethods } = agentRpc
+  const { sendMessage, injectMessage, setGoal, ensureSessionWarm: warm, scanLocalEngine: scan, connectLocalEngine: connect, ...agentMethods } = agentRpc
+  ipcMain.handle(scan.channel, async event => {
+    if (!isDesktopOwner(event)) return { success: false }
+    try { return { success: true, data: await scanLocalEngine() } }
+    catch { return { success: false } }
+  })
+  ipcMain.handle(connect.channel, async (event, path: string) => {
+    if (!isDesktopOwner(event)) return { success: false }
+    try { return { success: true, data: await connectLocalEngine(path) } }
+    catch (error) {
+      return { success: false, ...(error instanceof PiConnectionPersistError ? { code: 'persist' as const } : {}) }
+    }
+  })
   ipcMain.handle(warm.channel, (event, spaceId: string, conversationId: string) => {
     if (isDesktopOwner(event)) {
       ensureSessionWarm(spaceId, conversationId).catch(error => console.error('[IPC] ensureSessionWarm error:', error))
@@ -257,16 +269,7 @@ export function registerAgentHandlers(): void {
     // it to offer only runnable engines and to explain a degradation.
     getEngineAvailability: async () => {
       try {
-        await resolveDefaultEngine()
-        return {
-          success: true,
-          data: {
-            engines: await getEngineAvailability(),
-            activeEngine: getActiveEngine(),
-            defaultEngine: getActiveEngine(),
-            degradedFrom: getDegradedFromEngine(),
-          },
-        }
+        return { success: true, data: await getEngineAvailabilityReport() }
       } catch (error: unknown) {
         const err = error as Error
         console.error('[IPC] agent:get-engine-availability error:', err)

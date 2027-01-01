@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EngineAvailabilityReport } from '../../../src/renderer/types'
-import type { EngineId } from '../../../src/shared/types/engine'
+import { ENGINE_IDS, type EngineId } from '../../../src/shared/types/engine'
 import type { RuntimeId, RuntimeInstallation, RuntimeStatus } from '../../../src/shared/types/external-runtime'
 
 const env = vi.hoisted(() => ({
@@ -36,7 +36,7 @@ import { AppEngineUnavailableNotice } from '../../../src/renderer/components/app
 function report(available: EngineId[]): EngineAvailabilityReport {
   return {
     defaultEngine: 'halo', activeEngine: 'halo', degradedFrom: null,
-    engines: (['anthropic', 'halo', 'codex', 'dsh'] as const).map(engineId => ({ engineId, available: available.includes(engineId), version: '', fingerprint: '' })),
+    engines: ENGINE_IDS.map(engineId => ({ engineId, available: available.includes(engineId), version: '', fingerprint: '' })),
   }
 }
 
@@ -60,11 +60,13 @@ describe('which engines a picker lists', () => {
   })
 
   it('lists every engine that runs as ready', () => {
-    expect(kinds(listEngineChoices({ report: report(['anthropic', 'halo', 'codex', 'dsh']), remote: false })))
-      .toEqual({ anthropic: 'ready', halo: 'ready', codex: 'ready', dsh: 'ready' })
+    expect(kinds(listEngineChoices({ report: report([...ENGINE_IDS]), remote: false })))
+      .toEqual(Object.fromEntries(ENGINE_IDS.map(engineId => [engineId, 'ready'])))
   })
 
   it('offers no setup on a remote client, where installations cannot be set up', () => {
+    // pi is unavailable here and cannot be set up remotely, so the picker
+    // omits it (an unsetuppable engine is listed only while it is saved).
     expect(kinds(listEngineChoices({ report: report(['halo', 'dsh']), remote: true }))).toEqual({ halo: 'ready', dsh: 'ready' })
   })
 
@@ -75,7 +77,7 @@ describe('which engines a picker lists', () => {
   })
 
   it('lists every engine while availability is still unknown', () => {
-    expect(listEngineChoices({ report: null, remote: false })).toHaveLength(4)
+    expect(listEngineChoices({ report: null, remote: false })).toHaveLength(ENGINE_IDS.length)
   })
 })
 
