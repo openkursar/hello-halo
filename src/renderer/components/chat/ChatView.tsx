@@ -53,6 +53,7 @@ import { api } from '../../api'
 import { orgSignInOffered } from '../../api/enterprise-identity.api'
 import { useConversationDetail } from '../../hooks/useConversationDetail'
 import { useConversationEngineId } from '../../hooks/useConversationEngine'
+import { useEngineCapabilities } from '../../stores/engine.store'
 import { useVisibleConversation } from '../../hooks/useVisibleConversation'
 import type { ImageAttachment, Thought } from '../../types'
 import type { SlashCommandItem } from '../../types/slash-command'
@@ -374,6 +375,9 @@ export function ChatView({ isCompact = false, isVisible = true, collaboration, p
   } : undefined, [currentSpaceId, selectedAppId, activeAppId, activeAppName, digitalHumanOptions, digitalHumanSelectorLocked, clearAppChatSelection, selectAppChatConversation])
 
   const composerEngineId = isGenerating ? engineId : (isDigitalHuman ? activeApp?.userOverrides.engineId : requestedEngine) ?? engineId
+  const composerEngineCapabilities = useEngineCapabilities(composerEngineId)
+  const engineSupportsOcr = composerEngineCapabilities?.features.mcp === true
+  const imagesUnsupported = !acceptsImages && composerEngineCapabilities?.features.mcp === false
   const sendWithGoal = useCallback(
     (content: string, images: ImageAttachment[] | undefined, thinkingEnabled: boolean, goal: GoalInput, references?: ContentReference[]) =>
       sendMessage(content, images, thinkingEnabled, { goal, ...(references?.length ? { references } : {}) }),
@@ -601,7 +605,8 @@ export function ChatView({ isCompact = false, isVisible = true, collaboration, p
       toolbarSlot={orgTools}
       sendSlot={sendControls}
       leadingSlot={isDigitalHuman && activeAppId && activeConversationId ? <ConversationRemindersMark appId={activeAppId} conversationId={activeConversationId} /> : undefined}
-      imagesViaOcr={!acceptsImages}
+      imagesViaOcr={!acceptsImages && engineSupportsOcr}
+      imagesUnsupported={imagesUnsupported}
     />
     </>
   )

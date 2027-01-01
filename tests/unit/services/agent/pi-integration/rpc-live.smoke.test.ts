@@ -1,7 +1,7 @@
 /** Real Pi and Halo router, isolated profile and a scripted local model. */
 import { describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -203,4 +203,92 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       rmSync(root, { recursive: true, force: true })
     }
   }, 90_000)
+
+  it('delivers two live additions together on the next model step without changing user or project Pi settings', async () => {
+    const [command] = await findPiInstallations()
+    expect(command).toBeTruthy()
+    config.agent.piRuntime = await checkPiInstallation(command)
+    expect(config.agent.piRuntime).toBeTruthy()
+    const { createPiSdkModule } = await import('../../../../../src/main/services/agent/pi')
+    const { stopOpenAICompatRouter } = await import('../../../../../src/main/openai-compat-router')
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-live-steer-'))
+    const userAgentDir = path.join(root, 'agent')
+    mkdirSync(userAgentDir, { recursive: true })
+    const userSettingsPath = path.join(userAgentDir, 'settings.json')
+    const userSettingsRaw = JSON.stringify({ steeringMode: 'one-at-a-time', theme: 'dark' }, null, 2) + '\n'
+    writeFileSync(userSettingsPath, userSettingsRaw)
+    // Also place a project-local override to verify both global and project preferences stay untouched.
+    mkdirSync(path.join(root, '.pi'), { recursive: true })
+    const projectSettingsPath = path.join(root, '.pi', 'settings.json')
+    const projectSettingsRaw = JSON.stringify({ steeringMode: 'one-at-a-time' }, null, 2) + '\n'
+    writeFileSync(projectSettingsPath, projectSettingsRaw)
+
+    const gateFile = path.join(root, 'release-tool')
+    const requests: Array<{ messages: unknown[] }> = []
+    const server = createServer(async (request, response) => {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      const parsed = JSON.parse(body)
+      requests.push(parsed)
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      if (requests.length === 1) {
+        const call = {
+          index: 0, id: 'call_gate', type: 'function',
+          function: {
+            name: 'bash',
+            arguments: JSON.stringify({ command: `while [ ! -f "${gateFile}" ]; do sleep 0.05; done; echo GATE_DONE` }),
+          },
+        }
+        response.write('data: ' + JSON.stringify({ id: 'local', model: parsed.model, choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [call] }, finish_reason: null }] }) + '\n\n')
+        response.write('data: ' + JSON.stringify({ id: 'local', model: parsed.model, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }) + '\n\n')
+      } else {
+        response.write('data: ' + JSON.stringify({ id: 'local', model: parsed.model, choices: [{ index: 0, delta: { role: 'assistant', content: 'SAW_BOTH' }, finish_reason: null }] }) + '\n\n')
+        response.write('data: ' + JSON.stringify({ id: 'local', model: parsed.model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\n')
+      }
+      response.end('data: [DONE]\n\n')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    let session
+    try {
+      if (!address || typeof address === 'string') throw new Error('Local model did not start')
+      vi.stubEnv('PI_CODING_AGENT_DIR', userAgentDir)
+      vi.stubEnv('PI_SKIP_VERSION_CHECK', '1')
+      session = await createPiSdkModule().createSession({
+        cwd: root,
+        apiCredentials: {
+          baseUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`,
+          apiKey: 'local-fixture', model: 'custom-halo-model', apiType: 'chat_completions',
+        },
+      })
+      session.send('Run the waiting bash command.')
+      let injected = false
+      const frames = []
+      for await (const frame of session.stream()) {
+        frames.push(frame)
+        if (!injected && frame.type === 'assistant' && frame.message?.content?.some((b: any) => b.type === 'tool_use')) {
+          injected = true
+          expect(session.sendIntoLiveTurn('ADDITION_ONE_ALPHA')).toBe(true)
+          expect(session.sendIntoLiveTurn('ADDITION_TWO_DO_NOT_EDIT')).toBe(true)
+          // Give Pi a brief moment to accept both RPC prompts before releasing the tool.
+          await new Promise(resolve => setTimeout(resolve, 300))
+          writeFileSync(gateFile, 'go')
+        }
+      }
+      expect(injected).toBe(true)
+      expect(requests).toHaveLength(2)
+      const secondRequest = JSON.stringify(requests[1].messages)
+      expect(secondRequest).toContain('ADDITION_ONE_ALPHA')
+      expect(secondRequest).toContain('ADDITION_TWO_DO_NOT_EDIT')
+      expect(readFileSync(userSettingsPath, 'utf8')).toBe(userSettingsRaw)
+      expect(readFileSync(projectSettingsPath, 'utf8')).toBe(projectSettingsRaw)
+    } finally {
+      await session?.close()
+      await stopOpenAICompatRouter()
+      server.closeAllConnections()
+      server.close()
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 60_000)
 })

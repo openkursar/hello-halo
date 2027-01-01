@@ -89,15 +89,29 @@ class PiRpcConnection implements PiRpcClient {
     return () => this.exitHandlers.delete(handler)
   }
 
-  async getState(): Promise<{ sessionId: string; model?: string; provider?: string; messageCount?: number }> {
+  async getState(): Promise<{
+    sessionId: string
+    model?: string
+    provider?: string
+    messageCount?: number
+    steeringMode?: 'all' | 'one-at-a-time'
+  }> {
     const data = await this.command('get_state', {})
     if (this.stage === 'starting') this.stage = 'ready'
+    const steeringMode = data?.steeringMode === 'all' || data?.steeringMode === 'one-at-a-time'
+      ? data.steeringMode
+      : undefined
     return {
       sessionId: String(data?.sessionId ?? ''),
       provider: data?.model?.provider,
       model: typeof data?.model === 'object' && data.model ? String(data.model.id ?? '') : undefined,
       messageCount: typeof data?.messageCount === 'number' ? data.messageCount : undefined,
+      steeringMode,
     }
+  }
+
+  async setSteeringMode(mode: 'all' | 'one-at-a-time'): Promise<void> {
+    await this.command('set_steering_mode', { mode })
   }
 
   async prompt(params: {

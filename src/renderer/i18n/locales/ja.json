@@ -1298,6 +1298,7 @@
   "Current engine: {{engine}}": "現在のエンジン：{{engine}}",
   "Current execution": "現在の実行",
   "Current model has no vision — images will be read via local OCR (text only)": "現在のモデルは画像認識機能を備えていません — 画像はローカルOCR（テキストのみ）で読み取られます",
+  "Current model has no vision and this engine does not support local OCR — switch models or remove the image to send": "現在のモデルはビジョン非対応で、このエンジンはローカル OCR に対応していません — モデルを切り替えるか画像を削除して送信してください",
   "Current name: {{name}}.": "現在の名前：{{name}}。",
   "Current team work": "現在のチーム作業",
   "Current version": "現在のバージョン",

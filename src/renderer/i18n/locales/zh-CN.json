@@ -1298,6 +1298,7 @@
   "Current engine: {{engine}}": "当前引擎：{{engine}}",
   "Current execution": "当前执行",
   "Current model has no vision — images will be read via local OCR (text only)": "当前模型不具备视觉能力——图片将通过本地 OCR 转文字读取（仅文本）",
+  "Current model has no vision and this engine does not support local OCR — switch models or remove the image to send": "当前模型不支持视觉，且此引擎不支持本地 OCR——请切换模型或移除图片后再发送",
   "Current name: {{name}}.": "当前名称：{{name}}。",
   "Current team work": "当前团队工作",
   "Current version": "当前版本",

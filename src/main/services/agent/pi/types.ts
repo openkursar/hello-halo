@@ -41,7 +41,15 @@ export interface PiSessionEvent {
  */
 export interface PiRpcClient {
   /** Current session id, from `get_state`. Available once the process answered. */
-  getState(): Promise<{ sessionId: string; model?: string; provider?: string; messageCount?: number }>
+  getState(): Promise<{
+    sessionId: string
+    model?: string
+    provider?: string
+    messageCount?: number
+    steeringMode?: 'all' | 'one-at-a-time'
+  }>
+  /** Override steering queue delivery mode for this session. */
+  setSteeringMode?(mode: 'all' | 'one-at-a-time'): Promise<void>
   /**
    * Send a user prompt. `streamingBehavior` selects pi's steer (delivered
    * before the next model call of the running turn) or follow-up (delivered

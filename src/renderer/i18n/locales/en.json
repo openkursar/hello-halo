@@ -1298,6 +1298,7 @@
   "Current engine: {{engine}}": "Current engine: {{engine}}",
   "Current execution": "Current execution",
   "Current model has no vision — images will be read via local OCR (text only)": "Current model has no vision — images will be read via local OCR (text only)",
+  "Current model has no vision and this engine does not support local OCR — switch models or remove the image to send": "Current model has no vision and this engine does not support local OCR — switch models or remove the image to send",
   "Current name: {{name}}.": "Current name: {{name}}.",
   "Current team work": "Current team work",
   "Current version": "Current version",

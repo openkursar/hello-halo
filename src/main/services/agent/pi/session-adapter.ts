@@ -212,6 +212,14 @@ export class PiSession {
       if (this.sessionDir && (state.provider !== this.provider || state.model !== model)) {
         throw new Error('Pi did not select the requested Halo provider and model')
       }
+      // Halo-launched Pi sessions run against a disposable agent dir overlay
+      // whose settings.json defaults steeringMode to "all". If a project-local
+      // `.pi/settings.json` overrides steeringMode to "one-at-a-time", switch
+      // this session back to "all" so stacked live additions reach the next
+      // model step together without mutating the user's or project's settings.
+      if (this.sessionDir && state.steeringMode && state.steeringMode !== 'all') {
+        await client.setSteeringMode?.('all')
+      }
       if (state.sessionId) {
         // The resumed session may carry pi's own id (e.g. a --session-id
         // reopen normalizes to the stored session's id) — report the real one.

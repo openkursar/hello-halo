@@ -16,6 +16,8 @@ import { getWorkingDir } from './helpers'
 import { formatReferencesBlock } from './references'
 import type { ContentReference } from '../../../shared/types/content-reference'
 import type { LiveInputOutcome } from '../../../shared/types/agent-input'
+import { isEngineId } from '../../../shared/types/engine'
+import { defaultCapabilitiesFor } from './capabilities'
 import type { ImageAttachment } from './types'
 import { conversationImageBatch, modelAcceptsImages, prepareNonVisionImageFallback } from './image-attachments'
 
@@ -41,7 +43,13 @@ export function injectMessage(conversationId: string, message: string, reference
   if (images?.length) {
     const capability = v2SessionInfo.imageInput
     if (!capability || (!modelAcceptsImages(capability) && !capability.ocrAvailable)) {
-      throw Object.assign(new Error('Images cannot be added to this running turn. Send them after the current reply finishes.'), { retryable: false })
+      const engineSupportsOcr = !v2SessionInfo.engineId
+        || !isEngineId(v2SessionInfo.engineId)
+        || defaultCapabilitiesFor(v2SessionInfo.engineId).features.mcp
+      const reason = engineSupportsOcr
+        ? 'Images cannot be added to this running turn. Send them after the current reply finishes.'
+        : 'Current model cannot read images, and this engine does not support local OCR. Switch to a vision-capable model or another engine.'
+      throw Object.assign(new Error(reason), { retryable: false })
     }
     const fallback = prepareNonVisionImageFallback({ scope: { spaceId, conversationId, workDir }, credentials: capability, images, liveInput: true })
     if (fallback) {

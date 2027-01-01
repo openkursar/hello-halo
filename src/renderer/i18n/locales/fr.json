@@ -1416,6 +1416,7 @@
   "Current engine: {{engine}}": "Moteur actuel : {{engine}}",
   "Current execution": "Exécution en cours",
   "Current model has no vision — images will be read via local OCR (text only)": "Le modèle actuel ne dispose pas de vision — les images seront lues via OCR locale (texte uniquement)",
+  "Current model has no vision and this engine does not support local OCR — switch models or remove the image to send": "Le modèle actuel ne dispose pas de vision et ce moteur ne prend pas en charge l’OCR locale — changez de modèle ou retirez l’image pour envoyer",
   "Current name: {{name}}.": "Nom actuel : {{name}}.",
   "Current team work": "Travaux d'équipe actuels",
   "Current version": "Version actuelle",

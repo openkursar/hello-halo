@@ -20,7 +20,8 @@ class FakeRpcClient implements PiRpcClient {
   abortCount = 0
   cleared = 0
   closed = false
-  state: { sessionId: string; messageCount?: number } = { sessionId: SESSION, messageCount: 2 }
+  state: { sessionId: string; model?: string; provider?: string; messageCount?: number; steeringMode?: 'all' | 'one-at-a-time' } = { sessionId: SESSION, messageCount: 2 }
+  readonly steeringModes: Array<'all' | 'one-at-a-time'> = []
   disposition: string = 'started'
   promptError: Error | null = null
   /** Emit events before the prompt response resolves. */
@@ -30,8 +31,12 @@ class FakeRpcClient implements PiRpcClient {
   private exitHandlers = new Set<(error?: Error) => void>()
   private childExited = false
 
-  async getState(): Promise<{ sessionId: string; messageCount?: number }> {
+  async getState(): Promise<{ sessionId: string; model?: string; provider?: string; messageCount?: number; steeringMode?: 'all' | 'one-at-a-time' }> {
     return this.state
+  }
+
+  async setSteeringMode(mode: 'all' | 'one-at-a-time'): Promise<void> {
+    this.steeringModes.push(mode)
   }
 
   async prompt(params: { message: string; streamingBehavior?: 'steer' | 'followUp' }): Promise<{ disposition: 'started' | 'queued' | 'handled' }> {
@@ -477,5 +482,25 @@ describe('PiSession — lifecycle', () => {
     })
     expect(session.sessionId).toBe('fresh-pi-id')
     await session.close()
+  })
+
+  it('switches a Halo-managed Pi session to steeringMode all when project settings kept one-at-a-time', async () => {
+    const client = new FakeRpcClient()
+    client.state = { sessionId: 's-steer', provider: 'halo-loopback', model: 'm1', messageCount: 0, steeringMode: 'one-at-a-time' }
+    const session = await PiSession.create({
+      provider: 'halo-loopback', model: 'm1', sessionDir: '/tmp/nonexistent-pi-overlay-test',
+      cwd: '/tmp', command: 'pi', args: [], env: {}, clientFactory: () => client,
+    })
+    expect(client.steeringModes).toEqual(['all'])
+    await session.close()
+
+    const alreadyAll = new FakeRpcClient()
+    alreadyAll.state = { sessionId: 's-all', provider: 'halo-loopback', model: 'm1', messageCount: 0, steeringMode: 'all' }
+    const session2 = await PiSession.create({
+      provider: 'halo-loopback', model: 'm1', sessionDir: '/tmp/nonexistent-pi-overlay-test-2',
+      cwd: '/tmp', command: 'pi', args: [], env: {}, clientFactory: () => alreadyAll,
+    })
+    expect(alreadyAll.steeringModes).toEqual([])
+    await session2.close()
   })
 })

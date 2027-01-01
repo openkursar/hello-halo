@@ -12,6 +12,7 @@ const m = vi.hoisted(() => ({
   prepareNonVisionImageFallback: vi.fn(() => null as null | { contextBlock: string; filePaths: string[] }),
   memoryEnabled: true,
   engineId: 'halo',
+  supportsVision: undefined as boolean | undefined,
   buildMemorySnapshot: vi.fn(),
   ensureMemoryFile: vi.fn(async () => false),
 }))
@@ -49,7 +50,7 @@ vi.mock('../../../../src/main/services/agent/knowledge-context', () => ({
 vi.mock('../../../../src/main/services/agent/helpers', () => ({
   getHeadlessElectronPath: vi.fn(() => '/electron'),
   getWorkingDir: vi.fn(() => '/work'),
-  getApiCredentialsForSelection: vi.fn(async () => ({ provider: 'anthropic', model: 'm' })),
+  getApiCredentialsForSelection: vi.fn(async () => ({ provider: 'anthropic', model: 'm', supportsVision: m.supportsVision })),
   getDbMcpServers: vi.fn(() => null),
 }))
 vi.mock('../../../../src/main/services/agent/events', () => ({ emitHumanRequest: vi.fn(), emitAgentEvent: vi.fn() }))
@@ -67,6 +68,7 @@ vi.mock('../../../../src/main/services/agent/message-utils', () => ({
   buildMessageContent: vi.fn((text: string) => text),
 }))
 vi.mock('../../../../src/main/services/agent/image-attachments', () => ({
+  modelAcceptsImages: (credentials: { supportsVision?: boolean }) => credentials.supportsVision !== false,
   prepareNonVisionImageFallback: m.prepareNonVisionImageFallback,
   OCR_TOOLSET_ID: 'ocr',
 }))
@@ -115,6 +117,8 @@ let session: { send: ReturnType<typeof vi.fn> }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  m.engineId = 'halo'
+  m.supportsVision = undefined
   session = { send: vi.fn() }
   m.acquireV2Session.mockResolvedValue({ session, isCurrent: true, send: session.send, close: vi.fn(), release: vi.fn() })
   m.getConversation.mockReturnValue({ id: 'conv-1', sessionId: undefined })
@@ -255,3 +259,28 @@ describe('Rust engine slash command admission', () => {
     expect(m.addMessage.mock.calls[0][2].content).toBe('/compact preserve the latest constraint');
   });
 });
+
+describe('non-MCP engine image admission (Pi)', () => {
+  const png = [{ id: 'img-1', type: 'image' as const, mediaType: 'image/png' as const, data: 'aGVsbG8=' }]
+
+  it('refuses images on a non-vision Pi turn before recording the message or invoking OCR fallback', async () => {
+    m.engineId = 'pi'
+    m.supportsVision = false
+    await expect(sendMessage({ spaceId: 's', conversationId: 'conv-1', message: 'read this', images: png }))
+      .rejects.toMatchObject({ code: 'IMAGES_UNSUPPORTED' })
+    expect(m.addMessage).not.toHaveBeenCalled()
+    expect(m.prepareNonVisionImageFallback).not.toHaveBeenCalled()
+    expect(openToolset).not.toHaveBeenCalled()
+    expect(m.acquireV2Session).not.toHaveBeenCalled()
+  })
+
+  it('allows images on a vision-capable Pi turn without invoking OCR fallback', async () => {
+    m.engineId = 'pi'
+    m.supportsVision = true
+    await sendMessage({ spaceId: 's', conversationId: 'conv-1', message: 'describe', images: png })
+    expect(m.addMessage).toHaveBeenCalledOnce()
+    expect(m.prepareNonVisionImageFallback).not.toHaveBeenCalled()
+    expect(openToolset).not.toHaveBeenCalled()
+    expect(session.send).toHaveBeenCalledOnce()
+  })
+})

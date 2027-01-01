@@ -164,4 +164,29 @@ describe('pi transport failure contract', () => {
     child.emit('exit', 0, null)
     await client.close()
   })
+
+  it('parses steeringMode from getState and sends set_steering_mode commands', async () => {
+    const child = fakeChild()
+    spawnMock.mockReturnValue(child)
+    const client = createPiRpcClient({ launch: LAUNCH })
+
+    const statePromise = client.getState()
+    const stateCmd = JSON.parse(child.stdin.read()!.toString())
+    expect(stateCmd.type).toBe('get_state')
+    child.stdout.write(JSON.stringify({
+      type: 'response', id: stateCmd.id, success: true,
+      data: { sessionId: 's1', steeringMode: 'one-at-a-time' },
+    }) + '\n')
+    await expect(statePromise).resolves.toMatchObject({ sessionId: 's1', steeringMode: 'one-at-a-time' })
+
+    const setPromise = client.setSteeringMode!('all')
+    const setCmd = JSON.parse(child.stdin.read()!.toString())
+    expect(setCmd).toMatchObject({ type: 'set_steering_mode', mode: 'all' })
+    child.stdout.write(JSON.stringify({ type: 'response', id: setCmd.id, success: true }) + '\n')
+    await expect(setPromise).resolves.toBeUndefined()
+
+    child.exitCode = 0
+    child.emit('exit', 0, null)
+    await client.close()
+  })
 })
