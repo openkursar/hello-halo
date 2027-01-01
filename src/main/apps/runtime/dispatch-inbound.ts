@@ -78,11 +78,6 @@ const EMPTY_RESPONSE_NOTICE = {
   zh: '这次没有生成回答。发条消息即可继续。',
 }
 
-/**
- * Immediate ack for non-streaming IM channels — the final reply arrives as a
- * separate message later. Hardcoded Chinese like buildSupplementAck because
- * the backend does not have renderer i18n loaded.
- */
 const PROCESSING_ACK = '已收到，正在处理…'
 
 /** How long a one-shot reply may take before the sender is told their message is being worked on. */
@@ -109,11 +104,7 @@ const STOP_COMMANDS = new Set(['/halo-stop', '/halo-cancel', '/stop'])
 /** Commands that clear the conversation context and start fresh. */
 const CLEAR_COMMANDS = new Set(['/halo-clear', '/halo-reset', '/clear'])
 
-/** Max characters of a supplement body shown in acks / round-switch prompts. */
 const SUPPLEMENT_PREVIEW_MAX = 20
-
-/** Beyond this count the ack switches to "last 3 + more" truncated form. */
-const SUPPLEMENT_ACK_TRUNCATE_THRESHOLD = 5
 
 /**
  * Whether a message is one of `commands` (case-insensitive, trimmed).
@@ -422,49 +413,26 @@ function handBackSupplements(conversationId: string, entries: readonly Supplemen
 
 function truncatePreview(body: string): string {
   const trimmed = body.trim().replace(/\s+/g, ' ')
-  if (trimmed.length <= SUPPLEMENT_PREVIEW_MAX) return trimmed || '(empty)'
+  if (trimmed.length <= SUPPLEMENT_PREVIEW_MAX) return trimmed
   return truncateUtf16Safe(trimmed, SUPPLEMENT_PREVIEW_MAX) + '...'
 }
 
-function buildSupplementAck(buffer: SupplementEntry[]): string {
-  const count = buffer.length
-
-  if (count === 1) {
-    return [
-      '✏️ 已收到补充消息',
-      '你的补充已收到，会合并理解处理。',
-      '当前已收到补充：1 条',
-      `• ${truncatePreview(buffer[0].msg.body)}`,
-    ].join('\n')
-  }
-
-  if (count <= SUPPLEMENT_ACK_TRUNCATE_THRESHOLD) {
-    const lines = buffer.map((e) => `• ${truncatePreview(e.msg.body)}`)
-    return [
-      '✏️ 又收到补充',
-      '会把这些补充合并理解、一起回复：',
-      ...lines,
-    ].join('\n')
-  }
-
-  const recent = buffer.slice(-3).map((e) => `• ${truncatePreview(e.msg.body)}`)
-  return [
-    `✏️ 又收到补充（共 ${count} 条）`,
-    '补充消息会合并处理。最近 3 条：',
-    ...recent,
-    '... 更多',
-  ].join('\n')
+function buildSupplementAck(body: string, pending: number | undefined): string {
+  const preview = truncatePreview(body)
+  const locale = electronApp.getLocale()
+  const receipt = resolveLocalizedText({
+    en: preview ? `Received: ${preview}` : 'Message received.',
+    zh: preview ? `已收到补充：${preview}` : '已收到补充消息。',
+  }, locale)
+  if (!pending) return receipt
+  return `${receipt}\n${resolveLocalizedText({ en: `Waiting: ${pending}`, zh: `等待中：${pending} 条` }, locale)}`
 }
 
-/** Prefix pushed before the merged supplement round starts streaming. */
-function buildRoundSwitchPrefix(buffer: SupplementEntry[]): string {
-  const lines = buffer.map((e) => `• ${truncatePreview(e.msg.body)}`)
-  return [
-    '（上一轮回应已结束）',
-    '',
-    `现在合并处理你刚才的 ${buffer.length} 条补充：`,
-    ...lines,
-  ].join('\n')
+function buildRoundSwitchPrefix(count: number): string {
+  return resolveLocalizedText({
+    en: `Next up: ${count} additional ${count === 1 ? 'message' : 'messages'}.`,
+    zh: `接下来是 ${count} 条补充消息。`,
+  }, electronApp.getLocale())
 }
 
 /** Drop all buffered supplements for a conversation, disposing stream sessions. */
@@ -621,7 +589,7 @@ async function dispatchSupplementBatch(conversationId: string, entries: Suppleme
     try {
       instance.pushToChat(
         merged.chatId,
-        buildRoundSwitchPrefix(entries),
+        buildRoundSwitchPrefix(entries.length),
         merged.chatType
       )
     } catch (err) {
@@ -994,9 +962,10 @@ export async function dispatchInboundMessage(
     const ackInstance = channelManager?.getInstance(instanceId)
     if (ackInstance) {
       try {
-        ackInstance.pushToChat(msg.chatId, disposition === 'mid_turn'
-          ? '✏️ 已加入正在进行的处理'
-          : buildSupplementAck(supplementBuffers.get(conversationId) ?? [entry]), msg.chatType)
+        const ack = disposition === 'mid_turn'
+          ? resolveLocalizedText({ en: 'Added to the current task.', zh: '已加入当前任务。' }, electronApp.getLocale())
+          : buildSupplementAck(msg.body, supplementBuffers.get(conversationId)?.length)
+        ackInstance.pushToChat(msg.chatId, ack, msg.chatType)
       } catch (err) {
         console.error(`${LOG_TAG} Supplement ack push failed:`, err)
       }

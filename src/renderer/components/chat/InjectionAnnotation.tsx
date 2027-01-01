@@ -8,11 +8,8 @@
  * reference chips included (an older message's `<attached_paths>` block shows
  * as file chips too, never as raw text).
  *
- * Drawn with the same card and rows as QueuedMessagesPanel (the streaming-time
- * equivalent), so a message going from Queued to Appended changes only its
- * heading. The card spans the reply's width, like the reply above it; each row
- * is one 20px line (compact chips included), so the arrow lines up with text
- * and chips alike.
+ * Sharing rows with QueuedMessagesPanel keeps text and chips in place when
+ * the input is accepted.
  */
 
 import type { ReactNode } from 'react'
@@ -22,7 +19,6 @@ import { messageReferences } from '../../../shared/content-reference'
 import { MessageReferenceChips } from '../references'
 import { MessageImages } from './ImageAttachmentPreview'
 
-/** The card shared by the Queued and Appended notes. */
 export function AdditionsCard({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="mt-1.5 w-full rounded-lg bg-muted/50 py-2 pl-2.5 pr-3">
@@ -55,7 +51,7 @@ export function InjectionAnnotation({ messages }: InjectionAnnotationProps) {
   if (messages.length === 0) return null
 
   return (
-    <AdditionsCard label={t('Appended')}>
+    <AdditionsCard label={t('Additional messages')}>
       {messages.map((msg) => {
         const { text, references } = messageReferences(msg.content ?? '', msg.metadata?.references)
         return (

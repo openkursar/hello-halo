@@ -22,7 +22,7 @@ export function QueuedMessagesPanel({ messages }: QueuedMessagesPanelProps) {
   if (messages.length === 0) return null
 
   return (
-    <AdditionsCard label={t('Queued')}>
+    <AdditionsCard label={t('Sending…')}>
       {messages.map((msg, i) => (
         <AdditionRow key={i}>
           {!!msg.images?.length && <MessageImages images={msg.images} presentation="chips" />}

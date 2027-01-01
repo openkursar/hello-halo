@@ -57,6 +57,7 @@ vi.mock('electron', () => {
       getAppPath: () => path.join(globalThis.__HALO_TEST_DIR__ || '/tmp/halo-test-fallback', 'app'),
       setLoginItemSettings: vi.fn(),
       getLoginItemSettings: vi.fn(() => ({ openAtLogin: false })),
+      getLocale: vi.fn(() => 'en-US'),
       getName: vi.fn(() => 'Halo'),
       getVersion: vi.fn(() => '1.0.0-test')
     },
