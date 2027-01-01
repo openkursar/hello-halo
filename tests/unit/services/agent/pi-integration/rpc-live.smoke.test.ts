@@ -234,7 +234,7 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       for await (const chunk of request) body += chunk
       const { model, thinking } = JSON.parse(body)
       markerSeen ||= body.includes('piGroupThinking') || JSON.stringify(request.headers).includes('piGroupThinking')
-      observed.push(`${model}:${thinking?.type}${model.startsWith('claude') ? ':' + thinking?.budget_tokens : ''}`)
+      observed.push(`${model}:${thinking?.type}${thinking?.budget_tokens !== undefined && model.startsWith('claude') ? ':' + thinking.budget_tokens : ''}`)
       if (failFirst && observed.length === 1) {
         response.writeHead(503, { 'Content-Type': 'application/json' })
         response.end(JSON.stringify({ error: { message: 'Model unavailable' } }))
@@ -256,7 +256,7 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       const address = server.address()
       if (!address || typeof address === 'string') throw new Error('Local model did not start')
       const baseUrl = `http://127.0.0.1:${address.port}`
-      for (const [model, pick, member, expected, fallback] of [
+      for (const [model, pick, member, expected, fallback, maxOutputTokens = 16384] of [
         ['glm-5.1', 'high', undefined, 'enabled'], ['glm-5.1', 'off', undefined, 'disabled'],
         ['deepseek-v4-pro', 'high', undefined, 'enabled'], ['deepseek-v4-pro', 'off', undefined, 'disabled'],
         ['glm-5.1', 'high', 'off', 'enabled'], ['deepseek-v4-pro', 'high', 'off', 'enabled'],
@@ -264,6 +264,9 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
         ['fixture-unknown', 'high', undefined, 'disabled'], ['fixture-unknown', 'high', 'low', 'disabled'],
         ['claude-sonnet-4-5', 'high', 'low', 'enabled:10240'], ['claude-sonnet-4-5', 'low', 'high', 'enabled:2048'],
         ['claude-sonnet-4-5', undefined, 'low', 'enabled:2048'], ['claude-sonnet-4-5', undefined, 'high', 'enabled:10240'],
+        ['claude-sonnet-4-5', undefined, 'low', 'disabled', undefined, 4096],
+        ['claude-sonnet-4-5', 'low', 'high', 'disabled', undefined, 4096],
+        ['claude-sonnet-4-5', undefined, 'low', 'enabled:1024', undefined, 5120],
         ['glm-5.1', 'high', 'off', 'enabled', 'claude-sonnet-4-5'],
       ] as const) {
         failFirst = !!fallback
@@ -278,7 +281,7 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
         const session = await createPiSdkModule().createSession({
           cwd: root, pickedReasoningEffort: pick, reasoningEffort: pick ?? 'high',
           apiCredentials: {
-            baseUrl, apiKey: 'fixture', capabilities: { maxOutputTokens: 16384 },
+            baseUrl, apiKey: 'fixture', capabilities: { maxOutputTokens },
             ...(member ? { sourceId: group, isGroup: true, model: 'halo-auto', apiType: 'chat_completions' }
               : { model, apiType: 'anthropic_passthrough' }),
           },

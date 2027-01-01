@@ -101,6 +101,7 @@ function shape(
     !config.pickedReasoningEffort && isReasoningEffortLevel(config.reasoningEffort)
   if (claude.mode === 'budget' && (thinking.type === 'disabled' || memberBudget)) {
     const budget = isReasoningEffortLevel(effort) ? budgetForLevel(effort, maxTokens) : null
+    if (memberBudget && budget === null) return { thinking: { type: claude.disableType ?? 'disabled' } }
     if (budget !== null) {
       return {
         thinking: { type: 'enabled', budget_tokens: budget },

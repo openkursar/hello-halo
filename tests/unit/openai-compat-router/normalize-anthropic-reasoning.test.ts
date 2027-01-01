@@ -120,7 +120,12 @@ describe('normalizeAnthropicReasoning', () => {
     const original = request('claude-sonnet-4-5', { ...legacyBudget, max_tokens: 12_000 })
     expect(normalizeAnthropicReasoning(original, { piGroupThinking: true, reasoningEffort: 'high' }).request.thinking)
       .toEqual({ type: 'enabled', budget_tokens: 12_000 - 4_096 })
+    const config = { piGroupThinking: true, reasoningEffort: 'low' } as const
+    expect(normalizeAnthropicReasoning({ ...original, max_tokens: 5119 }, config).request.thinking).toEqual({ type: 'disabled' })
+    expect(normalizeAnthropicReasoning({ ...original, max_tokens: 5120 }, config).request.thinking)
+      .toEqual({ type: 'enabled', budget_tokens: 1024 })
     expect(normalizeAnthropicReasoning(original, { piGroupThinking: true }).request.thinking).toEqual(legacyBudget.thinking)
+    expect(normalizeAnthropicReasoning(original, { piGroupThinking: true, reasoningEffort: 'vendor-deep' }).request.thinking).toEqual(legacyBudget.thinking)
     expect(normalizeAnthropicReasoning(original, { reasoningEffort: 'high' }).request.thinking).toEqual(legacyBudget.thinking)
     expect(reshape('glm-5.1', 'high', { thinking: { type: 'disabled' } }).request.thinking).toEqual({ type: 'disabled' })
   })
