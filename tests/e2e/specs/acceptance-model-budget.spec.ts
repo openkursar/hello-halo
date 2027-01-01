@@ -258,10 +258,13 @@ for (const enabled of [true, false]) {
   for (const id of models) {
     test(`${id} ${enabled ? 'delivers' : 'excludes'} raw image content`, acceptance(`chat.attachments.${enabled ? 'deepseek-flash' : 'vision-disabled'}`, { model: id }), async ({ acceptanceApp, model, window }) => {
       await addAccount(window, model, id)
-      if (!enabled && (id === 'deepseek-v4.1-flash' || id === 'glm-5.4')) {
-        await aiSection(window).getByLabel('Vision', { exact: true }).uncheck()
+      const vision = aiSection(window).getByLabel('Vision', { exact: true })
+      if (id === 'glm-5.4') {
+        await expect(vision).not.toBeChecked()
+        if (enabled) await vision.check()
       }
-      await expect(aiSection(window).getByLabel('Vision', { exact: true })).toBeChecked({ checked: enabled })
+      if (!enabled && id === 'deepseek-v4.1-flash') await vision.uncheck()
+      await expect(vision).toBeChecked({ checked: enabled })
       await saveAccount(window)
       const page = await restartEngine(acceptanceApp, 'halo')
       model.respond(() => ({ text: 'Attachment request received.' }))

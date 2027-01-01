@@ -23,13 +23,10 @@ const EXPLICIT_1M_CONTEXT_WINDOW = 1_000_000
  *
  * These defaults drive both Model Config and runtime limits; engines must
  * not substitute their own defaults for unknown models.
- *
- * No `vision`: that field is owned by the id chain (see `resolve`).
  */
-const DEFAULT_CAPABILITY: Omit<ModelCapability, 'displayName' | 'provider' | 'vision'> = {
+const DEFAULT_BUDGET = {
   contextWindow: 200_000,
-  maxOutputTokens: 64_000,
-  thinking: false
+  maxOutputTokens: 64_000
 }
 
 class ModelCapabilitiesService {
@@ -67,8 +64,10 @@ class ModelCapabilitiesService {
     const base: ModelCapability = {
       displayName: modelId,
       provider: 'unknown',
-      ...DEFAULT_CAPABILITY,
+      ...DEFAULT_BUDGET,
       ...match?.capability,
+      // A full Qwen4 Max preset would also declare vision for every channel suffix.
+      thinking: match?.capability.thinking ?? /(?:^|\/)qwen4-max(?:-[^/]*)?$/i.test(modelId),
       ...catalog,
       // The id chain also reads allow/blocklist substring signals no preset
       // blob can express, and the router and the renderer input gate both
