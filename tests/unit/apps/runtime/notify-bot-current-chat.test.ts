@@ -38,7 +38,7 @@ const {
   appendRelay: vi.fn(),
   sessions: [] as ImSessionRecord[],
   configs: new Map<string, ImChannelInstanceConfig>(),
-  available: { manager: true, registry: true, instance: true, connected: true, spool: true },
+  available: { manager: true, registry: true, instance: true, connected: true, spool: true, channel: undefined as ImChannelInstance | undefined },
   teamState: { store: true, runtime: true, exists: true, member: true, remote: false },
   ensureConversationEpoch: vi.fn(),
   findSession: vi.fn(),
@@ -47,7 +47,7 @@ const {
 }))
 vi.mock('../../../../src/main/apps/runtime/im-channels', () => ({
   getActiveImChannelManager: () => available.manager ? {
-    getInstance: () => available.instance ? { isConnected: () => available.connected, pushToChat, fileCapability: { sendFile } } : undefined,
+    getInstance: () => available.instance ? available.channel ?? { isConnected: () => available.connected, pushToChat, fileCapability: { sendFile } } : undefined,
     getInstanceConfig: (id: string) => configs.get(id),
     getAuthorizationRevision: (id: string) => configs.get(id),
   } : null,
@@ -79,7 +79,7 @@ vi.mock('../../../../src/main/apps/runtime/chat-push', async (importOriginal) =>
 import { createNotifyToolServer } from '../../../../src/main/apps/runtime/notify-tool'
 import { buildImEntry } from '../../../../src/main/apps/runtime/im-channels/im-prompt'
 import { FileExportGate } from '../../../../src/main/apps/runtime/file-export-gate'
-import type { ImChannelInstanceConfig, ImSessionRecord } from '../../../../src/shared/types/im-channel'
+import type { ImChannelInstance, ImChannelInstanceConfig, ImSessionRecord } from '../../../../src/shared/types/im-channel'
 import { buildImSessionKey, buildTeamSessionKey } from '../../../../src/shared/apps/im-keys'
 import { chatPushConversationId } from '../../../../src/main/apps/runtime/chat-push'
 import { resolveImPushConversation } from '../../../../src/main/apps/runtime/im-team-session'
@@ -132,6 +132,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  available.channel = undefined
   vi.restoreAllMocks()
 })
 
@@ -221,6 +222,30 @@ describe('what notify_bot sent, in the record of the chat it went to', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('explains how to resume a private WeChat reminder only when chat context is missing', async () => {
+    const { WeixinIlinkBotProvider } = await import('../../../../src/main/apps/runtime/im-channels/weixin-ilink.provider')
+    const provider = new WeixinIlinkBotProvider()
+    const target = sessions.find(s => s.chatId === 'boss')!
+    target.channel = provider.type
+    configs.get(target.instanceId)!.type = provider.type
+    const send = notifyBot()
+    const input = { to: 'inst-1:boss', message: 'Reminder' }
+    available.channel = provider.createInstance(target.instanceId, { botToken: 'fixture' })
+    vi.spyOn(available.channel, 'isConnected').mockReturnValue(true)
+    const push = vi.spyOn(available.channel, 'pushToChat')
+    const result = await send(input)
+    expect(result.isError).toBe(true)
+    expect(result.content[0].text).toMatch(/WeChat.*not sent.*recipient.*privately.*retry/i)
+    expect(push).toHaveBeenCalledOnce()
+    expect(push).toHaveReturnedWith(false)
+    expect(recordChatPush).not.toHaveBeenCalled()
+    expect(appendRelay).not.toHaveBeenCalled()
+
+    available.channel = provider.createInstance(target.instanceId, {})
+    vi.spyOn(available.channel, 'isConnected').mockReturnValue(true)
+    expect((await send(input)).content[0].text).toContain('The channel returned false.')
   })
 
   it('is not kept when nothing was sent', async () => {
