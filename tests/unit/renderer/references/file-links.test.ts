@@ -143,7 +143,7 @@ describe('file links in completed replies', () => {
     handlers.onKeyDown?.({ ...event, key: 'Enter' } as any)
     const diffRepo = { root: '/repo', branch: 'topic', beforeRevision: range.base, afterRevision: range.tip }
     expect(env.changes.mock.calls.map(([, options]) => options.reveal)).toEqual([
-      { path, side: 'after', diffRepo }, { path, side: 'after', diffRepo, range: { startLine: 42, endLine: 42 } },
+      { path, diffRepo }, { path, diffRepo, range: { startLine: 42, endLine: 42 } },
     ])
     range.tip = ''
     handlers.onClick?.(event as any)

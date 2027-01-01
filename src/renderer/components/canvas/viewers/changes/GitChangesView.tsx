@@ -91,7 +91,7 @@ function useGit<T>(controller: GitChangesController, select: (state: GitChangesS
  * gone; a comment gone back to for editing gets its card focused.
  */
 function showReference(handle: DiffEditorHandle, reveal: RevealRequest): void {
-  const view = handle.editorFor(reveal.side ?? 'after')
+  const view = reveal.side ? handle.editorFor(reveal.side) : handle.editorFor('after') ?? handle.editorFor('before')
   if (view) {
     if (reveal.range) expandCollapsedAt(view, reveal.range.startLine, reveal.range.endLine)
     notifyRevealOutcome(revealInEditor(view, { range: reveal.range, quote: reveal.quote, commentId: reveal.commentId }))

@@ -45,7 +45,7 @@ export function openBranchReportFile(spaceId: string, conversationId: string, ta
   }
   const diffRepo = { root: repoRoot, branch: scope.revision, beforeRevision: scope.range.base, afterRevision: scope.range.tip }
   void canvasLifecycle.openChanges({ kind: 'git', spaceId, repoRoot }, {
-    reveal: { diffRepo, path: target.path, range: target.range, side: 'after' },
+    reveal: { diffRepo, path: target.path, range: target.range },
   })
   return true
 }

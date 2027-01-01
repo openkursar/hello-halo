@@ -46,6 +46,12 @@ beforeAll(async () => {
         };
         window.reveal = (seq, path = '/b/target.ts') => { tab = { ...tab, reveal: { seq, path, side: 'before', range: { startLine: 7, endLine: 7 } } }; render() };
         window.failCurrent = () => { window.api.gitGetStatus = async (space, root) => root === '/a' ? { success: false, code: 'GIT_NOT_A_REPOSITORY' } : ok({ repo: repo(root), staged: [], unstaged: [file], conflicted: [], operation: null, truncated: false }); window.dispatchEvent(new Event('focus')); };
+        window.reportLink = deleted => {
+          window.deleted = deleted;
+          const diffRepo = { root: '/b', branch: 'topic', beforeRevision: 'a'.repeat(40), afterRevision: 'b'.repeat(40) };
+          tab = { ...tab, reveal: { seq: 1, path: '/b/target.ts', diffRepo, range: { startLine: 7, endLine: 7 } } };
+          render();
+        };
         window.unmount = () => root.unmount();
         render();
       `,
@@ -74,8 +80,8 @@ beforeAll(async () => {
           else if (path.endsWith('changes-view-prefs.store')) contents = 'const prefs = { panelOpen: false, panelWidth: 260, tree: false, hideGenerated: false }; export const useChangesViewPrefs = () => prefs;'
           else if (path.endsWith('notification.store')) contents = 'export const useNotificationStore = select => select({ show: () => {} });'
           else if (path.endsWith('space.store')) contents = 'export const useSpaceStore = select => select({ currentSpace: null });'
-          else if (path.endsWith('/references')) contents = `export const focusCommentCard = () => {}; export const notifyRevealOutcome = () => {}; export const referenceExtension = () => []; export const relocateLines = () => ({}); export const revealFileAt = (path, target) => window.calls.push(['fallback', path, target]); export const revealInEditor = (_, target) => { window.calls.push(['diff', target]); return 'found' };`
-          else if (path === './diff/DiffStack') contents = `import React, { useImperativeHandle } from 'react'; export const DiffStack = React.forwardRef((props, ref) => { useImperativeHandle(ref, () => ({ withEditors: (key, show) => { if (!props.files.some(file => file.key === key)) return false; window.calls.push(['editor', props.files.find(file => file.key === key).absPath]); show([{ editorFor: side => ({ side }) }]); return true } })); return React.createElement('div', { 'data-testid': 'stack' }, props.files.map(file => file.absPath).join(',')); });`
+          else if (path.endsWith('/references')) contents = `export const focusCommentCard = () => {}; export const openCommentCardAtComposer = () => {}; export const notifyRevealOutcome = () => {}; export const referenceExtension = () => []; export const relocateLines = () => ({}); export const revealFileAt = (path, target) => window.calls.push(['fallback', path, target]); export const revealInEditor = (view, target) => { window.calls.push(['diff', target, view.side]); return 'found' };`
+          else if (path === './diff/DiffStack') contents = `import React, { useImperativeHandle } from 'react'; export const DiffStack = React.forwardRef((props, ref) => { useImperativeHandle(ref, () => ({ withEditors: (key, show) => { if (!props.files.some(file => file.key === key)) return false; window.calls.push(['editor', props.files.find(file => file.key === key).absPath]); show([{ editorFor: side => window.deleted && side === 'after' ? null : { side } }]); return true } })); return React.createElement('div', { 'data-testid': 'stack' }, props.files.map(file => file.absPath).join(',')); });`
           else if (path === './diff/diff-editor') contents = 'export const expandCollapsedAt = () => {}; export const originalLines = () => []; export const revealBeforeInUnified = () => {}; export const unfoldReferencedLines = () => {};'
           else if (path === './diff/diff-content') contents = 'export const diffFromGit = value => value;'
           else if (path === './shared/use-container-width') contents = 'export const changesLayout = () => ({ dockedPanel: false }); export const layoutStep = () => 0; export const mainWidth = w => w; export const MIN_SIDE_BY_SIDE_WIDTH = 640; export const useContainerWidth = () => 390;'
@@ -84,6 +90,7 @@ beforeAll(async () => {
           else if (path === './state/git-errors') contents = 'export const describeGitError = () => ({}); export const gitErrorMessage = () => "failed";'
           else if (path === './shared/EmptyStates') contents = 'export const LoadErrorState = () => null; export const LoadingState = () => null; export const NoChangesState = () => null; export const NoGitState = () => null; export const NoRepositoryState = () => null;'
           else if (path === './shared/parts') contents = 'export const IconButton = () => null;'
+          else if (path === './top-bar/TopBar') contents = 'export const TopBar = () => null; export const BranchComparison = () => null;'
           else contents = `export const ${path.split('/').pop()} = () => null;`
           return { contents, loader: 'jsx', resolveDir: resolve(__dirname, '../../../../..') }
         })
@@ -116,6 +123,18 @@ async function revealTarget() {
 }
 
 describe('cross-repository reveal (real view/controller, stubbed API and diff editor)', () => {
+  it.each(['modified', 'deleted'])('locates a branch report line in a %s file without opening the working tree', async state => {
+    await page.evaluate(deleted => (window as any).reportLink(deleted), state === 'deleted')
+    await page.waitForFunction(() => typeof (window as any).finishList === 'function')
+    await page.evaluate(() => (window as any).finishList(false))
+    await page.waitForFunction(() => (window as any).calls.some(([kind]: string[]) => kind === 'diff'))
+    const events = await calls()
+    expect(events.find(([kind]: string[]) => kind === 'diff')).toEqual([
+      'diff', { range: { startLine: 7, endLine: 7 } }, state === 'deleted' ? 'before' : 'after',
+    ])
+    expect(events.some(([kind]: string[]) => kind === 'fallback')).toBe(false)
+  })
+
   it('leaves a held target list pending, then reveals its diff without opening a normal file', async () => {
     await revealTarget()
     expect((await calls()).filter(([kind]: string[]) => ['consume', 'fallback', 'editor'].includes(kind))).toEqual([])
@@ -125,6 +144,7 @@ describe('cross-repository reveal (real view/controller, stubbed API and diff ed
     expect((await calls()).filter(([kind]: string[]) => kind === 'fallback')).toEqual([])
     expect((await calls()).find(([kind]: string[]) => kind === 'editor')[1]).toContain('/b/')
     expect((await calls()).find(([kind]: string[]) => kind === 'diff')[1].range).toEqual({ startLine: 7, endLine: 7 })
+    expect((await calls()).find(([kind]: string[]) => kind === 'diff')[2]).toBe('before')
   })
 
   it('loads a healthy target diff even when the previously selected repository is unavailable', async () => {
