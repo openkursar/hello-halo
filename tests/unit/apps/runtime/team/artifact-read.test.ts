@@ -215,6 +215,35 @@ describe('artifact-read', () => {
     expect(await lookup({ ...input, ref: 'z'.repeat(300) + '.md' })).toBe('unavailable')
   })
 
+  it('keeps a linked root but refuses a new link redirecting a published file within the same folder', async () => {
+    const root = join(workDir, 'project')
+    const alias = join(workDir, 'linked-project')
+    const shared = join(workDir, 'shared')
+    mkdirSync(root)
+    symlinkSync(root, alias, 'junction')
+    mkdirSync(join(shared, 'A'), { recursive: true })
+    const lookup = createLocalTeamFileResolver({ store, getWorkDirForApp: () => alias, getTeamFolderDir: () => shared, getEnvironment: () => undefined })
+    for (const [dir, ref] of [[root, 'reports/week.md'], [join(shared, 'A'), 'team:A/reports/week.md']]) {
+      const folder = join(dir, 'reports')
+      mkdirSync(folder)
+      const path = join(folder, 'week.md')
+      writeFileSync(path, 'published')
+      publishFinding(ref)
+      const input = { teamId: TEAM_ID, epochId: EPOCH_ID, appId: LOCAL_APP, ref, source: 'output' as const }
+      expect(await lookup(input)).toMatchObject({ path: realpathSync(path) })
+      if (process.platform === 'win32') {
+        // Directory junctions do not need the Windows symlink privilege.
+        renameSync(folder, folder + '.old')
+        symlinkSync(folder + '.old', folder, 'junction')
+      } else {
+        renameSync(path, path + '.old')
+        writeFileSync(join(folder, 'other.md'), 'unrelated')
+        symlinkSync('other.md', path, 'file')
+      }
+      expect(await lookup(input)).toBe('missing')
+    }
+  })
+
   it('refuses a published member folder redirected to another member before inspection', async () => {
     const shared = teamFolderDir(join(workDir, 'team-work'), TEAM_ID, EPOCH_ID)
     mkdirSync(join(shared, 'B'), { recursive: true })

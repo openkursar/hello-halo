@@ -251,7 +251,7 @@ export function TeamDetailPage({ detail, onBack, openFile }: { detail: TeamDetai
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
       if (!mainRef.current?.getClientRects().length) return
       if ((event.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return
-      const overlays = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"]')
+      const overlays = document.querySelectorAll('[role="dialog"], [role="alertdialog"], [aria-modal="true"], [data-team-file-menu]')
       if (Array.from(overlays).some(node => node.getClientRects().length > 0)) return
       event.preventDefault()
       closeRef.current()

@@ -1,4 +1,4 @@
-import { stat, realpath } from 'fs/promises'
+import { lstat, stat, realpath } from 'fs/promises'
 import { dirname, isAbsolute, normalize, relative, resolve, sep } from 'path'
 import type { ExecutionEnvironment } from '../../../../shared/apps/app-types'
 import { buildTeamSessionKey, isRemoteMember, isTeamFolderRef, TEAM_FOLDER_REF_PREFIX, type TeamFileReference } from '../../../../shared/apps/team-types'
@@ -13,6 +13,18 @@ interface LocalFileDeps extends Pick<LocalArtifactResolverDeps, 'store' | 'getWo
 function inside(root: string, file: string): boolean {
   const rel = relative(root, file)
   return !!rel && !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)
+}
+
+/** Publishing stores the resolved relative path. A spelling difference alone can be filesystem normalization. */
+async function redirected(root: string, name: string, path: string): Promise<boolean> {
+  const expected = resolve(root, name)
+  if (expected === path) return false
+  let current = root
+  for (const part of relative(root, expected).split(sep)) {
+    current = resolve(current, part)
+    if ((await lstat(current)).isSymbolicLink()) return true
+  }
+  return false
 }
 
 /** Desktop actions must never materialize a remote copy or pin a new session. */
@@ -59,8 +71,9 @@ export function createLocalTeamFileResolver(deps: LocalFileDeps) {
       if (!inside(canonicalRoot, path)) return absent
       if (shared) {
         const owner = name.split('/')[0]
-        if (!owner || owner === '.' || owner === '..' || !inside(resolve(canonicalRoot, owner), path)) return absent
+        if (!owner || owner === '.' || owner === '..' || !inside(resolve(canonicalRoot, owner), resolve(canonicalRoot, name))) return absent
       }
+      if (published && !isAbsolute(name) && await redirected(canonicalRoot, name, path)) return absent
       if (!published) {
         if (!environment?.spaceId) return 'unavailable' as const
         const access = appTurnFileAccess({ type: 'app', appId, spaceId: environment.spaceId,

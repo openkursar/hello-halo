@@ -55,7 +55,10 @@ export function useTeamFileMenu(teamId: string, epochId: string | null, member?:
     window.addEventListener('wheel', close, { signal, passive: true })
     window.addEventListener('blur', close, { signal })
     window.addEventListener('keydown', e => {
-      if (e.key === 'Escape') { e.stopPropagation(); close() }
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return
+      e.preventDefault()
+      e.stopPropagation()
+      close()
     }, { signal, capture: true })
     const result = await request({ ...target, action: 'inspect' })
     if (signal.aborted) return
@@ -87,7 +90,7 @@ export function useTeamFileMenu(teamId: string, epochId: string | null, member?:
   }
 
   return { output, reply, menu: menu && createPortal(
-    <div ref={panel} className="fixed z-[60] w-52 rounded-md border border-border bg-popover p-1 shadow-lg"
+    <div ref={panel} data-team-file-menu className="fixed z-[60] w-52 rounded-md border border-border bg-popover p-1 shadow-lg"
       style={{ left: Math.max(4, Math.min(menu.x, innerWidth - 216)), top: Math.max(4, Math.min(menu.y, innerHeight - (menu.canChoose ? 88 : 54))) }}>
       <button className={button} onClick={() => void run('reveal')}><FolderOpen size={15} />{t('Show in folder')}</button>
       {menu.canChoose && <button className={button} onClick={() => void run('choose')}><AppWindow size={15} />{t('Open with…')}</button>}
