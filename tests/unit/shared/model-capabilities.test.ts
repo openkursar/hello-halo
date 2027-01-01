@@ -327,12 +327,15 @@ describe('Zhipu vision variants inside text-only GLM families', () => {
 })
 
 describe('GLM vision variants', () => {
-  it('keeps glm-5.3 text-only', () => {
-    expect(supportsVisionById('glm-5.3')).toBe(false)
-    expect(resolveModelVision(null, 'glm-5.3')).toBe(false)
+  it.each(['glm-5.3', 'glm-5.4', 'gateway/GLM-5.4-acme'])('requires a vision declaration for %s', (id) => {
+    expect(supportsVisionById(id)).toBe(false)
+    expect(resolveModelVision(null, id)).toBe(false)
+    const availableModels = [{ id, name: id, supportsVision: true }]
+    expect(resolveModelVision({ availableModels }, id)).toBe(true)
+    expect(resolveModelVision({ availableModels, modelOverrides: { [id]: { vision: false } } }, id)).toBe(false)
   })
 
-  it.each(['glm-5.3-flash', 'glm-5.4', 'gateway/GLM-5.4-acme'])('recognizes %s unless the source disables vision', (id) => {
+  it.each(['glm-5.3-flash', 'glm-5.4-vision', 'vision/glm-5.4'])('recognizes %s unless the source disables vision', (id) => {
     expect(supportsVisionById(id)).toBe(true)
     expect(resolveModelVision(null, id)).toBe(true)
     expect(resolveModelVision({ availableModels: [{ id, name: id, supportsVision: false }] }, id)).toBe(false)
