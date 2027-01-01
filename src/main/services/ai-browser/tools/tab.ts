@@ -79,7 +79,7 @@ List and select website popups here too. Leave sign-in and authorization decisio
           lines.push(`[${index}] ${kind}${state.title || 'Untitled'} - ${state.url || 'about:blank'}${activity}`)
           if (activity) hasActivity = true
         })
-        if (hasActivity) lines.push('Prefer an unmarked tab or open a new one to avoid interrupting another session.')
+        if (hasActivity) lines.push('Avoid interrupting recently used tabs. An unmarked tab may still be in use; when in doubt, open a new one.')
         return textResult(lines.join('\n'))
       }
 
