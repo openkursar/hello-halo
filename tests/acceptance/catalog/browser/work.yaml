@@ -23,8 +23,8 @@ promises:
     en: Supported typing, selection and trusted gestures affect the intended page or frame.
     zh: 输入、选中及可信手势作用于目标页面或框架。
   context:
-    en: Automation browser pages remain isolated from unrelated interactive conversations.
-    zh: 自动化浏览页面与无关交互对话保持隔离。
+    en: Automation browser pages remain isolated from unrelated interactive conversations. Interactive chats can recognize recent use of shared tabs by other chats without learning their identities.
+    zh: 自动化浏览页面与无关交互对话保持隔离。交互对话可以识别其他对话最近使用过的共享页，而不获知对方身份。
   capture:
     en: A requested screenshot contains the actual selected page surface rather than an empty or transparent substitute.
     zh: 请求截图包含所选页面的真实画面，而不是空白或透明替代。
@@ -112,6 +112,23 @@ scenarios:
         zh: AI 网页标签显示自身当前标题并重开当前 URL，目标选择不变；元数据更新不打开画布、不移动焦点、不改草稿或页面归属。
       - en: Reopening uses the same view and guest, control content stays intact, and the AI receives the actual navigated document state.
         zh: 重开使用原视图及网页进程，对照内容完整，AI 收到实际导航后的文档状态。
+  - id: browser.work.shared-activity
+    title:
+      en: Recognize recent work in another conversation without locking shared tabs
+      zh: 识别其他对话最近使用的共享标签页，不锁定页面
+    verifies: [context]
+    platforms: *a1
+    profiles: [regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - en: Open a local page in one chat. List it in a second chat, select it, read it and list it again.
+        zh: 在一个对话打开本地网页，在第二个对话列页、选择、读取并再次列页。
+    expected:
+      - en: For about a minute the second chat sees an anonymous label and elapsed time for the first, with advice to prefer another tab. It can still use the page without hiding that hint.
+        zh: 约一分钟内，第二个对话能看到第一个对话的匿名短标、相对时间及避让建议，仍可操作共享页且不掩盖该提示。
   - id: browser.work.isolation
     title:
       en: Keep browser contexts apart

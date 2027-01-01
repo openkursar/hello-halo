@@ -89,6 +89,7 @@ vi.mock('../../../../src/main/services/ai-browser/download-handler', () => ({
 
 const announced: string[] = []
 vi.mock('../../../../src/main/services/ai-browser/events', () => ({
+  emitBrowserOperating: vi.fn(),
   emitBrowserActiveView: ({ conversationId, viewId }: { conversationId: string | null; viewId: string }) => {
     announced.push(`active-view ${conversationId} ${viewId}`)
   },
@@ -125,6 +126,7 @@ const {
   listLivePages,
   stopLivePage,
 } = await import('../../../../src/main/services/ai-browser/context')
+const { buildAllTools } = await import('../../../../src/main/services/ai-browser/tools')
 const { buildNavigationTools } = await import('../../../../src/main/services/ai-browser/tools/navigation')
 const { buildTabTools } = await import('../../../../src/main/services/ai-browser/tools/tab')
 const { browserHostManager, MainHostAttachError } = await import('../../../../src/main/services/browser-host')
@@ -173,6 +175,48 @@ describe('who can watch a digital human’s browser pages', () => {
     destroyAllChatBrowserContexts('test-cleanup')
     releaseInteractiveBrowserContext('space-chat')
     vi.restoreAllMocks()
+  })
+
+  it('lists only recent use by another chat, on the page the successful operation targeted', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100000)
+    const first = getInteractiveBrowserContext('space-chat')
+    const second = getInteractiveBrowserContext('other-chat')
+    withContents = true
+    try {
+      const list = async (ctx: BrowserContext) => (await toolOf(buildTabTools(ctx), 'browser_tab').handler({ action: 'list' })).content[0].text!
+      const target = await navigate(first, 'https://example.com/target')
+      const control = await openTab(first, 'https://example.com/control')
+      const tools = buildAllTools(second)
+      await toolOf(tools, 'browser_tab').handler({ action: 'select', pageIdx: 0 })
+      const initial = await list(second)
+      expect(initial).not.toContain('space-chat')
+      const label = initial.match(/another session #(\w+)/)![1]
+      expect(initial.match(new RegExp(`another session #${label} `, 'g'))).toHaveLength(2)
+      expect(await list(first)).not.toContain('another session')
+      const press = toolOf(tools, 'browser_press_key')
+      vi.spyOn(second, 'pressKey').mockRejectedValueOnce(new Error('refused')).mockResolvedValue(undefined)
+      expect((await press.handler({ key: 'Enter' })).isError).toBe(true)
+      expect(await list(first)).not.toContain('another session')
+      clock.mockReturnValue(110000)
+      const pending = press.handler({ key: 'Enter' })
+      second.setActiveViewId(control)
+      await pending
+      const seen = await list(first)
+      expect(seen).toContain('/target (used by another session')
+      expect(seen).not.toContain('/control (used')
+      expect(seen).not.toContain(`#${label} `)
+      second.setActiveViewId(target)
+      await press.handler({ key: 'Enter' })
+      expect(await list(second)).toContain(`/target (used by another session #${label} 10s ago)`)
+      clock.mockReturnValue(160000)
+      expect(await list(second)).not.toContain('another session')
+      expect(await list(first)).toContain('50s ago')
+      contents.set(target, fakeContents(900))
+      expect(await list(first)).not.toContain('another session')
+    } finally {
+      withContents = false
+      releaseInteractiveBrowserContext('other-chat')
+    }
   })
 
   it.each([DEFAULT_KEY, LOCAL_KEY])('a native chat (%s) opens its pages in the main window and announces them', async (key) => {

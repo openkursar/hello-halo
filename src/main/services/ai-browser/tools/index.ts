@@ -27,6 +27,7 @@ import type { SdkMcpToolDefinition } from '../../agent/mcp/types'
 import { buildNavigationTools } from './navigation'
 import { buildInputTools } from './input'
 import { textResult } from './helpers'
+import { recordVisit, sharedPage } from './page-activity'
 import { buildSnapshotTools } from './snapshot'
 import { buildScriptTools, type ScriptReadRefusal } from './script'
 import { buildTabTools } from './tab'
@@ -73,12 +74,20 @@ function withUserInputNotice<T extends ToolDefinition>(ctx: BrowserContext, defi
 /** Every call shows the conversation's page as operated by the AI while it runs. */
 function operating(ctx: BrowserContext, definition: SdkMcpToolDefinition): SdkMcpToolDefinition {
   const handler = definition.handler
+  // Navigation chooses its own target and a form batch can span several pages.
+  const usesActivePage = [
+    'browser_wait_for', 'browser_snapshot', 'browser_screenshot', 'browser_evaluate', 'browser_run',
+    'browser_click', 'browser_hover', 'browser_press_key', 'browser_upload_file', 'browser_fill_secret',
+  ].includes(definition.name)
   return {
     ...definition,
     handler: async (args, extra) => {
       ctx.beginToolCall()
       try {
-        return await handler(args, extra)
+        const page = usesActivePage ? sharedPage(ctx) : null
+        const result = await handler(args, extra)
+        if (page && result && !result.isError) recordVisit(ctx, page)
+        return result
       } finally {
         ctx.endToolCall()
       }

@@ -176,6 +176,13 @@ shared `activeViewId` meant a navigation in one conversation retargeted the next
 tool call of another, which is why the pointer is per conversation while
 visibility is not.
 
+`browser_tab list` hints when another interactive conversation used a shared
+page in the last minute. The latest two distinct callers per WebContents are
+enough to exclude the reader. Only the latest other caller's anonymous label
+and elapsed seconds appear. Successful page reads, input, scripts and navigation
+count; listing, selection, inspection history and download records do not.
+This is neither ownership nor a lock.
+
 `release()` vs `destroy()`: an automation's tabs are closed with it; a
 conversation's are the **user's** and stay open. Separate calls rather than one
 flag — getting it wrong is silent and destroys the user's work.
