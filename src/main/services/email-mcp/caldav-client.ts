@@ -17,6 +17,7 @@ import { calendarUrl, refusedPassword, type MailConnection } from './accounts'
 
 export interface CalendarEvent {
   uid: string
+  delete_scope?: 'entire_series'
   summary: string
   description: string
   start: string

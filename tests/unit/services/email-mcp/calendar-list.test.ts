@@ -106,6 +106,27 @@ it('does not assign a master duration to an unsupported period', async () => {
   expect(page.incomplete).toBe(true)
 })
 
+it.each([
+  'DTSTART:20261228T090000Z\nRRULE:FREQ=WEEKLY',
+  'DTSTART:20261228T090000Z\nRDATE:20270104T090000Z',
+  'DTSTART:20270104T090000Z\nRECURRENCE-ID:20270103T090000Z',
+])('identifies whole-series deletion even when only one occurrence matches: %s', async body => {
+  report(`meeting\n${body}`)
+  const page = await calendar.listEvents('2027-01-04', '2027-01-04', 1)
+  expect(page.events).toMatchObject([{ uid: 'meeting', delete_scope: 'entire_series' }])
+  expect(page.hasMore).toBe(false)
+})
+
+it('recognizes distinct expanded slots before limiting but not repeated copies of a standalone event', async () => {
+  report('a\nDTSTART:20270104T090000Z', 'a\nDTSTART:20270104T100000Z',
+    'b\nDTSTART:20270104T110000Z', 'b\nDTSTART:20270104T110000Z', 'b\nDTSTART;TZID=Asia/Shanghai:20270104T190000')
+  const first = await calendar.listEvents('2027-01-04', '2027-01-04', 1)
+  expect(first.events).toMatchObject([{ uid: 'a', delete_scope: 'entire_series' }])
+  expect(first.hasMore).toBe(true)
+  const all = await calendar.listEvents('2027-01-04', '2027-01-04')
+  expect(all.events.map(event => event.delete_scope)).toEqual(['entire_series', 'entire_series', undefined])
+})
+
 it('sorts actual occurrences with single meetings before applying the limit', async () => {
   report(...[1, 2, 3, 4, 5].map(day => `series-${day}\nDTSTART:2023120${day}T090000Z\nDTEND:2023120${day}T100000Z\nRRULE:FREQ=WEEKLY`),
     'single\nDTSTART:20270104T0800Z')

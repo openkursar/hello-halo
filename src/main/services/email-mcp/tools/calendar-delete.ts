@@ -12,7 +12,8 @@ export function createCalendarDeleteTool(mail: Mailboxes) {
     'calendar_delete',
     'Delete a calendar event by its UID. Use this when the user wants to cancel or remove an event.\n\n' +
     'IMPORTANT: This is a destructive action — the event will be removed immediately from the calendar.\n' +
-    'Get the event UID from calendar_list results. Confirm with the user before deleting.\n\n' +
+    'Get the event UID from calendar_list results. Confirm with the user before deleting.\n' +
+    'For a recurring meeting (delete_scope: "entire_series"), state that deleting the UID removes the entire series and obtain consent for the whole series. Consent to cancel one occurrence is not sufficient.\n\n' +
     'Example: { "uid": "9aed7014-53e5-4681-9e46-7287871f32c4" }',
     {
       account: accountParam(),

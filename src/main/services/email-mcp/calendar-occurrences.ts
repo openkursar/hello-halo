@@ -46,7 +46,10 @@ function display(date: Instant, allDay: boolean): string {
   return allDay ? local.slice(0, 10).replace(/-/g, '') : local.slice(0, 16).replace('T', ' ')
 }
 
-function* occurrences({ body, event, zones }: Component, from: number, until: number, overrides?: Overrides, slot?: number): Candidates {
+function* occurrences(
+  { body, event, zones }: Component, from: number, until: number,
+  starts: Map<string, number | 'series'>, overrides?: Overrides, slot?: number,
+): Candidates {
   const startLine = body.match(/^DTSTART[;:].+$/mi)?.[0]
   if (!startLine || !event.uid) throw new Error('Missing event identity or start')
   // Detached instances describe one original slot, even if a server repeats the master rule.
@@ -58,6 +61,10 @@ function* occurrences({ body, event, zones }: Component, from: number, until: nu
     maxCandidateEvaluations: 10000,
   })
   const start = rule.options().dtstart
+  // Expanded responses can omit recurrence fields. Duplicate reports of one instant are not a series.
+  const first = starts.get(event.uid)
+  if (first === undefined) starts.set(event.uid, start.epochMilliseconds)
+  else if (first !== start.epochMilliseconds) starts.set(event.uid, 'series')
   const allDay = /:\d{8}$/.test(startLine)
   const endLine = body.match(/^DTEND[;:].+$/mi)?.[0]
   const duration = body.match(/^DURATION:(.+)$/mi)?.[1] ?? (allDay ? 'P1D' : 'PT0S')
@@ -98,6 +105,7 @@ function* occurrences({ body, event, zones }: Component, from: number, until: nu
 
 export async function listOccurrences(components: Iterable<Component>, from: number, until: number, limit: number) {
   const overrides = new Map<string, Overrides>()
+  const starts = new Map<string, number | 'series'>()
   const sources: { component: Component; slot?: number }[] = []
   let unresolved = 0
   let resumeAt = performance.now() + 8
@@ -129,7 +137,10 @@ export async function listOccurrences(components: Iterable<Component>, from: num
       }
     }
     // A cancelled one-off remains searchable; a series cancellation removes occurrences.
-    if (event.status === 'cancelled' && /^(?:RECURRENCE-ID|RRULE|RDATE|EXDATE|EXRULE)[;:]/mi.test(body)) continue
+    if (/^(?:RECURRENCE-ID|RRULE|RDATE|EXDATE|EXRULE)[;:]/mi.test(body)) {
+      starts.set(event.uid, 'series')
+      if (event.status === 'cancelled') continue
+    }
     // PERIOD has its own end; treating it as a plain RDATE would invent a duration.
     const supported = body.replace(/^RDATE;[^:\r\n]*VALUE="?PERIOD"?[^\r\n]*$/gmi, '')
     if (supported !== body) unresolved++
@@ -154,7 +165,7 @@ export async function listOccurrences(components: Iterable<Component>, from: num
     }
   }
   for (const { component, slot } of sources) {
-    await advance(occurrences(component, from, until, overrides.get(component.event.uid), slot))
+    await advance(occurrences(component, from, until, starts, overrides.get(component.event.uid), slot))
   }
 
   const events: CalendarEvent[] = []
@@ -169,6 +180,7 @@ export async function listOccurrences(components: Iterable<Component>, from: num
     const key = `${value.event.uid}:${value.slot}`
     if (!seen.has(key)) {
       seen.add(key)
+      if (starts.get(value.event.uid) === 'series') value.event.delete_scope = 'entire_series'
       events.push(value.event)
       if (events.length > limit) break
     }

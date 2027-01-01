@@ -13,7 +13,7 @@ export function createCalendarListTool(mail: Mailboxes) {
     'calendar_list',
     "List calendar events within a date range. Returns event details including title, time, location, and attendees.\n\n" +
     "Use this to check the user's schedule, find upcoming meetings, or review past events.\n" +
-    'A UID may identify an entire recurring series. A single result does not mean you can delete just that occurrence.\n' +
+    'When delete_scope is "entire_series", deleting that UID deletes the entire series. A single result does not imply single-occurrence deletion.\n' +
     'Defaults to the next 7 days if no dates specified.\n\n' +
     'Example: { "start_date": "2026-04-14", "end_date": "2026-04-21" }',
     {
