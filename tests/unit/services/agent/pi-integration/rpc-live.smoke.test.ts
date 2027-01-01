@@ -232,9 +232,11 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
     const server = createServer(async (request, response) => {
       let body = ''
       for await (const chunk of request) body += chunk
-      const { model, thinking } = JSON.parse(body)
+      const { model, thinking, output_config } = JSON.parse(body)
       markerSeen ||= body.includes('piGroupThinking') || JSON.stringify(request.headers).includes('piGroupThinking')
-      observed.push(`${model}:${thinking?.type}${thinking?.budget_tokens !== undefined && model.startsWith('claude') ? ':' + thinking.budget_tokens : ''}`)
+      const budget = model.startsWith('claude') ? thinking?.budget_tokens : undefined
+      const effort = model.startsWith('claude') ? output_config?.effort : undefined
+      observed.push([model, thinking?.type, budget, effort].filter(value => value !== undefined).join(':'))
       if (failFirst && observed.length === 1) {
         response.writeHead(503, { 'Content-Type': 'application/json' })
         response.end(JSON.stringify({ error: { message: 'Model unavailable' } }))
@@ -267,6 +269,9 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
         ['claude-sonnet-4-5', undefined, 'low', 'disabled', undefined, 4096],
         ['claude-sonnet-4-5', 'low', 'high', 'disabled', undefined, 4096],
         ['claude-sonnet-4-5', undefined, 'low', 'enabled:1024', undefined, 5120],
+        ['claude-opus-4-5', undefined, 'low', 'disabled:low', undefined, 4096],
+        ['claude-opus-4-5', 'low', 'high', 'disabled:low', undefined, 4096],
+        ['claude-opus-4-5', undefined, 'low', 'enabled:1024:low', undefined, 5120],
         ['glm-5.1', 'high', 'off', 'enabled', 'claude-sonnet-4-5'],
       ] as const) {
         failFirst = !!fallback

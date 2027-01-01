@@ -116,6 +116,16 @@ describe('normalizeAnthropicReasoning', () => {
     })
   })
 
+  it.each([4096, 5120])('preserves independent Opus effort when applying a member budget at %i tokens', max_tokens => {
+    const model = 'claude-opus-4-5'
+    const explicit = reshape(model, 'low', { max_tokens, thinking: { type: 'disabled' } }).request
+    const member = normalizeAnthropicReasoning(request(model, { max_tokens, ...legacyBudget }), {
+      piGroupThinking: true, reasoningEffort: 'low',
+    }).request
+    expect(member).toEqual(explicit)
+    expect(member.output_config).toEqual({ effort: 'low' })
+  })
+
   it('only replaces a provisional Pi budget when the member specifies a level', () => {
     const original = request('claude-sonnet-4-5', { ...legacyBudget, max_tokens: 12_000 })
     expect(normalizeAnthropicReasoning(original, { piGroupThinking: true, reasoningEffort: 'high' }).request.thinking)
