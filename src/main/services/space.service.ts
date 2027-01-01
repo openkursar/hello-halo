@@ -671,8 +671,8 @@ export async function deleteSpace(spaceId: string): Promise<boolean> {
   const { centralized } = deletionDetails(entry)
   const manager = getAppManager()
   if (!manager) throw new Error('Digital human services are not ready to prepare workspace deletion')
-  const apps = manager.listApps(centralized ? { spaceId, type: 'automation' } : { spaceId })
-  if (apps.some(app => app.spec.type === 'automation')) {
+  const apps = manager.listApps(centralized ? { spaceId, type: 'automation' } : undefined)
+  if (apps.some(app => app.spaceId === spaceId && app.spec.type === 'automation')) {
     console.error('[Space] Deletion refused before digital humans were relocated', { spaceId })
     throw new Error('Digital humans must be relocated before deleting their workspace')
   }
@@ -711,7 +711,9 @@ export async function deleteSpace(spaceId: string): Promise<boolean> {
     if (centralized) {
       await rm(entry.path, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
     } else {
-      await cleanLegacyProject(spaceId, entry.path, apps)
+      const resources = apps.filter(app => app.spaceId === spaceId && !app.dataPath).map(app => app.id)
+      const protectedPaths = apps.flatMap(app => app.dataPath ? [app.dataPath] : [])
+      await cleanLegacyProject(spaceId, entry.path, resources, protectedPaths)
     }
   } catch (err) {
     console.error(`[Space] Deleted space ${spaceId} but some data was retained:`, (err as NodeJS.ErrnoException).code)

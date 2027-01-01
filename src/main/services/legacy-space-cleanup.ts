@@ -1,7 +1,6 @@
 import { constants } from 'fs'
-import { lstat, open, opendir, rmdir, unlink } from 'fs/promises'
-import { dirname, isAbsolute, join, resolve } from 'path'
-import { isCanonicalWithin } from '../foundation/path-containment'
+import { lstat, open, opendir, readlink, rmdir, unlink } from 'fs/promises'
+import { dirname, isAbsolute, join, parse, resolve, sep } from 'path'
 
 // This is a main-process verification budget, not a limit on saved conversations.
 const MAX_RECORD_BYTES = 4 * 1024 * 1024
@@ -62,11 +61,48 @@ function comparisonPath(path: string) {
   return process.platform === 'linux' ? absolute : absolute.toLowerCase()
 }
 
-export async function cleanLegacyProject(spaceId: string, project: string, apps: readonly { id: string; dataPath?: string }[]) {
+// Only inspect registered path components. A link's text is exclusion evidence,
+// not permission to open its target or inspect a second link.
+async function appAlias(path: string) {
+  const absolute = resolve(path)
+  let current = parse(absolute).root
+  const parts = absolute.slice(current.length).split(sep)
+  for (const [i, part] of parts.entries()) {
+    current = join(current, part)
+    const stat = await inspect(current)
+    if (!stat) break
+    if (stat.isSymbolicLink()) {
+      const target = await readlink(current)
+      return resolve(dirname(current), target, ...parts.slice(i + 1))
+    }
+    if (!stat.isDirectory()) break
+  }
+}
+
+function isConversationMeta(value: Record<string, unknown> | null, spaceId: string) {
+  return value?.spaceId === spaceId && typeof value.id === 'string' && typeof value.title === 'string'
+    && typeof value.createdAt === 'string' && typeof value.updatedAt === 'string' && Number.isInteger(value.messageCount)
+}
+
+export async function cleanLegacyProject(spaceId: string, project: string, resourceIds: readonly string[], custom: readonly string[]) {
   const root = join(project, '.halo')
-  const custom = apps.flatMap(app => app.dataPath ? [app.dataPath] : [])
-  const protectedPaths = custom.map(comparisonPath)
-  const protectedByApp = (path: string) => protectedPaths.some(parent => isCanonicalWithin(comparisonPath(path), parent))
+  const protectedPaths = new Set<string>()
+  for (const path of new Set(custom)) {
+    if (!isAbsolute(path)) continue
+    protectedPaths.add(comparisonPath(path))
+    const alias = await appAlias(path)
+    if (alias) protectedPaths.add(comparisonPath(alias))
+  }
+  const protectedByApp = (path: string) => {
+    if (!protectedPaths.size) return false
+    let target = comparisonPath(path)
+    while (!protectedPaths.has(target)) {
+      const parent = dirname(target)
+      if (parent === target) return false
+      target = parent
+    }
+    return true
+  }
   const metaPath = join(root, 'meta.json')
   if (!isAbsolute(project) || custom.some(path => !isAbsolute(path)) || protectedByApp(metaPath)
     || !await unlinkedProject(resolve(project)) || !await privateDirectory(root)) {
@@ -87,7 +123,7 @@ export async function cleanLegacyProject(spaceId: string, project: string, apps:
       if (protectedByApp(path)) continue
       const chat = await readRecord(path)
       const id = entry.name.slice(0, -5)
-      if (!chat || chat.data?.spaceId !== spaceId || chat.data.id !== id || !Array.isArray(chat.data.messages)) continue
+      if (!chat || !isConversationMeta(chat.data, spaceId) || chat.data.id !== id || !Array.isArray(chat.data.messages)) continue
       const sidecar = join(conversations, `${id}.thoughts.json`)
       if (!protectedByApp(sidecar)) {
         const thoughts = await readRecord(sidecar)
@@ -102,7 +138,7 @@ export async function cleanLegacyProject(spaceId: string, project: string, apps:
     if (!protectedByApp(indexPath)) {
       const index = await readRecord(indexPath)
       if (index && index.data?.version === 1 && typeof index.data.updatedAt === 'string' && Array.isArray(index.data.conversations)
-        && index.data.conversations.every((item: { spaceId?: string; id?: string }) => item?.spaceId === spaceId && typeof item.id === 'string')) {
+        && index.data.conversations.every((item: Record<string, unknown>) => isConversationMeta(item, spaceId))) {
         await index.remove()
       }
     }
@@ -111,9 +147,9 @@ export async function cleanLegacyProject(spaceId: string, project: string, apps:
 
   const resources = join(root, 'apps')
   if (!protectedByApp(resources) && await privateDirectory(resources)) {
-    for (const app of apps) {
-      if (app.dataPath || !/^[\w-]+$/.test(app.id)) continue
-      const dir = join(resources, app.id)
+    for (const id of resourceIds) {
+      if (!/^[\w-]+$/.test(id)) continue
+      const dir = join(resources, id)
       if (protectedByApp(dir) || !await privateDirectory(dir)) continue
       const memory = join(dir, 'memory')
       if (!protectedByApp(memory) && (await inspect(memory))?.isDirectory()) await removeEmpty(memory)
@@ -123,7 +159,7 @@ export async function cleanLegacyProject(spaceId: string, project: string, apps:
   }
   await meta.remove()
   await removeEmpty(root)
-  if (custom.length || await inspect(root)) {
-    console.warn('[Space] Kept project files and unverified legacy data in place', { spaceId, customDirectories: custom.length })
+  if (await inspect(root)) {
+    console.warn('[Space] Kept project files and unverified legacy data in place', { spaceId })
   }
 }

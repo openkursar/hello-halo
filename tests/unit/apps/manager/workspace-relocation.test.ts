@@ -366,7 +366,7 @@ describe('manager workspace relocation with runtime persistence', () => {
     }
     const shared = join(project, '.halo', 'conversations')
     const file = join(shared, 'shared.json')
-    const contents = JSON.stringify({ spaceId: 'origin', id: 'shared', messages: [] })
+    const contents = JSON.stringify({ spaceId: 'origin', id: 'shared', title: 'Shared', messages: [], messageCount: 0, createdAt: entry.createdAt, updatedAt: entry.createdAt })
     put(file, contents)
     const db = database.getAppDatabase()
     const [first] = manager.listApps({ spaceId: 'origin' })

@@ -313,8 +313,15 @@ describe('Space Service', () => {
       const worktree = path.join(root, 'worktrees', 'billing')
       const app = path.join(root, 'apps', 'resource')
       for (const dir of [chats, worktree, path.join(app, 'memory')]) fs.mkdirSync(dir, { recursive: true })
-      manager.listApps.mockReturnValueOnce([{ id: 'resource', spec: { type: 'mcp' } }])
-      const chat = { id: 'owned', spaceId, messages: [] }
+      const unrelated = path.join(project, 'unrelated')
+      fs.mkdirSync(unrelated)
+      fs.symlinkSync(unrelated, path.join(project, 'alias'), 'junction')
+      manager.listApps.mockReturnValueOnce([
+        { id: 'resource', spaceId, spec: { type: 'mcp' } },
+        { id: 'elsewhere', spaceId: 'other', spec: { type: 'automation' }, dataPath: path.join(project, 'alias') },
+      ])
+      const now = new Date().toISOString()
+      const chat = { id: 'owned', spaceId, title: 'History', createdAt: now, updatedAt: now, messageCount: 0, messages: [] }
       fs.writeFileSync(path.join(chats, 'owned.json'), JSON.stringify(chat))
       fs.writeFileSync(path.join(chats, 'owned.thoughts.json'), JSON.stringify({ version: 1, conversationId: 'owned', messages: {} }))
       fs.writeFileSync(path.join(chats, 'index.json'), JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), conversations: [chat] }))
@@ -325,6 +332,7 @@ describe('Space Service', () => {
         [path.join(chats, 'other.json'), JSON.stringify({ ...chat, id: 'other', spaceId: 'other' })],
         [path.join(chats, 'copy.json'), JSON.stringify(chat)],
         [path.join(chats, 'broken.json'), '{'],
+        [path.join(chats, 'draft.json'), JSON.stringify({ id: 'draft', spaceId, messages: [], draft: 'my notes' })],
       ])
       for (const [file, content] of retained) fs.writeFileSync(file, content)
       expect(await deleteSpace(spaceId)).toBe(true)
@@ -337,7 +345,7 @@ describe('Space Service', () => {
       expect(getSpace(spaceId)).toBeNull()
     })
 
-    it.each(['link', 'custom-app', 'foreign-meta', 'checkout'])('keeps a conversation in ambiguous legacy storage: %s', async kind => {
+    it.each(['link', 'custom-app', 'alias', 'ancestor', 'other-space', 'global', 'foreign-meta', 'checkout'])('keeps a conversation in ambiguous legacy storage: %s', async kind => {
       const project = path.join(globalThis.__HALO_TEST_DIR__, 'shared-project')
       const spaceId = registerLegacyProject(project)
       const root = path.join(project, '.halo')
@@ -345,14 +353,25 @@ describe('Space Service', () => {
       const target = kind === 'link' ? path.join(project, 'other') : chats
       fs.mkdirSync(target)
       if (kind === 'link') fs.symlinkSync(target, chats, 'junction')
-      if (kind === 'custom-app') manager.listApps.mockReturnValueOnce([{ id: 'custom', dataPath: chats, spec: { type: 'mcp' } }])
+      if (['custom-app', 'alias', 'ancestor', 'other-space', 'global'].includes(kind)) {
+        const alias = path.join(project, 'alias')
+        if (kind === 'alias') fs.symlinkSync(chats, alias, 'junction')
+        if (kind === 'ancestor') fs.symlinkSync(root, alias, 'junction')
+        const dataPath = kind === 'alias' ? alias : kind === 'ancestor' ? path.join(alias, 'conversations') : chats
+        const owner = kind === 'other-space' ? 'other' : kind === 'global' ? null : spaceId
+        manager.listApps.mockImplementationOnce((filter?: { spaceId: string }) => filter && filter.spaceId !== owner ? [] : [
+          { id: 'custom', spaceId: owner, dataPath, spec: { type: 'mcp' } },
+        ])
+      }
       if (kind === 'foreign-meta') fs.writeFileSync(path.join(root, 'meta.json'), JSON.stringify({ id: 'other', name: 'other' }))
       if (kind === 'checkout') fs.writeFileSync(path.join(chats, '.git'), 'gitdir: elsewhere')
       const file = path.join(target, 'shared.json')
-      const contents = JSON.stringify({ id: 'shared', spaceId, messages: [] })
+      const now = new Date().toISOString()
+      const contents = JSON.stringify({ id: 'shared', spaceId, title: 'History', createdAt: now, updatedAt: now, messageCount: 0, messages: [] })
       fs.writeFileSync(file, contents)
       expect(await deleteSpace(spaceId)).toBe(true)
       expect(fs.readFileSync(file, 'utf8')).toBe(contents)
+      if (kind !== 'foreign-meta') expect(fs.existsSync(path.join(root, 'meta.json'))).toBe(false)
       if (kind === 'link') expect(fs.lstatSync(chats).isSymbolicLink()).toBe(true)
     })
 
