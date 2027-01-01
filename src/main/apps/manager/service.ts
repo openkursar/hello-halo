@@ -916,6 +916,8 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
         }
         if (value == null) {
           delete merged[key]
+        } else if (key === 'chatProgressReplies' && (app.spec.type !== 'automation' || typeof value !== 'boolean')) {
+          throw new Error('chatProgressReplies must be a boolean for a digital human')
         } else if (key === 'chatReasoningEffort' && !isReasoningEffortLevel(value)) {
           throw new Error(`Invalid chatReasoningEffort: ${String(value)}`)
         } else if (key === 'tags') {

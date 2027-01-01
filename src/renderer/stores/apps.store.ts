@@ -644,7 +644,17 @@ export const useAppsStore = create<AppsState>((set, get) => ({
     try {
       const res = await api.appUpdateOverrides(appId, overrides)
       if (res.success) {
-        await get().refreshApp(appId)
+        const { chatProgressReplies } = overrides
+        if (typeof chatProgressReplies === 'boolean' && Object.keys(overrides).length === 1) {
+          // This boolean is stored verbatim. Reloading the whole form would replace unrelated drafts.
+          set(state => ({
+            apps: state.apps.map(app => app.id === appId
+              ? { ...app, userOverrides: { ...app.userOverrides, chatProgressReplies } }
+              : app),
+          }))
+        } else {
+          await get().refreshApp(appId)
+        }
         return true
       }
       return false

@@ -104,6 +104,7 @@ export interface InstalledApp {
     modelId?: string
     /** How hard it thinks, on every entry; see the shared InstalledApp for the contract. */
     chatReasoningEffort?: import('../../../shared/constants/reasoning-effort').ReasoningEffortLevel
+    chatProgressReplies?: boolean
     /**
      * Offer this digital human its space's memory topics, read-only, in every
      * turn. Off by default.
