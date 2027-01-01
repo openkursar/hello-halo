@@ -23,6 +23,7 @@ import { canonicalPath, isPathWithin } from '../foundation/path-containment'
 import { v4 as uuidv4 } from 'uuid'
 import { getAppManager } from './app-bridge'
 import { clearSpaceCategories } from './conversation-categories.service'
+import { cleanLegacyProject } from './legacy-space-cleanup'
 import { getTaskStateService } from '../platform/task-state'
 import { resolveMemoryLayout, type MemoryLayout } from '../platform/memory'
 import { resolveMemorySettings, sanitizeMemorySettings, type MemorySettings, type ResolvedMemorySettings } from '../../shared/types/memory'
@@ -421,15 +422,15 @@ function entryToSpace(id: string, entry: SpaceIndexEntry): Space {
   }
 }
 
-function deletionDetails(entry: SpaceIndexEntry): { target: string; effect: SpaceDeletionEffect } {
+function deletionDetails(entry: SpaceIndexEntry): { centralized: boolean; effect: SpaceDeletionEffect } {
   // rm removes the registered entry, so storage ownership follows that path rather than a symlink target.
   const dataRelative = relative(getSpacesDir(), entry.path)
   const centralized = dataRelative === '' || (
     dataRelative !== '..' && !dataRelative.startsWith(`..${sep}`) && !isAbsolute(dataRelative)
   )
-  const target = centralized ? entry.path : join(entry.path, '.halo')
-  const effect = isPathWithin(entry.workingDir || entry.path, target) ? 'workspace-files' : 'halo-data-only'
-  return { target, effect }
+  if (!centralized) return { centralized, effect: 'verified-project-data' }
+  const effect = isPathWithin(entry.workingDir || entry.path, entry.path) ? 'workspace-files' : 'halo-data-only'
+  return { centralized, effect }
 }
 
 /**
@@ -667,10 +668,11 @@ export async function deleteSpace(spaceId: string): Promise<boolean> {
   const entry = getRegistry().get(spaceId)
   if (!entry || entry.isTemp) return false
 
-  const { target } = deletionDetails(entry)
+  const { centralized } = deletionDetails(entry)
   const manager = getAppManager()
   if (!manager) throw new Error('Digital human services are not ready to prepare workspace deletion')
-  if (manager.listApps({ spaceId, type: 'automation' }).length > 0) {
+  const apps = manager.listApps(centralized ? { spaceId, type: 'automation' } : { spaceId })
+  if (apps.some(app => app.spec.type === 'automation')) {
     console.error('[Space] Deletion refused before digital humans were relocated', { spaceId })
     throw new Error('Digital humans must be relocated before deleting their workspace')
   }
@@ -687,7 +689,7 @@ export async function deleteSpace(spaceId: string): Promise<boolean> {
   }
 
   try {
-    await manager.deleteAppsInSpace(spaceId)
+    await manager.deleteAppsInSpace(spaceId, { recordsOnly: !centralized })
   } catch (error) {
     console.error(`[Space] Delete aborted while removing resource records for ${spaceId}:`, error)
     await persistIndexWithRetry(getRegistry())
@@ -705,13 +707,14 @@ export async function deleteSpace(spaceId: string): Promise<boolean> {
   // Another write during the app cleanup above may have put the entry back on disk.
   try { persistIndex(getRegistry()) } catch { /* logged in persistIndex */ }
 
-  // Centralized storage: delete the entire folder. Legacy custom path: only
-  // its .halo folder, keeping the user's files.
-  // Async: its retries (a file briefly held by another program) must not block the main process.
   try {
-    await rm(target, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
+    if (centralized) {
+      await rm(entry.path, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 })
+    } else {
+      await cleanLegacyProject(spaceId, entry.path, apps)
+    }
   } catch (err) {
-    console.error(`[Space] Deleted space ${spaceId} but could not remove ${target}:`, err)
+    console.error(`[Space] Deleted space ${spaceId} but some data was retained:`, (err as NodeJS.ErrnoException).code)
   }
 
   return true

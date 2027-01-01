@@ -218,6 +218,15 @@ describe('workspace deletion confirmation', () => {
     expect(env.notify).not.toHaveBeenCalled()
   })
 
+  it('distinguishes selective legacy cleanup while preserving the rescue and stop warnings', async () => {
+    env.getSpace.mockResolvedValue({ success: true, data: { deletionEffect: 'verified-project-data', deletionImpact: { digitalHumans: [{ id: 'a', name: 'Analyst' }], activeWorkCount: 2 } } })
+    await card().remove()
+    const message = env.confirm.mock.calls[0][0].message
+    expect(message).toContain('Your project files and unverified data will stay in place.')
+    expect(message).toContain('Analyst')
+    expect(message).toContain('Ongoing work that will stop when you confirm: 2.')
+  })
+
   it('states workspace-file deletion without claiming that rescued conversations are deleted', async () => {
     env.getSpace.mockResolvedValue({ success: true, data: { deletionEffect: 'workspace-files', deletionImpact: { digitalHumans: [], activeWorkCount: 0 } } })
     await card().remove()

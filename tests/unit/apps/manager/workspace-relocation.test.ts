@@ -3,7 +3,7 @@ import * as fs from 'fs/promises'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { createDatabaseManager, type DatabaseManager } from '../../../../src/main/platform/store'
-import { AppManagerStore } from '../../../../src/main/apps/manager/store'
+import { AppManagerStore, onAppLocationChanged } from '../../../../src/main/apps/manager/store'
 import { createAppManagerService, type AppManagerDeps } from '../../../../src/main/apps/manager/service'
 import { migrations } from '../../../../src/main/apps/manager/migrations'
 import { prepareAppDataRelocation } from '../../../../src/main/apps/manager/data-relocation'
@@ -349,6 +349,53 @@ describe('manager workspace relocation with runtime persistence', () => {
     expect(snapshot(appRoot(appId, 'target'))).toEqual(files)
     expect(existsSync(appRoot(appId, 'origin'))).toBe(false)
     expect(store.listDataRelocations()).toEqual([])
+  })
+
+  it('rolls back a second resource failure without losing shared path protection or notifying subscribers', async () => {
+    const bridge = await import('../../../../src/main/services/app-bridge')
+    const { getHaloDir } = await import('../../../../src/main/foundation/config.service')
+    const { deleteSpace, getSpace, _resetSpaceRegistry } = await import('../../../../src/main/services/space.service')
+    vi.spyOn(bridge, 'getAppManager').mockReturnValue(manager)
+    const project = spaces.origin
+    const entry = { name: 'Legacy', path: project, icon: 'folder', sortOrder: 0, createdAt: new Date().toISOString() }
+    put(join(getHaloDir(), 'spaces-index.json'), JSON.stringify({ version: 3, spaces: { origin: entry } }))
+    put(join(project, '.halo', 'meta.json'), JSON.stringify({ ...entry, id: 'origin' }))
+    _resetSpaceRegistry()
+    for (const name of ['first', 'second']) {
+      await manager.install('origin', { spec_version: '1', name, version: '1.0.0', author: 'Test author', description: 'Resource fixture', type: 'mcp', mcp_server: { transport: 'stdio', command: 'node', args: [] } })
+    }
+    const shared = join(project, '.halo', 'conversations')
+    const file = join(shared, 'shared.json')
+    const contents = JSON.stringify({ spaceId: 'origin', id: 'shared', messages: [] })
+    put(file, contents)
+    const db = database.getAppDatabase()
+    const [first] = manager.listApps({ spaceId: 'origin' })
+    db.prepare('UPDATE installed_apps SET data_path = ? WHERE id = ?').run(shared, first.id)
+    db.exec(`CREATE TRIGGER fail_second BEFORE DELETE ON installed_apps
+      WHEN (SELECT COUNT(*) FROM installed_apps) = 1 BEGIN SELECT RAISE(ABORT, 'second delete'); END`)
+    const before = rows('installed_apps')
+    const changed = vi.fn()
+    const removed = vi.fn()
+    const subscription = onAppLocationChanged(changed)
+    manager.onAppUninstalled(removed)
+    try {
+      await expect(deleteSpace('origin')).rejects.toThrow('second delete')
+      _resetSpaceRegistry()
+      expect(getSpace('origin')?.path).toBe(project)
+      expect(rows('installed_apps')).toEqual(before)
+      expect(changed).not.toHaveBeenCalled()
+      expect(removed).not.toHaveBeenCalled()
+      db.exec('DROP TRIGGER fail_second')
+      expect(await deleteSpace('origin')).toBe(true)
+      expect(rows('installed_apps')).toHaveLength(0)
+      expect(changed).toHaveBeenCalledTimes(2)
+      expect(removed).toHaveBeenCalledTimes(2)
+      expect(readFileSync(file, 'utf8')).toBe(contents)
+      expect(existsSync(join(project, '.halo', 'meta.json'))).toBe(false)
+    } finally {
+      subscription.dispose()
+      _resetSpaceRegistry()
+    }
   })
 
   it.each(['active', 'uninstalled'] as const)('refuses workspace cleanup before relocating a %s digital human, preserving every resource', async status => {

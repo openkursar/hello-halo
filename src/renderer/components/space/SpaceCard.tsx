@@ -63,7 +63,7 @@ export function SpaceCard({ space, onOpen }: SpaceCardProps) {
       const details = result.data as Space
       effect = details.deletionEffect
       impact = details.deletionImpact
-      if (effect !== 'workspace-files' && effect !== 'halo-data-only') throw new Error('Workspace deletion effect unavailable')
+      if (effect !== 'workspace-files' && effect !== 'halo-data-only' && effect !== 'verified-project-data') throw new Error('Workspace deletion effect unavailable')
       if (!impact || !Array.isArray(impact.digitalHumans) || !Number.isInteger(impact.activeWorkCount) || impact.activeWorkCount < 0) throw new Error('Workspace deletion impact unavailable')
     } catch (error) {
       console.warn('[SpaceCard] Delete refused: could not determine its impact', { spaceId: space.id, error })
@@ -72,9 +72,11 @@ export function SpaceCard({ space, onOpen }: SpaceCardProps) {
     }
 
     const message = [
-      effect === 'halo-data-only'
-        ? t('Halo workspace data, including workspace conversations and any files stored with it, will be deleted. Your project files will be kept in the current project folder.')
-        : t('Workspace conversations and files will be deleted.'),
+      effect === 'verified-project-data'
+        ? t('Halo will delete only data it can verify belongs to this workspace. Your project files and unverified data will stay in place.')
+        : effect === 'halo-data-only'
+          ? t('Halo workspace data, including workspace conversations and any files stored with it, will be deleted. Your project files will be kept in the current project folder.')
+          : t('Workspace conversations and files will be deleted.'),
       ...(impact.digitalHumans.length ? [t('These digital humans will move to Halo Workspace with their memory and all conversations: {{names}}.', { names: impact.digitalHumans.map(person => person.name).join(', ') })] : []),
       ...(impact.activeWorkCount > 0 ? [t('Ongoing work that will stop when you confirm: {{count}}.', { count: impact.activeWorkCount })] : []),
     ].join('\n\n')

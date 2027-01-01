@@ -1872,6 +1872,7 @@
   "Halo uses it as it is and will not change its files.": "Halo 会直接使用它，不会改动它的文件。",
   "Halo will check this installation before using it.": "Halo 会在使用前检测此安装版本。",
   "Halo will close and the installer will guide you through it": "Halo 即将关闭，安装程序将引导您完成后续步骤",
+  "Halo will delete only data it can verify belongs to this workspace. Your project files and unverified data will stay in place.": "Halo 只会删除能确认属于此工作区的数据。项目文件和无法确认归属的数据将保留在原处。",
   "Halo will see your changes at its next step.": "Halo 将在下一步看到你的更改。",
   "Halo will see your changes with your next message.": "Halo 将在你下一条消息中看到你的更改。",
   "Halo Workspace": "Halo 工作区",

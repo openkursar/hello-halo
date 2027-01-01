@@ -9,12 +9,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
 
-// Lets a test make the index rename fail, the way a file held open by another
-// process (an antivirus scan on Windows) fails it.
-vi.mock('../../../src/main/services/app-bridge', () => ({
-  getAppManager: () => ({ listApps: () => [], deleteAppsInSpace: async () => {} }),
-}))
+const manager = vi.hoisted(() => ({ listApps: vi.fn((): unknown[] => []), deleteAppsInSpace: vi.fn() }))
+vi.mock('../../../src/main/services/app-bridge', () => ({ getAppManager: () => manager }))
 
+// Simulate a briefly locked index, e.g. during an antivirus scan on Windows.
 const renameFault = vi.hoisted(() => ({ failures: 0, code: 'EPERM' }))
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>()
@@ -301,10 +299,61 @@ describe('Space Service', () => {
       fs.writeFileSync(file, 'Legacy working file')
 
       expect(getSpace(id)?.workingDir).toBeUndefined()
-      expect(getSpaceWithPreferences(id)?.deletionEffect).toBe('halo-data-only')
+      expect(getSpaceWithPreferences(id)?.deletionEffect).toBe('verified-project-data')
       expect(await deleteSpace(id)).toBe(true)
       expect(fs.existsSync(path.join(projectDir, '.halo'))).toBe(false)
       expect(fs.readFileSync(file, 'utf8')).toBe('Legacy working file')
+    })
+
+    it('removes only matching legacy records and empty app folders, even with unrelated files in the same directories', async () => {
+      const project = path.join(globalThis.__HALO_TEST_DIR__, 'mixed-project')
+      const spaceId = registerLegacyProject(project)
+      const root = path.join(project, '.halo')
+      const chats = path.join(root, 'conversations')
+      const worktree = path.join(root, 'worktrees', 'billing')
+      const app = path.join(root, 'apps', 'resource')
+      for (const dir of [chats, worktree, path.join(app, 'memory')]) fs.mkdirSync(dir, { recursive: true })
+      manager.listApps.mockReturnValueOnce([{ id: 'resource', spec: { type: 'mcp' } }])
+      const chat = { id: 'owned', spaceId, messages: [] }
+      fs.writeFileSync(path.join(chats, 'owned.json'), JSON.stringify(chat))
+      fs.writeFileSync(path.join(chats, 'owned.thoughts.json'), JSON.stringify({ version: 1, conversationId: 'owned', messages: {} }))
+      fs.writeFileSync(path.join(chats, 'index.json'), JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), conversations: [chat] }))
+      const retained = new Map([
+        [path.join(worktree, '.git'), 'gitdir: ../../.git/worktrees/billing'],
+        [path.join(worktree, 'note'), 'user edits'],
+        [path.join(root, 'config.json'), 'project settings'],
+        [path.join(chats, 'other.json'), JSON.stringify({ ...chat, id: 'other', spaceId: 'other' })],
+        [path.join(chats, 'copy.json'), JSON.stringify(chat)],
+        [path.join(chats, 'broken.json'), '{'],
+      ])
+      for (const [file, content] of retained) fs.writeFileSync(file, content)
+      expect(await deleteSpace(spaceId)).toBe(true)
+      expect(manager.deleteAppsInSpace).toHaveBeenCalledWith(spaceId, { recordsOnly: true })
+      for (const file of ['owned.json', 'owned.thoughts.json', 'index.json']) expect(fs.existsSync(path.join(chats, file))).toBe(false)
+      expect(fs.existsSync(path.join(root, 'meta.json'))).toBe(false)
+      expect(fs.existsSync(app)).toBe(false)
+      for (const [file, content] of retained) expect(fs.readFileSync(file, 'utf8')).toBe(content)
+      _resetSpaceRegistry()
+      expect(getSpace(spaceId)).toBeNull()
+    })
+
+    it.each(['link', 'custom-app', 'foreign-meta', 'checkout'])('keeps a conversation in ambiguous legacy storage: %s', async kind => {
+      const project = path.join(globalThis.__HALO_TEST_DIR__, 'shared-project')
+      const spaceId = registerLegacyProject(project)
+      const root = path.join(project, '.halo')
+      const chats = path.join(root, 'conversations')
+      const target = kind === 'link' ? path.join(project, 'other') : chats
+      fs.mkdirSync(target)
+      if (kind === 'link') fs.symlinkSync(target, chats, 'junction')
+      if (kind === 'custom-app') manager.listApps.mockReturnValueOnce([{ id: 'custom', dataPath: chats, spec: { type: 'mcp' } }])
+      if (kind === 'foreign-meta') fs.writeFileSync(path.join(root, 'meta.json'), JSON.stringify({ id: 'other', name: 'other' }))
+      if (kind === 'checkout') fs.writeFileSync(path.join(chats, '.git'), 'gitdir: elsewhere')
+      const file = path.join(target, 'shared.json')
+      const contents = JSON.stringify({ id: 'shared', spaceId, messages: [] })
+      fs.writeFileSync(file, contents)
+      expect(await deleteSpace(spaceId)).toBe(true)
+      expect(fs.readFileSync(file, 'utf8')).toBe(contents)
+      if (kind === 'link') expect(fs.lstatSync(chats).isSymbolicLink()).toBe(true)
     })
 
     it('reports working-file deletion when workingDir points back to the centralized data directory', async () => {
@@ -326,7 +375,7 @@ describe('Space Service', () => {
       const file = path.join(projectDir, 'work.txt')
       fs.writeFileSync(file, 'Prefix-sibling working file')
 
-      expect(getSpaceWithPreferences(id)?.deletionEffect).toBe('halo-data-only')
+      expect(getSpaceWithPreferences(id)?.deletionEffect).toBe('verified-project-data')
       expect(await deleteSpace(id)).toBe(true)
       expect(fs.existsSync(path.join(projectDir, '.halo'))).toBe(false)
       expect(fs.readFileSync(file, 'utf8')).toBe('Prefix-sibling working file')

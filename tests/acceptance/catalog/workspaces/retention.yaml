@@ -140,10 +140,13 @@ scenarios:
     expected:
       - en: Cancellation preserves the workspace; confirmed removal affects only the stated scope.
         zh: 取消保留空间；确认后只影响提示所说明的范围。
+      - en: In legacy projects, only verified workspace data is deleted. Project files, worktrees and unverified data remain in place, and the removed workspace stays absent after restart.
+        zh: 对于旧项目，仅删除能确认属于此工作区的数据。项目文件、工作树和无法确认归属的数据原位保留，重启后工作区不会重新出现。
     variants:
       kind:
         - central
         - project
+        - legacy
   - id: workspaces.retention.forget
     title:
       en: Forget an unavailable workspace without deleting its data

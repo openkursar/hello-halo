@@ -704,6 +704,16 @@ export class AppManagerStore {
     return result.changes > 0
   }
 
+  // A failed deletion must leave custom data paths available to protect files on retry.
+  deleteResourceRecords(ids: readonly string[]): void {
+    this.db.transaction(() => {
+      for (const id of ids) {
+        if (!this.stmtDeleteById.run(id).changes) throw new Error('Workspace resource no longer exists')
+      }
+    })()
+    for (const appId of ids) appLocationChanged.fire({ appId, deleted: true })
+  }
+
   /**
    * Delete all apps that have been uninstalled for longer than the given retention period.
    * Returns the number of records deleted.
