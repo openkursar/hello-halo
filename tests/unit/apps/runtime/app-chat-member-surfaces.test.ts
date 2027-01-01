@@ -279,7 +279,7 @@ const { prepareAppEngineSession } = vi.hoisted(() => ({
   prepareAppEngineSession: vi.fn((options: { state: { sessionId?: string }; legacySessionId?: string }): { resumeSessionId?: string; engineHandoffContent?: string } => ({ resumeSessionId: options.state.sessionId ?? options.legacySessionId })),
 }))
 vi.mock('../../../../src/main/apps/runtime/engine-selection', () => ({
-  resolveAppSessionEngine: async (selection: { engineId?: string }) => selection.engineId ?? 'halo',
+  resolveAppSessionEngine: vi.fn(async (selection: { engineId?: string }) => selection.engineId ?? 'halo'),
   prepareAppEngineSession,
 }))
 
@@ -393,6 +393,7 @@ vi.mock('../../../../src/main/services/memory-consolidation', () => ({
 // Imports (after all mocks)
 // ============================================
 
+import { resolveAppSessionEngine } from '../../../../src/main/apps/runtime/engine-selection'
 import { sendAppChatMessage, remoteChatInputStatus, deleteNativeChatSession, onNativeChatDeleted } from '../../../../src/main/apps/runtime/app-chat'
 import { hasChatBrowserContext, destroyAllChatBrowserContexts } from '../../../../src/main/apps/runtime/app-chat-browser'
 import { createScopedBrowserContext } from '../../../../src/main/services/ai-browser'
@@ -899,6 +900,11 @@ describe('a restricted borrowed turn keeps every tool-call watcher', () => {
     getEngineCapabilities.mockReturnValue(null)
     buildUserSessionSdkOptions.mockReset()
     buildUserSessionSdkOptions.mockImplementation(() => ({}) as never)
+  })
+
+  it.each([undefined, 'guest', 'colleague'] as const)('identifies the source before selecting an engine for a team turn (%s)', async origin => {
+    await sendAppChatMessage(memberTurn({ origin }))
+    expect(resolveAppSessionEngine).toHaveBeenLastCalledWith(expect.objectContaining({ ownerTurn: !origin }))
   })
 
   it('on an engine that cannot enforce a policy (Codex), a restricted turn does not start at all', async () => {

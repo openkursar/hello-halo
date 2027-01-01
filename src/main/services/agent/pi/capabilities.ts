@@ -48,8 +48,9 @@ export const PI_CAPABILITIES: EngineCapabilities = {
   todo: { states: [], hasActiveForm: false },
   // pi has no sub-agent surface on the wire.
   features: {
-    skills: false,
+    skills: true,
     mcp: false,
+    ownerSessions: true,
     hooks: false,
     // No approval channel exists in the protocol; Halo's permission options
     // cannot be enforced, so callers must refuse restricted turns rather

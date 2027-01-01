@@ -634,6 +634,7 @@ export function computeSessionInputsFingerprint(sdkOptions: Record<string, any>)
     ? String(sdkOptions.extraArgs['dangerously-skip-permissions'] ?? '')
     : ''
   const inputs = [mcpKeys, prompt, permissionMode, disallowed, allowed, skipPermissions]
+  if (sdkOptions.requiredMcpTools) inputs.push(JSON.stringify(sdkOptions.requiredMcpTools))
   for (const key of ['disabledMcpTools', 'disabledMcpToolAliases'] as const) {
     const denials = sdkOptions[key] as Record<string, string[]> | undefined
     if (denials) inputs.push(JSON.stringify([key, ...Object.keys(denials).sort().map(server => [server, [...denials[server]].sort()])]))
@@ -1210,14 +1211,14 @@ export function captureToolsetExecutionOptions(
     allowDangerouslySkipPermissions: options.allowDangerouslySkipPermissions === true,
     allowedTools: strings(options.allowedTools),
     disallowedTools: strings(options.disallowedTools),
-    ...(engineId === 'halo' && options.disabledMcpTools ? {
+    ...((engineId === 'halo' || engineId === 'pi') && options.disabledMcpTools ? {
       disabledMcpTools: options.disabledMcpTools as Record<string, string[]>,
       mcpToolChoiceAppIds: Object.fromEntries(Object.keys(options.disabledMcpTools).flatMap(server => {
         const appId = mountedMcpAppId(servers[server])
         return appId ? [[server, appId]] : []
       })),
     } : {}),
-    ...(engineId === 'halo' && options.disabledMcpToolAliases ? {
+    ...((engineId === 'halo' || engineId === 'pi') && options.disabledMcpToolAliases ? {
       disabledMcpToolAliases: options.disabledMcpToolAliases as Record<string, string[]>,
     } : {}),
     mcpServerNames: Object.keys(servers),

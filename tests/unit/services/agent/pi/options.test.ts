@@ -77,6 +77,12 @@ describe('resolvePiOptions', () => {
     }
   })
 
+  it('carries a transient run’s organization grant without inheriting an unrelated browser', async () => {
+    const { env } = await resolve({ workerGroup: 'space', organizationEnv: { ORG_WORKSPACE: 'fixture' }, env: { WEBCLI_HOST_TOKEN: 'old' } })
+    expect(env.ORG_WORKSPACE).toBe('fixture')
+    expect(env.WEBCLI_HOST_TOKEN).toBeUndefined()
+  })
+
   it('sends a conversation pick that differs from the model config default', async () => {
     const { descriptor, extensionSource, thinking } = await resolve({
       pickedReasoningEffort: 'low',

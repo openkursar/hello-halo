@@ -932,7 +932,12 @@ async function runAppChatTurn(
     const pending = load()
     return preparationSignal ? waitForPreparation(pending, preparationSignal) : pending
   }
+  const inherited = participant?.execution
+  const ownerTurn = !teamContext?.origin && !inherited?.origin && !inherited?.delegatedPolicy && !inherited?.fileAccess &&
+    (!inherited || inherited.permissionMode === 'bypassPermissions') && permCtx?.isOwner !== false &&
+    (imSession ? permCtx?.isOwner === true : !!teamContext || parseNativeChatKey(conversationId)?.appId === appId)
   const engineId = await prepare(() => resolveAppSessionEngine({
+    ownerTurn,
     engineId: app.userOverrides?.engineId,
     conversationId,
     binding: engineState.binding,
@@ -1340,6 +1345,10 @@ async function runAppChatTurn(
     memoryGuard: appMemoryGuard(memoryScope, `chat:${conversationId.slice(0, 8)}`, memorySettings),
   }))
   preparationSignal?.throwIfAborted()
+  if (engineId === 'pi' && teamContext) {
+    sdkOptions.requiredMcpTools = ['mcp__halo-team__team_send', 'mcp__halo-team__team_read_board']
+    if (!participant || participant.execution.sourceAppId) sdkOptions.requiredMcpTools.push('mcp__halo-report__report_to_user')
+  }
   if (omitClaudePluginSkills) sdkOptions.omitClaudePluginSkills = true
   else if (engineId === 'halo') sdkOptions.pluginSkillConversationId = conversationId
 
@@ -1352,7 +1361,7 @@ async function runAppChatTurn(
     sdkOptions.allowDangerouslySkipPermissions = inherited.allowDangerouslySkipPermissions === true
     if (inherited.allowedTools) sdkOptions.allowedTools = [...inherited.allowedTools]
     sdkOptions.disallowedTools = [...new Set([...(sdkOptions.disallowedTools ?? []), ...(inherited.disallowedTools ?? [])])]
-    if (engineId === 'halo') {
+    if (engineId === 'halo' || engineId === 'pi') {
       for (const key of ['disabledMcpTools', 'disabledMcpToolAliases'] as const) {
         if (!inherited[key]) continue
         const denied = new Map<string, string[]>(Object.entries(sdkOptions[key] ?? {}))
@@ -1816,7 +1825,7 @@ async function runAppChatTurn(
       // A session records calls only if it was built to.
       {
         maintenanceSignal: turnContext.start.signal,
-        ...(applied?.enforced || memoryActive || borrowedTeamTurn ? { requireFreshInputs: true } : {}),
+        ...(applied?.enforced || memoryActive || borrowedTeamTurn || engineId === 'pi' ? { requireFreshInputs: true } : {}),
         creationContext: [recordsCalls ? RECORDED_SESSION : '', omitClaudePluginSkills ? 'without-plugin-instructions' : ''].filter(Boolean).join(':') || undefined,
         ...(sessionPlan.recoverNativeSession ? { recoverNativeSession: sessionPlan.recoverNativeSession } : {}),
       },

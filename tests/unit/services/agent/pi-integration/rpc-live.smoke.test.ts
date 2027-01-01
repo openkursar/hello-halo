@@ -101,6 +101,11 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       vi.stubEnv('PI_SKIP_VERSION_CHECK', '1')
       vi.stubEnv('ANTHROPIC_API_KEY', 'ambient-fixture')
       const runtime = createPiSdkModule()
+      await expect(runtime.createSession({
+        cwd: root, requiredMcpTools: ['mcp__halo-report__report_to_user'],
+        apiCredentials: { baseUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`, apiKey: 'local-fixture', model: 'custom-halo-model', apiType: 'chat_completions' },
+      })).rejects.toThrow('session extension')
+      expect(requests).toHaveLength(0)
       const lookup = vi.fn(async () => 'HOST_RESULT')
       session = await runtime.createSession({
         cwd: root,
@@ -108,6 +113,7 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
           runtime.tool('lookup', 'Read a fixture', {}, lookup),
           runtime.tool('withheld', 'Not granted', {}, lookup),
         ] }) },
+        requiredMcpTools: ['mcp__fixture__lookup'],
         disabledMcpTools: { fixture: ['withheld'] },
         disallowedTools: ['Bash', 'Write', 'Edit'],
         apiCredentials: {

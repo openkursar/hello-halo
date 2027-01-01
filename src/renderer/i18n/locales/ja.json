@@ -2935,6 +2935,7 @@
   "Pi": "Pi",
   "Pi connection was saved. Reopen settings to refresh its status.": "Pi の接続を保存しました。設定を開き直してステータスを更新してください。",
   "Pi executable path": "Pi 実行ファイルのパス",
+  "Pi will handle your chats and future scheduled runs after current work finishes. Guest and external requests will be refused. Pi cannot enforce memory write locks or read-only memory. Keep Pi installed on this computer.": "現在の作業が終わると、Pi があなたの会話と今後の定期実行を引き継ぎます。ゲストや外部からの依頼は拒否されます。Pi ではメモリの書き込みロックと読み取り専用の制限は適用されません。この端末から Pi を削除しないでください。",
   "Pick a digital human to share": "共有するデジタルヒューマンを選択",
   "Pick a skill to share": "共有するスキルを選択",
   "Picked automatically when you send": "送信時に自動的に選択されます",

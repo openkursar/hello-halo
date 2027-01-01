@@ -13,7 +13,8 @@ export const PI_PROVIDER = 'halo-loopback'
 // Pi resolves endpoints from its model registry, even for the Anthropic API.
 // Register the selected Halo model without changing the user's models.json.
 export function routerExtension(model: string, baseUrl: string, limits: { contextWindow?: number; maxOutputTokens?: number },
-  challenge: string, tools: readonly import('../mcp/types').SdkMcpToolDescriptor[], maxTurns?: number, excluded: string[] = []) {
+  challenge: string, tools: readonly import('../mcp/types').SdkMcpToolDescriptor[],
+  { maxTurns, excluded, required = [] }: { maxTurns?: number; excluded: string[]; required?: string[] }) {
   const definition = {
     name: 'Halo',
     baseUrl,
@@ -58,7 +59,11 @@ export function routerExtension(model: string, baseUrl: string, limits: { contex
     let credential
     pi.on('session_start', (_, ctx) => {
       const excluded = ${JSON.stringify(excluded)}
-      if (excluded.length && pi.getActiveTools().some(name => excluded.includes(name))) return
+      const required = ${JSON.stringify(required)}
+      if (excluded.length || required.length) {
+        const active = pi.getActiveTools()
+        if (excluded.some(name => active.includes(name)) || required.some(name => !active.includes(name))) return
+      }
       credential = ctx.ui.input(${JSON.stringify(challenge)})
     })
     pi.on('before_provider_headers', async (event, ctx) => {

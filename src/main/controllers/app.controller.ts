@@ -12,7 +12,7 @@ import { getAppRuntime, listAppTags } from '../apps/runtime'
 import { parseAndValidateAppSpec, validateAppSpec, AppSpecValidationError, type AppSpec, type AutomationSpec } from '../apps/spec'
 import { createAutomationWithSkills, SkillDependencyInstallError } from '../apps/automation-creation'
 import { MCP_COMMAND_BLOCKED_MESSAGE } from '../services/security-policy'
-import { assertEngineSourceSelection, resolveDefaultEngine } from '../services/agent'
+import { assertEngineSourceSelection, ensureEngineAvailable, resolveDefaultEngine } from '../services/agent'
 import { isEngineId } from '../../shared/types/engine'
 import type { InstalledApp } from '../../shared/apps/app-types'
 import { TAGGABLE_APP_TYPES, type RenameTagInput, type TagCount, type TaggableAppType } from '../../shared/apps/app-tags'
@@ -84,6 +84,7 @@ export async function updateOverrides(appId: string, partial: Record<string, unk
       if (engineId === 'pi' && !merged.engineId && app.userOverrides.engineId) {
         throw new Error('Choose another default engine before clearing this digital human’s selection. Pi cannot be inherited as the default.')
       }
+      if (merged.engineId === 'pi' && app.userOverrides.engineId !== 'pi') await ensureEngineAvailable('pi')
       await assertEngineSourceSelection(engineId, merged, { choosingAccount: Object.hasOwn(partial, 'modelSourceId') })
       const current = manager.getApp(appId)
       if (!current || selectionSignature(current.userOverrides) !== before || (!merged.engineId && await resolveDefaultEngine() !== engineId)) {

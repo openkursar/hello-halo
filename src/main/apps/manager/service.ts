@@ -910,10 +910,6 @@ export function createAppManagerService(deps: AppManagerDeps): AppManagerService
           else delete merged.mcpContext
           continue
         }
-        if (key === 'engineId' && value === 'pi' && app.userOverrides.engineId !== 'pi') {
-          console.warn('[AppManager] Pi selection refused: digital human sessions unavailable', { appId })
-          throw new Error('Pi is only available for individual conversations.')
-        }
         if (key === 'engineId' && value != null && (app.spec.type !== 'automation' || !isEngineId(value))) {
           console.warn('[AppManager] Engine preference was rejected', { appId, reason: app.spec.type !== 'automation' ? 'not-automation' : 'unknown-engine' })
           throw new Error(app.spec.type !== 'automation' ? 'engineId applies to digital humans only' : 'Invalid engineId')

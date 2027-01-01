@@ -2935,6 +2935,7 @@
   "Pi": "Pi",
   "Pi connection was saved. Reopen settings to refresh its status.": "Pi connection was saved. Reopen settings to refresh its status.",
   "Pi executable path": "Pi executable path",
+  "Pi will handle your chats and future scheduled runs after current work finishes. Guest and external requests will be refused. Pi cannot enforce memory write locks or read-only memory. Keep Pi installed on this computer.": "Pi will handle your chats and future scheduled runs after current work finishes. Guest and external requests will be refused. Pi cannot enforce memory write locks or read-only memory. Keep Pi installed on this computer.",
   "Pick a digital human to share": "Pick a digital human to share",
   "Pick a skill to share": "Pick a skill to share",
   "Picked automatically when you send": "Picked automatically when you send",

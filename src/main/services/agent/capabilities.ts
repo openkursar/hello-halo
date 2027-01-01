@@ -96,6 +96,8 @@ export interface EngineCapabilities {
   features: {
     skills: boolean
     mcp: boolean
+    /** Can run explicitly selected owner sessions, not restricted background queries. */
+    ownerSessions?: boolean
     hooks: boolean
     /**
      * Whether the engine enforces Halo's permission options — `allowedTools` /

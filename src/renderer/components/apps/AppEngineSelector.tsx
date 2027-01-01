@@ -62,8 +62,9 @@ export function AppEngineSelector({ app, onChange }: Props) {
   const source = aiSources?.version === 2 ? engineSourceOf(resolveModelSelection(aiSources, app.userOverrides)) : undefined
   const defaultEngine = availability?.defaultEngine ?? availability?.activeEngine ?? 'halo'
   const chosen = app.userOverrides.engineId ?? defaultEngine
+  const selectable = (engine: EngineId) => capabilities[engine]?.features.mcp === true || capabilities[engine]?.features.ownerSessions === true
   const choices = listEngineChoices({ report: availability, remote: api.isRemoteMode(), saved: app.userOverrides.engineId })
-    .filter(choice => choice.engineId === app.userOverrides.engineId || capabilities[choice.engineId]?.features.mcp !== false)
+    .filter(choice => choice.engineId === app.userOverrides.engineId || selectable(choice.engineId))
   const descriptor = capabilities[chosen]
   const unavailable = availability && !availability.engines.find(item => item.engineId === chosen)?.available
   const compatibility = getEngineSourceCompatibility(chosen, source)
@@ -91,7 +92,9 @@ export function AppEngineSelector({ app, onChange }: Props) {
     try {
       const confirmed = await showConfirm({
         title: t('Change this digital human’s engine?'),
-        message: engineId
+        message: engineId === 'pi'
+          ? t('Pi will handle your chats and future scheduled runs after current work finishes. Guest and external requests will be refused. Pi cannot enforce memory write locks or read-only memory. Keep Pi installed on this computer.')
+          : engineId
           ? t('Running work will finish with its current engine. The new engine takes over at the next idle turn using a handoff of the conversation history; internal execution state does not transfer. Running several engines in parallel uses more memory. Halo SDK is recommended for lower resource use.')
           : t('New conversations and tasks will use the default engine. Existing conversations keep their current engine, and running work will not be interrupted.'),
         confirmLabel: t('Change engine'),
@@ -123,7 +126,7 @@ export function AppEngineSelector({ app, onChange }: Props) {
       <option value="" disabled={capabilities[defaultEngine]?.features.mcp === false || incompatibleLabel(defaultEngine) !== null}>{t('Default for new sessions')} · {labels[defaultEngine]}{incompatibleLabel(defaultEngine) ? ` · ${incompatibleLabel(defaultEngine)}` : ''}</option>
       {choices.map(({ engineId, kind }) => {
         const incompatible = incompatibleLabel(engineId)
-        return <option key={engineId} value={engineId} disabled={kind === 'unavailable' || capabilities[engineId]?.features.mcp === false || incompatible !== null}>
+        return <option key={engineId} value={engineId} disabled={kind === 'unavailable' || !selectable(engineId) || incompatible !== null}>
           {labels[engineId]}{incompatible ? ` · ${incompatible}` : kind === 'set-up' ? ` · ${t('Set up…')}` : ''}
         </option>
       })}
@@ -133,8 +136,8 @@ export function AppEngineSelector({ app, onChange }: Props) {
     {saving && <p role="status" className="text-xs text-muted-foreground">{t('Saving…')}</p>}
     {unavailable && <AppEngineUnavailableNotice engineId={chosen} label={labels[chosen]} />}
     {!compatibility.compatible && <p role="alert" className="text-xs text-destructive">{compatibility.code === 'codex-unsupported-group' ? t('Codex cannot use a load-balancing group. Choose a single model account or another engine.') : t(compatibility.message)}</p>}
-    {descriptor?.features.mcp === false && <p role="alert" className="text-xs text-halo-warning">{t('Digital humans require Halo tools. Choose an engine with MCP support.')}</p>}
-    {descriptor?.features.mcp !== false && restrictedTeamSupport && <p className="flex items-start gap-1.5 text-xs text-halo-warning"><AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>{t('This engine cannot enforce all team and guest permissions. Requests requiring those protections will be refused; permissions will not be relaxed.')}</span></p>}
+    {descriptor?.features.mcp === false && (!app.userOverrides.engineId || !selectable(chosen)) && <p role="alert" className="text-xs text-halo-warning">{t('Digital humans require Halo tools. Choose an engine with MCP support.')}</p>}
+    {selectable(chosen) && restrictedTeamSupport && <p className="flex items-start gap-1.5 text-xs text-halo-warning"><AlertTriangle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" /><span>{t('This engine cannot enforce all team and guest permissions. Requests requiring those protections will be refused; permissions will not be relaxed.')}</span></p>}
     {!app.userOverrides.engineId && <p className="text-xs text-muted-foreground">{t('Existing conversations keep their engine. The default applies when a new conversation or task starts.')}</p>}
     {error && <div role="alert" className="space-y-1 text-xs text-destructive"><p>{error}</p>{!availability && <button type="button" className="rounded underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary" disabled={loading} onClick={() => void load()}>{t('Try again')}</button>}</div>}
     {DialogComponent}

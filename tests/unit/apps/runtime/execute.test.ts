@@ -199,7 +199,7 @@ vi.mock('../../../../src/main/services/agent/resolved-sdk', () => ({
   createSession: vi.fn(async () => nextSession),
   query: vi.fn(),
   getActiveEngine: () => null,
-  getEngineCapabilities: () => ({ features: { interrupt: true } }),
+  getEngineCapabilities: (engineId: string) => ({ features: { interrupt: true, ownerSessions: engineId === 'pi' } }),
 }))
 
 // The memory lifecycle is exercised by its own tests; here only its wiring.
@@ -652,7 +652,7 @@ describe('executeRun — environment changes', () => {
 })
 
 describe('executeRun — per-person engines', () => {
-  it.each(['halo', 'anthropic', 'codex', 'dsh'] as const)('uses %s for credentials, prompt and session creation', async engineId => {
+  it.each(['halo', 'anthropic', 'codex', 'dsh', 'pi'] as const)('uses %s for credentials, prompt and session creation', async engineId => {
     const prepare = vi.spyOn(engineSelection, 'prepareAppEngineSession')
     nextSession = new FakeSession({ script: [systemInit('engine-session'), assistantReport(), resultOk] })
     vi.mocked(createSession).mockClear()
@@ -663,6 +663,9 @@ describe('executeRun — per-person engines', () => {
     expect(resolveCredentialsForSdk).toHaveBeenCalledWith(expect.anything(), undefined, engineId)
     expect(vi.mocked(buildAppSystemPrompt).mock.calls.at(-1)?.[0]).not.toHaveProperty('engineId')
     expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ engineId }))
+    if (engineId === 'pi') expect(createSession).toHaveBeenCalledWith(expect.objectContaining({
+      requiredMcpTools: ['mcp__halo-report__report_to_user'],
+    }))
     expect(saveChatEngineBinding).toHaveBeenCalledWith('/tmp/space-1', 'app-1', result.runId, { version: 1, engineId, sessionId: 'engine-session' }, { routingEngine: engineId })
     expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ engineId, explicitEngine: true }))
     prepare.mockRestore()

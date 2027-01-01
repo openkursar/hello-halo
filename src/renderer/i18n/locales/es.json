@@ -3089,6 +3089,7 @@
   "Pi": "Pi",
   "Pi connection was saved. Reopen settings to refresh its status.": "Conexión con Pi guardada. Vuelve a abrir los ajustes para actualizar su estado.",
   "Pi executable path": "Ruta del ejecutable de Pi",
+  "Pi will handle your chats and future scheduled runs after current work finishes. Guest and external requests will be refused. Pi cannot enforce memory write locks or read-only memory. Keep Pi installed on this computer.": "Al terminar el trabajo actual, Pi se encargará de tus conversaciones y de las próximas tareas programadas. Se rechazarán las solicitudes externas y de invitados. Pi no aplica los bloqueos de escritura ni el modo de solo lectura de la memoria. Mantén Pi instalado en este equipo.",
   "Pick a digital human to share": "Selecciona un humano digital para compartir",
   "Pick a skill to share": "Selecciona una habilidad para compartir",
   "Picked automatically when you send": "Se selecciona automáticamente al enviar",

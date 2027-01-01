@@ -21,7 +21,7 @@ vi.mock('../../../../src/main/services/agent', async () => ({
     state.checked.push(engineId)
     if (engineId === state.unavailable) throw new Error('Engine unavailable')
   }),
-  getEngineCapabilities: (id: string) => ({ features: { mcp: id !== 'pi' } }),
+  getEngineCapabilities: (id: string) => ({ features: { mcp: id !== 'pi', ownerSessions: id === 'pi' } }),
   getLegacyEngine: () => state.legacyEngine,
   resolveHistoricalEngine: (engine: string) => engine === 'anthropic' && !state.explicitCc ? 'halo' : engine,
   getSessionEngineId: () => state.residentEngine,
@@ -59,11 +59,17 @@ beforeEach(() => {
 })
 
 describe('digital human engine selection', () => {
-  it('refuses engines without Halo tools even when inherited from the global default', async () => {
+  it('requires both an owner turn and an individual Pi selection, even on a busy session', async () => {
     state.defaultEngine = 'pi'
-    await expect(resolveAppSessionEngine({})).rejects.toThrow('MCP support')
-    await expect(resolveAppSessionEngine({ engineId: 'pi' })).rejects.toThrow('MCP support')
+    await expect(resolveAppSessionEngine({ ownerTurn: true })).rejects.toThrow('owner request')
+    await expect(resolveAppSessionEngine({ engineId: 'pi' })).rejects.toThrow('owner request')
+    await expect(resolveAppSessionEngine({ ownerTurn: false, routingEngine: 'pi' })).rejects.toThrow('owner request')
     expect(state.checked).toEqual([])
+    expect(await resolveAppSessionEngine({ engineId: 'pi', ownerTurn: true })).toBe('pi')
+    expect(await resolveAppSessionEngine({ binding: { version: 1, engineId: 'pi', sessionId: 'existing' }, ownerTurn: true })).toBe('pi')
+    state.residentEngine = 'pi'
+    state.busy = true
+    await expect(resolveAppSessionEngine({ conversationId: 'busy', ownerTurn: false })).rejects.toThrow('owner request')
     expect(await resolveAppSessionEngine({ engineId: 'halo' })).toBe('halo')
   })
 

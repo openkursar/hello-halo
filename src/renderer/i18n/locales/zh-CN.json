@@ -2935,6 +2935,7 @@
   "Pi": "Pi",
   "Pi connection was saved. Reopen settings to refresh its status.": "已保存 Pi 连接。请重新打开设置以刷新状态。",
   "Pi executable path": "Pi 可执行文件路径",
+  "Pi will handle your chats and future scheduled runs after current work finishes. Guest and external requests will be refused. Pi cannot enforce memory write locks or read-only memory. Keep Pi installed on this computer.": "当前工作完成后，Pi 将接手你的对话和后续定时任务。访客和外部请求将被拒绝。Pi 无法执行记忆写入锁和只读保护。请在这台电脑上保留 Pi。",
   "Pick a digital human to share": "选择一个数字人进行分享",
   "Pick a skill to share": "选择一个技能进行分享",
   "Picked automatically when you send": "发送时自动选择",

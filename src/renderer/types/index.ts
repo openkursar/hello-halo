@@ -588,7 +588,7 @@ export interface EngineCapabilities {
   };
   todo: { states: TodoState[]; hasActiveForm: boolean };
   features: {
-    skills: boolean; mcp: boolean; hooks: boolean; permissionRules: boolean;
+    skills: boolean; mcp: boolean; ownerSessions?: boolean; hooks: boolean; permissionRules: boolean;
     sessionResume: boolean; sessionFork: boolean; interrupt: boolean;
     multimodalImage: boolean; contextCompaction: boolean; askUserQuestion: boolean;
     /** Optional because a mobile client can talk to a server older than the flag. */

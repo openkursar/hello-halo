@@ -45,6 +45,12 @@ choices. An unavailable explicitly selected engine fails rather than falling
 back. Team and IM turns enter the same app-chat path, so their capability and
 permission checks use the resolved session engine too.
 
+Pi is an individual choice, not a new default. An owner session must have an
+explicit choice or an existing route, and the current request must independently
+qualify as the owner's. Guest and external turns, inherited restrictions and
+internal queries do not gain permission through a saved engine binding. Runs
+require the report tool; team turns also require their coordination tools.
+
 The first engine choice is persisted before SDK creation, so a failed first start
 still retries on the same engine after a default change or restart. This routing
 record contains no native session ID; the first native acknowledgement replaces

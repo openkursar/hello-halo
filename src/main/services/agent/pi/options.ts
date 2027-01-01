@@ -14,6 +14,7 @@ import { getCleanUserEnv, getSdkApiCredentials, selfApiEnvironment } from '../sd
 import { isApiRefMcpServer } from '../../api-ref'
 import { applyOfficeRuntimeEnv } from '../../office-runtime'
 import { hostSystemPromptText } from '../system-prompt'
+import { applySessionHostEnvironment } from '../session-host-env'
 import { selectedPiExecutable } from './resolve'
 import { PI_PROVIDER, resolvePiModel, routerExtension } from './routing'
 import type { PiLaunchSpec } from './types'
@@ -84,6 +85,8 @@ export async function resolvePiOptions(
   }
   delete env.WEBCLI_HOST_ENDPOINT
   delete env.WEBCLI_HOST_TOKEN
+  // Fresh scheduled runs create a transient session without the session manager.
+  if (!sdkOptions.sessionHostEnv && sdkOptions.workerGroup) await applySessionHostEnvironment(sdkOptions)
   Object.assign(env, sdkOptions.sessionHostEnv)
   applyOfficeRuntimeEnv(env)
   delete env.HALO_PI_ROUTER_KEY
@@ -102,7 +105,9 @@ export async function resolvePiOptions(
     const limits = clampModelRuntimeLimits(credentials.capabilities)
     const disabled = new Set<string>(sdkOptions.disallowedTools)
     const excluded = ['Read', 'Write', 'Edit', 'Bash', 'Grep'].filter(name => disabled.has(name)).map(name => name.toLowerCase())
-    writeFileSync(extension, routerExtension(model, router.baseUrl, limits, challenge, hostTools.descriptors, sdkOptions.maxTurns, excluded))
+    writeFileSync(extension, routerExtension(model, router.baseUrl, limits, challenge, hostTools.descriptors, {
+      maxTurns: sdkOptions.maxTurns, excluded, required: sdkOptions.requiredMcpTools,
+    }))
     // Pi's set_steering_mode persists the preference. Isolate settings but keep
     // the native session directory Pi derives from the original profile and cwd.
     const profile = env.PI_CODING_AGENT_DIR || path.join(homedir(), '.pi', 'agent')
