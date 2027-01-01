@@ -14,7 +14,9 @@ import { useEffect, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { X, ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from 'lucide-react'
 import type { ImageAttachment } from '../../types'
+import { isCapacitor, isElectron } from '../../api/transport'
 import { useTranslation } from '../../i18n'
+import { APP_HEADER_HEIGHT } from '../../../shared/constants/app-header'
 import { imageAttachmentSrc } from '../../../shared/types/image-attachment'
 
 interface ImageViewerProps {
@@ -25,6 +27,7 @@ interface ImageViewerProps {
 
 export function ImageViewer({ images, initialIndex = 0, onClose }: ImageViewerProps) {
   const { t } = useTranslation()
+  const hasWindowsCaption = isElectron() && !isCapacitor() && window.platform?.isWindows
   const [currentIndex, setCurrentIndex] = useState(initialIndex)
   const [scale, setScale] = useState(1)
   const [isClosing, setIsClosing] = useState(false)
@@ -114,9 +117,14 @@ export function ImageViewer({ images, initialIndex = 0, onClose }: ImageViewerPr
       {/* Close button */}
       <button
         onClick={handleClose}
-        className="absolute top-4 right-4 z-10 p-2 rounded-full
-          bg-white/10 hover:bg-white/20 text-white/80 hover:text-white
-          transition-colors duration-150"
+        className={`absolute top-4 right-4 z-10 p-2 rounded-full
+          transition-colors duration-150 ${hasWindowsCaption
+            ? 'no-drag bg-background/80 text-foreground hover:bg-background'
+            : 'bg-white/10 hover:bg-white/20 text-white/80 hover:text-white'}`}
+        style={hasWindowsCaption ? {
+          // The drag strip scales with the page, but the native caption buttons do not.
+          top: `calc(1rem + max(${APP_HEADER_HEIGHT}px, ${APP_HEADER_HEIGHT}px / var(--display-scale, 1)))`,
+        } : undefined}
         title={t('Close (Esc)')}
       >
         <X size={24} />
