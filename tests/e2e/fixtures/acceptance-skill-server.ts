@@ -14,6 +14,7 @@ import { launchElectronApp } from './electron'
 import { closeManagementApp, trackManagementApp, type OwnedManagementApp } from './acceptance-management-process'
 import { waitForHomePage } from './helpers'
 import { startAcceptanceModel, type AcceptanceModel } from './acceptance-model'
+import { attachModelExchanges } from './acceptance-model-evidence'
 import { SCRIPTED_MODEL } from './acceptance-scripted-model'
 import type { SeededLegacySkill, LegacySkillRow } from './seed-legacy-skills-worker'
 import type { RpcResponse } from '../../../src/shared/rpc/define'
@@ -298,10 +299,8 @@ export const test = base.extend<{ skillServer: SkillServer; useScriptedModel: bo
         catch (error) { failures.push(error) }
       }
       if (model) {
-        try {
-          await info.attach('scripted-model-exchanges', { body: JSON.stringify({ exchanges: model.exchanges, errors: model.errors }), contentType: 'application/json' })
-          await model.close()
-        } catch (error) { failures.push(error) }
+        try { await attachModelExchanges(info, model) } catch (error) { failures.push(error) }
+        try { await model.close() } catch (error) { failures.push(error) }
       }
       try {
         const log = join(haloDir, 'logs/main.log')

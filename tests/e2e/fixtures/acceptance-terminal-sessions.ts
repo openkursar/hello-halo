@@ -7,6 +7,7 @@ import type { TerminalInfo, TerminalLifecycleEvent } from '../../../src/shared/t
 import { createTestConfigDir, getAppEntryPath, launchElectronApp, cleanupTestConfigDir } from './electron'
 import { trackManagementApp, closeManagementApp, type OwnedManagementApp } from './acceptance-management-process'
 import { startAcceptanceModel, type AcceptanceModel } from './acceptance-model'
+import { attachModelExchanges } from './acceptance-model-evidence'
 import { ownedPtyProgram, type OwnedPtyProgram } from './acceptance-pty-program'
 import { openFromHeaderMenu } from '../../perf/lib/open-artifact'
 
@@ -120,7 +121,9 @@ export const test = base.extend<Fixtures>({
       try {
         await info.attach('terminal-process-lifecycle', { body: JSON.stringify({ events, beforeCleanup, observations, allExited, known }, null, 2), contentType: 'application/json' })
         await info.attach('terminal-shutdown-diagnostics', { body: JSON.stringify(owned?.diagnostics ?? null, null, 2), contentType: 'application/json' })
-        await info.attach('scripted-model-exchanges', { body: JSON.stringify({ exchanges: model.exchanges, errors: model.errors }, null, 2), contentType: 'application/json' })
+      } catch (error) { failures.push(error) }
+      try { await attachModelExchanges(info, model, 2) } catch (error) { failures.push(error) }
+      try {
         const log = join(profile, '.halo', 'logs', 'main.log')
         if (existsSync(log)) await info.attach('application-main-log', { body: readFileSync(log).subarray(-1000000), contentType: 'text/plain' })
       } catch (error) { failures.push(error) }
