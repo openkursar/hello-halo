@@ -632,6 +632,10 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
       loaded: memory.loaded.includes(file.key) ? memory.loaded : [...memory.loaded, file.key],
       forced: passes(file) ? memory.forced : [...memory.forced, file.key],
     })
+    if (origin?.afterRevision && !reveal.range && !reveal.quote && !reveal.commentId) {
+      queueStackAction((stack) => stack.showFile(file.key), true)
+      return
+    }
     queueStackAction((stack) => stack.withEditors(
       file.key,
       (editors) => showReference(editors[0], reveal),

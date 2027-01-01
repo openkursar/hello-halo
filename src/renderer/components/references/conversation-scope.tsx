@@ -7,8 +7,14 @@
  * components but are not that chat.
  */
 
-import { createContext, useContext, useMemo, type ReactNode } from 'react'
-import { FileLinkProvider } from './file-links'
+import { createContext, useCallback, useContext, useMemo, type ReactNode } from 'react'
+import { pathRelativeTo } from '../../../shared/content-reference'
+import { canvasLifecycle } from '../../services/canvas-lifecycle'
+import { useChatStore } from '../../stores/chat.store'
+import { useNotificationStore } from '../../stores/notification.store'
+import i18n from '../../i18n'
+import { branchReportTask } from '../../utils/review-progress'
+import { FileLinkProvider, type FileLinkTarget } from './file-links'
 
 export interface ConversationReferenceScopeValue {
   conversationId: string
@@ -27,13 +33,32 @@ interface ConversationReferenceScopeProps {
   children: ReactNode
 }
 
+export function openBranchReportFile(spaceId: string, conversationId: string, target: FileLinkTarget, messageId?: string): boolean {
+  if (!messageId) return false
+  const messages = useChatStore.getState().conversationCache.get(conversationId)?.messages
+  const task = messages && branchReportTask(messages, messageId)
+  if (!task || task.scope.kind !== 'branch' || pathRelativeTo(target.path, task.repoRoot) === null) return false
+  const { repoRoot, scope } = task
+  if (!scope.range?.base || !scope.range.tip) {
+    useNotificationStore.getState().show({ title: i18n.t('These changes are no longer available.'), variant: 'warning', duration: 4000 })
+    return true
+  }
+  const diffRepo = { root: repoRoot, branch: scope.revision, beforeRevision: scope.range.base, afterRevision: scope.range.tip }
+  void canvasLifecycle.openChanges({ kind: 'git', spaceId, repoRoot }, {
+    reveal: { diffRepo, path: target.path, range: target.range, side: 'after' },
+  })
+  return true
+}
+
 export function ConversationReferenceScope({ conversationId, conversationTitle, spaceId, baseDir, children }: ConversationReferenceScopeProps) {
   const value = useMemo(
     () => (conversationId ? { conversationId, conversationTitle } : null),
     [conversationId, conversationTitle],
   )
+  const onOpen = useCallback((target: FileLinkTarget, messageId?: string) =>
+    !!spaceId && !!conversationId && openBranchReportFile(spaceId, conversationId, target, messageId), [spaceId, conversationId])
   const scoped = <ConversationScopeContext.Provider value={value}>{children}</ConversationScopeContext.Provider>
-  return spaceId ? <FileLinkProvider spaceId={spaceId} baseDir={baseDir}>{scoped}</FileLinkProvider> : scoped
+  return spaceId ? <FileLinkProvider spaceId={spaceId} baseDir={baseDir} onOpen={onOpen}>{scoped}</FileLinkProvider> : scoped
 }
 
 export function useConversationReferenceScope(): ConversationReferenceScopeValue | null {
