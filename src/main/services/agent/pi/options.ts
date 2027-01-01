@@ -2,7 +2,8 @@
 import { getConfig } from '../../../foundation/config.service'
 import { clampModelRuntimeLimits } from '../../../../shared/constants/model-runtime-limits'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
-import { tmpdir } from 'os'
+import { homedir, tmpdir } from 'os'
+import { randomUUID } from 'node:crypto'
 import path from 'path'
 import type { EffectiveReasoning } from '@hello-halo/agent-sdk/collaboration'
 import { encodeBackendConfig, ensureOpenAICompatRouter, normalizeApiUrl } from '../../../openai-compat-router'
@@ -76,18 +77,27 @@ export async function resolvePiOptions(
   for (const [key, value] of Object.entries(getCleanUserEnv())) {
     if (value !== undefined) env[key] = value
   }
-  env.HALO_PI_ROUTER_KEY = apiKey
+  delete env.HALO_PI_ROUTER_KEY
+  const challenge = randomUUID()
 
   const appendText = hostSystemPromptText(sdkOptions.systemPrompt)
   const sessionDir = mkdtempSync(path.join(tmpdir(), 'halo-pi-'))
   try {
     const extension = path.join(sessionDir, 'provider.mjs')
     const limits = clampModelRuntimeLimits(credentials.capabilities)
-    writeFileSync(extension, routerExtension(model, router.baseUrl, limits))
+    writeFileSync(extension, routerExtension(model, router.baseUrl, limits, challenge, sdkOptions.maxTurns))
+    // Pi's set_steering_mode persists the preference. Isolate settings but keep
+    // the native session directory Pi derives from the original profile and cwd.
+    const profile = env.PI_CODING_AGENT_DIR || path.join(homedir(), '.pi', 'agent')
+    const folder = `--${path.resolve(workDir).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`
+    env.PI_CODING_AGENT_SESSION_DIR ||= path.join(profile, 'sessions', folder)
+    env.PI_CODING_AGENT_DIR = sessionDir
+    env.PI_SKIP_VERSION_CHECK = '1'
+    writeFileSync(path.join(sessionDir, 'settings.json'), JSON.stringify({ steeringMode: 'all' }))
     const args = [
-      '--mode', 'rpc', '--extension', extension,
+      '--mode', 'rpc', '--no-extensions', '--extension', extension,
       '--provider', PI_PROVIDER, '--model', model,
-      '--thinking', 'off', '--approve',
+      '--thinking', 'off', '--no-approve', '--no-mcp', '--no-skills',
     ]
     if (appendText) {
       const prompt = path.join(sessionDir, 'append-system-prompt.md')
@@ -96,7 +106,7 @@ export async function resolvePiOptions(
     }
     if (typeof sdkOptions.resume === 'string' && sdkOptions.resume) args.push('--session-id', sdkOptions.resume)
     return {
-      launch: { command: executable, args, env, cwd: workDir },
+      launch: { command: executable, args, env, cwd: workDir, bootstrap: { challenge, apiKey } },
       model,
       provider: PI_PROVIDER,
       sessionDir,

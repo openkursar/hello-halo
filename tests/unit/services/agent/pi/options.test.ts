@@ -50,7 +50,9 @@ const { resolvePiOptions } = await import('../../../../../src/main/services/agen
 async function resolve(options: Record<string, any> = {}) {
   const resolved = await resolvePiOptions({ cwd: '/work', ...options })
   try {
-    const key = resolved.launch.env.HALO_PI_ROUTER_KEY
+    const key = resolved.launch.bootstrap!.apiKey
+    expect(JSON.stringify([resolved.launch.env, resolved.launch.args])).not.toContain(key)
+    expect(readFileSync(`${resolved.sessionDir}/provider.mjs`, 'utf8')).not.toContain(key)
     const descriptor = JSON.parse(key.slice('descriptor:'.length)) as Record<string, unknown>
     const extensionSource = readFileSync(`${resolved.sessionDir}/provider.mjs`, 'utf8')
     const thinkingIndex = resolved.launch.args.indexOf('--thinking')

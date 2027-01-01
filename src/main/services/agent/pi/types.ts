@@ -20,6 +20,7 @@ export interface PiLaunchSpec {
   /** Full child environment. Callers own credential policy; never inherited blindly. */
   env: Record<string, string>
   cwd: string
+  bootstrap?: { challenge: string; apiKey: string }
 }
 
 /** Only an explicit negative RPC response proves the command was refused. */

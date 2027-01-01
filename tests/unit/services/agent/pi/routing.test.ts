@@ -89,7 +89,7 @@ async function sendThroughRouter(apiCredentials: Record<string, any>, effort: st
     apiCredentials: { apiKey: 'upstream-secret', ...apiCredentials },
   })
   try {
-    const key = resolved.launch.env.HALO_PI_ROUTER_KEY
+    const key = resolved.launch.bootstrap!.apiKey
     const descriptor = decodeBackendConfig(key)
     if (!descriptor) throw new Error('Router key did not decode into a backend descriptor')
     captured = []

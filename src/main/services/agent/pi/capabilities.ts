@@ -10,11 +10,6 @@
  * Consequences encoded below:
  *   - pi's built-in tools arrive under their own lowercase names, so every
  *     mapping is synthetic; there is no CC-shaped native tool.
- *   - Halo's per-session MCP servers, permission rules, hooks and skill roots
- *     have no injection channel on the wire. pi brings whatever its own
- *     config (agent dir + working-directory project files) provides. Flags
- *     for surfaces Halo cannot reach stay false: over-claiming shows the
- *     user affordances that silently do nothing.
  *   - thinking is pinned off at launch: reasoning depth is the router's job
  *     (the picked level rides in the encoded backend config), and a second
  *     effort layer on the engine would double-apply it.
@@ -56,11 +51,7 @@ export const PI_CAPABILITIES: EngineCapabilities = {
   todo: { states: [], hasActiveForm: false },
   // pi has no sub-agent surface on the wire.
   features: {
-    // pi discovers skills from the working directory and its own agent dir;
-    // Halo's skill-sync roots do not feed it.
     skills: false,
-    // Halo-managed MCP servers cannot be handed over on the wire; pi connects
-    // only the servers its own configuration names.
     mcp: false,
     hooks: false,
     // No approval channel exists in the protocol; Halo's permission options

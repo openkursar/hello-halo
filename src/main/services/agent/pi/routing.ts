@@ -12,12 +12,12 @@ export const PI_PROVIDER = 'halo-loopback'
 
 // Pi resolves endpoints from its model registry, even for the Anthropic API.
 // Register the selected Halo model without changing the user's models.json.
-export function routerExtension(model: string, baseUrl: string, limits: { contextWindow?: number; maxOutputTokens?: number }) {
+export function routerExtension(model: string, baseUrl: string, limits: { contextWindow?: number; maxOutputTokens?: number }, challenge: string, maxTurns?: number) {
   const definition = {
     name: 'Halo',
     baseUrl,
     api: 'anthropic-messages',
-    apiKey: '$HALO_PI_ROUTER_KEY',
+    apiKey: 'halo-session',
     models: [{
       // Reasoning-capable with `--thinking off`: Pi sends an explicit disabled
       // thinking block rather than omitting it, so the router can reshape it.
@@ -27,7 +27,34 @@ export function routerExtension(model: string, baseUrl: string, limits: { contex
       maxTokens: limits.maxOutputTokens ?? 8192,
     }],
   }
-  return `export default function (pi) { pi.registerProvider("${PI_PROVIDER}", ${JSON.stringify(definition)}) }`
+  return `export default function (pi) {
+    const limit = ${JSON.stringify(maxTurns ?? null)}
+    let rounds = 0
+    pi.on('agent_start', () => { rounds = 0 })
+    pi.on('turn_end', (event, ctx) => {
+      if (limit && event.toolResults.length && ++rounds >= limit) {
+        ctx.ui.notify('halo:turn-limit')
+        ctx.abort()
+      }
+    })
+    pi.on('tool_call', () => {
+      if (limit && rounds >= limit) return { block: true, reason: 'Tool turn limit reached', terminate: true }
+    })
+    const provider = ${JSON.stringify(definition)}
+    let credential
+    pi.on('session_start', (_, ctx) => {
+      credential = ctx.ui.input(${JSON.stringify(challenge)})
+    })
+    pi.on('before_provider_headers', async (event, ctx) => {
+      const key = await credential
+      if (!key || ctx.model?.provider !== '${PI_PROVIDER}' || ctx.model.baseUrl !== provider.baseUrl) {
+        ctx.abort()
+        throw new Error('Pi session routing unavailable')
+      }
+      event.headers['x-api-key'] = key
+    })
+    pi.registerProvider("${PI_PROVIDER}", provider)
+  }`
 }
 
 /** Used when no source names a model at all. */

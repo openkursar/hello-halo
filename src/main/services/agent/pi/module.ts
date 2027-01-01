@@ -84,10 +84,7 @@ async function createSession(options: Record<string, any>): Promise<PiSession> {
   try {
     return await PiSession.create({
       ...options,
-      command: resolved.launch.command,
-      args: resolved.launch.args,
-      env: resolved.launch.env,
-      cwd: resolved.launch.cwd,
+      ...resolved.launch,
       model: resolved.model,
       provider: resolved.provider,
       sessionDir: resolved.sessionDir,

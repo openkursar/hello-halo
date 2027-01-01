@@ -91,7 +91,12 @@ class PiRpcConnection implements PiRpcClient {
 
   async getState(): Promise<{ sessionId: string; model?: string; provider?: string; messageCount?: number }> {
     const data = await this.command('get_state', {})
-    if (this.stage === 'starting') this.stage = 'ready'
+    if (this.stage === 'starting') {
+      if (this.launch.bootstrap && (!this.bootstrapped || data?.steeringMode !== 'all')) {
+        throw new Error('Pi did not load the Halo session extension and settings')
+      }
+      this.stage = 'ready'
+    }
     return {
       sessionId: String(data?.sessionId ?? ''),
       provider: data?.model?.provider,
@@ -229,6 +234,8 @@ class PiRpcConnection implements PiRpcClient {
     })
   }
 
+  private bootstrapped = false
+
   private handleRecord(line: string): void {
     let record: Record<string, unknown>
     try {
@@ -238,6 +245,16 @@ class PiRpcConnection implements PiRpcClient {
         this.parseStagesReported.add(this.stage)
         console.warn(`[Pi][transport] dropping unparseable record during ${this.stage} (${line.length} chars; content omitted)`)
       }
+      return
+    }
+
+    if (record.type === 'extension_ui_request' && record.method === 'input' && typeof record.id === 'string') {
+      const bootstrap = this.launch.bootstrap
+      const trusted = bootstrap && this.stage === 'starting' && !this.bootstrapped && record.title === bootstrap.challenge
+      if (trusted) this.bootstrapped = true
+      else console.warn('[Pi][transport] Rejected unexpected extension input request')
+      const response = trusted ? { value: bootstrap.apiKey } : { cancelled: true }
+      this.child?.stdin?.write(JSON.stringify({ type: 'extension_ui_response', id: record.id, ...response }) + '\n')
       return
     }
 

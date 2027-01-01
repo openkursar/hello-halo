@@ -152,6 +152,7 @@ export class PiSession {
       args: Array.isArray(sdkOptions.args) ? sdkOptions.args : [],
       env: (sdkOptions.env as Record<string, string>) || {},
       cwd: sdkOptions.cwd || process.cwd(),
+      bootstrap: sdkOptions.bootstrap,
     }
     const provider = typeof sdkOptions.provider === 'string' && sdkOptions.provider ? sdkOptions.provider : 'anthropic'
     const model = typeof sdkOptions.model === 'string' ? sdkOptions.model : ''
@@ -461,6 +462,12 @@ export class PiSession {
 
   private onEvent(event: PiSessionEvent): void {
     if (this.closed) return
+
+    if (event.type === 'extension_ui_request' && event.method === 'notify' && event.message === 'halo:turn-limit') {
+      this.liveFailure = 'Tool turn limit reached. Send a new message to continue.'
+      console.warn(`[Pi][session] Tool turn limit reached: session=${this.sessionId}`)
+      return
+    }
 
     if (event.type === 'agent_start') {
       if (this.turnOpen) return

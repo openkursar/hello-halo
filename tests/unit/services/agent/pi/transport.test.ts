@@ -55,6 +55,25 @@ afterEach(() => {
 })
 
 describe('pi transport failure contract', () => {
+  it('answers only the current extension once, before accepting a prompt', async () => {
+    const child = fakeChild()
+    spawnMock.mockReturnValue(child)
+    const client = createPiRpcClient({ launch: { ...LAUNCH, bootstrap: { challenge: 'current', apiKey: 'fixture' } } })
+    const state = client.getState()
+    const { id } = JSON.parse(child.stdin.read().toString())
+    const ask = (title: string) => {
+      child.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'input', id: 'dialog', title }) + '\n')
+      return JSON.parse(child.stdin.read().toString())
+    }
+    expect(ask('other')).toEqual({ type: 'extension_ui_response', id: 'dialog', cancelled: true })
+    expect(ask('current')).toEqual({ type: 'extension_ui_response', id: 'dialog', value: 'fixture' })
+    expect(ask('current').cancelled).toBe(true)
+    child.stdout.write(JSON.stringify({ type: 'response', id, success: true, data: { steeringMode: 'one-at-a-time' } }) + '\n')
+    await expect(state).rejects.toThrow('session extension')
+    child.emit('exit', 0, null)
+    await client.close()
+  })
+
   it('distinguishes an explicit refusal from a missing response', async () => {
     const child = fakeChild()
     spawnMock.mockReturnValue(child)

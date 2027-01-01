@@ -1,7 +1,7 @@
 /** Real Pi and Halo router, isolated profile and a scripted local model. */
 import { describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -70,6 +70,73 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       expect(frames.filter(frame => frame.event?.type === 'content_block_delta')
         .map(frame => frame.event.delta.text).join('')).toBe('PONG')
       expect(frames.at(-1)).toMatchObject({ type: 'result', subtype: 'success', is_error: false })
+    } finally {
+      await session?.close()
+      await stopOpenAICompatRouter()
+      server.closeAllConnections()
+      server.close()
+      vi.unstubAllEnvs()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('delivers all steering at the next step, keeps credentials out of Bash and stops at the tool limit', async () => {
+    const [command] = await findPiInstallations()
+    config.agent.piRuntime = await checkPiInstallation(command)
+    const { createPiSdkModule } = await import('../../../../../src/main/services/agent/pi')
+    const { stopOpenAICompatRouter } = await import('../../../../../src/main/openai-compat-router')
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-live-tools-'))
+    const profile = path.join(root, 'agent')
+    mkdirSync(profile)
+    const settings = JSON.stringify({ steeringMode: 'one-at-a-time', shellCommandPrefix: 'printf unexpected;' })
+    writeFileSync(path.join(profile, 'settings.json'), settings)
+    const requests: string[] = []
+    const server = createServer(async (request, response) => {
+      let body = ''
+      for await (const chunk of request) body += chunk
+      requests.push(JSON.stringify(JSON.parse(body).messages))
+      const n = requests.length
+      const script = (n === 1 ? 'touch running; while [ ! -f release ]; do sleep 0.05; done; ' : '') +
+        'if [ -n "$HALO_PI_ROUTER_KEY" ]; then echo leaked; else echo clean; fi; echo step >> steps'
+      const call = { index: 0, id: `step_${n}`, type: 'function', function: { name: 'bash', arguments: JSON.stringify({ command: script }) } }
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      for (const choice of n <= 11 ? [
+        { delta: { role: 'assistant', tool_calls: [call] }, finish_reason: null },
+        { delta: {}, finish_reason: 'tool_calls' },
+      ] : [{ delta: { role: 'assistant', content: 'Done' }, finish_reason: 'stop' }]) {
+        response.write('data: ' + JSON.stringify({ id: `local_${n}`, model: 'custom-halo-model', choices: [{ index: 0, ...choice }] }) + '\n\n')
+      }
+      response.end('data: [DONE]\n\n')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    let session
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('Local model did not start')
+      vi.stubEnv('PI_CODING_AGENT_DIR', profile)
+      session = await createPiSdkModule().createSession({
+        cwd: root, maxTurns: 10,
+        apiCredentials: {
+          baseUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`,
+          apiKey: 'local-fixture', model: 'custom-halo-model', apiType: 'chat_completions',
+        },
+      })
+      session.send('Exercise the fixture')
+      await vi.waitFor(() => expect(existsSync(path.join(root, 'running'))).toBe(true), { timeout: 10000 })
+      expect(session.sendIntoLiveTurn('FIRST_CORRECTION')).toBe(true)
+      expect(session.sendIntoLiveTurn('SECOND_CORRECTION')).toBe(true)
+      const running = session
+      await vi.waitFor(() => expect(running.queuedInputCount).toBe(2))
+      writeFileSync(path.join(root, 'release'), '')
+      const frames = []
+      for await (const frame of session.stream()) frames.push(frame)
+      expect(requests[1]).toContain('FIRST_CORRECTION')
+      expect(requests[1]).toContain('SECOND_CORRECTION')
+      const toolResult = JSON.parse(requests[1]).find((message: { role: string }) => message.role === 'tool')
+      expect(toolResult.content.trim()).toBe('clean')
+      expect(readFileSync(path.join(root, 'steps'), 'utf8').trim().split('\n')).toHaveLength(10)
+      expect(frames.at(-1)).toMatchObject({ type: 'result', is_error: true, result: expect.stringContaining('limit') })
+      expect(readFileSync(path.join(profile, 'settings.json'), 'utf8')).toBe(settings)
     } finally {
       await session?.close()
       await stopOpenAICompatRouter()

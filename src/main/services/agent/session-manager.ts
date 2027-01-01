@@ -1594,7 +1594,7 @@ async function getOrCreateV2SessionInner(
       model: sdkOptions.apiCredentials?.model ?? sdkOptions.model ?? '',
       supportsVision: sdkOptions.apiCredentials?.supportsVision,
       visionOverride: sdkOptions.apiCredentials?.visionOverride,
-      ocrAvailable: Boolean(sdkOptions.mcpServers?.ocr),
+      ocrAvailable: engineId !== 'pi' && Boolean(sdkOptions.mcpServers?.ocr),
     },
     credentialsGeneration: creationCredentialsGeneration,
     credentialsFingerprint: currentFingerprint,
@@ -1683,6 +1683,8 @@ async function ensureSessionWarmInner(spaceId: string, conversationId: string, m
   const conversation = getConversation(spaceId, conversationId)
   if (!conversation) return
   const engineId = await resolveConversationEngine(conversation, getSessionEngineId(conversationId), isSessionBusy(conversationId))
+  // Each Pi session owns a CLI process, even before its first prompt.
+  if (purpose === 'speculative' && engineId === 'pi') return
   const desktopProjectTools = purpose === 'speculative' && engineId === 'halo'
   const continuation = await prepareConversationContinuation(spaceId, conversationId, conversation, engineId)
   const sessionId = continuation.resumeSessionId
