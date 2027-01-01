@@ -100,7 +100,9 @@ export async function resolvePiOptions(
     const appendText = [hostSystemPromptText(sdkOptions.systemPrompt), ...hostTools.instructions].filter(Boolean).join('\n\n')
     const extension = path.join(sessionDir, 'provider.mjs')
     const limits = clampModelRuntimeLimits(credentials.capabilities)
-    writeFileSync(extension, routerExtension(model, router.baseUrl, limits, challenge, hostTools.descriptors, sdkOptions.maxTurns))
+    const disabled = new Set<string>(sdkOptions.disallowedTools)
+    const excluded = ['Read', 'Write', 'Edit', 'Bash', 'Grep'].filter(name => disabled.has(name)).map(name => name.toLowerCase())
+    writeFileSync(extension, routerExtension(model, router.baseUrl, limits, challenge, hostTools.descriptors, sdkOptions.maxTurns, excluded))
     // Pi's set_steering_mode persists the preference. Isolate settings but keep
     // the native session directory Pi derives from the original profile and cwd.
     const profile = env.PI_CODING_AGENT_DIR || path.join(homedir(), '.pi', 'agent')
@@ -119,6 +121,7 @@ export async function resolvePiOptions(
       '--thinking', thinking ? 'high' : 'off',
       '--no-approve', '--no-mcp', '--no-skills',
     ]
+    if (excluded.length) args.push('--exclude-tools', excluded.join(','))
     if (appendText) {
       const prompt = path.join(sessionDir, 'append-system-prompt.md')
       writeFileSync(prompt, appendText)

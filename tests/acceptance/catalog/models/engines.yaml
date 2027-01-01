@@ -54,9 +54,9 @@ scenarios:
     automation: automated
     requirements: [halo-sdk]
     steps:
-      - Scan for Pi, connect it, select it as default, restart Halo, move the executable and reconnect by path.
+      - Scan for Pi, connect it, restart Halo, move the executable and reconnect by path.
     expected:
-      - Scanning does not run the executable. Connecting leaves the default unchanged. The selected default survives restart and a moved file can be reconnected without restarting.
+      - Scanning does not run the executable. Pi is not offered as a global default. The connection survives restart and a moved file can be reconnected without changing the default.
     notes: Uses an isolated version-only shell fixture. Native Windows launch and model calls require separate verification.
   - id: models.engines.external-idle
     title: Open Halo and external engine settings without discovering or probing unused runtimes

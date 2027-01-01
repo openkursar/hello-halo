@@ -77,7 +77,11 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
         call.id = 'call_2'
         call.function = { name: 'mcp__fixture__lookup', arguments: '{}' }
       }
-      for (const choice of requests.length <= 2 ? [
+      if (requests.length === 3) {
+        call.id = 'call_3'
+        call.function = { name: 'write', arguments: JSON.stringify({ path: 'denied.txt', content: 'not allowed' }) }
+      }
+      for (const choice of requests.length <= 3 ? [
         { delta: { role: 'assistant', tool_calls: [call] }, finish_reason: null },
         { delta: {}, finish_reason: 'tool_calls' },
       ] : [
@@ -105,6 +109,7 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
           runtime.tool('withheld', 'Not granted', {}, lookup),
         ] }) },
         disabledMcpTools: { fixture: ['withheld'] },
+        disallowedTools: ['Bash', 'Write', 'Edit'],
         apiCredentials: {
           baseUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`,
           apiKey: 'local-fixture', model: 'custom-halo-model', apiType: 'chat_completions',
@@ -113,17 +118,20 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       session.send('Read sample.txt and return its contents.')
       const frames = []
       for await (const frame of session.stream()) frames.push(frame)
-      expect(requests).toEqual(Array(3).fill({ model: 'custom-halo-model', authorized: true }))
+      expect(requests).toEqual(Array(4).fill({ model: 'custom-halo-model', authorized: true }))
+      for (const name of ['bash', 'write', 'edit']) expect(offered[0]).not.toContain(name)
+      expect(existsSync(path.join(root, 'denied.txt'))).toBe(false)
       expect(offered[0]).toContain('mcp__fixture__lookup')
       expect(offered[0]).not.toContain('mcp__fixture__withheld')
       expect(lookup).toHaveBeenCalledTimes(1)
       expect(received[2]).toContain('HOST_RESULT')
       const blocks = frames.flatMap(frame => frame.message?.content ?? [])
       const calls = blocks.filter(block => block.type === 'tool_use')
-      expect(calls).toMatchObject([{ name: 'Read', input: { path: 'sample.txt' } }, { name: 'mcp__fixture__lookup' }])
+      expect(calls).toMatchObject([{ name: 'Read', input: { path: 'sample.txt' } }, { name: 'mcp__fixture__lookup' }, { name: 'Write' }])
       expect(blocks.filter(block => block.type === 'tool_result')).toMatchObject([
         { tool_use_id: calls[0].id, content: expect.stringContaining('PONG'), is_error: false },
         { tool_use_id: calls[1].id, content: 'HOST_RESULT', is_error: false },
+        { tool_use_id: calls[2].id, is_error: true },
       ])
       expect(frames[0]).toMatchObject({ type: 'system', subtype: 'init' })
       expect(frames.filter(frame => frame.event?.type === 'content_block_delta')

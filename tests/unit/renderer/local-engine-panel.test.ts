@@ -302,7 +302,7 @@ describe('Pi availability refresh and recovery in AdvancedSection', () => {
     expect(statuses(list).filter(msg => msg === RECOVERY_NOTICE)).toHaveLength(1)
   })
 
-  it('refreshes stale Pi status when clicking Pi to select it, without needing to reconnect', async () => {
+  it('retries stale Pi status on reopening setup without changing the default', async () => {
     env.getEngineAvailability
       .mockResolvedValueOnce({ success: true, data: availabilityReport(['halo']) })
       .mockRejectedValueOnce(new Error('transient refresh failure'))
@@ -330,19 +330,19 @@ describe('Pi availability refresh and recovery in AdvancedSection', () => {
     list = screen.draw()
     expect(statuses(list)).toContain(RECOVERY_NOTICE)
 
-    // Clicking Pi refreshes availability, saves sdkEngine: 'pi', reloads the engine store, and clears the recovery notice.
-    ;(radio(list, 'pi')!.props!.onChange as () => void)()
+    ;(buttonByLabel(list, 'Set up Pi')!.props!.onClick as () => void)()
     await flush()
     list = screen.draw()
 
-    expect(env.setConfig).toHaveBeenCalledWith({ agent: { sdkEngine: 'pi' } })
+    expect(env.setConfig).not.toHaveBeenCalled()
     expect(env.reloadEngineStore).toHaveBeenCalledTimes(1)
-    expect(radio(list, 'pi')!.props!.checked).toBe(true)
+    expect(radio(list, 'pi')).toBeUndefined()
+    expect(radio(list, 'halo')!.props!.checked).toBe(true)
     expect(statuses(list)).not.toContain(RECOVERY_NOTICE)
     expect(alerts(list)).not.toContain(MOVED_WARNING)
   })
 
-  it('keeps the recovery notice and skips saving Pi when selection-time refresh fails again', async () => {
+  it('keeps the recovery notice and skips saving Pi when setup refresh fails again', async () => {
     env.getEngineAvailability
       .mockResolvedValueOnce({ success: true, data: availabilityReport(['halo']) })
       .mockResolvedValueOnce({ success: false })
@@ -365,7 +365,7 @@ describe('Pi availability refresh and recovery in AdvancedSection', () => {
     // Collapse, then click Pi while availability still fails.
     ;(buttonByLabel(list, 'Set up Pi')!.props!.onClick as () => void)()
     list = screen.draw()
-    ;(radio(list, 'pi')!.props!.onChange as () => void)()
+    ;(buttonByLabel(list, 'Set up Pi')!.props!.onClick as () => void)()
     await flush()
     list = screen.draw()
 
@@ -399,22 +399,21 @@ describe('Pi availability refresh and recovery in AdvancedSection', () => {
     list = screen.draw()
     expect(statuses(list)).toContain(RECOVERY_NOTICE)
 
-    // Collapse, then click the already-checked Pi radio (fires onClick).
     ;(buttonByLabel(list, 'Set up Pi')!.props!.onClick as () => void)()
     list = screen.draw()
     expect(statuses(list)).toContain(RECOVERY_NOTICE)
 
-    ;(radio(list, 'pi')!.props!.onClick as () => void)()
+    ;(buttonByLabel(list, 'Set up Pi')!.props!.onClick as () => void)()
     await flush()
     list = screen.draw()
 
-    expect(env.setConfig).toHaveBeenCalledWith({ agent: { sdkEngine: 'pi' } })
+    expect(env.setConfig).not.toHaveBeenCalled()
     expect(env.reloadEngineStore).toHaveBeenCalledTimes(1)
     expect(statuses(list)).not.toContain(RECOVERY_NOTICE)
     expect(alerts(list)).not.toContain(MOVED_WARNING)
   })
 
-  it('clears the recovery notice and shows the moved warning when selection-time refresh confirms Pi is still unavailable', async () => {
+  it('clears the recovery notice and shows the moved warning when setup refresh confirms Pi is still unavailable', async () => {
     env.getEngineAvailability
       .mockResolvedValueOnce({ success: true, data: availabilityReport(['halo']) })
       .mockResolvedValueOnce({ success: false })
@@ -435,7 +434,9 @@ describe('Pi availability refresh and recovery in AdvancedSection', () => {
     list = screen.draw()
     expect(statuses(list)).toContain(RECOVERY_NOTICE)
 
-    ;(radio(list, 'pi')!.props!.onChange as () => void)()
+    ;(buttonByLabel(list, 'Set up Pi')!.props!.onClick as () => void)()
+    list = screen.draw()
+    ;(buttonByLabel(list, 'Set up Pi')!.props!.onClick as () => void)()
     await flush()
     list = screen.draw()
 

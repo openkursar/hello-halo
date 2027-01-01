@@ -482,8 +482,8 @@ export function computeCredentialsFingerprint(sdkOptions: Record<string, any>): 
     // Organization sign-in variables are fixed at spawn too: signing in or out
     // rebuilds an idle session so its programs see the current access point.
     ...(sdkOptions.orgSessionEnv ? [`org:${String(sdkOptions.orgSessionEnv)}`] : []),
-    // Pi captures the tool budget in its launch extension.
-    ...(sdkOptions.engineId === 'pi' ? [`turns:${sdkOptions.maxTurns}`] : []),
+    // Pi captures both limits and tool exclusions at launch, including lazy space sessions.
+    ...(sdkOptions.engineId === 'pi' ? [JSON.stringify([sdkOptions.maxTurns, sdkOptions.disallowedTools])] : []),
     // Child processes cannot acquire or relinquish API access in place.
     ...(sdkOptions.engineId === 'dsh' || sdkOptions.engineId === 'pi' ? [JSON.stringify(selfApiEnvironment(env))] : []),
   ].join('|')

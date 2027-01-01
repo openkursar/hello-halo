@@ -269,35 +269,11 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     return updated
   }
 
-  const handleSdkEngineChange = async (engine: EngineId) => {
+  const handleSdkEngineChange = async (engine: Exclude<EngineId, 'pi'>) => {
     setEngineError(null)
     const external = engine === 'anthropic' || engine === 'codex'
-    setRuntimeOpen(requiresLocalInstallation(engine) ? engine : null)
+    setRuntimeOpen(external ? engine : null)
     const choice = ++engineChoice.current
-    if (engine === 'pi') {
-      let availability = piAvailabilityState === 'fresh' ? engineAvailability : null
-      if (!availability) {
-        const version = ++availabilityVersion.current
-        try {
-          const result = await api.getEngineAvailability()
-          if (!result.success || !result.data) throw new Error('Engine availability could not be checked')
-          if (choice !== engineChoice.current) return
-          availability = result.data as EngineAvailabilityReport
-          if (version === availabilityVersion.current) applyEngineAvailability(availability)
-        } catch (error) {
-          console.warn('[AdvancedSection] Pi availability could not be checked:', error)
-          if (piAvailabilityState !== 'fresh') {
-            if (version === availabilityVersion.current) {
-              setPiAvailabilityState(current => current === 'refreshing' ? 'stale' : current)
-            }
-          } else if (choice === engineChoice.current) {
-            setEngineError(t('Engine availability could not be checked. Please try again.'))
-          }
-          return
-        }
-      }
-      if (!availability.engines.find(item => item.engineId === 'pi')?.available) return
-    }
     if (external) {
       try {
         const result = await api.recordExternalRuntimeIntent(engine)
@@ -596,7 +572,21 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
                   aria-label={copy.title}
                   className={`min-w-0 scroll-mt-20 sm:scroll-mt-4 overflow-hidden rounded-lg border transition-colors ${sdkEngine === engineId || (external && runtimeOpen === engineId) ? 'border-primary bg-primary/5' : 'border-border'}`}
                 >
-                  <div className="flex items-start">
+                  {engineId === 'pi' ? (
+                    <button type="button" aria-label={t('Set up Pi')} aria-expanded={runtimeOpen === 'pi'} aria-controls={`${runtimePanelId}-pi`}
+                      onClick={() => {
+                        if (runtimeOpen !== 'pi' && piAvailabilityState === 'stale') void handlePiConnected()
+                        setRuntimeOpen(open => open === 'pi' ? null : 'pi')
+                      }}
+                      className="flex w-full items-start gap-3 p-3 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary">
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-medium">{copy.title}{sdkEngine === 'pi' && <span className="ml-2 text-xs text-primary">{t('Default')}</span>}</span>
+                        <span className="block text-xs text-muted-foreground">{copy.description}</span>
+                        <span className="mt-1 block text-xs text-muted-foreground">{t('After connecting, choose Pi in a conversation’s model menu under Advanced. Pi cannot be set as the default.')}</span>
+                      </span>
+                      <ChevronRight aria-hidden="true" className={`mt-1 h-4 w-4 shrink-0 text-muted-foreground ${runtimeOpen === 'pi' ? 'rotate-90' : ''}`} />
+                    </button>
+                  ) : <div className="flex items-start">
                     <label className={`flex min-w-0 flex-1 items-start gap-3 p-3 ${available ? 'cursor-pointer hover:bg-muted/50' : 'cursor-not-allowed opacity-60'}`}>
                       <input
                         type="radio"
@@ -615,18 +605,13 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
                           {!available && <span className="ml-2 text-xs font-normal text-muted-foreground">{t('Not included in this build')}</span>}
                         </p>
                         <p className="text-xs text-muted-foreground">{copy.description}</p>
-                        {engineId === 'pi' && (
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            {t('Digital humans cannot run on Pi. If Pi is the default, select an engine with MCP support for each digital human.')}
-                          </p>
-                        )}
                         {!available && engineUnavailableReason(engineId) && <p className="mt-1 text-xs text-muted-foreground">{engineUnavailableReason(engineId)}</p>}
                       </div>
                     </label>
-                    {external && <button ref={element => { runtimeDisclosure.current[engineId] = element }} type="button" aria-label={engineId === 'pi' ? t('Set up Pi') : engineId === 'codex' ? t('Set up Codex') : t('Set up Claude Code')} aria-expanded={runtimeOpen === engineId} aria-controls={`${runtimePanelId}-${engineId}`} onClick={() => setRuntimeOpen(open => open === engineId ? null : engineId)} className="m-2 shrink-0 rounded p-2 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
+                    {external && <button ref={element => { runtimeDisclosure.current[engineId] = element }} type="button" aria-label={engineId === 'codex' ? t('Set up Codex') : t('Set up Claude Code')} aria-expanded={runtimeOpen === engineId} aria-controls={`${runtimePanelId}-${engineId}`} onClick={() => setRuntimeOpen(open => open === engineId ? null : engineId)} className="m-2 shrink-0 rounded p-2 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40">
                       {runtimeOpen === engineId ? <ChevronDown aria-hidden="true" className="h-4 w-4" /> : <ChevronRight aria-hidden="true" className="h-4 w-4" />}
                     </button>}
-                  </div>
+                  </div>}
                   {engineId === 'pi' && piAvailabilityState === 'stale' && (
                     <p role="status" className="px-3 pb-3 text-xs text-halo-warning">
                       {t('Pi connection was saved. Reopen settings to refresh its status.')}
