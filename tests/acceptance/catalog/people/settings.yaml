@@ -50,7 +50,26 @@ promises:
   web-search:
     en: Web search can be switched off for one digital human; while off it does not search the web in its chats, IM chats, team work or scheduled runs, and nobody it works for can turn it back on. Opening a page it is given and the AI Browser are separate and stay as they are. Memory stays on.
     zh: 可以为某位数字人关闭网页搜索；关闭后它在自己的对话、IM 对话、团队协作和定时运行中都不再搜索网页，它服务的任何人都无法重新打开。打开给定的网页链接和 AI 浏览器是独立能力，不受影响。记忆始终开启。
+  progress-replies:
+    en: I can ask one digital human to respond as it works in our direct client chats, starting with the next turn. This is off by default, does not send notifications and does not apply to IM, team tasks or automation.
+    zh: 我可以让一位数字人从下一轮起在客户端与我的单聊中边做边回应。默认关闭，不发送通知，也不用于即时通讯、团队任务或自动运行。
 scenarios:
+  - id: people.settings.progress-replies
+    title:
+      en: Turn conversational updates on and off in an existing direct chat
+      zh: 在已有单聊中开启和关闭边做边回应
+    verifies: [progress-replies]
+    platforms: [darwin, win32, linux]
+    profiles: [fast, regression]
+    evidence: app-e2e
+    mode: scripted
+    automation: automated
+    requirements: [halo-sdk]
+    steps:
+      - Start a direct chat, enable replies while working in the person's settings, restart the app and continue the same conversation. Turn the preference off and continue again.
+    expected:
+      - Only the enabled turn adds guidance to the new model input. The original messages and replies stay in the transcript without the guidance.
+    notes: The scripted endpoint observes the request, not a live model's choice of words or timing.
   - id: people.settings.move-collaborator
     title:
       en: Keep an idle collaborator's original work through a digital-human workspace move

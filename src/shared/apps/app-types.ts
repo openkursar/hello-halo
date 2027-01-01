@@ -141,6 +141,8 @@ export interface InstalledApp {
      * the model's configured effort.
      */
     chatReasoningEffort?: import('../constants/reasoning-effort').ReasoningEffortLevel
+    /** Opt in to conversational updates in the owner's direct client chats only. */
+    chatProgressReplies?: boolean
     /** When true, the login notice bar is permanently dismissed for this app */
     loginNoticeDismissed?: boolean
     /**

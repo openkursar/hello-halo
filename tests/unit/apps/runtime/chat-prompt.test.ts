@@ -12,6 +12,7 @@ vi.mock('../../../../src/main/services/api-ref', () => ({ HALO_API_USAGE_GUIDE: 
 
 import { buildDigitalHumanChatPrompt, type DigitalHumanChatPromptInput } from '../../../../src/main/apps/runtime/prompt/chat'
 import { buildAppSystemPrompt } from '../../../../src/main/apps/runtime/prompt'
+import { nativeProgressContext } from '../../../../src/main/apps/runtime/prompt/entry-native'
 import { toEngineSystemPrompt, hostSystemPromptText } from '../../../../src/main/services/agent/system-prompt'
 import { COLLABORATION_GUIDANCE as TEAM_TOOLSET_GUIDE } from '@hello-halo/agent-sdk/collaboration'
 import type { TeamPromptContext } from '../../../../src/main/apps/runtime/team/team-prompt'
@@ -59,6 +60,20 @@ const scenes = [
 ] satisfies Array<{ name: string; input: DigitalHumanChatPromptInput }>
 
 describe('digital-human context composition', () => {
+  it('restricts progress replies to direct client chats even when the same person serves IM and teams', () => {
+    const request = { appId: 'scout', spaceId: 'space', message: 'Compare sales', humanInput: true, clientChannel: 'desktop' as const }
+    const local = 'app-chat:scout:local:direct:one'
+    for (const clientChannel of ['desktop', 'remote_web', 'mobile_app'] as const) {
+      expect(nativeProgressContext({ ...request, clientChannel }, local)).toContain('For this request only')
+    }
+    expect(nativeProgressContext(request, 'app-chat:scout')).toContain('For this request only')
+    expect(nativeProgressContext({ ...request, clientChannel: 'http_api' }, local)).toBe('')
+    expect(nativeProgressContext({ ...request, clientChannel: undefined }, local)).toBe('')
+    expect(nativeProgressContext({ ...request, imSession: im }, local)).toBe('')
+    expect(nativeProgressContext(request, 'app-chat:scout:wecom-bot:direct:one')).toBe('')
+    expect(nativeProgressContext(request, 'app-chat:scout:team:one')).toBe('')
+  })
+
   it.each(scenes)('retains shared content once and in order in $name', ({ input }) => {
     const prompt = buildDigitalHumanChatPrompt(input)
     for (const marker of ['# Halo\n', spec.system_prompt, 'Memory-instructions-marker', 'config-region-marker', 'handbook-document-marker']) once(prompt, marker)

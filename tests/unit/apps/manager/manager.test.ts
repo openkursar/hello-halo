@@ -144,6 +144,16 @@ describe('AppManager', () => {
   // Installation
   // ===========================================================================
 
+  it('keeps progress replies per digital human and rejects malformed patches without changing other settings', async () => {
+    const appId = await service.install(TEST_SPACE_ID, createTestSpec())
+    expect(service.getApp(appId)!.userOverrides.chatProgressReplies).toBeUndefined()
+    service.updateOverrides(appId, { chatProgressReplies: true, notificationLevel: 'none' })
+    expect(() => service.updateOverrides(appId, { chatProgressReplies: 'false', notificationLevel: 'all' } as never)).toThrow()
+    expect(service.getApp(appId)!.userOverrides).toMatchObject({ chatProgressReplies: true, notificationLevel: 'none' })
+    service.updateOverrides(appId, { chatProgressReplies: false })
+    expect(service.getApp(appId)!.userOverrides).toMatchObject({ chatProgressReplies: false, notificationLevel: 'none' })
+  })
+
   describe('tags', () => {
     it('stores a cleaned tag list on the install, never on the spec, and clears it', async () => {
       const appId = await service.install(TEST_SPACE_ID, createTestSpec())

@@ -416,6 +416,7 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
   // Type-narrowed helpers for automation-specific fields
   const isAutomation = app.spec.type === 'automation'
 
+  const [progressSave, setProgressSave] = useState<'idle' | 'saving' | 'failed'>('idle')
   const [savingMemory, setSavingMemory] = useState(false)
   const [memoryError, setMemoryError] = useState<string | null>(null)
 
@@ -1007,6 +1008,28 @@ function SettingsTab({ app, appId, showWorkdayCalendar, spaceName, t, onRequireR
           : (app.userOverrides.notificationLevel ?? 'important') === 'none' ? t('None')
           : t('Important')}
       >
+        {isAutomation && (
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <span className="text-sm text-foreground">{t('Reply while working')}</span>
+              <p className="text-xs text-muted-foreground">
+                {t('In direct chats in Halo and on the web, ask this digital human to speak up before longer tasks and respond to changes as it works. Applies from the next turn.')}
+              </p>
+              {progressSave === 'failed' && <p role="alert" className="text-xs text-destructive">{t('Failed to save. Please try again.')}</p>}
+            </div>
+            <Switch
+              ariaLabel={t('Reply while working')}
+              checked={app.userOverrides.chatProgressReplies === true}
+              disabled={progressSave === 'saving'}
+              onCheckedChange={async checked => {
+                setProgressSave('saving')
+                const saved = await updateAppOverrides(appId, { chatProgressReplies: checked })
+                setProgressSave(saved ? 'idle' : 'failed')
+              }}
+            />
+          </div>
+        )}
+
         {/* System notification level */}
         <div className="space-y-2">
           <span className="text-sm text-foreground flex items-center gap-1.5">

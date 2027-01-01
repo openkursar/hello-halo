@@ -111,6 +111,7 @@ import {
 // runtime accessor, so the edge back would close a cycle).
 export { isAppChatConversationGenerating, onAppChatConversationChange }
 import { buildDigitalHumanChatPrompt } from './prompt/chat'
+import { nativeProgressContext } from './prompt/entry-native'
 import { buildDisabledCapabilitiesGuidance, buildUnconfiguredCapabilitiesGuidance } from './prompt/capabilities'
 import type { ImSessionContext } from './im-channels/im-prompt'
 import { buildRestrictionNotice } from './team/team-prompt'
@@ -1882,7 +1883,10 @@ async function runAppChatTurn(
     // With the non-vision fallback active, image blocks are replaced by the
     // injected attachment-paths block.
     const orgReminder = prepareOrgReminder(orgConversationKey(spaceId, conversationId), message, servesOwner)
-    const turnText = formatCanvasContext(request.canvasContext)
+    const progressContext = app.userOverrides?.chatProgressReplies === true && servesOwner
+      && isPersonRequest(request) && !opensWithSlashCommand(message)
+      ? nativeProgressContext(request, conversationId) : ''
+    const turnText = progressContext + formatCanvasContext(request.canvasContext)
       + orgReminder.context
       + formatTurnAttachments({ references: request.references, workDir })
       + (imageFallback?.contextBlock ?? '') + (restrictionNotice ? `${restrictionNotice}\n\n` : '')
