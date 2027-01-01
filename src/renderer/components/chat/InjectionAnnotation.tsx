@@ -25,7 +25,7 @@ import { MessageImages } from './ImageAttachmentPreview'
 /** The card shared by the Queued and Appended notes. */
 export function AdditionsCard({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="mt-1.5 w-full rounded-lg bg-muted/50 py-2 pl-2.5 pr-3">
+    <div title="" className="mt-1.5 w-full rounded-lg bg-muted/50 py-2 pl-2.5 pr-3">
       <div className="mb-1 ml-0.5 select-none text-[11px] leading-4 text-faint-foreground">{label}</div>
       <div className="space-y-1">{children}</div>
     </div>

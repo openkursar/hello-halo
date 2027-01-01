@@ -39,7 +39,7 @@ import { TeamTurnNotice } from './TeamTurnNotice'
 import { readTeamTurnTimeoutMs } from '../../../shared/reply-ending'
 import { ReplyEndingNote } from './ReplyEndingNote'
 import { InjectionAnnotation } from './InjectionAnnotation'
-import { useTranslation } from '../../i18n'
+import { getCurrentLanguage, useTranslation } from '../../i18n'
 import { useChatStore, selectActiveConversationId } from '../../stores/chat.store'
 import { SourceChips } from './SourceChips'
 import { GoalSetBadge } from '../goal'
@@ -370,6 +370,12 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
     </div>
   ) : (
     <div
+      onPointerEnter={event => {
+        if (event.pointerType !== 'mouse' || (!isUser && message.role !== 'assistant')) return
+        const time = Date.parse(message.timestamp)
+        if (Number.isFinite(time)) event.currentTarget.title = new Date(time).toLocaleString(getCurrentLanguage())
+      }}
+      onPointerLeave={event => event.currentTarget.removeAttribute('title')}
       className={`rounded-lg ${
         isUser ? 'message-user px-3.5 py-2.5' : 'message-assistant pb-3'
       } ${isStreaming ? 'streaming-message' : ''} ${isWorking ? 'message-working' : ''} ${
@@ -489,9 +495,10 @@ export const MessageItem = memo(function MessageItem({ message, previousCost = 0
           The icon sits on the reply's left edge, so the button is pulled left by its own
           padding; a hover fill would then hang outside that edge, hence colour only.
           Revealed on hover only where a pointer can hover: touch keeps it in view, and the
-          hidden state takes no pointer so a tap on empty space cannot copy. */}
+          hidden state takes no pointer so a tap on empty space cannot copy.
+          An empty title keeps the bubble time out of the usage tooltip. */}
       {!isUser && !isWorking && !isStreaming && (!!message.content || message.tokenUsage) && (
-        <div className={`flex items-center mt-1 ${actionsOnHover ? 'opacity-0 pointer-events-none transition-opacity group-hover/reply:opacity-100 group-hover/reply:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto' : ''}`}>
+        <div title="" className={`flex items-center mt-1 ${actionsOnHover ? 'opacity-0 pointer-events-none transition-opacity group-hover/reply:opacity-100 group-hover/reply:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto' : ''}`}>
           {!!message.content && (
             <button
               onClick={handleCopyMessage}
