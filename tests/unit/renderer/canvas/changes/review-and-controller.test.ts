@@ -148,6 +148,29 @@ describe('git changes controller', () => {
     controller.dispose()
   })
 
+  it('loads a branch reference directly, retries its pinned range and follows the ref only on refresh', async () => {
+    const other = { ...repositoryPath, root: '/w/other', name: 'other' }
+    gitApi.gitListRepositories.mockImplementation(() => ok({ ...repositories, repositories: [repositoryPath, other] }))
+    gitApi.gitGetStatus.mockImplementation((_space: string, root: string) => ok({ ...status(), repo: { ...status().repo, root } }))
+    const memory = { ...createViewMemory(), repoRoot: repositoryPath.root }
+    const controller = createGitChangesController('space', memory, undefined)
+    const reveal = { root: other.root, branch: 'topic', beforeRevision: 'a'.repeat(40), afterRevision: 'b'.repeat(40) }
+    const scope = { kind: 'branch', revision: 'topic', range: { base: reveal.beforeRevision, tip: reveal.afterRevision } }
+    gitApi.gitGetChanges.mockResolvedValueOnce({ success: false, code: 'GIT_BUSY', error: 'busy' })
+    await controller.load({ relist: true, reveal })
+    expect(controller.store.getState().listError?.code).toBe('GIT_BUSY')
+    await controller.load()
+    await controller.refresh()
+    await controller.selectRepository(repositoryPath.root, { ...reveal, root: repositoryPath.root })
+    expect(gitApi.gitGetChanges.mock.calls).toEqual([
+      ['space', other.root, scope],
+      ['space', other.root, scope],
+      ['space', other.root, { kind: 'branch', revision: 'topic' }],
+      ['space', repositoryPath.root, scope],
+    ])
+    controller.dispose()
+  })
+
   it('says when there is no git or no repository', async () => {
     gitApi.gitListRepositories.mockImplementationOnce(() => ok({ git: { available: false, reason: 'not-installed' }, repositories: [] }))
     const noGit = createGitChangesController('space', createViewMemory(), undefined)

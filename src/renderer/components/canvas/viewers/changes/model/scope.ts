@@ -3,8 +3,16 @@
  * the label the user sees (also the label references and reviews carry).
  */
 
+import type { DiffReferenceSource } from '../../../../../../shared/types/content-reference'
 import type { GitCompareScope, GitReviewRecord } from '../../../../../../shared/types/git'
 import type { StoredCompareScope } from '../../../../../types/changes-view'
+
+export function branchScopeOf(repo: DiffReferenceSource['repo']): StoredCompareScope | undefined {
+  if (!repo?.branch) return undefined
+  return repo.afterRevision && repo.beforeRevision
+    ? { kind: 'branch', revision: repo.branch, range: { base: repo.beforeRevision, tip: repo.afterRevision } }
+    : { kind: 'revision', revision: repo.branch, mergeBase: true }
+}
 
 export type Translate = (key: string, options?: Record<string, unknown>) => string
 

@@ -60,7 +60,7 @@ import { useChangesKeys } from './shared/use-changes-keys'
 import { matchesFilter } from './model/file-filter'
 import { isLargeDiff, totalsOf, viewFileFromGit, type ViewFile } from './model/view-files'
 import { baseName, deepestRootOf, joinRepoPath, relativeTo } from './model/paths'
-import { sameStoredScope, scopeKey, scopeLabel } from './model/scope'
+import { branchScopeOf, sameStoredScope, scopeKey, scopeLabel } from './model/scope'
 import { trashWording } from './model/trash-wording'
 
 type GitSource = Extract<ChangesSource, { kind: 'git' }>
@@ -112,6 +112,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
   const { t } = useTranslation()
   // A viewer instance shows one tab for its whole life; effects read its id here.
   const tabIdRef = useRef(tab.id)
+  const initialDiff = useRef(tab.reveal?.diffRepo)
   const resources = useViewerResources()
   const { setTabTitle, setRefreshHandler, openFile, consumeReveal } = useCanvasActions()
   const [memory, update] = useViewMemory(tab)
@@ -177,7 +178,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
     scope.add(setRefreshHandler('changes', async (refreshed) => {
       if (refreshed.id === tabIdRef.current) await controller.refresh({ relist: true })
     }))
-    void controller.load({ relist: true })
+    void controller.load({ relist: true, reveal: initialDiff.current })
     return () => scope.dispose()
   }, [controller, resources, source.spaceId, setRefreshHandler])
 
@@ -584,7 +585,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
         return
       }
       switchingFor.current = reveal.seq
-      void controller.selectRepository(owner).then(() => {
+      void controller.selectRepository(owner, origin).then(() => {
         if (activeReveal.current !== reveal.seq) return
         const state = controller.store.getState()
         if (state.repoRoot === owner || gitRevealReadiness(state) === 'pending') return
@@ -593,10 +594,8 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
       })
       return
     }
-    if (repoRoot && origin?.branch) {
-      const wanted: StoredCompareScope = origin.afterRevision && origin.beforeRevision
-        ? { kind: 'branch', revision: origin.branch, range: { base: origin.beforeRevision, tip: origin.afterRevision } }
-        : { kind: 'revision', revision: origin.branch, mergeBase: true }
+    const wanted = branchScopeOf(origin)
+    if (repoRoot && wanted) {
       if (!sameStoredScope(memory.scope, wanted) && !(list && sameStoredScope(list.scope, wanted))) {
         void controller.setScope(wanted)
         return
@@ -685,7 +684,7 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
   }
   const snapshotMissing = listError?.code === 'GIT_SNAPSHOT_MISSING'
   const listState = listError
-    ? <LoadErrorState message={gitErrorMessage(listError, t, 'revision' in memory.scope ? memory.scope.revision : undefined)} onRetry={() => void (branchOnly ? controller.refresh() : controller.load())} />
+    ? <LoadErrorState message={gitErrorMessage(listError, t, 'revision' in memory.scope ? memory.scope.revision : undefined)} onRetry={() => void controller.load()} />
     : !list ? <LoadingState /> : null
   let page: ReactNode
   if (phase === 'loading') page = <LoadingState />

@@ -29,7 +29,8 @@ import { failureOf, gitClient } from './git-client'
 import type { GitFailure } from './git-errors'
 import { abortError, RequestQueue } from './request-queue'
 import { relativeTo } from '../model/paths'
-import { resolveScope } from '../model/scope'
+import { branchScopeOf, resolveScope } from '../model/scope'
+import type { DiffReferenceSource } from '../../../../../../shared/types/content-reference'
 import { countChangedFiles } from './status-diff'
 import type { ViewFile } from '../model/view-files'
 import type { ChangesViewMemory, StoredCompareScope } from '../../../../../types/changes-view'
@@ -77,14 +78,19 @@ export function gitRevealReadiness(state: Pick<GitChangesState, 'phase' | 'refre
 
 export type FileContentsValue = GitFileContents & { size: number }
 
+interface LoadOptions {
+  relist?: boolean
+  reveal?: DiffReferenceSource['repo']
+}
+
 export interface GitChangesController {
   store: StoreApi<GitChangesState>
-  load(options?: { relist?: boolean }): Promise<void>
+  load(options?: LoadOptions): Promise<void>
   /** A load the user asked for (Refresh). */
   refresh(options?: { relist?: boolean }): Promise<void>
   /** A load for a focus or tab return: skipped right after another one. */
   refreshIfStale(): void
-  selectRepository(root: string): Promise<void>
+  selectRepository(root: string, reveal?: DiffReferenceSource['repo']): Promise<void>
   openRepository(root: string): Promise<GitFailure | null>
   removeRepository(root: string): Promise<GitFailure | null>
   setScope(scope: StoredCompareScope): Promise<void>
@@ -276,10 +282,12 @@ export function createGitChangesController(
     }
   }
 
-  async function load(options: { relist?: boolean } = {}): Promise<void> {
+  async function load(options: LoadOptions = {}): Promise<void> {
     if (disposed || mutationBusy()) return
     if (options.relist) repositoriesDirty = true
     const mine = ++generation
+    const reveal = options.reveal?.branch ? options.reveal : undefined
+    const wanted = reveal?.root ?? memory.repoRoot ?? initialRepoRoot
     let loadingRoot: string | null = null
     lastLoadAt = Date.now()
     set({ refreshing: true })
@@ -288,7 +296,6 @@ export function createGitChangesController(
         const request = listRepositories()
         await request.known
         if (mine !== generation || disposed) return
-        const wanted = memory.repoRoot ?? initialRepoRoot
         if (get().git?.available && (get().repositories.length === 0 || (wanted && !get().repositories.some((repository) => repository.root === wanted)))) {
           await request.shallow
         }
@@ -310,11 +317,15 @@ export function createGitChangesController(
         set({ phase: discoveryError ? 'error' : 'no-repo', repoRoot: null, status: null, list: null, review: null, listError: null, newChanges: 0, refreshing: false, loadError: discoveryError })
         return
       }
-      const wanted = memory.repoRoot ?? initialRepoRoot
       const chosen = repositories.find((repo) => repo.root === wanted) ?? repositories[0]
       const root = chosen.root
       if (root !== get().repoRoot) prepareRepository(root)
       memory.repoRoot = root
+      if (reveal?.root === root) {
+        memory.scope = branchScopeOf(reveal) ?? memory.scope
+        memory.detail = null
+        memory.forced = []
+      }
       loadingRoot = root
 
       const reviewRequest = latestReview(root)
@@ -417,12 +428,12 @@ export function createGitChangesController(
     set({ repoRoot: root, list: null, status: null, review: null, listError: null, loadError: null, newChanges: 0, refreshing: true })
   }
 
-  async function selectRepository(root: string): Promise<void> {
+  async function selectRepository(root: string, reveal?: DiffReferenceSource['repo']): Promise<void> {
     if (disposed || mutationBusy() || !get().repositories.some((repository) => repository.root === root)) return
     selectionVersion++
     if (root === get().repoRoot && !get().unavailableRoots.has(root)) return
     prepareRepository(root)
-    await load()
+    await load({ reveal })
   }
 
   async function openRepository(root: string): Promise<GitFailure | null> {
