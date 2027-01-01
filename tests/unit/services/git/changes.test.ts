@@ -4,6 +4,7 @@
  */
 
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from 'vitest'
+import { execFileSync } from 'child_process'
 import { rmSync, unlinkSync } from 'fs'
 import { join } from 'path'
 import { createSnapshot, getChangeList, readFileContents } from '../../../../src/main/services/git'
@@ -151,6 +152,28 @@ describe('getChangeList', () => {
       .toMatchObject({ before: 'base\n', after: 'topic\n' })
     expect((await getChangeList('s', repo.root, { kind: 'branch', revision: 'topic' })).files).toEqual([])
     expect(repo.git('status', '--porcelain')).toEqual(before)
+  })
+
+  it('uses the selected branch attributes for line counts when Git supports attribute sources', async ({ skip }) => {
+    const repo = repoInSpace()
+    repo.write('x.ts', 'old\n')
+    repo.commitAll('base')
+    repo.git('checkout', '-qb', 'topic')
+    repo.write('x.ts', 'new\n')
+    repo.commitAll('topic')
+    repo.git('checkout', '-q', 'main')
+    repo.write('.gitattributes', 'x.ts -diff\n')
+    repo.write('x.ts', 'local\n')
+    const args = ['diff-tree', '-r', '--numstat', 'HEAD', 'topic']
+    expect(repo.git(...args)).toContain('-\t-\tx.ts')
+    const fromTopic = execFileSync('git', args, {
+      cwd: repo.root, encoding: 'utf8', env: { ...process.env, GIT_ATTR_SOURCE: 'topic' },
+    })
+    if (!fromTopic.includes('1\t1\tx.ts')) skip()
+    const target = await getChangeList('s', repo.root, { kind: 'branch', revision: 'topic' })
+    expect(target.files).toMatchObject([{ path: 'x.ts', binary: false, additions: 1, deletions: 1 }])
+    const current = await getChangeList('s', repo.root, { kind: 'revision', revision: 'topic', mergeBase: true })
+    expect(current.files.find(file => file.path === 'x.ts')?.binary).toBe(true)
   })
 
   it('since-review: the snapshot against the working tree now', async () => {

@@ -118,8 +118,10 @@ export function BranchComparison({ scope, onScope, disabled }: Pick<TopBarProps,
               onClick={() => {
                 if (branch !== target) onScope(branch ? { kind: 'branch', revision } : { kind: 'revision', revision, mergeBase: true })
               }}
-              className={`min-w-0 line-clamp-2 [overflow-wrap:anywhere] rounded-[5px] px-2 py-2 sm:py-1 ${branch === target ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
-            >{label}</button>
+              className={`min-w-0 basis-1/2 grow [overflow-wrap:anywhere] rounded-[5px] px-2 py-2 sm:py-1 ${branch === target ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+            >
+              {branch ? <span className="line-clamp-3">{label}</span> : label}
+            </button>
           )
         })}
       </div>

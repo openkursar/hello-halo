@@ -722,7 +722,8 @@ export function GitChangesView({ tab, source }: { tab: TabState; source: GitSour
   } else if (listState) {
     page = listState
   } else if (stackFiles.length === 0) {
-    page = shown.length === 0 && files.length > 0
+    const branchDetail = detail && (branchOnly || (memory.scope.kind === 'revision' && memory.scope.mergeBase))
+    page = files.length > 0 && (shown.length === 0 || branchDetail)
       ? <NoMatchState onClear={() => { setFilter(''); if (prefs.hideGenerated) setHideGenerated(false) }} />
       : <NoChangesState scope={memory.scope} />
   } else {

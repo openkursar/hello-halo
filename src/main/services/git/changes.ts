@@ -78,8 +78,11 @@ interface TrackedDiff {
 }
 
 /** Changed files of one diff run, numstat folded into the raw records. */
-async function diffFiles(ctx: RepoContext, args: string[]): Promise<TrackedDiff> {
-  const result = await read(ctx, args, { truncate: true })
+async function diffFiles(ctx: RepoContext, args: string[], attributeSource?: string): Promise<TrackedDiff> {
+  const result = await read(ctx, args, {
+    truncate: true,
+    env: attributeSource ? { GIT_ATTR_SOURCE: attributeSource } : undefined,
+  })
   const { raw, numstat } = parseRawAndNumstat(result.stdout.toString('utf8'))
   const counts = new Map(numstat.map((entry) => [entry.path, entry]))
   const files = raw.map((entry): GitChangedFile => {
@@ -174,7 +177,7 @@ export async function readChangeList(ctx: RepoContext, scope: GitCompareScope): 
       const tip = scope.range?.tip ?? await resolveCommit(ctx, scope.revision)
       beforeRevision = scope.range?.base ?? await resolveMergeBase(ctx, tip, scope.revision)
       scope = { ...scope, range: { base: beforeRevision, tip } }
-      diff = await diffFiles(ctx, ['diff-tree', '-r', ...DIFF_ARGS, beforeRevision, tip, '--'])
+      diff = await diffFiles(ctx, ['diff-tree', '-r', ...DIFF_ARGS, beforeRevision, tip, '--'], tip)
       break
     }
     case 'commit': {
