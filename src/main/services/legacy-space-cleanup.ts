@@ -1,6 +1,7 @@
 import { constants } from 'fs'
 import { lstat, open, opendir, readlink, rmdir, unlink } from 'fs/promises'
 import { dirname, isAbsolute, join, parse, resolve, sep } from 'path'
+import { isCanonicalWithin } from '../foundation/path-containment'
 
 // This is a main-process verification budget, not a limit on saved conversations.
 const MAX_RECORD_BYTES = 4 * 1024 * 1024
@@ -46,9 +47,9 @@ async function removeEmpty(path: string) {
   }
 }
 
-async function unlinkedProject(path: string): Promise<boolean> {
+async function unlinkedDirectory(path: string): Promise<boolean> {
   const parent = dirname(path)
-  if (parent !== path && !await unlinkedProject(parent)) return false
+  if (parent !== path && !await unlinkedDirectory(parent)) return false
   return (await inspect(path))?.isDirectory() === true
 }
 
@@ -61,8 +62,7 @@ function comparisonPath(path: string) {
   return process.platform === 'linux' ? absolute : absolute.toLowerCase()
 }
 
-// Only inspect registered path components. A link's text is exclusion evidence,
-// not permission to open its target or inspect a second link.
+// Stop at the first link. Its text can exclude a path, never authorize access through it.
 async function appAlias(path: string) {
   const absolute = resolve(path)
   let current = parse(absolute).root
@@ -73,6 +73,8 @@ async function appAlias(path: string) {
     if (!stat) break
     if (stat.isSymbolicLink()) {
       const target = await readlink(current)
+      // Resolving a parent segment lexically could hide an intervening link.
+      if (target.split(/[\\/]/).includes('..')) return null
       return resolve(dirname(current), target, ...parts.slice(i + 1))
     }
     if (!stat.isDirectory()) break
@@ -88,10 +90,18 @@ export async function cleanLegacyProject(spaceId: string, project: string, resou
   const root = join(project, '.halo')
   const protectedPaths = new Set<string>()
   for (const path of new Set(custom)) {
-    if (!isAbsolute(path)) continue
+    if (!isAbsolute(path) || path.split(/[\\/]/).includes('..')) {
+      console.warn('[Space] Retained legacy project data: ambiguous app path', { spaceId })
+      return
+    }
     protectedPaths.add(comparisonPath(path))
     const alias = await appAlias(path)
-    if (alias) protectedPaths.add(comparisonPath(alias))
+    if (alias === undefined) continue
+    if (!alias || !isCanonicalWithin(alias, resolve(project)) || !await unlinkedDirectory(alias)) {
+      console.warn('[Space] Retained legacy project data: shared storage cannot be ruled out', { spaceId })
+      return
+    }
+    protectedPaths.add(comparisonPath(alias))
   }
   const protectedByApp = (path: string) => {
     if (!protectedPaths.size) return false
@@ -104,8 +114,8 @@ export async function cleanLegacyProject(spaceId: string, project: string, resou
     return true
   }
   const metaPath = join(root, 'meta.json')
-  if (!isAbsolute(project) || custom.some(path => !isAbsolute(path)) || protectedByApp(metaPath)
-    || !await unlinkedProject(resolve(project)) || !await privateDirectory(root)) {
+  if (!isAbsolute(project) || protectedByApp(metaPath)
+    || !await unlinkedDirectory(resolve(project)) || !await privateDirectory(root)) {
     console.warn('[Space] Retained legacy project data: missing, linked or shared storage', { spaceId })
     return
   }
