@@ -138,7 +138,9 @@ export async function cleanLegacyProject(spaceId: string, project: string, resou
       if (!protectedByApp(sidecar)) {
         const thoughts = await readRecord(sidecar)
         if (thoughts && thoughts.data?.version === 1 && thoughts.data.conversationId === id
-          && thoughts.data.messages && typeof thoughts.data.messages === 'object' && !Array.isArray(thoughts.data.messages)) {
+          && (thoughts.data.spaceId === undefined || thoughts.data.spaceId === spaceId)
+          && thoughts.data.messages && typeof thoughts.data.messages === 'object' && !Array.isArray(thoughts.data.messages)
+          && Object.values(thoughts.data.messages).every(Array.isArray)) {
           await thoughts.remove()
         }
       }
@@ -148,6 +150,7 @@ export async function cleanLegacyProject(spaceId: string, project: string, resou
     if (!protectedByApp(indexPath)) {
       const index = await readRecord(indexPath)
       if (index && index.data?.version === 1 && typeof index.data.updatedAt === 'string' && Array.isArray(index.data.conversations)
+        && (index.data.spaceId === undefined || index.data.spaceId === spaceId)
         && index.data.conversations.every((item: Record<string, unknown>) => isConversationMeta(item, spaceId))) {
         await index.remove()
       }

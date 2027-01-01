@@ -345,6 +345,30 @@ describe('Space Service', () => {
       expect(getSpace(spaceId)).toBeNull()
     })
 
+    it.each(['foreign thoughts', 'foreign index', 'invalid mapping', 'empty', 'matching'])('checks legacy conversation sidecars independently: %s', async kind => {
+      const project = path.join(globalThis.__HALO_TEST_DIR__, 'sidecars')
+      const spaceId = registerLegacyProject(project)
+      const chats = path.join(project, '.halo', 'conversations')
+      fs.mkdirSync(chats)
+      const now = new Date().toISOString()
+      const main = path.join(chats, 'chat.json')
+      const thoughts = path.join(chats, 'chat.thoughts.json')
+      const index = path.join(chats, 'index.json')
+      const owner = (foreign: boolean) => foreign ? 'other' : kind === 'matching' ? spaceId : undefined
+      const messages = kind === 'invalid mapping' ? { first: [], draft: 'my notes' } : kind === 'empty' ? {} : { first: [] }
+      const thoughtData = JSON.stringify({ version: 1, conversationId: 'chat', spaceId: owner(kind === 'foreign thoughts'), messages })
+      const indexData = JSON.stringify({ version: 1, updatedAt: now, spaceId: owner(kind === 'foreign index'), conversations: [] })
+      fs.writeFileSync(main, JSON.stringify({ id: 'chat', spaceId, title: 'Chat', createdAt: now, updatedAt: now, messageCount: 0, messages: [] }))
+      fs.writeFileSync(thoughts, thoughtData)
+      fs.writeFileSync(index, indexData)
+      expect(await deleteSpace(spaceId)).toBe(true)
+      expect(fs.existsSync(main)).toBe(false)
+      if (kind === 'foreign thoughts' || kind === 'invalid mapping') expect(fs.readFileSync(thoughts, 'utf8')).toBe(thoughtData)
+      else expect(fs.existsSync(thoughts)).toBe(false)
+      if (kind === 'foreign index') expect(fs.readFileSync(index, 'utf8')).toBe(indexData)
+      else expect(fs.existsSync(index)).toBe(false)
+    })
+
     it.each(['link', 'custom-app', 'alias', 'ancestor', 'other-space', 'global', 'foreign-meta', 'checkout'])('keeps a conversation in ambiguous legacy storage: %s', async kind => {
       const project = path.join(globalThis.__HALO_TEST_DIR__, 'shared-project')
       const spaceId = registerLegacyProject(project)
