@@ -61,7 +61,7 @@ import { prepareSubagentModelMetadata } from '../../services/agent'
 import type { ReasoningEffortLevel } from '../../../shared/constants/reasoning-effort'
 import { createCanUseTool } from '../../services/agent/permission-handler'
 import { getImPermissionContext, type ImPermissionContext } from './im-permission-registry'
-import { currentGuestPolicy } from './im-sender-standing'
+import { currentGuestPolicy, resolveImPermission } from './im-sender-standing'
 import { createAIBrowserMcpServer } from '../../services/ai-browser'
 import { createTerminalMcpServer, getGlobalTerminalContext, isTerminalAvailable } from '../../services/ai-terminal'
 import { acquireChatBrowserContext, bindChatBrowserSession, endChatBrowserTurn, destroyChatBrowserContext } from './app-chat-browser'
@@ -944,6 +944,15 @@ async function runAppChatTurn(
     routingEngine: engineState.routingEngine,
     legacySessionId: engineState.sessionId ?? forkResumeSessionId,
   }))
+  const instanceId = imSession?.sessionId?.split(':', 1)[0]
+  if (engineId === 'pi' && imSession && teamContext && teamContext.kind !== 'human_message') {
+    // A teammate wake can carry the last sender's permissions from before a roster change.
+    const channel = instanceId && getActiveImChannelManager()?.getInstanceConfig(instanceId)
+    if (!channel || !channel.enabled || channel.appId !== appId || channel.teamId !== teamContext.teamId ||
+        !permCtx || !resolveImPermission(channel, permCtx.senderId, permCtx.senderName).isOwner) {
+      throw new Error('Pi could not confirm the current owner of this IM conversation. This request was not started.')
+    }
+  }
   engineState = saveChatEngineRouting(spacePath, appId, chatRunId, engineId, engineState)
   const config = getConfig()
   // Its own account and model, or the global selection when it has none or
@@ -1578,7 +1587,6 @@ async function runAppChatTurn(
     sink.announceLiveInputs([notice], false)
     return true
   }, () => activityStore.replaceSessionEnvironment(conversationId, appId, environment))
-  const instanceId = imSession?.sessionId?.split(':', 1)[0]
   const imChatId = instanceId && imSession ? imSession.sessionId.slice(instanceId.length + 1) : undefined
   const authorizationRevision = instanceId ? getActiveImChannelManager()?.getAuthorizationRevision(instanceId) : undefined
   const imSessionRevision = imSession && imChatId ? getImSessionRegistry()?.getSessionRevision(appId, imSession.channel, imChatId) : undefined

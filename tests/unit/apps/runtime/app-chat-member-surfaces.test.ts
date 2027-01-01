@@ -846,6 +846,25 @@ describe('memory context across session lifecycles', () => {
     expect(call[2]).toHaveProperty('engineHandoffContent', 'Retained source history')
   })
 
+  it('rechecks the last IM sender when a teammate wakes Pi after an owner change', async () => {
+    app.userOverrides = { engineId: 'pi' }
+    const channel = { enabled: true, appId: app.id, teamId: TEAM_ID, permissionEnabled: true, owners: ['other'] }
+    setActiveImChannelManager({ getInstanceConfig: () => channel, getAuthorizationRevision: () => 1 } as never)
+    setImPermissionContext(CONVERSATION, { senderId: 'former', senderName: 'Former', isOwner: true, ownerIds: ['former', 'other'] })
+    const turn = { ...memberTurn(), imSession: { channel: 'wecom-bot', chatType: 'group' as const, displayName: 'Group', sessionId: 'inst:room' } }
+    try {
+      vi.mocked(acquireV2Session).mockClear()
+      await expect(sendAppChatMessage(turn)).rejects.toThrow(/owner/)
+      expect(acquireV2Session).not.toHaveBeenCalled()
+      channel.permissionEnabled = false
+      await sendAppChatMessage(turn)
+      expect(acquireV2Session).toHaveBeenCalledOnce()
+    } finally {
+      clearImPermissionContext(CONVERSATION)
+      setActiveImChannelManager(null)
+    }
+  })
+
   it('refreshes owner and guest attribution for the same IM session without a repeated roster', async () => {
     const conversationId = `app-chat:${app.id}:wecom-bot:group:group-7`
     const turn = {

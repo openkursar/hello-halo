@@ -668,7 +668,19 @@ export async function executeRun(options: ExecuteRunOptions): Promise<AppRunResu
       )
     } else {
       admitTransientSession(runTag)
-      session = await createSession(sdkOptions)
+      if (engineId === 'pi' && abortSignal) {
+        // Once bound, the execution must interrupt and drain the turn before closing Pi.
+        const creation = new AbortController()
+        const cancel = () => creation.abort(new Error('Stopped by user'))
+        abortSignal.addEventListener('abort', cancel, { once: true })
+        try {
+          session = await createSession({ ...sdkOptions, abortController: creation })
+        } finally {
+          abortSignal.removeEventListener('abort', cancel)
+        }
+      } else {
+        session = await createSession(sdkOptions)
+      }
     }
     if (sessionLease) session = sessionLease.session
     if (isResuming) {

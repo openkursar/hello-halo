@@ -1160,6 +1160,20 @@ describe('executeRun — a run that asks the user', () => {
 })
 
 describe('executeRun — abort handling', () => {
+  it('cancels pending Pi tool discovery before the engine starts', async () => {
+    const controller = new AbortController()
+    nextSession = new FakeSession({ script: [] })
+    vi.mocked(createSession).mockImplementationOnce(async options => {
+      controller.abort()
+      options.abortController?.signal.throwIfAborted()
+      return nextSession as never
+    })
+    const result = await executeRun({ app: makeApp({ userOverrides: { engineId: 'pi' } }),
+      trigger: baseTrigger, store: makeStore(), memory: makeMemory(), abortSignal: controller.signal })
+    expect(nextSession.close).not.toHaveBeenCalled()
+    expect(result.errorMessage).toBe('Stopped by user')
+  })
+
   it('sends nothing when stopped before its first turn', async () => {
     const controller = new AbortController()
     controller.abort()
@@ -1200,14 +1214,14 @@ describe('executeRun — stopping a run', () => {
     vi.useRealTimers()
   })
 
-  it('ends a silent run: the engine is interrupted, then closed after the grace period', async () => {
+  it.each(['halo', 'pi'] as const)('interrupts a silent %s run before closing it after the grace period', async engineId => {
     vi.mocked(autoSyncRunResult).mockClear()
     const session = new SilentSession()
     nextSession = session as unknown as FakeSession
     const controller = new AbortController()
     const emitEntry = vi.fn()
     const running = executeRun({
-      app: makeApp(),
+      app: makeApp({ userOverrides: { engineId } }),
       trigger: baseTrigger,
       store: makeStore(),
       memory: makeMemory(),
@@ -1215,10 +1229,12 @@ describe('executeRun — stopping a run', () => {
       emitEntry,
     })
     await vi.waitFor(() => expect(session.send).toHaveBeenCalled())
+    const creation = vi.mocked(createSession).mock.calls.at(-1)![0].abortController
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
     controller.abort()
     await vi.advanceTimersByTimeAsync(0)
+    expect(creation?.signal.aborted).toBe(engineId === 'pi' ? false : undefined)
     expect(session.interrupt).toHaveBeenCalledTimes(1)
     expect(session.close).not.toHaveBeenCalled()
 
