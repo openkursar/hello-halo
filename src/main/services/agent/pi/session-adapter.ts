@@ -89,7 +89,7 @@ export class PiSession {
   private dispatching = 0
   private readonly livePending = new Set<LiveInput>()
   private liveFailure?: string
-  /** Queued steering/follow-up input, as last reported by `queue_update`. */
+  private queued: LiveInput[] = []
   private queuedInputCount = 0
 
   /**
@@ -206,10 +206,8 @@ export class PiSession {
       this.unsubscribe = client.onEvent((event) => this.onEvent(event))
       this.unsubscribeExit = client.onExit(error => {
         if (this.closed) return
-        if (this.queuedInputCount) {
-          for (const input of [...this.livePending].slice(-this.queuedInputCount)) {
-            if (input.acknowledged) this.reportLiveFailure(input, error)
-          }
+        for (const input of this.queued) {
+          if (input.acknowledged && this.livePending.has(input)) this.reportLiveFailure(input, error)
         }
         if (this.turnOpen || this.dispatching) {
           const frames = this.turnOpen ? [] : this.normalizer.beginTurn()
@@ -308,6 +306,13 @@ export class PiSession {
       removed = await client.clearQueue()
     } catch (error) {
       console.error(`[pi][session] clear_queue failed: session=${this.sessionId}`, error)
+      // Pi's abort resumes queued input. A failed withdrawal must retire this child.
+      if (!this.closed && this.livePending.size) {
+        for (const input of candidates) {
+          if (this.livePending.has(input) && input.acknowledged) this.reportLiveFailure(input, error)
+        }
+        await this.close()
+      }
       return 0
     }
     // Pi reads FIFO and returns only text. Match from the back so an older
@@ -336,7 +341,7 @@ export class PiSession {
   }
 
   hasPendingInput(): boolean {
-    return !this.closed && (this.dispatching > 0 || this.turnOpen || this.queuedInputCount > 0 || this.livePending.size > 0)
+    return !this.closed && (this.dispatching > 0 || this.queuedInputCount > 0 || this.livePending.size > 0)
   }
 
   /**
@@ -502,6 +507,7 @@ export class PiSession {
       // run going), so the pending-input counters reset here.
       this.livePending.clear()
       this.queuedInputCount = 0
+      this.queued = []
       this.pushFrames(this.normalizer.endTurn(this.liveFailure, this.reachedLimit))
       this.reachedLimit = undefined
       this.liveFailure = undefined
@@ -512,6 +518,11 @@ export class PiSession {
       const steering = Array.isArray(event.steering) ? event.steering.length : 0
       const followUp = Array.isArray(event.followUp) ? event.followUp.length : 0
       this.queuedInputCount = steering + followUp
+      // Snapshot now: another send may be awaiting acknowledgement when Pi exits.
+      this.queued = this.queuedInputCount ? [...this.livePending].slice(-this.queuedInputCount) : []
+      for (const input of this.livePending) {
+        if (input.acknowledged && !this.queued.includes(input)) this.livePending.delete(input)
+      }
       return
     }
 

@@ -1,5 +1,5 @@
 /** Real Pi and Halo router, isolated profile and a scripted local model. */
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -13,6 +13,45 @@ vi.mock('../../../../../src/main/foundation/config.service', async importOrigina
 }))
 
 describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
+  beforeEach(() => {
+    const home = mkdtempSync(path.join(tmpdir(), 'pi-test-home-'))
+    vi.stubEnv('HOME', home)
+    vi.stubEnv('USERPROFILE', home)
+    vi.stubEnv('PI_CODING_AGENT_DIR', path.join(home, 'agent'))
+    vi.stubEnv('PI_CODING_AGENT_SESSION_DIR', path.join(home, 'sessions'))
+    vi.stubEnv('PI_SKIP_VERSION_CHECK', '1')
+    return () => {
+      vi.unstubAllEnvs()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('passes only a scoped Operate Halo grant paired with the built-in reference', async () => {
+    const [command] = await findPiInstallations()
+    config.agent.piRuntime = await checkPiInstallation(command)
+    const { createApiRefMcpServer } = await import('../../../../../src/main/services/api-ref')
+    const { resolvePiOptions } = await import('../../../../../src/main/services/agent/pi/options')
+    const { stopOpenAICompatRouter } = await import('../../../../../src/main/openai-compat-router')
+    const server = createApiRefMcpServer()
+    const grant = { HALO_API_URL: 'http://127.0.0.1:1', HALO_API_TOKEN: 'fixture', HALO_SPACE_ID: 'space' }
+    try {
+      for (const [reference, enabled] of [[server, true], [{ ...server }, false], [undefined, false]] as const) {
+        const options = await resolvePiOptions({
+          env: { ...grant, UNRELATED_FIXTURE: 'private' },
+          mcpServers: reference ? { 'halo-api-ref': reference } : {},
+          apiCredentials: { baseUrl: 'http://127.0.0.1:1', apiKey: 'fixture', model: 'test', apiType: 'chat_completions' },
+        })
+        try {
+          expect(options.launch.env.HALO_API_TOKEN).toBe(enabled ? grant.HALO_API_TOKEN : undefined)
+          expect(options.launch.env.UNRELATED_FIXTURE).toBeUndefined()
+        } finally {
+          await options.launch.hostTools?.close()
+          rmSync(options.sessionDir, { recursive: true, force: true })
+        }
+      }
+    } finally { await stopOpenAICompatRouter() }
+  })
+
   it('routes a custom Halo model through the real router and streams one result', async () => {
     const [command] = await findPiInstallations()
     expect(command).toBeTruthy()
@@ -182,7 +221,7 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
     config.agent.piRuntime = await checkPiInstallation(command)
     expect(config.agent.piRuntime).toBeTruthy()
     const { createPiSdkModule } = await import('../../../../../src/main/services/agent/pi')
-    const { stopOpenAICompatRouter } = await import('../../../../../src/main/openai-compat-router')
+    const { stopOpenAICompatRouter, setGroupPlanResolver } = await import('../../../../../src/main/openai-compat-router')
     const root = mkdtempSync(path.join(tmpdir(), 'pi-live-effort-'))
     const wireEfforts: Array<string | undefined> = []
     const server = createServer(async (request, response) => {
@@ -201,16 +240,27 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
       if (!address || typeof address === 'string') throw new Error('Local model did not start')
       vi.stubEnv('PI_CODING_AGENT_DIR', path.join(root, 'agent'))
       vi.stubEnv('PI_SKIP_VERSION_CHECK', '1')
-      for (const level of ['low', 'off']) {
+      const url = `http://127.0.0.1:${address.port}/v1/chat/completions`
+      for (const [level, pick, member, expected] of [
+        ['low', 'low', undefined, 'low'], ['off', 'off', undefined, undefined],
+        ['vendor-deep', undefined, undefined, 'vendor-deep'],
+        ['high', undefined, 'low', 'low'], ['high', undefined, 'off', undefined],
+        ['off', 'off', 'low', undefined],
+      ] as const) {
+        setGroupPlanResolver(id => member && id === 'group' ? {
+          id, name: 'Group', strategy: 'priority',
+          members: [{ member: { key: 'a', sourceId: 'a', modelId: 'custom-halo-model' }, label: { account: 'A', model: 'Model' } }],
+          async materialize() { return { url, key: 'fixture', model: 'custom-halo-model', apiType: 'chat_completions', reasoningEffort: member } },
+        } : null)
         wireEfforts.length = 0
         const session = await createPiSdkModule().createSession({
           cwd: root,
           reasoningEffort: level,
-          pickedReasoningEffort: level,
+          pickedReasoningEffort: pick,
           apiCredentials: {
-            baseUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`,
-            apiKey: 'local-fixture', model: 'custom-halo-model', apiType: 'chat_completions',
-            capabilities: { reasoningEffort: 'high', maxOutputTokens: 8192 },
+            ...(member ? { sourceId: 'group', isGroup: true } : {}),
+            baseUrl: url, apiKey: 'local-fixture', model: member ? 'halo-auto' : 'custom-halo-model', apiType: 'chat_completions',
+            capabilities: { reasoningEffort: member ? undefined : level === 'vendor-deep' ? level : 'high', maxOutputTokens: 8192 },
           },
         })
         try {
@@ -220,10 +270,10 @@ describe.skipIf(process.env.PI_LIVE !== '1')('Pi local RPC', () => {
           await session.close()
         }
         expect(wireEfforts.length).toBeGreaterThan(0)
-        if (level === 'low') expect(wireEfforts.every(effort => effort === 'low')).toBe(true)
-        else expect(wireEfforts.every(effort => effort === undefined)).toBe(true)
+        expect(wireEfforts, `level=${level} member=${member}`).toEqual([expected])
       }
     } finally {
+      setGroupPlanResolver(null)
       await stopOpenAICompatRouter()
       server.closeAllConnections()
       server.close()

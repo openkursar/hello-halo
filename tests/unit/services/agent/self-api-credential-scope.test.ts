@@ -48,8 +48,8 @@ describe('self-API credentials', () => {
     expect(env.HALO_SPACE_ID).toBe('space-a')
   })
 
-  it('reuses dsh only while its scoped grant stays the same', () => {
-    const fingerprint = (env: Record<string, string>) => computeCredentialsFingerprint({ engineId: 'dsh', env })
+  it.each(['dsh', 'pi'])('reuses %s only while its scoped grant stays the same', engineId => {
+    const fingerprint = (env: Record<string, string>) => computeCredentialsFingerprint({ engineId, env })
     const grant = { HALO_API_URL: 'http://127.0.0.1:4791', HALO_API_TOKEN: 'test-grant', HALO_SPACE_ID: 'space-a' }
     expect(fingerprint(grant)).toBe(fingerprint({ ...grant, OTHER: 'ignored' }))
     expect(fingerprint(grant)).not.toBe(fingerprint({}))

@@ -144,6 +144,39 @@ describe('PiSession — turn interval', () => {
     expect(pending.mock.calls).toEqual([['unconfirmed']])
   })
 
+  it('keeps the last queue snapshot separate from a later unacknowledged send', async () => {
+    const { session, client } = await createSession()
+    client.emit({ type: 'agent_start' })
+    client.disposition = 'queued'
+    const first = vi.fn()
+    const second = vi.fn()
+    session.sendIntoLiveTurn('A', { onDeliveryFailed: first })
+    await settle()
+    client.emit({ type: 'queue_update', steering: ['A'] })
+    client.promptError = new Error('pipe closed')
+    session.sendIntoLiveTurn('B', { onDeliveryFailed: second })
+    client.crash()
+    await settle()
+    expect(first.mock.calls).toEqual([['unconfirmed']])
+    expect(second.mock.calls).toEqual([['unconfirmed']])
+  })
+
+  it('retires the child instead of running unread input when withdrawal fails', async () => {
+    const { session, client } = await createSession()
+    client.emit({ type: 'agent_start' })
+    client.disposition = 'queued'
+    const failed = vi.fn()
+    session.sendIntoLiveTurn('pending', { onDeliveryFailed: failed })
+    await settle()
+    client.emit({ type: 'queue_update', steering: ['pending'] })
+    client.clearQueue = async () => { throw new Error('queue unavailable') }
+    await session.withdrawUnreadInput()
+    await session.interrupt()
+    expect(client.closed).toBe(true)
+    expect(client.abortCount).toBe(0)
+    expect(failed.mock.calls).toEqual([['unconfirmed']])
+  })
+
   it('opens the turn on agent_start and closes it on agent_settled with one result', async () => {
     const { session, client } = await createSession()
     const collected = collectTurn(session)
@@ -342,8 +375,11 @@ describe('PiSession — live input and interrupt', () => {
     session.send('hello')
     await settle()
     client.emit({ type: 'agent_start' }, { type: 'turn_start' })
-    expect(session.hasPendingInput()).toBe(true)
+    expect(session.hasPendingInput()).toBe(false)
     client.emit({ type: 'queue_update', steering: ['x'], followUp: [] })
+    expect(session.hasPendingInput()).toBe(true)
+    client.emit({ type: 'queue_update', steering: [], followUp: [] })
+    expect(session.hasPendingInput()).toBe(false)
     client.emit({ type: 'agent_settled', aborted: false })
     expect(session.hasPendingInput()).toBe(false)
   })

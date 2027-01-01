@@ -118,13 +118,19 @@ export class PiEventNormalizer {
         return this.handleToolExecutionEnd(event)
       case 'turn_end':
         return this.handleTurnEnd(event)
-      case 'compaction_start':
+      case 'compaction_end': {
+        const result = event.result as { tokensBefore?: number } | undefined
+        if (event.aborted || !result) {
+          if (event.errorMessage) console.warn(`[Pi] Compaction failed: session=${this.sessionId}`)
+          return []
+        }
         return [{
           type: 'system',
           subtype: 'compact_boundary',
           session_id: this.sessionId,
-          compact_metadata: { trigger: 'auto', pre_tokens: 0 },
+          compact_metadata: { trigger: event.reason === 'manual' ? 'manual' : 'auto', pre_tokens: result.tokensBefore },
         }]
+      }
       default:
         // `agent_start`, `agent_end`, user-role message events, queue and
         // state events carry no CC-visible payload for pi. User messages in
@@ -381,7 +387,7 @@ export class PiEventNormalizer {
     const toolCallId = typeof event.toolCallId === 'string' ? event.toolCallId : ''
     if (!toolCallId) return []
     const isError = event.isError === true
-    const content = readToolResultText(event.result)
+    const content = readToolResult(event.result)
     return [userWithToolResult(toolCallId, content, isError)]
   }
 
@@ -432,7 +438,7 @@ function streamEvent(event: Record<string, unknown>): CcFrame {
   return { type: 'stream_event', event }
 }
 
-function userWithToolResult(toolUseId: string, content: string, isError: boolean): CcFrame {
+function userWithToolResult(toolUseId: string, content: string | unknown[], isError: boolean): CcFrame {
   return {
     type: 'user',
     message: {
@@ -499,11 +505,11 @@ function safeJsonParse(json: string): Record<string, unknown> {
   }
 }
 
-/** Project a pi tool result onto plain text for the tool_result frame. */
-function readToolResultText(result: unknown): string {
+function readToolResult(result: unknown): string | unknown[] {
   if (!result || typeof result !== 'object') return String(result ?? '')
   const content = (result as Record<string, unknown>).content
   if (!Array.isArray(content)) return JSON.stringify(result)
+  if (content.some(block => block?.type === 'image')) return content
   return content
     .map(block => (block && typeof block === 'object' ? String((block as Record<string, unknown>).text ?? '') : String(block)))
     .filter(text => text.length > 0)

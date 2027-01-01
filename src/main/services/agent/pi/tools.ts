@@ -24,14 +24,9 @@ export class PiTools {
     const { sdk, external, unusable } = partitionMcpServers(options.mcpServers)
     const signal = options.abortController?.signal as AbortSignal | undefined
     const denied = new Set<string>(options.disallowedTools)
+    const pending: { server: string; descriptor: SdkMcpToolDescriptor; handler: Handler; base: string }[] = []
     const register = (server: string, descriptor: SdkMcpToolDescriptor, handler: Handler) => {
-      const name = mcpToolName(server, descriptor.name)
-      if (denied.has(name) || denied.has(`mcp__${normalizeMcpName(server)}__*`) ||
-          options.disabledMcpTools?.[server]?.includes(descriptor.name) ||
-          options.disabledMcpToolAliases?.[server]?.includes(normalizeMcpName(descriptor.name))) return
-      if (this.handlers.has(name)) throw new Error(`Conflicting MCP tool name: ${name}`)
-      this.handlers.set(name, handler)
-      this.descriptors.push({ name, description: descriptor.description, inputSchema: descriptor.inputSchema })
+      pending.push({ server, descriptor, handler, base: mcpToolName(server, descriptor.name) })
     }
     const failed = (name: string) => {
       this.servers.push({ name, status: 'failed' })
@@ -62,11 +57,15 @@ export class PiTools {
       this.clients.add(client)
       const deadline = AbortSignal.timeout(15_000)
       const connection = signal ? AbortSignal.any([signal, deadline]) : deadline
-      const cancel = () => { void client.close().catch(() => console.warn(`[Pi][mcp] Could not close ${name}`)) }
-      connection.addEventListener('abort', cancel, { once: true })
+      // SSE start can remain pending after close when no endpoint event arrives.
+      let cancel: () => void
+      const cancelled = new Promise<never>((_, reject) => {
+        cancel = () => reject(connection.reason)
+        connection.addEventListener('abort', cancel, { once: true })
+      })
       try {
         connection.throwIfAborted()
-        await client.connect(buildTransport({ ...server, type: server.transport }), { signal: connection })
+        await Promise.race([client.connect(buildTransport({ ...server, type: server.transport }), { signal: connection }), cancelled])
         const tools: SdkMcpToolDescriptor[] = []
         let cursor: string | undefined
         do {
@@ -76,10 +75,10 @@ export class PiTools {
         } while (cursor)
         return { client, name, tools }
       } catch {
-        cancel()
+        void client.close().catch(() => console.warn(`[Pi][mcp] Could not close ${name}`))
         this.clients.delete(client)
         failed(name)
-      } finally { connection.removeEventListener('abort', cancel) }
+      } finally { connection.removeEventListener('abort', cancel!) }
     }))
     signal?.throwIfAborted()
     for (const entry of connected) {
@@ -91,6 +90,23 @@ export class PiTools {
       const instructions = client.getInstructions()
       if (instructions) this.instructions.push(`${name}: ${instructions}`)
       this.servers.push({ name, status: 'connected' })
+    }
+    // Assign aliases before filtering: disabling one tool must not reroute a previous call to its sibling.
+    const reserved = new Set(pending.map(tool => tool.base))
+    const used = new Set<string>()
+    const exact = new Set(pending.filter(tool => tool.base === `mcp__${tool.server}__${tool.descriptor.name}`).map(tool => tool.base))
+    for (const { server, descriptor, handler, base } of pending) {
+      let name = base
+      if (used.has(name) || (exact.has(name) && name !== `mcp__${server}__${descriptor.name}`)) {
+        let i = 2
+        do { name = `${base}_${i++}` } while (reserved.has(name) || used.has(name))
+      }
+      used.add(name)
+      if (denied.has(name) || denied.has(base) || denied.has(`mcp__${normalizeMcpName(server)}__*`) ||
+          options.disabledMcpTools?.[server]?.includes(descriptor.name) ||
+          options.disabledMcpToolAliases?.[server]?.includes(normalizeMcpName(descriptor.name))) continue
+      this.handlers.set(name, handler)
+      this.descriptors.push({ name, description: descriptor.description, inputSchema: descriptor.inputSchema })
     }
   }
 

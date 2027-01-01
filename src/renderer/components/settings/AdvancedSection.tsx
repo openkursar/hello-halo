@@ -248,7 +248,7 @@ export function AdvancedSection({ config, setConfig, localRuntimeSetup = true }:
     },
     pi: {
       title: t('Pi'),
-      description: t('Connect Pi (pi.dev) for your own coding on this computer. Pi uses your local skills and project settings with the model account selected in Halo. Experimental.'),
+      description: t('Connect your local Pi (pi.dev) installation to use the model account, skills and tools selected in Halo. Your standalone Pi settings stay unchanged. Experimental.'),
     },
   }
 

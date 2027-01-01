@@ -484,8 +484,8 @@ export function computeCredentialsFingerprint(sdkOptions: Record<string, any>): 
     ...(sdkOptions.orgSessionEnv ? [`org:${String(sdkOptions.orgSessionEnv)}`] : []),
     // Pi captures the tool budget in its launch extension.
     ...(sdkOptions.engineId === 'pi' ? [`turns:${sdkOptions.maxTurns}`] : []),
-    // A running dsh process cannot acquire or relinquish API access in place.
-    ...(sdkOptions.engineId === 'dsh' ? [JSON.stringify(selfApiEnvironment(env))] : []),
+    // Child processes cannot acquire or relinquish API access in place.
+    ...(sdkOptions.engineId === 'dsh' || sdkOptions.engineId === 'pi' ? [JSON.stringify(selfApiEnvironment(env))] : []),
   ].join('|')
   return createHash('sha256').update(material).digest('hex').slice(0, 16)
 }

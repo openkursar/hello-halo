@@ -9,7 +9,8 @@ import type { EffectiveReasoning } from '@hello-halo/agent-sdk/collaboration'
 import { encodeBackendConfig, ensureOpenAICompatRouter, normalizeApiUrl } from '../../../openai-compat-router'
 import { isReasoningEffortLevel } from '../../../../shared/constants/reasoning-effort'
 import { credentialsToBackendConfig } from '../helpers'
-import { getCleanUserEnv, getSdkApiCredentials } from '../sdk-config'
+import { getCleanUserEnv, getSdkApiCredentials, selfApiEnvironment } from '../sdk-config'
+import { isApiRefMcpServer } from '../../api-ref'
 import { hostSystemPromptText } from '../system-prompt'
 import { selectedPiExecutable } from './resolve'
 import { PI_PROVIDER, resolvePiModel, routerExtension } from './routing'
@@ -42,11 +43,8 @@ export async function resolvePiOptions(
     )
   }
 
-  // Pi runs with `--thinking off` and leaves effort to the loopback router, so
-  // the router key carries the level on every session: frozen reasoning first,
-  // then the conversation's pick ('off' included), then the resolved session
-  // level. Pi emits only `thinking: { type: 'disabled' }`, which the router
-  // reshapes from this one field on both wires.
+  // A disabled wire block suppresses provider-specific efforts. Leave thinking
+  // enabled for passthrough values and for groups with no explicit pick.
   const router = await ensureOpenAICompatRouter({ debug: false })
   const inheritedReasoning: EffectiveReasoning | undefined = sdkOptions.inheritedReasoning
     ? { ...sdkOptions.inheritedReasoning }
@@ -66,11 +64,14 @@ export async function resolvePiOptions(
     backend.pickedReasoningEffort = isReasoningEffortLevel(inheritedEffort) ? inheritedEffort : undefined
     backend.reasoningEffort = inheritedEffort
   } else {
-    const effort = isReasoningEffortLevel(sdkOptions.pickedReasoningEffort) ? sdkOptions.pickedReasoningEffort
-      : isReasoningEffortLevel(sdkOptions.reasoningEffort) ? sdkOptions.reasoningEffort
-        : undefined
-    backend.pickedReasoningEffort = effort
-    if (effort) backend.reasoningEffort = effort
+    const picked = sdkOptions.pickedReasoningEffort
+    const resolved = sdkOptions.reasoningEffort
+    const effort = isReasoningEffortLevel(picked) ? picked : resolved
+    // Groups choose a model per request. A default depth must not override that member.
+    if (!credentials.isGroup || isReasoningEffortLevel(picked) || resolved === 'off') {
+      if (isReasoningEffortLevel(effort)) backend.pickedReasoningEffort = effort
+      if (effort) backend.reasoningEffort = effort
+    }
   }
   const apiKey = encodeBackendConfig(backend)
 
@@ -85,6 +86,10 @@ export async function resolvePiOptions(
   const sessionDir = mkdtempSync(path.join(tmpdir(), 'halo-pi-'))
   try {
     await hostTools.prepare(sdkOptions)
+    if (isApiRefMcpServer(sdkOptions.mcpServers?.['halo-api-ref']) &&
+        hostTools.descriptors.some(tool => tool.name === 'mcp__halo-api-ref__halo_api_ref')) {
+      Object.assign(env, selfApiEnvironment(sdkOptions.env))
+    }
     const appendText = [hostSystemPromptText(sdkOptions.systemPrompt), ...hostTools.instructions].filter(Boolean).join('\n\n')
     const extension = path.join(sessionDir, 'provider.mjs')
     const limits = clampModelRuntimeLimits(credentials.capabilities)
@@ -100,7 +105,8 @@ export async function resolvePiOptions(
     const args = [
       '--mode', 'rpc', '--no-extensions', '--extension', extension,
       '--provider', PI_PROVIDER, '--model', model,
-      '--thinking', 'off', '--no-approve', '--no-mcp', '--no-skills',
+      '--thinking', !backend.pickedReasoningEffort && (credentials.isGroup || backend.reasoningEffort) ? 'high' : 'off',
+      '--no-approve', '--no-mcp', '--no-skills',
     ]
     if (appendText) {
       const prompt = path.join(sessionDir, 'append-system-prompt.md')

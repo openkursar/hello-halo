@@ -10,9 +10,6 @@
  * Consequences encoded below:
  *   - pi's built-in tools arrive under their own lowercase names, so every
  *     mapping is synthetic; there is no CC-shaped native tool.
- *   - thinking is pinned off at launch: reasoning depth is the router's job
- *     (the picked level rides in the encoded backend config), and a second
- *     effort layer on the engine would double-apply it.
  *   - Halo's system-prompt layer is an append to pi's own composed prompt
  *     (delivered via `--append-system-prompt`), which is how every engine
  *     receives Halo context on the current architecture.

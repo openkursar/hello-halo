@@ -220,10 +220,16 @@ describe('PiEventNormalizer — dropping rules', () => {
     expect(n.handle({ type: 'queue_update', steering: [], followUp: [] })).toEqual([])
   })
 
-  it('emits a compact boundary for compaction_start', () => {
+  it('reports completed compaction only and preserves image results for the transcript', () => {
     const n = createNormalizer()
     n.beginTurn()
-    const frames = n.handle({ type: 'compaction_start', reason: 'context pressure' })
-    expect(frames[0]).toMatchObject({ type: 'system', subtype: 'compact_boundary', session_id: SESSION })
+    expect(n.handle({ type: 'compaction_start' })).toEqual([])
+    expect(n.handle({ type: 'compaction_end', aborted: true })).toEqual([])
+    expect(n.handle({ type: 'compaction_end', errorMessage: 'failed' })).toEqual([])
+    const frames = n.handle({ type: 'compaction_end', result: { tokensBefore: 150000 } })
+    expect(frames[0]).toMatchObject({ type: 'system', subtype: 'compact_boundary', compact_metadata: { pre_tokens: 150000 } })
+    const content = [{ type: 'text', text: 'Screenshot' }, { type: 'image', mimeType: 'image/png', data: 'AA==' }]
+    const [frame] = n.handle({ type: 'tool_execution_end', toolCallId: 'shot', result: { content } })
+    expect(frame.message.content[0].content).toEqual(content)
   })
 })
