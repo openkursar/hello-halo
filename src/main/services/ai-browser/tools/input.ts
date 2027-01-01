@@ -87,7 +87,7 @@ For drag-and-drop operations, provide the dragTo parameter with the target eleme
 async function fill(uid: string, value: string, label: string) {
   const page = sharedPage(ctx)
   const check = await withTimeout(fillFormElement(ctx, uid, value), TOOL_TIMEOUT, label)
-  if (check.status !== 'different' && page && sharedPage(ctx) === page) recordVisit(ctx, page)
+  if (check.status !== 'different') recordVisit(ctx, page)
   return check
 }
 
