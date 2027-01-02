@@ -490,6 +490,25 @@ export const BUILTIN_PROVIDERS: BuiltinProvider[] = [
     icon: 'route'
   },
   {
+    id: 'apivale',
+    name: 'APIVALE',
+    authType: 'api-key',
+    apiUrl: 'https://api.apivale.com/v1',
+    modelsUrl: 'https://api.apivale.com/v1/models',
+    models: [
+      { id: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' },
+      { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' },
+      { id: 'glm-5.4', name: 'GLM-5.4' },
+      { id: 'kimi-k3.1-pro', name: 'Kimi K3.1 Pro' },
+      { id: 'qwen4-max', name: 'Qwen4 Max' },
+      { id: 'MiniMax-M4', name: 'MiniMax M4' }
+    ],
+    description: 'APIVALE OpenAI-compatible model API',
+    website: 'https://apivale.com/sign-up',
+    region: 'global',
+    icon: 'route'
+  },
+  {
     id: 'requesty',
     name: 'Requesty',
     authType: 'api-key',

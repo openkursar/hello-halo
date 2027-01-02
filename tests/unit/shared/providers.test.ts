@@ -187,3 +187,32 @@ describe('Standard Compute built-in provider', () => {
     ])
   })
 })
+
+describe('APIVALE built-in provider', () => {
+  it('registers an OpenAI-compatible provider with dynamic model discovery', () => {
+    const provider = getBuiltinProvider('apivale')
+
+    expect(provider).toMatchObject({
+      id: 'apivale',
+      authType: 'api-key',
+      apiUrl: 'https://api.apivale.com/v1',
+      modelsUrl: 'https://api.apivale.com/v1/models',
+      website: 'https://apivale.com/sign-up',
+      region: 'global'
+    })
+    expect(provider?.recommended).toBeUndefined()
+    expect(getAllProviderIds()).toContain('apivale')
+  })
+
+  it('defaults to DeepSeek V4.1 Flash, with bare model ids', () => {
+    expect(getDefaultModel('apivale')).toBe('deepseek-v4.1-flash')
+    expect(getBuiltinProvider('apivale')?.models?.map(model => model.id)).toEqual([
+      'deepseek-v4.1-flash',
+      'deepseek-v4-pro',
+      'glm-5.4',
+      'kimi-k3.1-pro',
+      'qwen4-max',
+      'MiniMax-M4'
+    ])
+  })
+})

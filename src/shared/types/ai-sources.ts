@@ -92,6 +92,7 @@ export type BuiltinProviderId =
   | 'runcrate'
   | 'martllm'
   | 'standardcompute'
+  | 'apivale'
   | 'requesty'
   | 'groq'
   | 'mistral'
